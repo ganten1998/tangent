@@ -1625,6 +1625,10 @@ pub struct DesktopApp {
     /// Which of `host_frame_due`'s reasons to be live held, as a union over
     /// the probe's second — see `LIVE_TERMS` for the names.
     pace_live: u16,
+    /// Which of the window's three sights (`host::Sight`, one bit each in
+    /// its declared order) held on any frame of the probe's second: the
+    /// meters' pace follows it, so `host_asks` is read beside it.
+    pace_sight: u8,
     /// A screen reader has been seen. Stops the probe below from running
     /// again — see `screen_reader_attached`, which is not free of side
     /// effects.
@@ -4239,6 +4243,9 @@ impl Drop for Reprobe {
 struct WindowFacts {
     gesture: tangent_ui::host::Gesture,
     os_aspect_lock: bool,
+    /// Unknown here: egui keeps `minimized` current on these hosts, and
+    /// winit reports no occlusion on them.
+    visibility: tangent_ui::host::Visibility,
 }
 
 #[cfg(feature = "recorder")]
@@ -21645,6 +21652,7 @@ impl DesktopApp {
             pace_host_min: None,
             host_due: None,
             pace_live: 0,
+            pace_sight: 0,
             reader_seen: false,
             #[cfg(feature = "recorder")]
             pushed_maps: None,
@@ -21882,6 +21890,12 @@ impl eframe::App for DesktopApp {
         let facts = Self::window_facts(frame, &self.app);
         self.app.set_host_gesture(facts.gesture);
         self.app.set_os_aspect_lock(facts.os_aspect_lock);
+        // **Who can see the window, and whether a take is filming it**, for
+        // the meters' pace (`tangent_ui::host::Sight`). Before `frame`, so
+        // the app's sight and the ledger's below are decided on one answer.
+        self.app.set_os_visibility(facts.visibility);
+        #[cfg(feature = "recorder")]
+        self.app.set_filmed(self.filmed());
         // **The title bar knows the session.** Composed in one place
         // (`crate::window_title`) and sent only on change. This is the one
         // call site `project_dirty`'s cheap fingerprint exists for: asked
@@ -22064,6 +22078,7 @@ impl eframe::App for DesktopApp {
             };
             least(&mut self.pace_app_min, self.app.debug_asked());
             least(&mut self.pace_host_min, self.host_due);
+            self.pace_sight |= 1 << (self.app.sight() as u8);
             /// The bits of `host_frame_due`'s mask, in its order.
             const LIVE_TERMS: [&str; 12] = [
                 "playing", "take", "meters", "camera", "click", "ir_pending", "ir_worker",
@@ -22097,8 +22112,15 @@ impl eframe::App for DesktopApp {
                     .map(|(_, n)| *n)
                     .collect::<Vec<_>>()
                     .join(",");
+                use tangent_ui::host::Sight;
+                let sight = [Sight::Focused, Sight::Unfocused, Sight::Hidden]
+                    .into_iter()
+                    .filter(|s| self.pace_sight & (1 << (*s as u8)) != 0)
+                    .map(Sight::name)
+                    .collect::<Vec<_>>()
+                    .join(",");
                 eprintln!(
-                    "PACE fps={:.0} p99={:.2}ms sends={} wm={} oslock={} curve_rebuilds={} app_asks={:?} host_asks={:?} host_live=[{live}] asked_by=[{causes}]",
+                    "PACE fps={:.0} p99={:.2}ms sends={} wm={} oslock={} curve_rebuilds={} app_asks={:?} host_asks={:?} host_live=[{live}] sight=[{sight}] asked_by=[{causes}]",
                     self.pace_frames as f32 / secs,
                     p99 * 1000.0,
                     self.app.debug_inner_size_sends(),
@@ -22109,6 +22131,7 @@ impl eframe::App for DesktopApp {
                     self.pace_host_min,
                 );
                 self.pace_live = 0;
+                self.pace_sight = 0;
                 self.pace_since = Some(now);
                 self.pace_frames = 0;
                 self.pace_dt.clear();
@@ -22940,7 +22963,8 @@ impl DesktopApp {
     ///
     /// Asks `LIVE_TICK` while: the transport rolls (the playhead), a take is
     /// anywhere but idle (the clock, the count-in, the file being closed),
-    /// any meter read this frame was above the floor (`meters_live`), the
+    /// the meters' picture moved (`meters_live`, and only for a focused
+    /// window: see `frame_due` for the unfocused and hidden ones), the
     /// camera is being asked for pictures (`camera_wanted`), the free-running
     /// click is on (it sounds with nothing else moving), the IR road has a
     /// capture or a worker out (its levels and its answer land on frames),
@@ -22997,24 +23021,71 @@ impl DesktopApp {
         ];
         let mask = terms.iter().enumerate().fold(0u16, |m, (i, t)| m | (u16::from(*t) << i));
         self.pace_live |= mask;
-        let live = mask & !(1 << 9) & !(1 << 10) != 0;
-        let mut due: Option<std::time::Duration> = None;
-        let mut sooner = |d: std::time::Duration| {
-            due = Some(due.map_or(d, |c: std::time::Duration| c.min(d)));
-        };
-        if live {
-            sooner(LIVE_TICK);
-        }
-        if engine {
-            sooner(ENGINE_IDLE_POLL);
-        }
-        if let Some((at, _)) = self.recorder.engine_retry {
-            sooner(at.saturating_duration_since(now));
-        }
+        let retry_in = self.recorder.engine_retry.map(|(at, _)| at.saturating_duration_since(now));
+        let due = Self::frame_due(mask, self.app.sight(), self.filmed(), engine, retry_in);
         self.host_due = due;
         if let Some(d) = due {
             ctx.request_repaint_after(d);
         }
+    }
+
+    /// **The ledger's answer, from the reasons `host_frame_due` found**: a
+    /// pure function of them, so the policy can be tested without a
+    /// `DesktopApp`, which a test cannot build.
+    ///
+    /// `mask` holds the terms in `host_frame_due`'s order (the pace probe's
+    /// `LIVE_TERMS`). Every live term asks `LIVE_TICK` but three: `events`
+    /// and `midi` (bits 9 and 10), which only feed `recent`, and the meters
+    /// (bit 2), which ask at the pace of whoever can see them
+    /// (`host::Sight::meter_tick`): `LIVE_TICK` focused, a tenth of a second
+    /// for a window on screen behind another app, and nothing for a hidden
+    /// one, which then rests at `ENGINE_IDLE_POLL` like any quiet desk.
+    ///
+    /// **The meters used to ask `LIVE_TICK` whoever was looking**, and a
+    /// live microphone moves their picture on every frame: the owner's
+    /// desk, open all day behind another app with an armed input carrying a
+    /// voice, painted at the focused rate for nobody. `filmed` (a take, a
+    /// capture) keeps them at `LIVE_TICK`, and the take and camera terms
+    /// ask it in their own right as well.
+    #[cfg(feature = "recorder")]
+    fn frame_due(
+        mask: u16,
+        sight: tangent_ui::host::Sight,
+        filmed: bool,
+        engine: bool,
+        retry_in: Option<std::time::Duration>,
+    ) -> Option<std::time::Duration> {
+        const METERS: u16 = 1 << 2;
+        const RAW_INPUT: u16 = (1 << 9) | (1 << 10);
+        let mut due: Option<std::time::Duration> = None;
+        let mut sooner = |d: std::time::Duration| {
+            due = Some(due.map_or(d, |c: std::time::Duration| c.min(d)));
+        };
+        if mask & !METERS & !RAW_INPUT != 0 {
+            sooner(LIVE_TICK);
+        }
+        if mask & METERS != 0 {
+            if let Some(d) = sight.meter_tick(filmed, LIVE_TICK) {
+                sooner(d);
+            }
+        }
+        if engine {
+            sooner(ENGINE_IDLE_POLL);
+        }
+        if let Some(d) = retry_in {
+            sooner(d);
+        }
+        due
+    }
+
+    /// **A take or a capture is filming the window**: a take anywhere but
+    /// idle (its count-in and its close included, as the ledger's `take`
+    /// term has it), or pictures owed by a running camera or window capture
+    /// (`camera_wanted`). A take films the Tangent window itself, so its
+    /// meters keep the focused rate whoever is looking.
+    #[cfg(feature = "recorder")]
+    fn filmed(&self) -> bool {
+        self.recorder.session.state().is_active() || self.camera_wanted
     }
 
     /// Without the recorder there is no engine, no take and no camera: the
@@ -34089,6 +34160,93 @@ mod tests {").expect("the tests module")];
         assert!(
             !after_body.contains("self.recorder.session.is_recording() || open"),
             "the unconditional band tick is back in after_frame"
+        );
+    }
+
+    /// **The owner's desk, all day: stopped, an armed input carrying a
+    /// voice, the window on screen behind another app.** Measured
+    /// 2026-11-04 at about 60% of a core on the UI thread and 32% in
+    /// WindowServer, at 2560x1440 and 240 Hz, for a window nobody was
+    /// looking at: a live microphone moves the meters' picture on every
+    /// frame, and the meters asked `LIVE_TICK` whatever the focus.
+    ///
+    /// The voice is the real one, not a clean one: the input's RMS a full
+    /// LED step (`METER_STEP_DB`) away from the last frame's on every frame,
+    /// its peaks above it and its hold kept as the engine keeps it. Then the
+    /// ledger's answer for each sight: focused what it always was, unfocused
+    /// no sooner than a tenth of a second, hidden only the idle poll, and a
+    /// take or a capture filming the window full rate whoever is looking.
+    #[cfg(feature = "recorder")]
+    #[test]
+    fn a_monitored_voice_paces_the_hosts_ledger_by_who_can_see_the_window() {
+        use tangent_ui::host::{Sight, UNFOCUSED_METER_TICK};
+        let mut pic = MeterPicture::default();
+        let t0 = std::time::Instant::now();
+        let mut hold = 0.0f32;
+        let mut still = 0;
+        for i in 0..120u32 {
+            // -26 and -20 dBFS RMS on alternate frames: six decibels, two
+            // LEDs, every frame. A voice moves at least this much.
+            let rms = 10f32.powf(if i % 2 == 0 { -26.0 } else { -20.0 } / 20.0);
+            let peak = rms * 2.0;
+            hold = (hold * 10f32.powf(-20.0 * 0.033 / 20.0)).max(peak);
+            let voice = tangent_ui::recorder::Level { peak, rms, hold, vu: 0.0 };
+            let quiet = tangent_ui::recorder::Level::default();
+            let (_, strips, lanes, pads) = flat_reading(0.0);
+            let live = pic.moved(
+                &MeterReading {
+                    levels: [voice, voice, quiet, quiet],
+                    clipped: [false; 2],
+                    gr_db: 0.0,
+                    strips: &strips,
+                    lanes: &lanes,
+                    lufs: [-70.0; 3],
+                    pads: &pads,
+                },
+                t0 + std::time::Duration::from_millis(33 * u64::from(i)),
+            );
+            if !live {
+                still += 1;
+            }
+        }
+        assert_eq!(still, 0, "a voice let the meters' picture rest on {still} frames");
+        // The meters' bit, in `host_frame_due`'s order, with an engine
+        // running: exactly the stopped, monitoring desk.
+        const METERS: u16 = 1 << 2;
+        const TAKE: u16 = 1 << 1;
+        const CAMERA: u16 = 1 << 3;
+        let due = |mask, sight, filmed| DesktopApp::frame_due(mask, sight, filmed, true, None);
+        assert_eq!(due(METERS, Sight::Focused, false), Some(LIVE_TICK), "focused is not what it was");
+        assert_eq!(
+            due(METERS, Sight::Unfocused, false),
+            Some(UNFOCUSED_METER_TICK),
+            "an unfocused window is not drawing its meters at a tenth of a second"
+        );
+        assert_eq!(
+            due(METERS, Sight::Hidden, false),
+            Some(ENGINE_IDLE_POLL),
+            "a hidden window asks for its meters"
+        );
+        for sight in [Sight::Unfocused, Sight::Hidden] {
+            assert_eq!(due(METERS | TAKE, sight, true), Some(LIVE_TICK), "a take was slowed {sight:?}");
+            assert_eq!(due(METERS | CAMERA, sight, true), Some(LIVE_TICK), "a capture was slowed {sight:?}");
+            assert_eq!(due(METERS, sight, true), Some(LIVE_TICK), "filmed meters were slowed {sight:?}");
+        }
+        // The rest of the ledger is not the meters' business: a retry still
+        // lands on its moment, the raw input bits alone still ask nothing
+        // (`recent` carries them), and no engine is no idle poll.
+        let retry = std::time::Duration::from_millis(40);
+        assert_eq!(DesktopApp::frame_due(METERS, Sight::Hidden, false, true, Some(retry)), Some(retry));
+        assert_eq!(DesktopApp::frame_due((1 << 9) | (1 << 10), Sight::Focused, false, false, None), None);
+        assert_eq!(DesktopApp::frame_due(METERS, Sight::Hidden, false, false, None), None);
+        // And the bits named above are the probe's names for them, which
+        // are `host_frame_due`'s terms in order.
+        let whole = include_str!("desktop.rs");
+        assert!(
+            whole.contains(
+                "\"playing\", \"take\", \"meters\", \"camera\", \"click\", \"ir_pending\", \"ir_worker\",\n                \"ir_capture\", \"recent\", \"events\", \"midi\", \"coast\","
+            ),
+            "the ledger's terms moved: `frame_due`'s bits must move with them"
         );
     }
 

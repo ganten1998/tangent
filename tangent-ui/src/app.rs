@@ -1798,12 +1798,23 @@ pub struct TangentApp {
     vu_needle: [f32; 4],
     /// When the needles were last advanced, in egui's clock.
     vu_at: f64,
-    /// **Whether anybody can see the window this frame** — focused and not
-    /// minimised, as egui last heard from the window manager, and `true`
-    /// until it has heard. Read once at the top of `paint` and consulted by
-    /// the two animators whose whole job is to be looked at, the heart and
-    /// the analyzer. See [`Self::HEART_TICK`].
+    /// **Whether anybody is looking at the window this frame**: `sight` is
+    /// `Focused`, which is `true` until the window manager has said
+    /// anything. Read once at the top of `paint` and consulted by the two
+    /// animators whose whole job is to be looked at, the heart and the
+    /// analyzer. See [`Self::HEART_TICK`].
     looked_at: bool,
+    /// **Who can see the main window**, decided at the top of `paint` from
+    /// egui's viewports and the host's `os_visibility`. The meters' pace
+    /// follows it (`advance_vu`, and the host's ledger reads it back through
+    /// [`Self::sight`]). See [`crate::host::Sight`].
+    sight: crate::host::Sight,
+    /// What the host OS can see that egui cannot: pushed every frame by the
+    /// desktop binary, all-false (unknown) everywhere else.
+    os_visibility: crate::host::Visibility,
+    /// A take is rolling or a capture is running, filming this window: the
+    /// meters keep the focused rate whoever is looking. Pushed by the host.
+    filmed: bool,
     /// The delay `frame` last asked egui for on the app's own account, or
     /// `None` when it rested — for `TANGENT_PACE_PROBE`, which prints the
     /// smallest seen in a second beside who asked.
@@ -4562,6 +4573,9 @@ impl TangentApp {
             fx_choice: None,
             vu_needle: [0.0; 4],
             looked_at: true,
+            sight: crate::host::Sight::Focused,
+            os_visibility: crate::host::Visibility::default(),
+            filmed: false,
             debug_asked: None,
             vu_at: 0.0,
             messages: crate::notify::Notifications::new(),
@@ -33324,6 +33338,29 @@ fn matches_stock(d: &crate::arrangement::DeskSnap, shipped: &[(usize, &str)]) ->
         self.host_gesture = g;
     }
 
+    /// What the host OS can see about whether the main window can be seen,
+    /// which egui does not say on every host: see
+    /// [`crate::host::Visibility`]. Pushed every frame, before `frame`;
+    /// all-false (unknown) is the honest answer wherever the host cannot
+    /// tell, and leaves egui's word as the whole of it.
+    pub fn set_os_visibility(&mut self, v: crate::host::Visibility) {
+        self.os_visibility = v;
+    }
+
+    /// **A take or a capture is filming this window**, so its meters keep
+    /// the focused rate whoever is looking. Pushed every frame by a host
+    /// that records; false everywhere else.
+    pub fn set_filmed(&mut self, on: bool) {
+        self.filmed = on;
+    }
+
+    /// **Who could see the main window on the last frame drawn**: what the
+    /// meters' pace follows, read back by the host for its own half of the
+    /// ledger so the two halves cannot disagree. See [`crate::host::Sight`].
+    pub fn sight(&self) -> crate::host::Sight {
+        self.sight
+    }
+
     /// **The host OS is constraining live resizes to this layout's aspect**,
     /// so the app must not correct the size afterwards.
     ///
@@ -42592,22 +42629,33 @@ impl TangentApp {
         // small however far the needle still has to go, and a needle that
         // stopped three points short of its reading would be a meter that
         // lies.
+        //
+        // **And asked at the pace of whoever is looking.** A voice keeps
+        // the needles moving for as long as somebody talks, so this was the
+        // frame rate of a window monitoring a microphone, focused or not:
+        // 16 ms, which egui's predicted frame time turns into "now", so the
+        // panel's refresh rate, all day, behind another app. Focused keeps
+        // the 16 ms; unfocused asks a tenth of a second; hidden asks nothing.
+        // A take or a capture filming the window keeps the full rate. See
+        // `host::Sight::meter_tick`. The ballistics run on real elapsed time
+        // above, so a slower frame draws the same needle, only less often.
         if self
             .vu_needle
             .iter()
             .zip(targets)
             .any(|(n, t)| (n - t).abs() > Self::VU_VISIBLE)
         {
-            ctx.request_repaint_after(Duration::from_millis(16));
+            if let Some(due) = self.sight.meter_tick(self.filmed, Duration::from_millis(16)) {
+                ctx.request_repaint_after(due);
+            }
         }
     }
 
     fn paint(&mut self, ui: &mut egui::Ui) {
         let ctx = ui.ctx().clone();
-        self.looked_at = ctx.input(|i| {
-            let v = i.viewport();
-            v.focused != Some(false) && v.minimized != Some(true)
-        });
+        let os = self.os_visibility;
+        self.sight = ctx.input(|i| crate::host::Sight::of(&i.raw.viewports, os));
+        self.looked_at = self.sight == crate::host::Sight::Focused;
         self.advance_vu(&ctx);
         self.shift_down = ctx.input(|i| i.modifiers.shift);
         // **A hand on a fader is a gesture too.** The window frame is not the
@@ -73479,6 +73527,168 @@ mod tests {").expect("the tests module")];
         );
     }
 
+    /// `frame_asks`, with the window manager's word in full: whether the
+    /// main window has focus, and whether it is minimised. Three of the
+    /// four pairs are real: focused, behind another app, and in the Dock.
+    fn frame_asks_as(ctx: &egui::Context, app: &mut TangentApp, focused: bool, minimized: bool) -> Duration {
+        let mut viewports = egui::ViewportIdMap::default();
+        viewports.insert(
+            egui::ViewportId::ROOT,
+            egui::ViewportInfo { focused: Some(focused), minimized: Some(minimized), ..Default::default() },
+        );
+        let out = ctx.run(
+            egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1300.0, 900.0))),
+                viewports,
+                ..Default::default()
+            },
+            |ctx| app.frame(ctx),
+        );
+        out.viewport_output
+            .get(&egui::ViewportId::ROOT)
+            .map_or(Duration::MAX, |v| v.repaint_delay)
+    }
+
+    /// A voice on the armed input: its RMS six decibels (two LEDs, a full
+    /// `METER_STEP_DB` and more) away from the last frame's on every frame,
+    /// so the needles always have somewhere to go. Not a steady level and
+    /// not zero: the case the rest tests before this one could not see.
+    fn speak(app: &mut TangentApp, i: u32) {
+        let rms = if i % 2 == 0 { 0.05 } else { 0.10 };
+        for l in [&mut app.recorder.meters.left, &mut app.recorder.meters.right] {
+            l.rms = rms;
+            l.peak = rms * 2.0;
+            l.hold = 0.25;
+        }
+    }
+
+    /// **The owner's desk, as it is all day**, and settled while focused:
+    /// the band open, the heart on and animating (both are the defaults,
+    /// and the cheat marker wears the animated heart as a supporter's key
+    /// does), and a voice on the armed input. **Built like the real machine
+    /// on purpose**: three rest fixes in a row passed tests on a clean desk
+    /// (meters at exactly zero, the heart switched off) and failed on this
+    /// one. The first frame's decoration nudge (1.2 s of 50 ms frames, real
+    /// and not under test) is put out by hand, as the heart's test does.
+    fn monitoring_desk() -> (egui::Context, TangentApp) {
+        let mut s = Settings::default();
+        s.show_welcome = false;
+        s.show_recorder = true;
+        assert!(s.heart_animate && s.show_heart, "the default heart is not the animated one any more");
+        let (ctx, mut app) = headless_with(Caps::DESKTOP, s);
+        app.dialog = None;
+        app.license.unlock_cheat();
+        assert!(app.license.cheated(), "the cheat marker did not take");
+        speak(&mut app, 0);
+        let _ = frame_asks_as(&ctx, &mut app, true, false);
+        app.decor_nudge_until = None;
+        for i in 1..30 {
+            speak(&mut app, i);
+            let _ = frame_asks_as(&ctx, &mut app, true, false);
+        }
+        (ctx, app)
+    }
+
+    /// **Focused, a voice keeps the meters at the rate they always had**:
+    /// the needles' 16 ms, which egui reads as "now".
+    #[test]
+    fn a_monitored_voice_keeps_a_focused_window_at_the_rate_it_had() {
+        let (ctx, mut app) = monitoring_desk();
+        let slow = (30..90)
+            .filter(|i| {
+                speak(&mut app, *i);
+                frame_asks_as(&ctx, &mut app, true, false) > Duration::from_millis(16)
+            })
+            .count();
+        let who = causes(&ctx);
+        app.license.relock_cheat();
+        assert_eq!(slow, 0, "a focused window carrying a voice was slowed on {slow} of 60 frames; asked by {who}");
+    }
+
+    /// **Unfocused but on screen, a voice draws the meters ten times a
+    /// second**, not at the panel's refresh rate. The owner's desk all day
+    /// behind another app: measured 2026-11-04 at about 60% of a core on
+    /// the UI thread and 32% in WindowServer, at 240 Hz, for a window
+    /// nobody was looking at. egui takes its predicted frame time (1/60 s
+    /// in a test, and on the owner's machine) off every ask, so the 100 ms
+    /// asked reads 83.3 ms here: never sooner than that, and never later
+    /// than the tick, or the meters would have stopped instead of slowed.
+    #[test]
+    fn a_monitored_voice_draws_an_unfocused_window_ten_times_a_second() {
+        let (ctx, mut app) = monitoring_desk();
+        let asks: Vec<Duration> = (30..90)
+            .map(|i| {
+                speak(&mut app, i);
+                frame_asks_as(&ctx, &mut app, false, false)
+            })
+            .collect();
+        let who = causes(&ctx);
+        app.license.relock_cheat();
+        let tick = crate::host::UNFOCUSED_METER_TICK;
+        let floor = tick - Duration::from_secs_f64(1.0 / 60.0) - Duration::from_millis(1);
+        let soonest = asks.iter().min().copied().unwrap_or(Duration::MAX);
+        let latest = asks.iter().max().copied().unwrap_or(Duration::ZERO);
+        assert!(soonest >= floor, "an unfocused window carrying a voice asked for {soonest:?}; asked by {who}");
+        assert!(latest <= tick, "an unfocused window stopped drawing its meters: {latest:?}");
+    }
+
+    /// **Hidden, a voice asks for nothing**: the window rests at the host's
+    /// idle poll like any quiet desk. Twice, because there are two roads to
+    /// hidden: egui's `minimized`, which every host but macOS keeps
+    /// current, and the host's own word, which is the only road on macOS
+    /// (egui-winit reads `minimized` there once, at the window's birth, and
+    /// keeps no occlusion), where a window in the Dock reads to egui as
+    /// unfocused and not minimised.
+    #[test]
+    fn a_monitored_voice_asks_nothing_of_a_hidden_window() {
+        let (ctx, mut app) = monitoring_desk();
+        let minimized = (30..60)
+            .map(|i| {
+                speak(&mut app, i);
+                frame_asks_as(&ctx, &mut app, false, true)
+            })
+            .min()
+            .unwrap_or(Duration::ZERO);
+        let who_min = causes(&ctx);
+        app.set_os_visibility(crate::host::Visibility { app_active: false, unseen: true, known: true });
+        let unseen = (60..90)
+            .map(|i| {
+                speak(&mut app, i);
+                frame_asks_as(&ctx, &mut app, false, false)
+            })
+            .min()
+            .unwrap_or(Duration::ZERO);
+        let who_unseen = causes(&ctx);
+        app.license.relock_cheat();
+        assert!(minimized >= Duration::from_secs(1), "a minimised window asked for {minimized:?}; asked by {who_min}");
+        assert!(unseen >= Duration::from_secs(1), "a window AppKit says nobody can see asked for {unseen:?}; asked by {who_unseen}");
+    }
+
+    /// **A take films the window, so its meters are not slowed for nobody.**
+    /// Unfocused, and hidden too: what the video shows is drawn at the full
+    /// rate whoever is looking.
+    #[test]
+    fn a_take_filming_an_unfocused_window_keeps_its_meters_at_full_rate() {
+        let (ctx, mut app) = monitoring_desk();
+        app.set_filmed(true);
+        let slow = (30..90)
+            .filter(|i| {
+                speak(&mut app, *i);
+                frame_asks_as(&ctx, &mut app, false, false) > Duration::from_millis(16)
+            })
+            .count();
+        let who = causes(&ctx);
+        let hidden = (90..120)
+            .filter(|i| {
+                speak(&mut app, *i);
+                frame_asks_as(&ctx, &mut app, false, true) > Duration::from_millis(16)
+            })
+            .count();
+        app.license.relock_cheat();
+        assert_eq!(slow, 0, "a filmed unfocused window was slowed on {slow} of 60 frames; asked by {who}");
+        assert_eq!(hidden, 0, "a filmed minimised window was slowed on {hidden} of 30 frames");
+    }
+
     /// **A debounced settings write earns its own frame.** The drain lives
     /// in `paint`; a resting window that never painted again would never
     /// write, and the fader's value would wait for the next mouse move.
@@ -90620,6 +90830,8 @@ mod lane_refs_tests {
         ("pending_welcome", Exempt("only ever the Welcome card")),
         ("monitor_saved", Exempt("a monitor's width")),
         ("host_gesture", Exempt("what the host sees of a gesture")),
+        ("sight", Exempt("who can see the main window")),
+        ("os_visibility", Exempt("what the host sees of the main window")),
         ("snap_refusals", Exempt("a count")),
         ("inner_size_sends", Exempt("a count")),
     ];

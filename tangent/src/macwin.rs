@@ -113,7 +113,7 @@ use objc2::{define_class, msg_send, sel, DefinedClass, MainThreadOnly};
 use objc2_app_kit::{
     NSApplication, NSEvent, NSFloatingWindowLevel, NSModalResponse, NSModalResponseOK,
     NSNormalWindowLevel, NSOpenPanel, NSOpenSavePanelDelegate, NSTextField, NSView, NSWindow,
-    NSWindowLevel, NSWindowOrderingMode,
+    NSWindowLevel, NSWindowOcclusionState, NSWindowOrderingMode,
 };
 use objc2_foundation::{
     MainThreadMarker, NSDictionary, NSError, NSLocalizedDescriptionKey, NSPoint, NSRect, NSSize,
@@ -126,6 +126,9 @@ use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 pub struct Facts {
     pub gesture: tangent_ui::host::Gesture,
     pub os_aspect_lock: bool,
+    /// Whether the main window can be seen at all and whether the app is
+    /// the active one: what the meters' pace follows. See [`visibility`].
+    pub visibility: tangent_ui::host::Visibility,
 }
 
 /// The window the hook is allowed to touch.
@@ -300,6 +303,77 @@ pub fn publish(
             mouse_known: true,
         },
         os_aspect_lock: hooked,
+        visibility: visibility(&window),
+    }
+}
+
+/// **Whether anybody can see the main window, as AppKit knows it**, which
+/// egui-winit does not pass on: on macOS it reads `minimized` only when the
+/// window is created, and winit's `Occluded` event only asks for a repaint.
+///
+/// `occlusionState` is the one answer for most of it: AppKit drops `Visible`
+/// from it when the window is in the Dock, the app is hidden, the window is
+/// on another Space, or other windows cover every pixel of it.
+/// `isMiniaturized` and `isHidden` are asked as well because they are cheap
+/// and say the same thing sooner, during the animations.
+///
+/// **Not asked of the key window.** egui reports it focused, and
+/// `host::Sight::of` takes egui's focus over everything here, so the three
+/// reads would be thrown away; and it means no answer from this function can
+/// ever slow the window somebody is typing into. Property reads on the main
+/// thread, once a frame: no allocation but the screen's retain.
+fn visibility(window: &NSWindow) -> tangent_ui::host::Visibility {
+    let Some(mtm) = MainThreadMarker::new() else {
+        return tangent_ui::host::Visibility::default();
+    };
+    let app = NSApplication::sharedApplication(mtm);
+    let unseen = !window.isKeyWindow()
+        && (window.isMiniaturized()
+            || app.isHidden()
+            || !window.occlusionState().contains(NSWindowOcclusionState::Visible)
+            || window.screen().is_none_or(|s| parked(window.frame(), s.frame())));
+    tangent_ui::host::Visibility {
+        app_active: app.isActive(),
+        unseen,
+        known: true,
+    }
+}
+
+/// Less than this many points of a window on its screen, across or down, is
+/// a window nobody can read a meter in.
+const PARKED_PT: f64 = 8.0;
+
+/// **A window parked off the screen with a sliver showing.** AeroSpace has
+/// no native Space to put a workspace on, so it hides a workspace's windows
+/// by moving them into a corner of the screen with a sliver left on it, and
+/// a sliver nothing covers is `Visible` to `occlusionState`. Both rectangles
+/// are in the same global coordinates (`NSWindow.frame`, `NSScreen.frame`).
+fn parked(window: NSRect, screen: NSRect) -> bool {
+    let across = (window.origin.x + window.size.width).min(screen.origin.x + screen.size.width)
+        - window.origin.x.max(screen.origin.x);
+    let down = (window.origin.y + window.size.height).min(screen.origin.y + screen.size.height)
+        - window.origin.y.max(screen.origin.y);
+    across < PARKED_PT || down < PARKED_PT
+}
+
+#[cfg(test)]
+mod parked_tests {
+    use super::*;
+
+    fn rect(x: f64, y: f64, w: f64, h: f64) -> NSRect {
+        NSRect::new(NSPoint::new(x, y), NSSize::new(w, h))
+    }
+
+    /// A window on its screen is not parked, nor one half off it; a corner
+    /// pixel or an edge strip is, and so is one wholly off it.
+    #[test]
+    fn a_sliver_on_the_screen_is_a_parked_window() {
+        let screen = rect(0.0, 0.0, 2560.0, 1440.0);
+        assert!(!parked(rect(100.0, 100.0, 1600.0, 900.0), screen));
+        assert!(!parked(rect(1800.0, -400.0, 1600.0, 900.0), screen), "half off is still a window");
+        assert!(parked(rect(2559.0, -899.0, 1600.0, 900.0), screen), "a corner pixel");
+        assert!(parked(rect(2556.0, 100.0, 1600.0, 900.0), screen), "a strip down the right edge");
+        assert!(parked(rect(3000.0, 100.0, 1600.0, 900.0), screen), "wholly off");
     }
 }
 

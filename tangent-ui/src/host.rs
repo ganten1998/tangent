@@ -229,3 +229,224 @@ impl Gesture {
         self.live_resize || self.mouse_down
     }
 }
+
+/// **What the host OS can see about whether anybody can see the main
+/// window**, which `egui::ViewportInfo` does not carry on every host.
+///
+/// On macOS egui-winit reads `minimized` once, when the window is created,
+/// and never again (emilk/egui#3494: asking at runtime deadlocked), and it
+/// keeps no occlusion at all: winit's `WindowEvent::Occluded` only asks for a
+/// repaint. So a window in the Dock, an app hidden with Cmd+H, a window on
+/// another Space and one wholly covered all read as "focused: false,
+/// minimized: false" there, the same as a window sitting in plain view
+/// behind another app. The desktop binary asks AppKit and hands the answer
+/// across in this, once a frame.
+///
+/// **All-false is the honest answer for every host that cannot say**, and
+/// `known` is what tells it from "visible, and not the active app": only a
+/// host that sets it is believed. Nothing here may be a platform type, for
+/// the same firewall reason as [`Gesture`].
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct Visibility {
+    /// This app is the active one: one of its windows has the keyboard,
+    /// which may be a plugin's own editor window that egui has never heard
+    /// of. The owner working inside Tangent, as opposed to in another app.
+    pub app_active: bool,
+    /// The main window cannot be seen at all: minimised, the app hidden, on
+    /// another Space, wholly covered, or parked off the screen with no more
+    /// than a sliver showing.
+    pub unseen: bool,
+    /// The two above are real answers, not defaults.
+    pub known: bool,
+}
+
+/// **Who can see the main window this frame**, in the three states the
+/// window's pace is decided by.
+///
+/// The owner keeps Tangent open all day under a tiling manager, on screen
+/// but not focused, monitoring a microphone, with nothing playing. A live
+/// voice moves the meters' picture on every frame, and the meters asked for
+/// the focused window's rate whatever the focus: the VU needles 16 ms (which
+/// egui's `predicted_dt` turns into an immediate frame, so the panel's 240
+/// Hz) and the host's ledger `LIVE_TICK`. Measured 2026-11-04: the UI thread
+/// at about 60% of a core and WindowServer at 32%, for a window nobody was
+/// looking at. See [`Sight::meter_tick`] for what each state is owed now.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub enum Sight {
+    /// Somebody is working in the app, or nobody has said yet (the first
+    /// frames, a test, a host that cannot tell). Everything at full rate.
+    #[default]
+    Focused,
+    /// On screen, while another app has the keyboard.
+    Unfocused,
+    /// Minimised, hidden, or (where the host can tell) covered, on another
+    /// Space or parked off the screen.
+    Hidden,
+}
+
+/// **How often a moving meter is redrawn in a window that is on screen but
+/// not focused**: ten times a second, asked as 100 ms (egui takes its
+/// predicted frame time off every ask, so about twelve in practice). Enough
+/// to see a voice is getting through from the corner of an eye, and a tenth
+/// of the frames a focused desk spends showing the same thing.
+pub const UNFOCUSED_METER_TICK: std::time::Duration = std::time::Duration::from_millis(100);
+
+impl Sight {
+    /// **The three states, from what egui heard and what the host saw.**
+    ///
+    /// In this order, and the order is the policy:
+    ///
+    /// 1. egui says the main window is minimised: `Hidden`. (Every host but
+    ///    macOS keeps that field current.)
+    /// 2. egui says ANY of the app's viewports has focus: `Focused`. A face
+    ///    or a dialog in its own window has the keyboard while the main
+    ///    window shows behind it, and that is somebody working in the app.
+    ///    egui's word is taken over the host's here, so whatever the host's
+    ///    occlusion answers, a focused window is never slowed.
+    /// 3. egui has not said whether the main window has focus: `Focused`,
+    ///    which is what the window was treated as before anybody asked.
+    /// 4. The host knows the main window cannot be seen: `Hidden`.
+    /// 5. The host knows the app is the active one, its keyboard in a window
+    ///    egui does not own (a plugin's native editor): `Focused`.
+    /// 6. Otherwise: `Unfocused`.
+    pub fn of(viewports: &egui::ViewportIdMap<egui::ViewportInfo>, os: Visibility) -> Self {
+        let root = viewports.get(&egui::ViewportId::ROOT);
+        if root.and_then(|v| v.minimized) == Some(true) {
+            return Self::Hidden;
+        }
+        if viewports.values().any(|v| v.focused == Some(true)) {
+            return Self::Focused;
+        }
+        if root.and_then(|v| v.focused).is_none() {
+            return Self::Focused;
+        }
+        if os.known && os.unseen {
+            return Self::Hidden;
+        }
+        if os.known && os.app_active {
+            return Self::Focused;
+        }
+        Self::Unfocused
+    }
+
+    /// **How soon a meter whose picture moved may ask for its next frame**,
+    /// given the rate it asks for in a focused window (`full`).
+    ///
+    /// Focused: `full`, as it always was. Unfocused: no sooner than
+    /// [`UNFOCUSED_METER_TICK`]. Hidden: never, the meters ask nothing and
+    /// the window rests at whatever else is asking (the host's idle poll,
+    /// while an engine runs).
+    ///
+    /// **`filmed` overrides all three**: a take rolling or a camera or window
+    /// capture running films the Tangent window itself, so a meter slowed
+    /// for nobody would be a meter stuttering in the video. Only the frame
+    /// rate is decided here; what the engine hears, monitors and sends is
+    /// on the audio threads and never waits for a frame.
+    pub fn meter_tick(
+        self,
+        filmed: bool,
+        full: std::time::Duration,
+    ) -> Option<std::time::Duration> {
+        match self {
+            _ if filmed => Some(full),
+            Self::Focused => Some(full),
+            Self::Unfocused => Some(full.max(UNFOCUSED_METER_TICK)),
+            Self::Hidden => None,
+        }
+    }
+
+    /// The word the pace probe prints.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Focused => "focused",
+            Self::Unfocused => "unfocused",
+            Self::Hidden => "hidden",
+        }
+    }
+}
+
+#[cfg(test)]
+mod sight_tests {
+    use super::*;
+    use std::time::Duration;
+
+    fn root(focused: Option<bool>, minimized: Option<bool>) -> egui::ViewportIdMap<egui::ViewportInfo> {
+        let mut m = egui::ViewportIdMap::default();
+        m.insert(
+            egui::ViewportId::ROOT,
+            egui::ViewportInfo { focused, minimized, ..Default::default() },
+        );
+        m
+    }
+
+    const MAC_BEHIND: Visibility = Visibility { app_active: false, unseen: false, known: true };
+    const MAC_UNSEEN: Visibility = Visibility { app_active: false, unseen: true, known: true };
+    const MAC_ACTIVE: Visibility = Visibility { app_active: true, unseen: false, known: true };
+
+    /// **egui's own word, on a host that adds nothing.** Unknown is focused,
+    /// as the window always was; minimised beats focused, as `looked_at`
+    /// always had it.
+    #[test]
+    fn the_sight_from_egui_alone() {
+        let none = Visibility::default();
+        assert_eq!(Sight::of(&egui::ViewportIdMap::default(), none), Sight::Focused);
+        assert_eq!(Sight::of(&root(None, None), none), Sight::Focused);
+        assert_eq!(Sight::of(&root(Some(true), Some(false)), none), Sight::Focused);
+        assert_eq!(Sight::of(&root(Some(false), Some(false)), none), Sight::Unfocused);
+        assert_eq!(Sight::of(&root(Some(false), Some(true)), none), Sight::Hidden);
+        assert_eq!(Sight::of(&root(Some(true), Some(true)), none), Sight::Hidden);
+        // A host that cannot tell says nothing, whatever its fields hold.
+        let unknown = Visibility { unseen: true, app_active: true, known: false };
+        assert_eq!(Sight::of(&root(Some(false), Some(false)), unknown), Sight::Unfocused);
+    }
+
+    /// **What macOS adds**: the minimised, hidden or covered window egui
+    /// cannot see, and the active app whose keyboard is in a plugin's own
+    /// window. And egui's focus is never overruled by it.
+    #[test]
+    fn the_sight_with_the_hosts_word() {
+        assert_eq!(Sight::of(&root(Some(false), Some(false)), MAC_BEHIND), Sight::Unfocused);
+        assert_eq!(Sight::of(&root(Some(false), Some(false)), MAC_UNSEEN), Sight::Hidden);
+        assert_eq!(Sight::of(&root(Some(false), Some(false)), MAC_ACTIVE), Sight::Focused);
+        assert_eq!(
+            Sight::of(&root(Some(true), Some(false)), MAC_UNSEEN),
+            Sight::Focused,
+            "an occlusion answer slowed a focused window"
+        );
+        let both = Visibility { app_active: true, unseen: true, known: true };
+        assert_eq!(
+            Sight::of(&root(Some(false), Some(false)), both),
+            Sight::Hidden,
+            "a main window nobody can see is hidden, whichever window of ours has the keyboard"
+        );
+    }
+
+    /// **A face in its own window with the keyboard is somebody working in
+    /// the app**, and the main window behind it is drawn as focused.
+    #[test]
+    fn a_focused_child_viewport_counts_as_the_app_focused() {
+        let mut m = root(Some(false), Some(false));
+        m.insert(
+            egui::ViewportId::from_hash_of("face"),
+            egui::ViewportInfo { focused: Some(true), ..Default::default() },
+        );
+        assert_eq!(Sight::of(&m, MAC_BEHIND), Sight::Focused);
+        assert_eq!(Sight::of(&m, Visibility::default()), Sight::Focused);
+    }
+
+    /// The ticks: focused unchanged, unfocused no sooner than a tenth of a
+    /// second (and never SOONER than the focused rate asked for), hidden
+    /// nothing, and filmed is full rate in every state.
+    #[test]
+    fn each_sight_is_owed_its_meter_tick() {
+        let full = Duration::from_millis(16);
+        assert_eq!(Sight::Focused.meter_tick(false, full), Some(full));
+        assert_eq!(Sight::Unfocused.meter_tick(false, full), Some(UNFOCUSED_METER_TICK));
+        assert_eq!(Sight::Hidden.meter_tick(false, full), None);
+        for s in [Sight::Focused, Sight::Unfocused, Sight::Hidden] {
+            assert_eq!(s.meter_tick(true, full), Some(full), "{s:?} slowed a filmed meter");
+        }
+        let slow = Duration::from_millis(250);
+        assert_eq!(Sight::Unfocused.meter_tick(false, slow), Some(slow));
+    }
+}
