@@ -8799,6 +8799,11 @@ pub(crate) struct LaneBody {
     /// park rule's counter, zeroed by any reason to be live. See
     /// `RACK_PARK_S` and `VOICE_PARK_S`.
     quiet: u64,
+    /// **The tempo and meter maps its racks were last run under**
+    /// (`Shared::transport_maps_gen`). A parked lane holding a voice whose
+    /// figure is behind runs one chunk, so its plugins are told the new
+    /// tempo (the park in `mix_channels`).
+    maps_told: u64,
     /// **Where `Renderer::rest_clock` stood when this lane began to rest**,
     /// or `u64::MAX` while it is awake. A resting lane is not visited, so
     /// its quiet counter does not count; the first visit after it wakes adds
@@ -9041,6 +9046,7 @@ impl Lane {
                 pedal_sent: [0; 3],
                 channel_gain: 1.0,
                 quiet: 0,
+                maps_told: 0,
                 rest_from: u64::MAX,
                 loud: false,
                 audition_on: None,
@@ -15079,6 +15085,9 @@ impl Renderer {
                 // The bar lines just moved. Whatever the clock was counting
                 // towards is a beat in a song that no longer exists.
                 self.bar_clock.armed = false;
+                // And every lane is visited, a resting one too: a parked
+                // voice is told the new maps (the park in `mix_channels`).
+                self.rest_wake = true;
             }
         }
         // **The division, into the bar clock, before it is asked.**
@@ -23121,6 +23130,28 @@ impl Renderer {
                     frames,
                     rate,
                 );
+                // **A parked voice is still told a new tempo.** A hosted
+                // plugin keeps the context it was last handed
+                // (`Instance::set_transport` is sticky) and is handed one
+                // only when its rack runs, so a voice whose lane had parked
+                // went on at the tempo from before an edit until something
+                // woke the lane, and on a stopped desk that is every voice
+                // left silent for `VOICE_PARK_S`. The owner, of Superior
+                // Drummer with "follow host" on: "changing the tempo in
+                // tangent doesn't have the plugin properly follow it". Of
+                // every road a tempo edit was measured down (stopped and
+                // rolling, the motor, the dial, a map, the live lane, the
+                // master's bay), this was the one where it never arrived. So a lane
+                // whose racks hold a voice runs ONE chunk when
+                // the maps change under it, and parks again on the next: its
+                // quiet count is left where it was, so nothing idle is kept
+                // running. An effect-only lane is not woken (an amp
+                // simulation idling into hiss is the reason the park exists);
+                // it is told the tempo with the first block that reaches it.
+                let maps_gen = self.shared.transport_maps_gen.load(Ordering::Relaxed);
+                let parked = parked
+                    && (lane.maps_told == maps_gen
+                        || !(lane.chains[CHAIN_OWN].holds_a_voice() || lane.chains[CHAIN_EXTRA].holds_a_voice()));
                 if parked || !feeds || (!is_builtin && !is_keys && !rack_live && !has_audio) {
                     // **No cue is dropped.** A lane holding one is live and
                     // fed and never comes here; if one ever did, its
@@ -23235,6 +23266,7 @@ impl Renderer {
                 std::mem::swap(&mut lane_controls, &mut lane.controls);
                 std::mem::swap(&mut lane_cues, &mut lane.cues);
                 lane.wants = true;
+                lane.maps_told = maps_gen;
                 // **The probe's half of the pin rule, gathered where the terms
                 // live.** Only for a lane that is actually about to render: a
                 // parked lane is neither pinned nor eligible, it costs nothing
@@ -57187,6 +57219,73 @@ mod slot_engine {
                 let median = ratios[ratios.len() / 2];
                 assert_eq!(lagged_desk.offline.as_ref().map_or(0, |r| r.spine.ext.lagged.len()), 17, "the timed desk stopped reading its parts behind the song");
                 assert!(median <= 1.03, "the live lane's road costs {median:.3} of the waiting road's: {ratios:?}");
+            }
+
+            /// **A parked voice is told a new tempo and a new meter, in the
+            /// chunk the maps land, and parks again after it.** A hosted
+            /// plugin keeps the context it was last handed and is handed one
+            /// only when its rack runs, so Superior Drummer with "follow
+            /// host" on, on a lane that had parked, went on at the tempo from
+            /// before an edit. An Analog voice in the lane's bay, the lane fed
+            /// by a part whose one note is far ahead (so it is silent), on a
+            /// stopped desk: past `VOICE_PARK_S` its rack stops running. A
+            /// tempo edit (as the host makes it, `set_maps` and `set_tempo`)
+            /// and then a meter edit are each told to the bay in the very next
+            /// pass, once, and nothing after: the lane is not kept awake.
+            #[test]
+            fn a_parked_voice_is_told_a_new_tempo_and_parks_again() {
+                use tangent_ui::recorder::TimeSignature;
+                use tangent_ui::tempo::{MeterMap, TempoMap};
+                const LANE: usize = 5;
+                let mut e = live_desk(LANE, Plays::Analog, false, Some(1_024), |_| {});
+                let gen = e.lane_gen(Slot(LANE as u32)).expect("a lane");
+                e.set_midi_slotted(vec![SlotPlacedMidi {
+                    slot: Slot(LANE as u32),
+                    gen,
+                    placed: PlacedMidi {
+                        strip: LANE,
+                        start: 0,
+                        len: 400_000_000,
+                        notes: Arc::new(vec![ClipNote { at: 300_000_000, dur: 4_800, key: 60, vel: 100 }]),
+                        pedal: Arc::new(Vec::new()),
+                    },
+                }]);
+                let four = TimeSignature { beats: 4, unit: 4 };
+                let maps = |bpm: f64, sig: TimeSignature| Maps { tempo: TempoMap::constant(bpm), meter: MeterMap::constant(sig) };
+                e.set_maps(maps(120.0, four));
+                e.set_tempo(120.0);
+                e.set_transport(1, 0);
+                e.set_rolling(false);
+                let mut out = vec![0.0f32; BLOCK * 2];
+                let parked_after = ((VOICE_PARK_S + 1.0) * 48_000.0 / BLOCK as f64) as usize;
+                for _ in 0..parked_after {
+                    e.render_offline(&mut out);
+                }
+                e.shared.rack_count_seat.store(lane_seat(LANE, CHAIN_OWN), Ordering::Relaxed);
+                e.shared.rack_host_log.lock().expect("the log").reserve(256);
+                let mut told = |e: &mut Engine, passes: usize| -> Vec<tangent_host::Transport> {
+                    let mut got = Vec::new();
+                    for _ in 0..passes {
+                        e.render_offline(&mut out);
+                        got.extend(e.shared.rack_host_log.lock().expect("the log").drain(..).filter(|r| r.0 == 0).map(|r| r.2));
+                    }
+                    got
+                };
+                assert!(told(&mut e, 8).is_empty(), "fixture: the lane never parked, so the park went untested");
+
+                e.set_maps(maps(133.0, four));
+                e.set_tempo(133.0);
+                let got = told(&mut e, 1);
+                assert_eq!(got.len(), 1, "a parked voice was told {} transports in the pass a tempo edit landed", got.len());
+                assert_eq!(got[0].tempo, 133.0, "a parked voice was told {} bpm after an edit to 133", got[0].tempo);
+                assert!(!got[0].playing, "a stopped desk told a voice it plays");
+                assert!(told(&mut e, 64).is_empty(), "a tempo edit kept a parked lane awake");
+
+                e.set_maps(maps(133.0, TimeSignature { beats: 7, unit: 8 }));
+                let got = told(&mut e, 1);
+                assert_eq!(got.len(), 1, "a parked voice was not told a meter edit");
+                assert_eq!((got[0].numerator, got[0].denominator, got[0].tempo), (7, 8, 133.0), "a parked voice was told the wrong meter");
+                assert!(told(&mut e, 64).is_empty(), "a meter edit kept a parked lane awake");
             }
 
 
