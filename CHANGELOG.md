@@ -9,6 +9,34 @@ Versions 1.x are the original Python/Qt app; 2.x is the Rust rewrite.
 
 ## [Unreleased]
 
+### Fixed
+
+- **Plugin instruments follow the song.** Once a third-party instrument's
+  track had been silent for half a minute, Tangent stood it down to save
+  processor time and stopped telling the plugin anything, so Superior
+  Drummer with "follow host" on kept the old tempo after a tempo change and
+  missed Play until a note woke the track. A plugin instrument now keeps
+  running while the song plays and while its window is open, and a tempo or
+  meter change reaches it even while its track rests. On a stopped desk with
+  its window closed it still rests, and Tangent's own instruments and tracks
+  holding only effects rest as before.
+- **A tempo change is no longer lost when the audio engine is briefly
+  busy.** A change the engine could not take at once was dropped until the
+  next one. It is now sent again on the next frame.
+
+### Changed
+
+- **A Tangent window you are not looking at no longer redraws its meters at
+  full speed.** With a microphone monitored and the window behind another
+  app, the moving meters kept the window redrawing at the screen's refresh
+  rate, about 60 % of a processor core on a 240 Hz display. An unfocused
+  window now redraws its meters about ten times a second, and a minimised,
+  hidden or covered window, or one on another Space, stops redrawing them
+  until it is seen again. A focused window, a take and a camera or window
+  capture keep the full rate, and monitoring itself is unchanged. The heart
+  and the analyzer now also keep moving while a plugin's own window has the
+  keyboard.
+
 ## [5.3.0] - 2026-10-20
 
 ### Changed
