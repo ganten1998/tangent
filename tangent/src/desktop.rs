@@ -17025,12 +17025,29 @@ impl DesktopApp {
             tempo: self.app.live_tempo_map(),
             meter: self.app.live_meter_map(),
         };
-        if self.pushed_maps.as_ref() == Some(&want) {
+        Self::push_maps_to(self.recorder.engine.as_mut(), want, &mut self.pushed_maps);
+    }
+
+    /// **The frame's push of the maps**, over what it touches: the engine,
+    /// the pair the app wants played, and what the engine was last handed
+    /// (`pushed`). Remembered only when the engine took it: a pair
+    /// `Engine::set_maps` dropped on a full ring was remembered as sent, so
+    /// the next frame's comparison found nothing to do and that tempo was
+    /// never played until the next edit. Unremembered, the next frame offers
+    /// it again.
+    #[cfg(feature = "recorder")]
+    pub(crate) fn push_maps_to(
+        engine: Option<&mut crate::instrument::Engine>,
+        want: crate::instrument::Maps,
+        pushed: &mut Option<crate::instrument::Maps>,
+    ) {
+        if pushed.as_ref() == Some(&want) {
             return;
         }
-        if let Some(e) = self.recorder.engine.as_mut() {
-            e.set_maps(want.clone());
-            self.pushed_maps = Some(want);
+        if let Some(e) = engine {
+            if e.set_maps(want.clone()) {
+                *pushed = Some(want);
+            }
         }
     }
 
@@ -34941,6 +34958,40 @@ mod tests {").expect("the tests module")];
             "the map invalidation drifted away from the other engine-scoped \
              resets; keep them together or the next one is forgotten too"
         );
+    }
+
+    /// **A tempo the engine dropped is offered again on the next frame.**
+    /// `Engine::set_maps` drops a pair when its ring is full (two pairs the
+    /// callback has not taken, which a callback that stopped running for
+    /// half a second leaves), and the frame's push remembered it as sent
+    /// all the same: the next frame's comparison found nothing to do, and
+    /// that tempo was never played until somebody edited it again. Through
+    /// the frame's own push (`DesktopApp::push_maps_to`) into an offline
+    /// engine whose ring is full: the 133 is not remembered; once the
+    /// callback has taken one pair the next frame's push lands it, and the
+    /// engine plays 133.
+    #[test]
+    fn a_tempo_the_engine_dropped_is_pushed_again_on_the_next_frame() {
+        use crate::instrument::{Engine, Maps};
+        use tangent_record::audio::Timebase;
+        use tangent_ui::tempo::{MeterMap, TempoMap};
+        let maps = |bpm: f64| Maps {
+            tempo: TempoMap::constant(bpm),
+            meter: MeterMap::constant(tangent_ui::recorder::TimeSignature { beats: 4, unit: 4 }),
+        };
+        let mut e = Engine::offline(48_000, Timebase::new()).expect("offline");
+        assert!(e.set_maps(maps(100.0)) && e.set_maps(maps(110.0)), "fixture: the ring took two pairs");
+        let mut pushed = None;
+        DesktopApp::push_maps_to(Some(&mut e), maps(133.0), &mut pushed);
+        assert_eq!(pushed, None, "a pair the full ring dropped was remembered as sent");
+        let mut out = vec![0.0f32; 512 * 2];
+        e.render_offline(&mut out);
+        DesktopApp::push_maps_to(Some(&mut e), maps(133.0), &mut pushed);
+        assert_eq!(pushed, Some(maps(133.0)), "the next frame did not offer the dropped pair again");
+        for _ in 0..4 {
+            e.render_offline(&mut out);
+        }
+        assert_eq!(e.playing_bpm(), 133.0, "the engine plays {} after a push of 133", e.playing_bpm());
     }
 
     /// **When the device send (re)opens**: an open stream only for another

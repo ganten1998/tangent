@@ -3441,6 +3441,12 @@ pub(crate) struct LaneShared {
     /// is what is being held", the renderer makes the instrument agree, and
     /// there is no write whose loss leaves a note down.
     audition: AtomicU32,
+    /// **Which of its bays have their plugin's window open**, one bit per
+    /// bay, `rack * INSERTS + bay` over its own rack and its extra one: a
+    /// LEVEL the host publishes from its editor records
+    /// (`Engine::publish_editor_bays`), read once a chunk by the park rule,
+    /// which keeps a hosted instrument with an open window running.
+    editors: AtomicU32,
     /// The lane's own compensation wait as last published, frames.
     latency: AtomicU32,
     /// Which pitches the lane's CLIPS are sounding, two `u64`: playback
@@ -3480,6 +3486,7 @@ impl LaneShared {
             midi_src: AtomicU32::new(u32::MAX),
             midi_chan: AtomicU32::new(u32::MAX),
             audition: AtomicU32::new(u32::MAX),
+            editors: AtomicU32::new(0),
             latency: AtomicU32::new(0),
             sounding: [const { AtomicU64::new(0) }; 2],
             racks: [const { RackShared::new() }; LANE_RACKS],
@@ -3521,6 +3528,7 @@ impl LaneShared {
         copy32(&self.midi_src, &f.midi_src);
         copy32(&self.midi_chan, &f.midi_chan);
         copy32(&self.audition, &f.audition);
+        copy32(&self.editors, &f.editors);
         copy32(&self.latency, &f.latency);
         for (a, b) in self.sounding.iter().zip(&f.sounding) {
             copy64(a, b);
@@ -6390,6 +6398,21 @@ impl Rack {
         self.slots
             .iter()
             .any(|s| s.0.as_ref().is_some_and(|h| h.voice))
+    }
+
+    /// **Which bays hold a HOSTED voice**, one bit per bay: a third-party
+    /// instrument (a VST3, or an LV2 on Linux and FreeBSD), or a test's
+    /// stand-in for one. Tangent's own voices (the Analog, the sampler) are
+    /// `Backend::Builtin` and are not, so the park rule keeps its old terms
+    /// for them (`hosted_live` in `mix_channels`).
+    fn hosted_voices(&self) -> u32 {
+        let mut bits = 0;
+        for (bay, s) in self.slots.iter().enumerate() {
+            if s.0.as_ref().is_some_and(|h| h.voice && !matches!(h.backend, Backend::Builtin(_))) {
+                bits |= 1 << bay;
+            }
+        }
+        bits
     }
 
     /// **Is every bay empty or one of Tangent's own effects?** Such a rack
@@ -21841,6 +21864,9 @@ impl Renderer {
                     })
                 }))
             || self.shared.lanes.get(ch).audition.load(Ordering::Relaxed) != u32::MAX
+            // A window open on one of its bays: a hosted instrument there
+            // runs (`hosted_live`), so the lane is visited to say so.
+            || self.shared.lanes.get(ch).editors.load(Ordering::Relaxed) != 0
     }
 
     /// **Whether a resting lane may go on resting this chunk**: nothing in
@@ -23023,8 +23049,33 @@ impl Renderer {
                 // to walk the fold, or the timeline goes silent the moment the
                 // last plugin is pulled out of the strip.
                 let has_audio = self.spine.ext.clip_lanes.contains(ch);
-                let feeds =
-                    armed || lane_has_clips || has_audio || !lane_notes.is_empty() || auditioning;
+                // **A HOSTED instrument runs while the song rolls, and while
+                // its window is open** (the owner's ruling, 2026-11-04). A
+                // third-party instrument can play on its own: Superior
+                // Drummer's grooves under "follow host", an arpeggiator, a
+                // drum machine's pattern, a preview from its own window. It
+                // keeps the last context it was handed and hears nothing
+                // while its rack is stood down, so parked it could not start
+                // with the song, nor follow a tempo or a click in its own
+                // window. So it is live through a roll (the motor's coast
+                // included: a tape winding down still moves the song, and the
+                // plugin is told it plays, `transport_rolling`) and while any
+                // of its bays' editors is open (`LaneShared::editors`), and
+                // parks only on a stopped desk with its windows shut. A
+                // built-in voice (the DX7, the keyboard, the Analog, the
+                // sampler, a kit) keeps the rule below, and so does an
+                // effect-only lane; a frozen lane's plugins are stood down.
+                let hosted = lane.chains[CHAIN_OWN].hosted_voices()
+                    | lane.chains[CHAIN_EXTRA].hosted_voices() << INSERTS;
+                let hosted_live = hosted != 0
+                    && !self.spine.ext.desk.frozen.contains(ch)
+                    && (rolling || hosted & self.shared.lanes.get(ch).editors.load(Ordering::Relaxed) != 0);
+                let feeds = armed
+                    || lane_has_clips
+                    || has_audio
+                    || !lane_notes.is_empty()
+                    || auditioning
+                    || hosted_live;
                 // ── **the PARK**: a stopped desk stops running its effects ────
                 //
                 // Racks run for any lane that has a rack at all, every block,
@@ -23120,7 +23171,10 @@ impl Renderer {
                     // **A hardware loop never parks**: its box's tail is
                     // still coming back, and a ping has to be answered on a
                     // stopped desk.
-                    || self.hw_holds(ch);
+                    || self.hw_holds(ch)
+                    // **Nor a hosted instrument through a roll or with its
+                    // window open** (`hosted_live`, above).
+                    || hosted_live;
                 let rate = self.rate;
                 let parked = park_lane(
                     Some(&mut lane.quiet),
@@ -26933,6 +26987,11 @@ pub struct Engine {
     /// The pads of a lane past slot 31 are kept apart, sparse
     /// ([`HostRacks`]).
     host_racks: HostRacks,
+    /// **The lanes whose bays' windows the park rule was last told are
+    /// open**, `(slot, bits)` as [`LaneShared::editors`] holds them, so a
+    /// publish clears exactly the lanes that closed
+    /// (`Engine::publish_editor_bays`).
+    editor_bays: Vec<(usize, u32)>,
     /// **The bypassed bays as last written, by seat** (W7-slot-gaps): a pad
     /// rack made after the table was stored (`make_pad_rack`) takes its
     /// bays' bypass from here, since the bridge stores the table only when
@@ -28956,6 +29015,7 @@ impl Engine {
             ui_params: RefCell::new(ui_param_tx),
             hw_midi_tx: Some(hw_midi_tx),
             host_racks,
+            editor_bays: Vec::new(),
             bypass_seats: RefCell::new(Vec::new()),
             ops_tx: RefCell::new(ops_tx),
             retire_rx,
@@ -29751,6 +29811,7 @@ impl Engine {
             if let Some(b) = self.host_bay_mut(strip, slot) {
                 b.editor = Some(editor);
             }
+            self.publish_editor_bays(self.open_editor_bays());
             return Ok(());
         }
         let Some(handle) = self.host_bay(strip, slot).and_then(|b| b.editor_handle.as_ref()) else {
@@ -29766,6 +29827,7 @@ impl Engine {
         if let Some(b) = self.host_bay_mut(strip, slot) {
             b.editor = Some(editor);
         }
+        self.publish_editor_bays(self.open_editor_bays());
         Ok(())
     }
 
@@ -29787,6 +29849,60 @@ impl Engine {
         if let Some(b) = self.host_bay_mut(seat, bay) {
             b.editor = None;
         }
+        self.publish_editor_bays(self.open_editor_bays());
+    }
+
+    /// **Which bays of each lane have a window open**, from the editor
+    /// records: `(slot, bits)` for every lane with one open on its own rack
+    /// or its extra one, the bits laid out as [`LaneShared::editors`] holds
+    /// them. A pedal's, a pad's, a bus's or the master's window is no
+    /// lane's instrument and is left out.
+    fn open_editor_bays(&self) -> Vec<(usize, u32)> {
+        let mut open: Vec<(usize, u32)> = Vec::new();
+        for (seat, rack) in self.host_racks.iter() {
+            let Some((slot, r)) = lane_rack_of_seat(seat).filter(|(_, r)| *r <= CHAIN_EXTRA) else {
+                continue;
+            };
+            let bits = rack
+                .bays
+                .iter()
+                .enumerate()
+                .filter(|(_, b)| b.editor.is_some())
+                .fold(0u32, |m, (b, _)| m | 1 << (r * INSERTS + b));
+            if bits == 0 {
+                continue;
+            }
+            match open.iter_mut().find(|(s, _)| *s == slot) {
+                Some(e) => e.1 |= bits,
+                None => open.push((slot, bits)),
+            }
+        }
+        open
+    }
+
+    /// **Tell the park rule which windows are open** (the owner's ruling,
+    /// 2026-11-04: a hosted instrument with its window open never parks):
+    /// each lane in `open` gets its bits in [`LaneShared::editors`], and a
+    /// lane that was published before and is not in `open` is cleared. A
+    /// level, stored Relaxed and read once a chunk, so the audio thread
+    /// takes no lock and allocates nothing for it. Called wherever a
+    /// window opens or closes here, and once a frame from the host's poll
+    /// (`poll_editor`), which is what notices a window closed by its own
+    /// button or a bay emptied under an open one.
+    fn publish_editor_bays(&mut self, open: Vec<(usize, u32)>) {
+        for &(slot, _) in &self.editor_bays {
+            if !open.iter().any(|(s, _)| *s == slot) {
+                if let Some(l) = self.shared.lanes.cells(slot) {
+                    l.editors.store(0, Ordering::Relaxed);
+                }
+            }
+        }
+        for &(slot, bits) in &open {
+            if let Some(l) = self.shared.lanes.cells(slot) {
+                l.editors.store(bits, Ordering::Relaxed);
+            }
+        }
+        self.editor_bays = open;
     }
 
     /// **Whether the plugin in this bay offers an editor to open**, by rack
@@ -29910,6 +30026,10 @@ impl Engine {
                 }
             }
         }
+        // **And which windows are open now, for the park rule**, once a
+        // frame: a window closed by its own button, or one whose bay was
+        // emptied or whose lane left, is noticed here.
+        self.publish_editor_bays(self.open_editor_bays());
         // **And the knobs the user just turned, on their way to the sound.**
         //
         // This is the half of an LV2 editor that has no VST3 counterpart: the
@@ -32750,24 +32870,38 @@ impl Engine {
         self.shared.count_in_in_take.store(on, Ordering::Relaxed);
     }
 
+    /// **The tempo the callback played its last chunk at**, read off what
+    /// `run_transport` published, for the host's tests (`push_maps_to`).
+    #[cfg(test)]
+    pub(crate) fn playing_bpm(&self) -> f64 {
+        f64::from_bits(self.shared.transport_bpm.load(Ordering::Relaxed))
+    }
+
     /// Hand the audio thread the tempo and meter maps, whole.
     ///
     /// The same swap protocol as [`Engine::set_clips`], and for the same
     /// reason: a map is a growable `Vec` and the callback may neither read a
     /// growing one nor free the old one.
-    pub fn set_maps(&mut self, maps: Maps) {
+    ///
+    /// **Answers whether the pair went onto the ring**, and so will be
+    /// played. `false` when the ring is full (two pairs the callback has not
+    /// taken yet, which only a callback that has stopped running leaves):
+    /// the pair is dropped, and the caller must offer it again rather than
+    /// remember it as sent, or that tempo is never heard (`push_maps_to`).
+    pub fn set_maps(&mut self, maps: Maps) -> bool {
         while self.maps_from_audio.pop().is_ok() {}
         if self.maps_to_audio.push(maps).is_err() {
-            return;
+            return false;
         }
         let deadline = retire_deadline(self.offline.is_some());
         while Instant::now() < deadline {
             if let Ok(old) = self.maps_from_audio.pop() {
                 drop(old);
-                return;
+                return true;
             }
             std::thread::sleep(Duration::from_millis(1));
         }
+        true
     }
 
     /// What each channel's inserts are costing, in frames, and the largest
@@ -57286,6 +57420,197 @@ mod slot_engine {
                 assert_eq!(got.len(), 1, "a parked voice was not told a meter edit");
                 assert_eq!((got[0].numerator, got[0].denominator, got[0].tempo), (7, 8, 133.0), "a parked voice was told the wrong meter");
                 assert!(told(&mut e, 64).is_empty(), "a meter edit kept a parked lane awake");
+            }
+
+            /// **A lane whose one instrument is HOSTED**: the stand-in
+            /// (`Backend::Capped`, a hosted plugin as the engine sees one),
+            /// seated in bay 0 of its own rack as a voice or, with `voice`
+            /// false, as an effect; listening when `listening` (so it is fed
+            /// on a stopped desk and only the park stands it down) or deaf
+            /// (so a stopped desk has nothing to feed it and it rests). A
+            /// 42-lane desk, every other lane deaf, stopped at 0:00 under
+            /// 120 and 4/4, no clip anywhere, bay 0 of the lane's own rack
+            /// watched (`Shared::rack_host_log`). What the stand-in was
+            /// asked comes back beside it.
+            fn hosted_lane(lane: usize, voice: bool, listening: bool) -> (Engine, Arc<CappedAsked>) {
+                let mut e = wide(42);
+                let mut inputs = bus_plan(&e, 42, &[]);
+                for l in inputs.lanes.iter_mut() {
+                    l.flags = F::MIDI_OFF;
+                }
+                inputs.lanes[lane].flags = if listening { F::default() } else { F::MIDI_OFF };
+                e.publish_plan(&inputs).expect("the plan goes");
+                let mut out = vec![0.0f32; BLOCK * 2];
+                e.render_offline(&mut out);
+                let asked = Arc::new(CappedAsked::default());
+                let r = e.offline.as_mut().expect("a renderer");
+                r.lane_body_mut(lane).chains[CHAIN_OWN].slots[0] = PluginBox(Some(Box::new(Hosted {
+                    backend: Backend::Capped(CappedPlugin::new(48_000.0, asked.clone())),
+                    bufs: vec![vec![0.0; MAX_BLOCK as usize]; TAP_CHANNELS],
+                    channels: TAP_CHANNELS,
+                    voice,
+                    align: None,
+                })));
+                e.set_lane_levels(Slot(lane as u32), 1.0, 0.0, 0.0);
+                e.set_transport(1, 0);
+                e.set_rolling(false);
+                watch_bay0(&e, lane);
+                (e, asked)
+            }
+
+            /// Watch bay 0 of `lane`'s own rack from here on.
+            fn watch_bay0(e: &Engine, lane: usize) {
+                e.shared.rack_count_seat.store(lane_seat(lane, CHAIN_OWN), Ordering::Relaxed);
+                let mut log = e.shared.rack_host_log.lock().expect("the log");
+                log.clear();
+                log.reserve(1 << 14);
+            }
+
+            /// `passes` passes: what bay 0 of the watched rack was told in each.
+            fn told_by_pass(e: &mut Engine, passes: usize) -> Vec<Vec<tangent_host::Transport>> {
+                let mut out = vec![0.0f32; BLOCK * 2];
+                (0..passes)
+                    .map(|_| {
+                        e.render_offline(&mut out);
+                        e.shared.rack_host_log.lock().expect("the log").drain(..).filter(|r| r.0 == 0).map(|r| r.2).collect()
+                    })
+                    .collect()
+            }
+
+            /// Passes in `seconds` at 48 kHz.
+            fn passes_in(seconds: f64) -> usize {
+                (seconds * 48_000.0 / BLOCK as f64).ceil() as usize
+            }
+
+            /// The last pass of `told` its bay was told anything in, if any.
+            fn last_told(told: &[Vec<tangent_host::Transport>]) -> Option<usize> {
+                told.iter().rposition(|t| !t.is_empty())
+            }
+
+            /// **A hosted instrument is run and told Play in the first rolling
+            /// chunk, with nothing under the playhead, and never parks while
+            /// the song rolls** (the owner's ruling, 2026-11-04). Listening,
+            /// it ran on the stopped desk until `VOICE_PARK_S` parked it;
+            /// deaf, it had nothing to feed it and rested. Either way Play
+            /// with no clip anywhere woke nothing until now, so a plugin that
+            /// plays on its own under "follow host" never heard the song
+            /// start. Now the first rolling pass runs it (the stand-in plays a
+            /// block) and tells it the song plays, and every pass of a whole
+            /// window more does; after Stop it parks again within one window,
+            /// and a listening one not before it.
+            #[test]
+            fn a_hosted_voice_is_told_play_at_once_and_never_parks_while_the_song_rolls() {
+                const LANE: usize = 5;
+                let past = passes_in(VOICE_PARK_S) + 16;
+                for listening in [true, false] {
+                    let (mut e, asked) = hosted_lane(LANE, true, listening);
+                    let told = told_by_pass(&mut e, past);
+                    if listening {
+                        assert!(last_told(&told).is_some(), "fixture: the listening lane never ran");
+                    } else {
+                        assert_eq!(e.lane_fader(LANE).map(|f| f.1), Some(true), "fixture: the deaf lane never rested");
+                    }
+                    assert!(told[past - 8..].iter().all(Vec::is_empty), "fixture: listening {listening}: the lane never stood down");
+                    let played = asked.played.load(Ordering::Relaxed);
+
+                    e.set_rolling(true);
+                    let first = told_by_pass(&mut e, 1);
+                    assert_eq!(first[0].len(), 1, "listening {listening}: a stood-down hosted voice was not run in the first rolling chunk");
+                    assert!(first[0][0].playing, "listening {listening}: the first rolling chunk told a hosted voice the song stands");
+                    assert!(asked.played.load(Ordering::Relaxed) > played, "listening {listening}: the hosted voice was told and not processed");
+                    let rolled = told_by_pass(&mut e, past);
+                    assert!(
+                        rolled.iter().all(|t| t.len() == 1 && t[0].playing),
+                        "listening {listening}: a hosted voice parked while the song rolled (pass {:?})",
+                        rolled.iter().position(|t| t.len() != 1)
+                    );
+
+                    e.set_rolling(false);
+                    let stopped = told_by_pass(&mut e, past);
+                    let last = last_told(&stopped).unwrap_or(0);
+                    assert!(last <= passes_in(VOICE_PARK_S) + 1, "listening {listening}: a hosted voice ran {last} passes into a stopped desk");
+                    if listening {
+                        assert!(last + 2 >= passes_in(VOICE_PARK_S), "listening {listening}: a hosted voice parked {last} passes after Stop, inside its window");
+                    }
+                    assert!(stopped[past - 8..].iter().all(Vec::is_empty), "listening {listening}: a hosted voice never parked after Stop");
+                }
+            }
+
+            /// **A hosted instrument with its window open never parks, and
+            /// parks within one window of the window shutting** (the owner's
+            /// ruling, 2026-11-04). On a stopped desk, listening (so parked
+            /// past `VOICE_PARK_S`) and deaf (so resting): a window open on
+            /// bay 1, which holds nothing, wakes nothing; one open on bay 0,
+            /// the instrument's, has it run and be told every pass of a whole
+            /// window from the first; shut, it parks again within one window
+            /// (a listening one not before), as the host publishes the
+            /// windows (`Engine::publish_editor_bays`).
+            #[test]
+            fn a_hosted_voice_with_its_window_open_never_parks_and_parks_a_window_after_it_shuts() {
+                const LANE: usize = 5;
+                let past = passes_in(VOICE_PARK_S) + 16;
+                for listening in [true, false] {
+                    let (mut e, _) = hosted_lane(LANE, true, listening);
+                    let told = told_by_pass(&mut e, past);
+                    assert!(told[past - 8..].iter().all(Vec::is_empty), "fixture: listening {listening}: the lane never stood down");
+
+                    e.publish_editor_bays(vec![(LANE, 1 << 1)]);
+                    assert!(told_by_pass(&mut e, 64).iter().all(Vec::is_empty), "listening {listening}: a window on another bay woke the instrument");
+
+                    e.publish_editor_bays(vec![(LANE, 1)]);
+                    let open = told_by_pass(&mut e, past);
+                    assert!(
+                        open.iter().all(|t| t.len() == 1 && !t[0].playing),
+                        "listening {listening}: a hosted voice with its window open stood down (pass {:?})",
+                        open.iter().position(|t| t.len() != 1)
+                    );
+
+                    e.publish_editor_bays(Vec::new());
+                    let shut = told_by_pass(&mut e, past);
+                    let last = last_told(&shut).unwrap_or(0);
+                    assert!(last <= passes_in(VOICE_PARK_S) + 1, "listening {listening}: a hosted voice ran {last} passes after its window shut");
+                    if listening {
+                        assert!(last + 2 >= passes_in(VOICE_PARK_S), "listening {listening}: a hosted voice parked {last} passes after its window shut, inside its window");
+                    }
+                    assert!(shut[past - 8..].iter().all(Vec::is_empty), "listening {listening}: a hosted voice never parked after its window shut");
+                }
+            }
+
+            /// **A built-in voice keeps the old rule**: an Analog in a
+            /// listening lane's bay 0, the song rolling from 0:00 with no clip
+            /// anywhere, parks within `VOICE_PARK_S` and stays parked, a
+            /// window published open on its bay notwithstanding (a built-in
+            /// has a face, not a window, and is not a hosted instrument).
+            #[test]
+            fn a_built_in_voice_with_nothing_under_the_playhead_still_parks_while_rolling() {
+                const LANE: usize = 5;
+                let mut e = live_desk(LANE, Plays::Analog, false, Some(1_024), |_| {});
+                e.publish_editor_bays(vec![(LANE, 1)]);
+                e.set_transport(1, 0);
+                e.set_rolling(true);
+                watch_bay0(&e, LANE);
+                let past = passes_in(VOICE_PARK_S) + 16;
+                let told = told_by_pass(&mut e, past);
+                let last = last_told(&told).expect("fixture: the Analog never ran");
+                assert!(last <= passes_in(VOICE_PARK_S) + 1, "a built-in voice ran {last} passes into a roll with nothing under the playhead");
+                assert!(told[past - 8..].iter().all(Vec::is_empty), "a built-in voice never parked while rolling");
+            }
+
+            /// **An effect-only lane keeps the old rule**: a hosted EFFECT's
+            /// stand-in alone in a listening lane, the song rolling with no
+            /// clip anywhere and a window published open on its bay, parks
+            /// within `RACK_PARK_S` and stays parked.
+            #[test]
+            fn a_hosted_effect_alone_still_parks_while_rolling_with_its_window_open() {
+                const LANE: usize = 5;
+                let (mut e, _) = hosted_lane(LANE, false, true);
+                e.publish_editor_bays(vec![(LANE, 1)]);
+                e.set_rolling(true);
+                let past = passes_in(RACK_PARK_S) + 16;
+                let told = told_by_pass(&mut e, past);
+                let last = last_told(&told).expect("fixture: the effect never ran");
+                assert!(last <= passes_in(RACK_PARK_S) + 1, "an effect-only lane ran {last} passes into a roll with nothing under the playhead");
+                assert!(told[past - 8..].iter().all(Vec::is_empty), "an effect-only lane never parked while rolling");
             }
 
 
