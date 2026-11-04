@@ -34393,8 +34393,15 @@ fn matches_stock(d: &crate::arrangement::DeskSnap, shipped: &[(usize, &str)]) ->
         // **Tape start and stop, for the Tape face's pointer**: the desk's
         // setting, read where the face cannot reach it. Only the tape asks.
         live.start_stop = (live.face.path == crate::faces_tape::TAPE_PATH).then_some(self.start_stop());
-        // The meters breathe even when the hand is still.
-        ctx.request_repaint_after(Duration::from_millis(33));
+        // The meters breathe even when the hand is still, at the pace of
+        // whoever can see them (`host::Sight::meter_tick`), like the band's:
+        // this asked 33 ms for as long as a face was open, so a face left
+        // open behind another app held the window near sixty frames a
+        // second with nothing moving in it. Focused, or filmed by a take,
+        // 33 ms as before; unfocused a tenth of a second; hidden nothing.
+        if let Some(due) = self.sight.meter_tick(self.filmed, Duration::from_millis(33)) {
+            ctx.request_repaint_after(due);
+        }
         Some(Dialog::InsertFace { bay: sb, live })
     }
 
@@ -73662,6 +73669,42 @@ mod tests {").expect("the tests module")];
         app.license.relock_cheat();
         assert!(minimized >= Duration::from_secs(1), "a minimised window asked for {minimized:?}; asked by {who_min}");
         assert!(unseen >= Duration::from_secs(1), "a window AppKit says nobody can see asked for {unseen:?}; asked by {who_unseen}");
+    }
+
+    /// **An open insert face breathes at the same pace.** Its meters,
+    /// needle and analyzer asked 33 ms for as long as it was open, moving or
+    /// not, whoever was looking: one face left open on the desk held an
+    /// unfocused window near sixty frames a second on its own. Focused it
+    /// still asks 33 ms; behind another app a tenth of a second; minimised
+    /// nothing (AppKit orders a face out with its parent).
+    #[test]
+    fn an_open_face_breathes_at_the_pace_of_whoever_can_see_it() {
+        let (ctx, mut app) = monitoring_desk();
+        let sb = app.strip_slot_bay(recorder::StripRef::Row(2), 1).expect("a shown bay");
+        app.dialog = Some(Dialog::InsertFace { bay: sb, live: Box::default() });
+        let run = |app: &mut TangentApp, from: u32, to: u32, focused: bool, minimized: bool| {
+            (from..to)
+                .map(|i| {
+                    speak(app, i);
+                    frame_asks_as(&ctx, app, focused, minimized)
+                })
+                .collect::<Vec<Duration>>()
+        };
+        let focused = run(&mut app, 30, 40, true, false);
+        let unfocused = run(&mut app, 40, 70, false, false);
+        let who = causes(&ctx);
+        let minimized = run(&mut app, 70, 90, false, true);
+        let open = matches!(app.dialog, Some(Dialog::InsertFace { .. }));
+        app.license.relock_cheat();
+        assert!(open, "the face closed itself");
+        let tick = crate::host::UNFOCUSED_METER_TICK;
+        let floor = tick - Duration::from_secs_f64(1.0 / 60.0) - Duration::from_millis(1);
+        assert!(focused.iter().all(|d| *d <= Duration::from_millis(33)), "a focused face was slowed: {focused:?}");
+        let soonest = unfocused.iter().min().copied().unwrap_or(Duration::MAX);
+        assert!(soonest >= floor, "a face behind another app asked for {soonest:?}; asked by {who}");
+        assert!(unfocused.iter().all(|d| *d <= tick), "a face behind another app stopped breathing: {unfocused:?}");
+        let soonest = minimized.iter().min().copied().unwrap_or(Duration::ZERO);
+        assert!(soonest >= Duration::from_secs(1), "a face in a minimised window asked for {soonest:?}");
     }
 
     /// **A take films the window, so its meters are not slowed for nobody.**
