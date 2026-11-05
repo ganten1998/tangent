@@ -14418,7 +14418,17 @@ impl DesktopApp {
         let lanes = bridge.lanes_holding(app, tangent_ui::dialogs::DRUMPAD_PATH);
         // The window's own lane is the one whose load STATUS the pads show.
         let shown = app.drumpad_lane();
-        let mut delivered_all = !lanes.is_empty();
+        // **No drum lane is nothing owed, and so delivered.** This started
+        // as `!lanes.is_empty()`, and on a desk with no drum lane at all (the
+        // default session, and most songs) that answered "not delivered"
+        // every time: `reload_pads` raised `pads_retry`, the next frame owed
+        // the pads again, `run_warm` reloaded them and called `late_change`,
+        // and the window repainted at the panel's refresh rate for as long
+        // as Tangent was open (about 200 frames a second and 60 % of a core
+        // on a 240 Hz display, focused or not, pacing or no pacing). A lane
+        // that becomes a drum lane later is owed its kit by the sync itself
+        // (`Synced::owes_kits`), so nothing waits on this answer for one.
+        let mut delivered_all = true;
         for (row, at) in lanes.iter().copied() {
         let paths = app.drumpad_paths_of(row);
         let mut kit = crate::instrument::PadKit::default();
@@ -23927,7 +23937,11 @@ const EXPORT_RUNNING: &str = "export-running";
 /// road that usually changed nothing. So every caller says whether it
 /// really changed something, and a caller that cannot honestly say so has
 /// to learn to.
+///
+/// `#[track_caller]` so egui's repaint cause (and the pace probe's
+/// `asked_by`) names the CALLER that said something changed, not this line.
 #[cfg(feature = "recorder")]
+#[track_caller]
 fn late_change(ctx: &egui::Context, changed: bool) {
     if changed {
         ctx.request_repaint();
@@ -41057,3 +41071,52 @@ mod deaf_takes {
     }
 }
 
+
+/// **A desk with no drum lane owes no kit** (2026-11-05): `deliver_kits`
+/// answered "not delivered" for an empty lane list, so the pads were retried
+/// on every frame and the window never rested. Measured on the owner's
+/// launch desk (no drum track): about 220 frames a second and 60 % of a
+/// core with the window covered and every paced ask at rest; with this
+/// answer, 4 frames a second and 5 %.
+#[cfg(all(test, feature = "recorder"))]
+mod kits_owed {
+    use super::*;
+    use crate::engine_bridge::Bridge;
+    use crate::instrument::Engine;
+    use tangent_ui::dialogs::DRUMPAD_PATH;
+    use tangent_ui::host::Caps;
+    use tangent_ui::settings::Settings;
+
+    fn rig(settings: Settings) -> (TangentApp, Bridge, Engine) {
+        let ctx = egui::Context::default();
+        let app = TangentApp::with_license(&ctx, settings, Caps::NONE, crate::composite::tiers::free("kits-owed"));
+        let mut e = Engine::offline(48_000, tangent_record::audio::Timebase::new()).expect("an offline engine");
+        let mut bridge = Bridge::new();
+        bridge.sync(&app, &mut e);
+        (app, bridge, e)
+    }
+
+    #[test]
+    fn a_desk_with_no_drum_lane_has_delivered_every_kit() {
+        let mut s = Settings::default();
+        s.plugins.retain(|_, path| path != DRUMPAD_PATH);
+        let (mut app, bridge, mut e) = rig(s);
+        assert!(bridge.lanes_holding(&app, DRUMPAD_PATH).is_empty(), "fixture: a desk with no kit on it");
+        let mut cache = std::collections::HashMap::new();
+        assert!(
+            DesktopApp::deliver_kits(Some(&mut e), &bridge, &mut app, &mut cache),
+            "no drum lane, nothing owed: a retry here repaints every frame for ever"
+        );
+        assert!(DesktopApp::deliver_kits(None, &bridge, &mut app, &mut cache), "and without an engine too");
+    }
+
+    /// The retry is still owed where a kit really did not land.
+    #[test]
+    fn a_drum_lane_whose_kit_cannot_land_is_still_retried() {
+        let (mut app, bridge, mut e) = rig(Settings::default());
+        assert!(!bridge.lanes_holding(&app, DRUMPAD_PATH).is_empty(), "fixture: the stock desk holds a kit");
+        let mut cache = std::collections::HashMap::new();
+        assert!(DesktopApp::deliver_kits(Some(&mut e), &bridge, &mut app, &mut cache), "the kit lands on its lane");
+        assert!(!DesktopApp::deliver_kits(None, &bridge, &mut app, &mut cache), "no engine: not delivered, so retried");
+    }
+}
