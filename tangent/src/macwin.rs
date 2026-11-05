@@ -126,8 +126,9 @@ use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 pub struct Facts {
     pub gesture: tangent_ui::host::Gesture,
     pub os_aspect_lock: bool,
-    /// Whether the main window can be seen at all and whether the app is
-    /// the active one: what the meters' pace follows. See [`visibility`].
+    /// Whether the main window can be seen, and if not whether a stream
+    /// could still film it, and whether the app is the active one: what the
+    /// meters' pace follows. See [`visibility`].
     pub visibility: tangent_ui::host::Visibility,
 }
 
@@ -311,31 +312,67 @@ pub fn publish(
 /// egui-winit does not pass on: on macOS it reads `minimized` only when the
 /// window is created, and winit's `Occluded` event only asks for a repaint.
 ///
-/// `occlusionState` is the one answer for most of it: AppKit drops `Visible`
-/// from it when the window is in the Dock, the app is hidden, the window is
-/// on another Space, or other windows cover every pixel of it.
-/// `isMiniaturized` and `isHidden` are asked as well because they are cheap
-/// and say the same thing sooner, during the animations.
+/// **Two answers, because a stream can film one of them** (see
+/// [`unseen`]): `gone` is the window in the Dock (`isMiniaturized`) or the
+/// app hidden with Cmd+H (`NSApp.isHidden`), which nothing can capture;
+/// `covered` is a window still on the screen's terms that nobody here can
+/// see: `occlusionState` without `Visible` (other windows over every pixel
+/// of it, or on another Space), no screen at all, or [`parked`] with no more
+/// than a sliver on its screen, which is how AeroSpace hides a workspace.
+/// `occlusionState` drops `Visible` for the gone window too, so gone is
+/// asked first and covered only of a window that is not.
 ///
 /// **Not asked of the key window.** egui reports it focused, and
-/// `host::Sight::of` takes egui's focus over everything here, so the three
-/// reads would be thrown away; and it means no answer from this function can
-/// ever slow the window somebody is typing into. Property reads on the main
+/// `host::Sight::of` takes egui's focus over everything here, so the reads
+/// would be thrown away; and it means no answer from this function can ever
+/// slow the window somebody is typing into. Property reads on the main
 /// thread, once a frame: no allocation but the screen's retain.
 fn visibility(window: &NSWindow) -> tangent_ui::host::Visibility {
     let Some(mtm) = MainThreadMarker::new() else {
         return tangent_ui::host::Visibility::default();
     };
     let app = NSApplication::sharedApplication(mtm);
-    let unseen = !window.isKeyWindow()
-        && (window.isMiniaturized()
-            || app.isHidden()
-            || !window.occlusionState().contains(NSWindowOcclusionState::Visible)
-            || window.screen().is_none_or(|s| parked(window.frame(), s.frame())));
+    let how = if window.isKeyWindow() {
+        Unseen::Seen
+    } else {
+        unseen(window.isMiniaturized(), app.isHidden(), || {
+            !window.occlusionState().contains(NSWindowOcclusionState::Visible)
+                || window.screen().is_none_or(|s| parked(window.frame(), s.frame()))
+        })
+    };
     tangent_ui::host::Visibility {
         app_active: app.isActive(),
-        unseen,
+        covered: how == Unseen::Covered,
+        gone: how == Unseen::Gone,
         known: true,
+    }
+}
+
+/// How the main window is out of sight, if it is: see [`visibility`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Unseen {
+    /// Somebody may be looking at it.
+    Seen,
+    /// Nobody here can see it, and its picture is still there for a stream
+    /// to capture: covered, on another Space, off every screen or parked.
+    Covered,
+    /// In the Dock or the app hidden: nothing draws it at all.
+    Gone,
+}
+
+/// **Gone before covered**, from AppKit's answers: miniaturised or the app
+/// hidden is `Gone`, whatever else is true (AppKit reports those as
+/// occluded too); otherwise `off_view` (not `Visible` to `occlusionState`,
+/// no screen, or parked) is `Covered`, and asked only then, so a window in
+/// the Dock pays for no occlusion read. A pure function so the split can be
+/// tested without a window.
+fn unseen(miniaturized: bool, app_hidden: bool, off_view: impl FnOnce() -> bool) -> Unseen {
+    if miniaturized || app_hidden {
+        Unseen::Gone
+    } else if off_view() {
+        Unseen::Covered
+    } else {
+        Unseen::Seen
     }
 }
 
@@ -365,7 +402,10 @@ mod parked_tests {
     }
 
     /// A window on its screen is not parked, nor one half off it; a corner
-    /// pixel or an edge strip is, and so is one wholly off it.
+    /// pixel or an edge strip is, and so is one wholly off it. **And a
+    /// parked window is COVERED, not gone**: AeroSpace parks the windows of
+    /// another workspace, and a stream of Tangent's window keeps filming it
+    /// there, so its meters keep a stream's pace while the switch is on.
     #[test]
     fn a_sliver_on_the_screen_is_a_parked_window() {
         let screen = rect(0.0, 0.0, 2560.0, 1440.0);
@@ -374,6 +414,25 @@ mod parked_tests {
         assert!(parked(rect(2559.0, -899.0, 1600.0, 900.0), screen), "a corner pixel");
         assert!(parked(rect(2556.0, 100.0, 1600.0, 900.0), screen), "a strip down the right edge");
         assert!(parked(rect(3000.0, 100.0, 1600.0, 900.0), screen), "wholly off");
+        let sliver = rect(2559.0, -899.0, 1600.0, 900.0);
+        assert_eq!(unseen(false, false, || parked(sliver, screen)), Unseen::Covered, "a parked window is gone");
+        let shown = rect(100.0, 100.0, 1600.0, 900.0);
+        assert_eq!(unseen(false, false, || parked(shown, screen)), Unseen::Seen);
+    }
+
+    /// **Gone and covered are told apart, gone first.** The Dock and Cmd+H
+    /// are gone whatever the occlusion says (AppKit drops `Visible` for
+    /// them as well), and the occlusion is not even read then; a window
+    /// that is only off view (covered, another Space, no screen, parked)
+    /// is covered; anything else is seen.
+    #[test]
+    fn the_dock_and_cmd_h_are_gone_and_the_rest_is_covered() {
+        let never = || -> bool { panic!("the occlusion was read for a window that is already gone") };
+        assert_eq!(unseen(true, false, never), Unseen::Gone, "in the Dock");
+        assert_eq!(unseen(false, true, never), Unseen::Gone, "the app hidden");
+        assert_eq!(unseen(true, true, never), Unseen::Gone);
+        assert_eq!(unseen(false, false, || true), Unseen::Covered, "covered, another Space or parked");
+        assert_eq!(unseen(false, false, || false), Unseen::Seen);
     }
 }
 

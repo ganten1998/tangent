@@ -137,6 +137,9 @@ pub enum MenuAction {
     /// Draw the menu and the dialogs in the canvas, so a screen reader can
     /// reach them. See `Settings::screen_reader_mode`.
     ToggleScreenReaderMode,
+    /// Keep the live displays moving at a stream's rate while the window is
+    /// in the background, or rest them. See `Settings::background_meters`.
+    ToggleBackgroundMeters,
     ShowAbout,
     /// Put one part of the settings back. Every one of these opens a
     /// confirmation — see [`crate::settings::ResetScope`], which is also
@@ -170,6 +173,9 @@ pub struct MenuView {
     /// Whatever is in the user themes folder, by file name.
     pub user_themes: Vec<String>,
     pub borderless: bool,
+    /// The live displays keep moving in the background
+    /// (`Settings::background_meters`), so the row offers to rest them.
+    pub background_meters: bool,
     pub keytoggle: bool,
     pub prefer_flats: bool,
     pub key_note_names: bool,
@@ -907,6 +913,23 @@ fn build_entries(view: MenuView) -> Vec<Entry> {
                 "Menus Inside the Window (Screen Reader)"
             },
             MenuAction::ToggleScreenReaderMode,
+        ));
+    }
+    // **How the window paces itself when it is not the one being worked
+    // in**, which is a question about the window and so asked here, under
+    // the same gate as the row above (every build, every platform). The
+    // label names what you would switch TO, as the rows above do: on is how
+    // it ships (the owner streams the window while he works in another app),
+    // so the row on offer is the way to rest; off, the way back names the
+    // reason somebody would want it.
+    if view.caps.window_sizing {
+        window.push(row(
+            if view.background_meters {
+                "Rest Meters in the Background"
+            } else {
+                "Keep Meters Moving in the Background (Streaming)"
+            },
+            MenuAction::ToggleBackgroundMeters,
         ));
     }
     push_category(&mut everywhere, "Window", window);
@@ -2754,6 +2777,8 @@ mod tests {
             // would change what the menu tests see.
             user_themes: Vec::new(),
             borderless: false,
+            // How it ships.
+            background_meters: true,
             keytoggle: false,
             prefer_flats: true,
             key_note_names: false,
@@ -3121,6 +3146,56 @@ mod tests {
         assert_eq!(subs[0].2[1], MenuAction::SetSizePercent(100));
         // Borderless joined them rather than sitting loose at the top level.
         assert_eq!(subs[0].1[3], "Borderless");
+    }
+
+    /// **The background switch is a Window row, and its label names where a
+    /// press would take you**, the submenu's own convention (Borderless and
+    /// Bordered, the reader row's two). On is how it ships, so the row on
+    /// offer rests the meters; off, it offers them back and says why
+    /// somebody would want that. Offered wherever the window is ours, which
+    /// is every build on every platform, and absent from a host with no
+    /// window to pace.
+    #[test]
+    fn the_background_switch_names_the_way_it_would_go() {
+        let window = |v: MenuView| {
+            let subs = submenus(v);
+            let (label, labels, actions) = subs.into_iter().next().expect("no first hover");
+            assert_eq!(label, "Window");
+            labels.into_iter().zip(actions).collect::<Vec<(String, MenuAction)>>()
+        };
+        let on = window(view());
+        assert_eq!(
+            on.last(),
+            Some(&("Rest Meters in the Background".to_owned(), MenuAction::ToggleBackgroundMeters)),
+            "the switch is not the last Window row, or does not offer to rest: {on:?}"
+        );
+        let off = window(MenuView { background_meters: false, ..view() });
+        assert_eq!(
+            off.last(),
+            Some(&(
+                "Keep Meters Moving in the Background (Streaming)".to_owned(),
+                MenuAction::ToggleBackgroundMeters
+            ))
+        );
+        for caps in [Caps::DESKTOP, Caps::MINIMAL] {
+            for b in [true, false] {
+                let rows = window(MenuView { caps, background_meters: b, ..view() });
+                assert_eq!(
+                    rows.iter().filter(|(_, a)| *a == MenuAction::ToggleBackgroundMeters).count(),
+                    1,
+                    "{caps:?} does not offer the switch exactly once"
+                );
+            }
+        }
+        assert!(
+            !all_rows(MenuView { caps: Caps::NONE, ..view() })
+                .iter()
+                .any(|(_, a, _)| *a == MenuAction::ToggleBackgroundMeters),
+            "a host with no window of its own was offered its background pace"
+        );
+        for (label, _) in on.iter().chain(off.iter()) {
+            assert!(!label.contains('\u{2014}'), "an em dash in {label:?}");
+        }
     }
 
 
