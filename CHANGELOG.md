@@ -23,6 +23,12 @@ Versions 1.x are the original Python/Qt app; 2.x is the Rust rewrite.
 - **A tempo change is no longer lost when the audio engine is briefly
   busy.** A change the engine could not take at once was dropped until the
   next one. It is now sent again on the next frame.
+- **Tangent no longer redraws at full speed on a song with no drum
+  track.** With no drum kit anywhere on the desk, Tangent kept deciding it
+  still owed the drum pads their samples and tried again on every frame,
+  so the window redrew as fast as the screen allowed for as long as it was
+  open, focused or not: about 200 frames a second and 60 % of a processor
+  core on a 240 Hz display. It now rests like any other quiet window.
 - **The metronome reaches whoever listens to Send to Device or Stream to
   OBS.** Both carried the master from before the click joined it, so a call
   or a stream fed from them, Discord included, never heard the metronome,
@@ -41,7 +47,8 @@ Versions 1.x are the original Python/Qt app; 2.x is the Rust rewrite.
   so a Discord stream of the window stays live while it is behind another
   app, covered, or on another Space or workspace. A minimised or hidden
   window stops redrawing them until it is seen again. For the lowest load,
-  choose View > Window > Rest Meters in the Background: an unfocused window
+  right-click anywhere in Tangent and choose Window > Rest Meters in the
+  Background: an unfocused window
   then redraws its meters about ten times a second, and a covered one not
   at all. A focused window, a take and a camera or window capture keep the
   full rate, and monitoring itself is unchanged. The heart and the analyzer
