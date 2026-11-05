@@ -25,10 +25,11 @@ Versions 1.x are the original Python/Qt app; 2.x is the Rust rewrite.
   next one. It is now sent again on the next frame.
 - **The metronome reaches whoever listens to Send to Device or Stream to
   OBS.** Both carried the master from before the click joined it, so a call
-  or a stream fed from them, Discord included, never heard the metronome or
-  the count-in. They now carry what your speakers play, click included, at
-  the level you hear it. Takes still leave the click out unless you ask for
-  it, and exports never have it.
+  or a stream fed from them, Discord included, never heard the metronome,
+  the count-in or a file you were auditioning. They now carry exactly what
+  your speakers play, click and audition included, at the level you hear
+  it. Takes still leave the click out unless you ask for it, and exports
+  never have either.
 
 ### Changed
 
