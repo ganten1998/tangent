@@ -1798,16 +1798,20 @@ pub struct TangentApp {
     vu_needle: [f32; 4],
     /// When the needles were last advanced, in egui's clock.
     vu_at: f64,
-    /// **Whether anybody is looking at the window this frame**: `sight` is
-    /// `Focused`, which is `true` until the window manager has said
+    /// **Whether anybody may be looking at the window this frame**:
+    /// `sight` is `Focused`, or the background switch is on and the window
+    /// is behind another app or covered, where a stream may be showing it
+    /// (`host::Sight::looked_at`). `true` until the window manager has said
     /// anything. Read once at the top of `paint` and consulted by the two
     /// animators whose whole job is to be looked at, the heart and the
     /// analyzer. See [`Self::HEART_TICK`].
     looked_at: bool,
     /// **Who can see the main window**, decided at the top of `paint` from
     /// egui's viewports and the host's `os_visibility`. The meters' pace
-    /// follows it (`advance_vu`, and the host's ledger reads it back through
-    /// [`Self::sight`]). See [`crate::host::Sight`].
+    /// follows it, with the background switch (`advance_vu`,
+    /// [`Self::meter_tick`], and the host's ledger reads both back through
+    /// [`Self::sight`] and [`Self::background_meters`]). See
+    /// [`crate::host::Sight`].
     sight: crate::host::Sight,
     /// What the host OS can see that egui cannot: pushed every frame by the
     /// desktop binary, all-false (unknown) everywhere else.
@@ -8161,6 +8165,7 @@ impl TangentApp {
             // the menu, and opening a context menu is not a hot path.
             user_themes: crate::theme::user_themes().into_iter().map(|t| t.name).collect(),
             borderless: self.settings.borderless_mode,
+            background_meters: self.settings.background_meters,
             keytoggle: self.settings.keytoggle_enabled,
             prefer_flats: self.settings.prefer_flats,
             detection_enabled: self.settings.chord_detection_enabled,
@@ -8371,8 +8376,13 @@ impl TangentApp {
     /// either can change, and the tick is deliberately NOT derived from the
     /// cycle: it is the rate at which asking is cheap, not the rate at which
     /// the picture moves.
-    /// And an unfocused or minimised window asks for nothing at all: a heart
-    /// nobody is looking at still moves, at the idle poll, for free.
+    /// And a window nobody can be looking at asks for nothing at all: a
+    /// heart nobody sees still moves, at the idle poll, for free. Who that
+    /// is follows the background switch (`host::Sight::looked_at`): with it
+    /// on, a window behind another app or covered may be on somebody's
+    /// stream and keeps its heart; minimised, never. A hundred milliseconds
+    /// is slower than the stream's own tick, so the heart never sets the
+    /// background's pace.
     const HEART_TICK: Duration = Duration::from_millis(100);
 
     /// How many of the palette's colours are on the heart at once.
@@ -33361,6 +33371,23 @@ fn matches_stock(d: &crate::arrangement::DeskSnap, shipped: &[(usize, &str)]) ->
         self.sight
     }
 
+    /// **The background switch** (`Settings::background_meters`): live
+    /// displays keep a stream's pace while the window is behind another app
+    /// or covered. Read back by the host for its half of the ledger, with
+    /// [`Self::sight`], so the two halves pace on one answer.
+    pub fn background_meters(&self) -> bool {
+        self.settings.background_meters
+    }
+
+    /// **How soon a live display whose picture moved may ask again**, given
+    /// what it asks in a focused window: this frame's sight, the background
+    /// switch and whether a take is filming, read together. The one road
+    /// every Sight-paced ask on the app's side takes. See
+    /// `host::Sight::meter_tick`.
+    fn meter_tick(&self, full: Duration) -> Option<Duration> {
+        self.sight.meter_tick(self.settings.background_meters, self.filmed, full)
+    }
+
     /// **The host OS is constraining live resizes to this layout's aspect**,
     /// so the app must not correct the size afterwards.
     ///
@@ -34398,8 +34425,10 @@ fn matches_stock(d: &crate::arrangement::DeskSnap, shipped: &[(usize, &str)]) ->
         // this asked 33 ms for as long as a face was open, so a face left
         // open behind another app held the window near sixty frames a
         // second with nothing moving in it. Focused, or filmed by a take,
-        // 33 ms as before; unfocused a tenth of a second; hidden nothing.
-        if let Some(due) = self.sight.meter_tick(self.filmed, Duration::from_millis(33)) {
+        // 33 ms as before. In the background the switch decides: on, a
+        // stream's 33 ms behind another app or covered; off, a tenth of a
+        // second behind another app and nothing covered. Hidden nothing.
+        if let Some(due) = self.meter_tick(Duration::from_millis(33)) {
             ctx.request_repaint_after(due);
         }
         Some(Dialog::InsertFace { bay: sb, live })
@@ -39012,6 +39041,15 @@ fn matches_stock(d: &crate::arrangement::DeskSnap, shipped: &[(usize, &str)]) ->
                 self.menu_state = None;
                 self.save_settings();
             }
+            // **The background switch**, remembered at once: the owner's
+            // ruling is that it ships on, and somebody who turns it off has
+            // said how their window should rest for good. The next frame's
+            // `paint` reads it for the meters and the heart, and the host's
+            // ledger reads it back through `background_meters`.
+            MenuAction::ToggleBackgroundMeters => {
+                self.settings.background_meters = !self.settings.background_meters;
+                self.save_settings();
+            }
             // **The card knows the standing**, read now: a Konami unlock
             // earlier in the session is a supporter's About.
             MenuAction::ShowAbout => {
@@ -42642,8 +42680,12 @@ impl TangentApp {
         // frame rate of a window monitoring a microphone, focused or not:
         // 16 ms, which egui's predicted frame time turns into "now", so the
         // panel's refresh rate, all day, behind another app. Focused keeps
-        // the 16 ms; unfocused asks a tenth of a second; hidden asks nothing.
-        // A take or a capture filming the window keeps the full rate. See
+        // the 16 ms. In the background, with the switch on (how it ships),
+        // behind another app or covered asks a stream's 33 ms and never the
+        // 16, which would be the panel's 240 Hz for a stream that carries
+        // sixty; with it off, behind another app asks a tenth of a second
+        // and covered nothing. Hidden asks nothing either way. A take or a
+        // capture filming the window keeps the full rate. See
         // `host::Sight::meter_tick`. The ballistics run on real elapsed time
         // above, so a slower frame draws the same needle, only less often.
         if self
@@ -42652,7 +42694,7 @@ impl TangentApp {
             .zip(targets)
             .any(|(n, t)| (n - t).abs() > Self::VU_VISIBLE)
         {
-            if let Some(due) = self.sight.meter_tick(self.filmed, Duration::from_millis(16)) {
+            if let Some(due) = self.meter_tick(Duration::from_millis(16)) {
                 ctx.request_repaint_after(due);
             }
         }
@@ -42662,7 +42704,7 @@ impl TangentApp {
         let ctx = ui.ctx().clone();
         let os = self.os_visibility;
         self.sight = ctx.input(|i| crate::host::Sight::of(&i.raw.viewports, os));
-        self.looked_at = self.sight == crate::host::Sight::Focused;
+        self.looked_at = self.sight.looked_at(self.settings.background_meters);
         self.advance_vu(&ctx);
         self.shift_down = ctx.input(|i| i.modifiers.shift);
         // **A hand on a fader is a gesture too.** The window frame is not the
@@ -45704,10 +45746,20 @@ impl TangentApp {
         // bar and its finished result are all pushed by the host; the open
         // dialog gets this frame's copy before it draws, and the repaint
         // keeps the needle moving while the hand is still.
+        //
+        // **At the meters' pace** (`Self::meter_tick`), not 33 ms whoever
+        // is looking: an open wizard left behind another app held the window
+        // at sixty frames a second. Nothing on the road waits for a frame:
+        // the capture fills a buffer sized to the whole pass on the audio
+        // thread, its peaks are held until read, and the worker deconvolves
+        // on its own thread; a slower frame only shows the same answer later.
         let ir_watch = matches!(self.dialog, Some(Dialog::IrWizard { .. }));
+        let ir_due = self.meter_tick(Duration::from_millis(33));
         if let Some(Dialog::IrWizard { state }) = self.dialog.as_mut() {
             state.live = self.ir_live.clone();
-            ctx.request_repaint_after(Duration::from_millis(33));
+            if let Some(due) = ir_due {
+                ctx.request_repaint_after(due);
+            }
         }
         // **The suite faces are LIVE**, and there may be two of them: the
         // one in the dialog slot, and the pedal's window standing over it.
@@ -46187,11 +46239,14 @@ impl TangentApp {
             sooner(DETECT_TICK);
         }
         // The analyzer, while it is on screen and still has somewhere to go.
-        // **And only while somebody can see it.** A noise floor moves the
-        // analyzer's bins by more than `SETTLED_DB` every frame, so an
-        // unfocused window over a loaded desk would never rest on this line;
-        // it still redraws at the idle poll, which is all a picture nobody
-        // is looking at is owed.
+        // **And only while somebody can see it** (`looked_at`: focused, or
+        // in the background with the switch on, where a stream may be
+        // showing it). A noise floor moves the analyzer's bins by more than
+        // `SETTLED_DB` every frame, so an unfocused window over a loaded
+        // desk would never rest on this line; with the switch off it still
+        // redraws at the idle poll, which is all a picture nobody is looking
+        // at is owed. 33 ms is the stream's own tick, so this never asks
+        // sooner than the background allows.
         if self.looked_at
             && self.analyzer_showing()
             && (self.scope.live() || !self.analyzer.settled())
@@ -73596,33 +73651,57 @@ mod tests {").expect("the tests module")];
         (ctx, app)
     }
 
+    /// The soonest an ask of `tick` can read in a test's frame output:
+    /// egui takes its predicted frame time (1/60 s, here and on the owner's
+    /// machine) off every ask, and a millisecond for the clock.
+    fn soonest_reading_of(tick: Duration) -> Duration {
+        tick.saturating_sub(Duration::from_secs_f64(1.0 / 60.0) + Duration::from_millis(1))
+    }
+
+    /// The window as AppKit sees it with nothing but other windows over it
+    /// (or on another Space, or parked by AeroSpace): covered, capturable.
+    const COVERED: crate::host::Visibility =
+        crate::host::Visibility { app_active: false, covered: true, gone: false, known: true };
+
     /// **Focused, a voice keeps the meters at the rate they always had**:
-    /// the needles' 16 ms, which egui reads as "now".
+    /// the needles' 16 ms, which egui reads as "now". Whichever way the
+    /// background switch is set: it is about the background.
     #[test]
     fn a_monitored_voice_keeps_a_focused_window_at_the_rate_it_had() {
         let (ctx, mut app) = monitoring_desk();
-        let slow = (30..90)
-            .filter(|i| {
-                speak(&mut app, *i);
-                frame_asks_as(&ctx, &mut app, true, false) > Duration::from_millis(16)
-            })
-            .count();
-        let who = causes(&ctx);
+        let mut slow = Vec::new();
+        for stream in [true, false] {
+            app.settings.background_meters = stream;
+            let n = (30..90)
+                .filter(|i| {
+                    speak(&mut app, *i);
+                    frame_asks_as(&ctx, &mut app, true, false) > Duration::from_millis(16)
+                })
+                .count();
+            slow.push((stream, n, causes(&ctx)));
+        }
         app.license.relock_cheat();
-        assert_eq!(slow, 0, "a focused window carrying a voice was slowed on {slow} of 60 frames; asked by {who}");
+        for (stream, n, who) in slow {
+            assert_eq!(
+                n, 0,
+                "a focused window carrying a voice was slowed on {n} of 60 frames (switch on: {stream}); asked by {who}"
+            );
+        }
     }
 
-    /// **Unfocused but on screen, a voice draws the meters ten times a
-    /// second**, not at the panel's refresh rate. The owner's desk all day
-    /// behind another app: measured 2026-11-04 at about 60% of a core on
-    /// the UI thread and 32% in WindowServer, at 240 Hz, for a window
-    /// nobody was looking at. egui takes its predicted frame time (1/60 s
-    /// in a test, and on the owner's machine) off every ask, so the 100 ms
-    /// asked reads 83.3 ms here: never sooner than that, and never later
-    /// than the tick, or the meters would have stopped instead of slowed.
+    /// **Unfocused but on screen, with the background switch OFF, a voice
+    /// draws the meters ten times a second**, not at the panel's refresh
+    /// rate. The owner's desk all day behind another app: measured
+    /// 2026-11-04 at about 60% of a core on the UI thread and 32% in
+    /// WindowServer, at 240 Hz, for a window nobody was looking at. egui
+    /// takes its predicted frame time (1/60 s in a test, and on the owner's
+    /// machine) off every ask, so the 100 ms asked reads 83.3 ms here: never
+    /// sooner than that, and never later than the tick, or the meters would
+    /// have stopped instead of slowed.
     #[test]
     fn a_monitored_voice_draws_an_unfocused_window_ten_times_a_second() {
         let (ctx, mut app) = monitoring_desk();
+        app.settings.background_meters = false;
         let asks: Vec<Duration> = (30..90)
             .map(|i| {
                 speak(&mut app, i);
@@ -73632,51 +73711,133 @@ mod tests {").expect("the tests module")];
         let who = causes(&ctx);
         app.license.relock_cheat();
         let tick = crate::host::UNFOCUSED_METER_TICK;
-        let floor = tick - Duration::from_secs_f64(1.0 / 60.0) - Duration::from_millis(1);
+        let floor = soonest_reading_of(tick);
         let soonest = asks.iter().min().copied().unwrap_or(Duration::MAX);
         let latest = asks.iter().max().copied().unwrap_or(Duration::ZERO);
         assert!(soonest >= floor, "an unfocused window carrying a voice asked for {soonest:?}; asked by {who}");
         assert!(latest <= tick, "an unfocused window stopped drawing its meters: {latest:?}");
     }
 
-    /// **Hidden, a voice asks for nothing**: the window rests at the host's
-    /// idle poll like any quiet desk. Twice, because there are two roads to
-    /// hidden: egui's `minimized`, which every host but macOS keeps
-    /// current, and the host's own word, which is the only road on macOS
+    /// **With the switch ON (how it ships), the same window moves at a
+    /// stream's sixty a second**: the owner streams Tangent's window while
+    /// he works in another app, and a meter at ten a second is a stuttering
+    /// stream. Asked as `STREAM_TICK`, 33 ms, which reads about 16 ms here;
+    /// and never the needles' 16 ms, which egui would make "now" and the
+    /// panel would make 240 a second. The heart and the analyzer move too
+    /// (somebody may be watching), and they ask no sooner either.
+    #[test]
+    fn a_monitored_voice_streams_an_unfocused_window_at_sixty_a_second() {
+        let (ctx, mut app) = monitoring_desk();
+        assert!(app.settings.background_meters, "the switch does not ship on");
+        let asks: Vec<Duration> = (30..90)
+            .map(|i| {
+                speak(&mut app, i);
+                frame_asks_as(&ctx, &mut app, false, false)
+            })
+            .collect();
+        let who = causes(&ctx);
+        let looked_at = app.looked_at;
+        app.license.relock_cheat();
+        let tick = crate::host::STREAM_TICK;
+        let soonest = asks.iter().min().copied().unwrap_or(Duration::MAX);
+        let latest = asks.iter().max().copied().unwrap_or(Duration::ZERO);
+        assert!(looked_at, "an unfocused window on somebody's stream rested its heart and analyzer");
+        assert!(
+            soonest >= soonest_reading_of(tick),
+            "a streamed unfocused window asked for {soonest:?}, sooner than a stream's rate; asked by {who}"
+        );
+        assert!(latest <= tick, "a streamed unfocused window stopped drawing its meters: {latest:?}");
+    }
+
+    /// **Hidden, a voice asks for nothing, whichever way the switch is
+    /// set**: nothing can capture a window in the Dock or an app hidden with
+    /// Cmd+H, so the window rests at the host's idle poll like any quiet
+    /// desk. Twice, because there are two roads to hidden: egui's
+    /// `minimized`, which every host but macOS keeps current, and the host's
+    /// own word (`Visibility::gone`), which is the only road on macOS
     /// (egui-winit reads `minimized` there once, at the window's birth, and
     /// keeps no occlusion), where a window in the Dock reads to egui as
     /// unfocused and not minimised.
     #[test]
     fn a_monitored_voice_asks_nothing_of_a_hidden_window() {
         let (ctx, mut app) = monitoring_desk();
-        let minimized = (30..60)
+        let mut seen = Vec::new();
+        let mut i = 30;
+        for stream in [true, false] {
+            app.settings.background_meters = stream;
+            app.set_os_visibility(crate::host::Visibility::default());
+            let minimized = (0..30)
+                .map(|_| {
+                    i += 1;
+                    speak(&mut app, i);
+                    frame_asks_as(&ctx, &mut app, false, true)
+                })
+                .min()
+                .unwrap_or(Duration::ZERO);
+            seen.push((stream, "minimised", minimized, causes(&ctx)));
+            app.set_os_visibility(crate::host::Visibility { app_active: false, covered: false, gone: true, known: true });
+            let gone = (0..30)
+                .map(|_| {
+                    i += 1;
+                    speak(&mut app, i);
+                    frame_asks_as(&ctx, &mut app, false, false)
+                })
+                .min()
+                .unwrap_or(Duration::ZERO);
+            seen.push((stream, "gone by AppKit's word", gone, causes(&ctx)));
+        }
+        app.license.relock_cheat();
+        for (stream, how, soonest, who) in seen {
+            assert!(
+                soonest >= Duration::from_secs(1),
+                "a {how} window asked for {soonest:?} (switch on: {stream}); asked by {who}"
+            );
+        }
+    }
+
+    /// **Covered, on another Space or parked by AeroSpace, the switch
+    /// decides**: on, a stream is still filming the window's own picture,
+    /// so it keeps a stream's sixty a second; off, nobody can see it and it
+    /// asks for nothing, which is the window that shipped before the switch.
+    #[test]
+    fn a_monitored_voice_in_a_covered_window_streams_or_rests_by_the_switch() {
+        let (ctx, mut app) = monitoring_desk();
+        app.set_os_visibility(COVERED);
+        let on: Vec<Duration> = (30..90)
             .map(|i| {
                 speak(&mut app, i);
-                frame_asks_as(&ctx, &mut app, false, true)
+                frame_asks_as(&ctx, &mut app, false, false)
             })
-            .min()
-            .unwrap_or(Duration::ZERO);
-        let who_min = causes(&ctx);
-        app.set_os_visibility(crate::host::Visibility { app_active: false, unseen: true, known: true });
-        let unseen = (60..90)
+            .collect();
+        let who_on = causes(&ctx);
+        let sight_on = app.sight();
+        app.settings.background_meters = false;
+        let off = (90..120)
             .map(|i| {
                 speak(&mut app, i);
                 frame_asks_as(&ctx, &mut app, false, false)
             })
             .min()
             .unwrap_or(Duration::ZERO);
-        let who_unseen = causes(&ctx);
+        let who_off = causes(&ctx);
         app.license.relock_cheat();
-        assert!(minimized >= Duration::from_secs(1), "a minimised window asked for {minimized:?}; asked by {who_min}");
-        assert!(unseen >= Duration::from_secs(1), "a window AppKit says nobody can see asked for {unseen:?}; asked by {who_unseen}");
+        assert_eq!(sight_on, crate::host::Sight::Covered);
+        let tick = crate::host::STREAM_TICK;
+        let soonest = on.iter().min().copied().unwrap_or(Duration::MAX);
+        let latest = on.iter().max().copied().unwrap_or(Duration::ZERO);
+        assert!(soonest >= soonest_reading_of(tick), "a covered streamed window asked for {soonest:?}; asked by {who_on}");
+        assert!(latest <= tick, "a covered window froze its stream: {latest:?}");
+        assert!(off >= Duration::from_secs(1), "a covered window asked for {off:?} with the switch off; asked by {who_off}");
     }
 
     /// **An open insert face breathes at the same pace.** Its meters,
     /// needle and analyzer asked 33 ms for as long as it was open, moving or
     /// not, whoever was looking: one face left open on the desk held an
     /// unfocused window near sixty frames a second on its own. Focused it
-    /// still asks 33 ms; behind another app a tenth of a second; minimised
-    /// nothing (AppKit orders a face out with its parent).
+    /// still asks 33 ms; behind another app a tenth of a second with the
+    /// switch off and a stream's 33 ms with it on (never sooner); covered
+    /// the same 33 ms on and nothing off; minimised nothing either way
+    /// (AppKit orders a face out with its parent).
     #[test]
     fn an_open_face_breathes_at_the_pace_of_whoever_can_see_it() {
         let (ctx, mut app) = monitoring_desk();
@@ -73690,46 +73851,192 @@ mod tests {").expect("the tests module")];
                 })
                 .collect::<Vec<Duration>>()
         };
+        app.settings.background_meters = false;
         let focused = run(&mut app, 30, 40, true, false);
-        let unfocused = run(&mut app, 40, 70, false, false);
-        let who = causes(&ctx);
-        let minimized = run(&mut app, 70, 90, false, true);
+        let unfocused_off = run(&mut app, 40, 70, false, false);
+        let who_off = causes(&ctx);
+        app.settings.background_meters = true;
+        let unfocused_on = run(&mut app, 70, 100, false, false);
+        let who_on = causes(&ctx);
+        app.set_os_visibility(COVERED);
+        let covered_on = run(&mut app, 100, 130, false, false);
+        app.settings.background_meters = false;
+        let covered_off = run(&mut app, 130, 150, false, false);
+        app.set_os_visibility(crate::host::Visibility::default());
+        let mut minimized = Vec::new();
+        for stream in [true, false] {
+            app.settings.background_meters = stream;
+            minimized.extend(run(&mut app, 150, 170, false, true));
+        }
         let open = matches!(app.dialog, Some(Dialog::InsertFace { .. }));
         app.license.relock_cheat();
         assert!(open, "the face closed itself");
-        let tick = crate::host::UNFOCUSED_METER_TICK;
-        let floor = tick - Duration::from_secs_f64(1.0 / 60.0) - Duration::from_millis(1);
         assert!(focused.iter().all(|d| *d <= Duration::from_millis(33)), "a focused face was slowed: {focused:?}");
-        let soonest = unfocused.iter().min().copied().unwrap_or(Duration::MAX);
-        assert!(soonest >= floor, "a face behind another app asked for {soonest:?}; asked by {who}");
-        assert!(unfocused.iter().all(|d| *d <= tick), "a face behind another app stopped breathing: {unfocused:?}");
+        let tick = crate::host::UNFOCUSED_METER_TICK;
+        let soonest = unfocused_off.iter().min().copied().unwrap_or(Duration::MAX);
+        assert!(soonest >= soonest_reading_of(tick), "a face behind another app asked for {soonest:?}; asked by {who_off}");
+        assert!(unfocused_off.iter().all(|d| *d <= tick), "a face behind another app stopped breathing: {unfocused_off:?}");
+        let stream = crate::host::STREAM_TICK;
+        for (what, asks) in [("behind another app", &unfocused_on), ("covered", &covered_on)] {
+            let soonest = asks.iter().min().copied().unwrap_or(Duration::MAX);
+            assert!(soonest >= soonest_reading_of(stream), "a streamed face {what} asked for {soonest:?}; asked by {who_on}");
+            assert!(asks.iter().all(|d| *d <= stream), "a streamed face {what} stopped breathing: {asks:?}");
+        }
+        let soonest = covered_off.iter().min().copied().unwrap_or(Duration::ZERO);
+        assert!(soonest >= Duration::from_secs(1), "a face in a covered window asked for {soonest:?} with the switch off");
         let soonest = minimized.iter().min().copied().unwrap_or(Duration::ZERO);
         assert!(soonest >= Duration::from_secs(1), "a face in a minimised window asked for {soonest:?}");
     }
 
     /// **A take films the window, so its meters are not slowed for nobody.**
-    /// Unfocused, and hidden too: what the video shows is drawn at the full
-    /// rate whoever is looking.
+    /// Unfocused, covered and hidden too, with the switch either way: what
+    /// the video shows is drawn at the full rate whoever is looking.
     #[test]
     fn a_take_filming_an_unfocused_window_keeps_its_meters_at_full_rate() {
         let (ctx, mut app) = monitoring_desk();
         app.set_filmed(true);
-        let slow = (30..90)
-            .filter(|i| {
-                speak(&mut app, *i);
-                frame_asks_as(&ctx, &mut app, false, false) > Duration::from_millis(16)
-            })
-            .count();
-        let who = causes(&ctx);
-        let hidden = (90..120)
-            .filter(|i| {
-                speak(&mut app, *i);
-                frame_asks_as(&ctx, &mut app, false, true) > Duration::from_millis(16)
-            })
-            .count();
+        let mut seen = Vec::new();
+        let mut i = 30;
+        for stream in [true, false] {
+            app.settings.background_meters = stream;
+            for (how, os, minimized) in [
+                ("unfocused", crate::host::Visibility::default(), false),
+                ("covered", COVERED, false),
+                ("minimised", crate::host::Visibility::default(), true),
+            ] {
+                app.set_os_visibility(os);
+                let slow = (0..30)
+                    .filter(|_| {
+                        i += 1;
+                        speak(&mut app, i);
+                        frame_asks_as(&ctx, &mut app, false, minimized) > Duration::from_millis(16)
+                    })
+                    .count();
+                seen.push((stream, how, slow, causes(&ctx)));
+            }
+        }
         app.license.relock_cheat();
-        assert_eq!(slow, 0, "a filmed unfocused window was slowed on {slow} of 60 frames; asked by {who}");
-        assert_eq!(hidden, 0, "a filmed minimised window was slowed on {hidden} of 30 frames");
+        for (stream, how, slow, who) in seen {
+            assert_eq!(slow, 0, "a filmed {how} window was slowed on {slow} of 30 frames (switch on: {stream}); asked by {who}");
+        }
+    }
+
+    /// **The heart keeps moving for a stream.** Behind another app, with
+    /// the switch on, the heart is something a stream shows, so it asks its
+    /// `HEART_TICK` as it does focused; with the switch off it rests, as it
+    /// did before the switch. The cheater's heart, as in
+    /// `the_heart_animates_for_a_window_that_is_looked_at_and_rests_for_one_that_is_not`.
+    #[test]
+    fn the_heart_keeps_moving_behind_another_app_while_the_switch_is_on() {
+        let (ctx, mut app) = quiet_desktop(true);
+        app.settings.show_heart = true;
+        app.license.unlock_cheat();
+        assert!(app.license.cheated(), "the cheat marker did not take");
+        let _ = frame_asks_seen(&ctx, &mut app, true);
+        app.decor_nudge_until = None;
+        for _ in 0..30 {
+            let _ = frame_asks_seen(&ctx, &mut app, true);
+        }
+        let _ = frame_asks_as(&ctx, &mut app, false, false);
+        let on: Vec<Duration> = (0..30).map(|_| frame_asks_as(&ctx, &mut app, false, false)).collect();
+        let who_on = causes(&ctx);
+        app.settings.background_meters = false;
+        let _ = frame_asks_as(&ctx, &mut app, false, false);
+        let busy_off = (0..30)
+            .filter(|_| frame_asks_as(&ctx, &mut app, false, false) <= TangentApp::HEART_TICK)
+            .count();
+        let who_off = causes(&ctx);
+        app.license.relock_cheat();
+        let latest = on.iter().max().copied().unwrap_or(Duration::MAX);
+        let soonest = on.iter().min().copied().unwrap_or(Duration::ZERO);
+        assert!(latest <= TangentApp::HEART_TICK, "a streamed heart earned no frame: {latest:?}; asked by {who_on}");
+        assert!(
+            soonest >= soonest_reading_of(crate::host::STREAM_TICK),
+            "a streamed heart asked sooner than a stream's rate: {soonest:?}"
+        );
+        assert_eq!(busy_off, 0, "a heart behind another app asked for {busy_off} of 30 frames with the switch off; asked by {who_off}");
+    }
+
+    /// **And so does a live analyzer**, behind another app or covered, at
+    /// its 33 ms, the stream's own tick; with the switch off it rests.
+    #[test]
+    fn a_live_analyzer_keeps_moving_for_a_stream() {
+        let (ctx, mut app) = quiet_desktop(true);
+        if app.license.cheated() {
+            return;
+        }
+        let _ = settle(&ctx, &mut app);
+        assert!(app.analyzer_showing(), "the band is open with no camera, so the analyzer shows");
+        let n = 8_192usize;
+        let loud: Vec<f32> = (0..n * 2)
+            .map(|i| ((i / 2) as f32 * 0.1).sin() * 0.9)
+            .collect();
+        let ask = |app: &mut TangentApp, covered: bool| {
+            app.set_os_visibility(if covered { COVERED } else { crate::host::Visibility::default() });
+            app.scope_feed(&loud, n as f32 / 48_000.0, 48_000.0);
+            frame_asks_as(&ctx, app, false, false)
+        };
+        for covered in [false, true] {
+            app.settings.background_meters = true;
+            let asked = ask(&mut app, covered);
+            assert!(
+                asked <= crate::host::STREAM_TICK && asked >= soonest_reading_of(crate::host::STREAM_TICK),
+                "a streamed live analyzer (covered: {covered}) asked for {asked:?}; asked by {}",
+                causes(&ctx)
+            );
+            app.settings.background_meters = false;
+            let asked = ask(&mut app, covered);
+            assert!(
+                asked > crate::host::STREAM_TICK,
+                "an unseen analyzer (covered: {covered}) still asks for {asked:?} with the switch off; asked by {}",
+                causes(&ctx)
+            );
+        }
+    }
+
+    /// **An open IR wizard keeps the meters' pace**, not 33 ms whoever is
+    /// looking: its needle and progress bar are pushed by the host and only
+    /// shown here, so a slower frame shows the same road later and loses
+    /// nothing (the capture is filled on the audio thread, the peaks are
+    /// held until read, the worker runs on its own thread). Focused 33 ms;
+    /// behind another app a tenth of a second off and a stream's 33 ms on;
+    /// covered nothing off and 33 ms on; minimised nothing.
+    #[test]
+    fn an_open_ir_wizard_keeps_the_meters_pace() {
+        let (ctx, mut app) = quiet_desktop(false);
+        let _ = settle(&ctx, &mut app);
+        app.open_ir_wizard();
+        let run = |app: &mut TangentApp, frames: usize, os, focused: bool, minimized: bool, stream: bool| {
+            app.settings.background_meters = stream;
+            app.set_os_visibility(os);
+            (0..frames).map(|_| frame_asks_as(&ctx, app, focused, minimized)).collect::<Vec<Duration>>()
+        };
+        let none = crate::host::Visibility::default();
+        let focused = run(&mut app, 10, none, true, false, false);
+        let unfocused_off = run(&mut app, 20, none, false, false, false);
+        let who = causes(&ctx);
+        let unfocused_on = run(&mut app, 20, none, false, false, true);
+        let covered_on = run(&mut app, 20, COVERED, false, false, true);
+        let covered_off = run(&mut app, 20, COVERED, false, false, false);
+        let mut minimized = run(&mut app, 20, none, false, true, true);
+        minimized.extend(run(&mut app, 20, none, false, true, false));
+        let open = app.ir_wizard_open();
+        assert!(open, "the wizard closed itself");
+        assert!(focused.iter().all(|d| *d <= Duration::from_millis(33)), "a focused wizard was slowed: {focused:?}");
+        let tick = crate::host::UNFOCUSED_METER_TICK;
+        let soonest = unfocused_off.iter().min().copied().unwrap_or(Duration::MAX);
+        assert!(soonest >= soonest_reading_of(tick), "a wizard behind another app asked for {soonest:?}; asked by {who}");
+        assert!(unfocused_off.iter().all(|d| *d <= tick), "a wizard behind another app stopped: {unfocused_off:?}");
+        let stream = crate::host::STREAM_TICK;
+        for (what, asks) in [("behind another app", &unfocused_on), ("covered", &covered_on)] {
+            let soonest = asks.iter().min().copied().unwrap_or(Duration::MAX);
+            assert!(soonest >= soonest_reading_of(stream), "a streamed wizard {what} asked for {soonest:?}");
+            assert!(asks.iter().all(|d| *d <= stream), "a streamed wizard {what} stopped: {asks:?}");
+        }
+        for (what, asks) in [("covered with the switch off", &covered_off), ("minimised", &minimized)] {
+            let soonest = asks.iter().min().copied().unwrap_or(Duration::ZERO);
+            assert!(soonest >= Duration::from_secs(1), "a wizard {what} asked for {soonest:?}");
+        }
     }
 
     /// **A debounced settings write earns its own frame.** The drain lives

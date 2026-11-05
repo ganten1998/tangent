@@ -242,6 +242,14 @@ impl Gesture {
 /// behind another app. The desktop binary asks AppKit and hands the answer
 /// across in this, once a frame.
 ///
+/// **Two ways of being unseen, because a stream can film one of them.** A
+/// window that is covered, on another Space or parked off the screen still
+/// has its own picture, and a screen-sharing app (Discord streaming the
+/// window while the owner works in another app) captures that picture
+/// whatever is in front of it. A window in the Dock or an app hidden with
+/// Cmd+H draws nothing anybody can capture. `covered` is the first and
+/// `gone` the second; a host never sets both.
+///
 /// **All-false is the honest answer for every host that cannot say**, and
 /// `known` is what tells it from "visible, and not the active app": only a
 /// host that sets it is believed. Nothing here may be a platform type, for
@@ -252,15 +260,19 @@ pub struct Visibility {
     /// which may be a plugin's own editor window that egui has never heard
     /// of. The owner working inside Tangent, as opposed to in another app.
     pub app_active: bool,
-    /// The main window cannot be seen at all: minimised, the app hidden, on
-    /// another Space, wholly covered, or parked off the screen with no more
-    /// than a sliver showing.
-    pub unseen: bool,
-    /// The two above are real answers, not defaults.
+    /// Nobody can see the main window, but its picture is still there to
+    /// be captured: wholly covered by other windows, on another Space, or
+    /// parked off the screen with no more than a sliver showing (how
+    /// AeroSpace hides the windows of another workspace).
+    pub covered: bool,
+    /// The main window is off the screen altogether: minimised into the
+    /// Dock, or the app hidden. Nothing draws it and nothing can film it.
+    pub gone: bool,
+    /// The fields above are real answers, not defaults.
     pub known: bool,
 }
 
-/// **Who can see the main window this frame**, in the three states the
+/// **Who can see the main window this frame**, in the four states the
 /// window's pace is decided by.
 ///
 /// The owner keeps Tangent open all day under a tiling manager, on screen
@@ -270,7 +282,10 @@ pub struct Visibility {
 /// egui's `predicted_dt` turns into an immediate frame, so the panel's 240
 /// Hz) and the host's ledger `LIVE_TICK`. Measured 2026-11-04: the UI thread
 /// at about 60% of a core and WindowServer at 32%, for a window nobody was
-/// looking at. See [`Sight::meter_tick`] for what each state is owed now.
+/// looking at. See [`Sight::meter_tick`] for what each state is owed now,
+/// which also depends on the owner's background switch
+/// (`Settings::background_meters`): streaming the window to somebody else
+/// is somebody looking at it.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub enum Sight {
     /// Somebody is working in the app, or nobody has said yet (the first
@@ -279,20 +294,39 @@ pub enum Sight {
     Focused,
     /// On screen, while another app has the keyboard.
     Unfocused,
-    /// Minimised, hidden, or (where the host can tell) covered, on another
-    /// Space or parked off the screen.
+    /// Where the host can tell: covered, on another Space or parked off the
+    /// screen. Nobody at this desk can see it, and a stream still can
+    /// ([`Visibility::covered`]).
+    Covered,
+    /// Minimised or the app hidden: nothing can see it, a stream included.
     Hidden,
 }
 
 /// **How often a moving meter is redrawn in a window that is on screen but
-/// not focused**: ten times a second, asked as 100 ms (egui takes its
-/// predicted frame time off every ask, so about twelve in practice). Enough
-/// to see a voice is getting through from the corner of an eye, and a tenth
-/// of the frames a focused desk spends showing the same thing.
+/// not focused, with the background switch OFF**: ten times a second, asked
+/// as 100 ms (egui takes its predicted frame time off every ask, so about
+/// twelve in practice). Enough to see a voice is getting through from the
+/// corner of an eye, and a tenth of the frames a focused desk spends showing
+/// the same thing.
 pub const UNFOCUSED_METER_TICK: std::time::Duration = std::time::Duration::from_millis(100);
 
+/// **How often a moving display is redrawn in the background with the
+/// switch ON**: a stream's frame rate, sixty a second, asked as 33 ms.
+///
+/// The arithmetic is egui's, not ours: `request_repaint_after` takes the
+/// predicted frame time (`RawInput::predicted_dt`, 1/60 s) off every ask
+/// before it schedules the frame, so 33 ms is due about 16 ms after the
+/// frame that asked, which is one frame in two of a 120 Hz panel and one in
+/// four of the owner's 240 Hz one: about sixty a second. Anything asked
+/// under 1/60 s (the VU needles' 16 ms) is due at once, which is the
+/// panel's own refresh rate; that is why nothing Sight-paced may ask
+/// sooner than this in the background ([`Sight::meter_tick`] holds every
+/// ask to it). Sixty is what a screen-sharing stream carries at most, so a
+/// faster frame would be drawn for nobody.
+pub const STREAM_TICK: std::time::Duration = std::time::Duration::from_millis(33);
+
 impl Sight {
-    /// **The three states, from what egui heard and what the host saw.**
+    /// **The four states, from what egui heard and what the host saw.**
     ///
     /// In this order, and the order is the policy:
     ///
@@ -305,10 +339,13 @@ impl Sight {
     ///    occlusion answers, a focused window is never slowed.
     /// 3. egui has not said whether the main window has focus: `Focused`,
     ///    which is what the window was treated as before anybody asked.
-    /// 4. The host knows the main window cannot be seen: `Hidden`.
-    /// 5. The host knows the app is the active one, its keyboard in a window
+    /// 4. The host knows the main window is gone (minimised, app hidden):
+    ///    `Hidden`.
+    /// 5. The host knows it is covered, on another Space or parked:
+    ///    `Covered`.
+    /// 6. The host knows the app is the active one, its keyboard in a window
     ///    egui does not own (a plugin's native editor): `Focused`.
-    /// 6. Otherwise: `Unfocused`.
+    /// 7. Otherwise: `Unfocused`.
     pub fn of(viewports: &egui::ViewportIdMap<egui::ViewportInfo>, os: Visibility) -> Self {
         let root = viewports.get(&egui::ViewportId::ROOT);
         if root.and_then(|v| v.minimized) == Some(true) {
@@ -320,8 +357,11 @@ impl Sight {
         if root.and_then(|v| v.focused).is_none() {
             return Self::Focused;
         }
-        if os.known && os.unseen {
+        if os.known && os.gone {
             return Self::Hidden;
+        }
+        if os.known && os.covered {
+            return Self::Covered;
         }
         if os.known && os.app_active {
             return Self::Focused;
@@ -329,29 +369,55 @@ impl Sight {
         Self::Unfocused
     }
 
-    /// **How soon a meter whose picture moved may ask for its next frame**,
-    /// given the rate it asks for in a focused window (`full`).
+    /// **How soon a live display whose picture moved may ask for its next
+    /// frame**, given the rate it asks for in a focused window (`full`),
+    /// and whether the owner's background switch is on (`stream`).
     ///
-    /// Focused: `full`, as it always was. Unfocused: no sooner than
-    /// [`UNFOCUSED_METER_TICK`]. Hidden: never, the meters ask nothing and
-    /// the window rests at whatever else is asking (the host's idle poll,
-    /// while an engine runs).
+    /// | sight     | switch on                 | switch off                         |
+    /// |-----------|---------------------------|------------------------------------|
+    /// | Focused   | `full`                    | `full`                             |
+    /// | Unfocused | no sooner than [`STREAM_TICK`] | no sooner than [`UNFOCUSED_METER_TICK`] |
+    /// | Covered   | no sooner than [`STREAM_TICK`] | never                         |
+    /// | Hidden    | never                     | never                              |
     ///
-    /// **`filmed` overrides all three**: a take rolling or a camera or window
+    /// "Never" asks nothing: the window rests at whatever else is asking
+    /// (the host's idle poll, while an engine runs). Switch on, a window
+    /// behind another app or covered is being streamed as far as anybody
+    /// here can tell, so it moves at a stream's rate and no faster; Hidden
+    /// stops whatever the switch says, because nothing can capture a window
+    /// in the Dock or an app hidden with Cmd+H.
+    ///
+    /// **`filmed` overrides all of it**: a take rolling or a camera or window
     /// capture running films the Tangent window itself, so a meter slowed
     /// for nobody would be a meter stuttering in the video. Only the frame
     /// rate is decided here; what the engine hears, monitors and sends is
     /// on the audio threads and never waits for a frame.
     pub fn meter_tick(
         self,
+        stream: bool,
         filmed: bool,
         full: std::time::Duration,
     ) -> Option<std::time::Duration> {
         match self {
             _ if filmed => Some(full),
             Self::Focused => Some(full),
+            Self::Unfocused | Self::Covered if stream => Some(full.max(STREAM_TICK)),
             Self::Unfocused => Some(full.max(UNFOCUSED_METER_TICK)),
-            Self::Hidden => None,
+            Self::Covered | Self::Hidden => None,
+        }
+    }
+
+    /// **Whether the animators whose whole job is to be looked at (the
+    /// heart, the analyzer) should move this frame.** Focused, always; with
+    /// the background switch on, also behind another app or covered, where
+    /// a stream may be showing them to somebody. Hidden, never. Their asks
+    /// are 33 ms or slower, so in the background they never ask sooner than
+    /// [`STREAM_TICK`].
+    pub fn looked_at(self, stream: bool) -> bool {
+        match self {
+            Self::Focused => true,
+            Self::Unfocused | Self::Covered => stream,
+            Self::Hidden => false,
         }
     }
 
@@ -360,9 +426,13 @@ impl Sight {
         match self {
             Self::Focused => "focused",
             Self::Unfocused => "unfocused",
+            Self::Covered => "covered",
             Self::Hidden => "hidden",
         }
     }
+
+    /// Every state, in declared order: the pace probe's bits.
+    pub const ALL: [Sight; 4] = [Self::Focused, Self::Unfocused, Self::Covered, Self::Hidden];
 }
 
 #[cfg(test)]
@@ -379,13 +449,15 @@ mod sight_tests {
         m
     }
 
-    const MAC_BEHIND: Visibility = Visibility { app_active: false, unseen: false, known: true };
-    const MAC_UNSEEN: Visibility = Visibility { app_active: false, unseen: true, known: true };
-    const MAC_ACTIVE: Visibility = Visibility { app_active: true, unseen: false, known: true };
+    const MAC_BEHIND: Visibility = Visibility { app_active: false, covered: false, gone: false, known: true };
+    const MAC_COVERED: Visibility = Visibility { app_active: false, covered: true, gone: false, known: true };
+    const MAC_GONE: Visibility = Visibility { app_active: false, covered: false, gone: true, known: true };
+    const MAC_ACTIVE: Visibility = Visibility { app_active: true, covered: false, gone: false, known: true };
 
-    /// **egui's own word, on a host that adds nothing.** Unknown is focused,
-    /// as the window always was; minimised beats focused, as `looked_at`
-    /// always had it.
+    /// **egui's own word, on a host that adds nothing** (Windows, Linux,
+    /// FreeBSD). Unknown is focused, as the window always was; minimised
+    /// beats focused, as `looked_at` always had it; and with nothing to
+    /// say about occlusion a host like that never reports `Covered`.
     #[test]
     fn the_sight_from_egui_alone() {
         let none = Visibility::default();
@@ -396,28 +468,47 @@ mod sight_tests {
         assert_eq!(Sight::of(&root(Some(false), Some(true)), none), Sight::Hidden);
         assert_eq!(Sight::of(&root(Some(true), Some(true)), none), Sight::Hidden);
         // A host that cannot tell says nothing, whatever its fields hold.
-        let unknown = Visibility { unseen: true, app_active: true, known: false };
+        let unknown = Visibility { covered: true, gone: true, app_active: true, known: false };
+        assert_eq!(Sight::of(&root(Some(false), Some(false)), unknown), Sight::Unfocused);
+        let unknown = Visibility { covered: true, ..unknown };
         assert_eq!(Sight::of(&root(Some(false), Some(false)), unknown), Sight::Unfocused);
     }
 
-    /// **What macOS adds**: the minimised, hidden or covered window egui
-    /// cannot see, and the active app whose keyboard is in a plugin's own
-    /// window. And egui's focus is never overruled by it.
+    /// **What macOS adds**: the minimised or hidden window egui cannot see
+    /// (`Hidden`), the covered, other-Space or parked one (`Covered`), and
+    /// the active app whose keyboard is in a plugin's own window. And egui's
+    /// focus is never overruled by any of it.
     #[test]
     fn the_sight_with_the_hosts_word() {
         assert_eq!(Sight::of(&root(Some(false), Some(false)), MAC_BEHIND), Sight::Unfocused);
-        assert_eq!(Sight::of(&root(Some(false), Some(false)), MAC_UNSEEN), Sight::Hidden);
+        assert_eq!(Sight::of(&root(Some(false), Some(false)), MAC_COVERED), Sight::Covered);
+        assert_eq!(Sight::of(&root(Some(false), Some(false)), MAC_GONE), Sight::Hidden);
         assert_eq!(Sight::of(&root(Some(false), Some(false)), MAC_ACTIVE), Sight::Focused);
+        for os in [MAC_COVERED, MAC_GONE] {
+            assert_eq!(
+                Sight::of(&root(Some(true), Some(false)), os),
+                Sight::Focused,
+                "an occlusion answer slowed a focused window: {os:?}"
+            );
+        }
+        // egui's minimised still wins over everything the host says.
+        assert_eq!(Sight::of(&root(Some(false), Some(true)), MAC_COVERED), Sight::Hidden);
+        assert_eq!(Sight::of(&root(Some(false), Some(true)), MAC_ACTIVE), Sight::Hidden);
+        // Gone beats covered: a host that somehow said both is believed on
+        // the one that stops a stream too.
+        let both = Visibility { covered: true, gone: true, ..MAC_BEHIND };
+        assert_eq!(Sight::of(&root(Some(false), Some(false)), both), Sight::Hidden);
+        let active_gone = Visibility { app_active: true, ..MAC_GONE };
         assert_eq!(
-            Sight::of(&root(Some(true), Some(false)), MAC_UNSEEN),
-            Sight::Focused,
-            "an occlusion answer slowed a focused window"
-        );
-        let both = Visibility { app_active: true, unseen: true, known: true };
-        assert_eq!(
-            Sight::of(&root(Some(false), Some(false)), both),
+            Sight::of(&root(Some(false), Some(false)), active_gone),
             Sight::Hidden,
             "a main window nobody can see is hidden, whichever window of ours has the keyboard"
+        );
+        let active_covered = Visibility { app_active: true, ..MAC_COVERED };
+        assert_eq!(
+            Sight::of(&root(Some(false), Some(false)), active_covered),
+            Sight::Covered,
+            "a covered main window is covered, whichever window of ours has the keyboard"
         );
     }
 
@@ -431,22 +522,93 @@ mod sight_tests {
             egui::ViewportInfo { focused: Some(true), ..Default::default() },
         );
         assert_eq!(Sight::of(&m, MAC_BEHIND), Sight::Focused);
+        assert_eq!(Sight::of(&m, MAC_COVERED), Sight::Focused);
         assert_eq!(Sight::of(&m, Visibility::default()), Sight::Focused);
     }
 
-    /// The ticks: focused unchanged, unfocused no sooner than a tenth of a
-    /// second (and never SOONER than the focused rate asked for), hidden
-    /// nothing, and filmed is full rate in every state.
+    /// **The whole table**: every sight, the switch on and off, filmed and
+    /// not, at the VU needles' 16 ms and at the host's 33 ms. Switch off is
+    /// exactly what shipped before the switch (unfocused a tenth of a
+    /// second, covered and hidden nothing); switch on keeps the background
+    /// at a stream's rate and never sooner (the 16 ms ask is held to 33);
+    /// hidden asks nothing either way; filmed is full rate everywhere.
     #[test]
     fn each_sight_is_owed_its_meter_tick() {
-        let full = Duration::from_millis(16);
-        assert_eq!(Sight::Focused.meter_tick(false, full), Some(full));
-        assert_eq!(Sight::Unfocused.meter_tick(false, full), Some(UNFOCUSED_METER_TICK));
-        assert_eq!(Sight::Hidden.meter_tick(false, full), None);
-        for s in [Sight::Focused, Sight::Unfocused, Sight::Hidden] {
-            assert_eq!(s.meter_tick(true, full), Some(full), "{s:?} slowed a filmed meter");
+        let vu = Duration::from_millis(16);
+        let host = Duration::from_millis(33);
+        let s = Some;
+        #[rustfmt::skip]
+        let table: [(Sight, bool, Duration, Option<Duration>); 16] = [
+            // sight             stream  full   asked
+            (Sight::Focused,   true,  vu,   s(vu)),
+            (Sight::Focused,   false, vu,   s(vu)),
+            (Sight::Unfocused, true,  vu,   s(STREAM_TICK)),
+            (Sight::Unfocused, false, vu,   s(UNFOCUSED_METER_TICK)),
+            (Sight::Covered,   true,  vu,   s(STREAM_TICK)),
+            (Sight::Covered,   false, vu,   None),
+            (Sight::Hidden,    true,  vu,   None),
+            (Sight::Hidden,    false, vu,   None),
+            (Sight::Focused,   true,  host, s(host)),
+            (Sight::Focused,   false, host, s(host)),
+            (Sight::Unfocused, true,  host, s(STREAM_TICK)),
+            (Sight::Unfocused, false, host, s(UNFOCUSED_METER_TICK)),
+            (Sight::Covered,   true,  host, s(STREAM_TICK)),
+            (Sight::Covered,   false, host, None),
+            (Sight::Hidden,    true,  host, None),
+            (Sight::Hidden,    false, host, None),
+        ];
+        for (sight, stream, full, want) in table {
+            assert_eq!(
+                sight.meter_tick(stream, false, full),
+                want,
+                "{sight:?}, switch {}, asking {full:?}",
+                if stream { "on" } else { "off" }
+            );
+            for stream in [true, false] {
+                assert_eq!(sight.meter_tick(stream, true, full), Some(full), "{sight:?} slowed a filmed meter");
+            }
         }
+        // Never SOONER than the focused rate asked for, in any state.
         let slow = Duration::from_millis(250);
-        assert_eq!(Sight::Unfocused.meter_tick(false, slow), Some(slow));
+        for sight in [Sight::Unfocused, Sight::Covered] {
+            assert_eq!(sight.meter_tick(true, false, slow), Some(slow));
+        }
+        assert_eq!(Sight::Unfocused.meter_tick(false, false, slow), Some(slow));
+        // And the stream tick is the 60-a-second ask the docs promise:
+        // nothing in the background is due at once.
+        assert_eq!(STREAM_TICK, Duration::from_millis(33));
+        assert!(STREAM_TICK.as_secs_f64() > 1.0 / 60.0);
+        for sight in [Sight::Unfocused, Sight::Covered, Sight::Hidden] {
+            for stream in [true, false] {
+                if let Some(d) = sight.meter_tick(stream, false, vu) {
+                    assert!(d >= STREAM_TICK, "{sight:?} asked {d:?} in the background");
+                }
+            }
+        }
+    }
+
+    /// **The heart and the analyzer move where somebody may be watching**:
+    /// focused always, behind another app or covered only while the switch
+    /// says a stream may be showing them, hidden never.
+    #[test]
+    fn who_is_looking_follows_the_switch() {
+        for stream in [true, false] {
+            assert!(Sight::Focused.looked_at(stream));
+            assert!(!Sight::Hidden.looked_at(stream));
+            assert_eq!(Sight::Unfocused.looked_at(stream), stream);
+            assert_eq!(Sight::Covered.looked_at(stream), stream);
+        }
+    }
+
+    /// The probe's words are four different words, so covered can be told
+    /// from hidden in its line, and `ALL` is the declared order its bits
+    /// are read in.
+    #[test]
+    fn the_probe_tells_covered_from_hidden() {
+        let names: Vec<&str> = Sight::ALL.iter().map(|s| s.name()).collect();
+        assert_eq!(names, ["focused", "unfocused", "covered", "hidden"]);
+        for (i, s) in Sight::ALL.iter().enumerate() {
+            assert_eq!(*s as usize, i, "{s:?} is out of declared order");
+        }
     }
 }

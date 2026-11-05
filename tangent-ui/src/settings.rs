@@ -2100,6 +2100,24 @@ pub struct Settings {
     /// itself when it sees a reader attach; this is the switch for saying so
     /// by hand.
     pub screen_reader_mode: bool,
+    /// **The window's live displays keep moving while it is in the
+    /// background**: the meters, an open face, the heart, the analyzer, the
+    /// free-running click's picture and the IR wizard, at a stream's sixty
+    /// a second (`host::STREAM_TICK`) when the window is behind another app,
+    /// covered, on another Space or parked off the screen.
+    ///
+    /// **On by default, the owner's ruling (2026-11-04)**: he streams the
+    /// Tangent window (Discord) while working in another app, and a window
+    /// that rested its meters the moment it lost focus froze the stream. Off
+    /// is the resting window that shipped first: ten a second behind another
+    /// app, nothing at all covered or parked. Minimised or the app hidden
+    /// stops either way, because nothing can capture those. See
+    /// `host::Sight::meter_tick` for the whole table.
+    ///
+    /// Written to the file only when OFF, since on is how it ships, so a file
+    /// from before this key reads as on and an untouched one keeps its shape.
+    /// View > Window is where it is switched.
+    pub background_meters: bool,
     /// The main window's size, if the user has ever chosen one.
     ///
     /// **Absent means "the size its bands come to"**, which is what every
@@ -2258,6 +2276,7 @@ impl Default for Settings {
             desk_refused: None,
             desk_notice: None,
             screen_reader_mode: false,
+            background_meters: true,
             window_w: None,
             window_h: None,
             dark_roles: std::collections::BTreeMap::new(),
@@ -4000,6 +4019,9 @@ impl Settings {
         take_bool(&mut map, "midi_pedal_lane", &mut s.midi_pedal_lane);
         take_bool(&mut map, "arr_master_row", &mut s.arr_master_row);
         take_bool(&mut map, "heart_animate", &mut s.heart_animate);
+        // Absent in every file from before the switch, which leaves the
+        // default: on.
+        take_bool(&mut map, "background_meters", &mut s.background_meters);
         if let Some(v) = map.shift_remove("heart_slot") {
             if let Some(n) = v.as_i64() {
                 s.heart_slot = n;
@@ -5762,6 +5784,13 @@ impl Settings {
         if self.start_stop != crate::motor::StartStop::default() {
             map.insert("start_stop".into(), self.start_stop.to_json());
         }
+        // **The background switch**, at the END like every additive key, and
+        // written only when OFF, since on is how it ships: a machine that
+        // never touched it keeps its byte-for-byte file, and a file from
+        // before the key reads as on.
+        if !self.background_meters {
+            map.insert("background_meters".into(), Value::Bool(false));
+        }
         for (k, v) in &self.extra {
             map.insert(k.clone(), v.clone());
         }
@@ -6044,6 +6073,9 @@ impl Settings {
     fn take_layout(&mut self, fresh: &Self) {
         self.window_size_percent = fresh.window_size_percent;
         self.borderless_mode = fresh.borderless_mode;
+        // How the window paces itself in the background is a question about
+        // the window, asked in the same View > Window hover as the border.
+        self.background_meters = fresh.background_meters;
         self.window_x = fresh.window_x;
         self.window_y = fresh.window_y;
         // The SIZE as well as the position, or "puts the window back to its
@@ -8071,6 +8103,9 @@ mod tests {
         // The tape's start and stop, by hand for the same reason: written
         // only once it is moved off the shipped setting.
         out.start_stop = crate::motor::StartStop::new(true, 1.5, 3.0);
+        // The background switch, by hand for the same reason: written only
+        // when OFF, so a first launch's map never shows it.
+        out.background_meters = false;
         out
     }
 
@@ -9002,6 +9037,52 @@ mod tests {
         assert_eq!(*keys.last().unwrap(), "future_key");
         // custom_font_path is absent when None
         assert!(!out.contains_key("custom_font_path"));
+    }
+
+    /// **The background switch ships ON, an old file reads ON, and OFF is
+    /// what the file remembers.** The owner's ruling: streaming the window
+    /// while he works in another app is the case it exists for, so a file
+    /// from before the key (every file on every machine today) must not
+    /// quietly opt anybody out. Written only when off, like the heart's
+    /// drift, so an untouched file keeps its byte-for-byte shape; at the
+    /// END, ahead only of a newer build's keys; and put back by the Layout
+    /// reset, beside the border it shares a hover with.
+    #[test]
+    fn the_background_switch_ships_on_and_remembers_off() {
+        assert!(Settings::default().background_meters, "the default is not on");
+        assert!(Settings::first_launch().background_meters, "a first launch is not on");
+        // A file written before the key existed.
+        let old = Settings::from_map(map_of(r#"{"dark_mode": true, "borderless_mode": true}"#));
+        assert!(old.background_meters, "a settings file from before the switch read as off");
+        // An untouched desk writes nothing for it.
+        assert!(!Settings::first_launch().to_map().contains_key("background_meters"));
+        assert!(!Settings::default().to_map().contains_key("background_meters"));
+        // Off round-trips, through the map and through the file's own text.
+        let mut off = Settings::first_launch();
+        off.extra.insert("from_a_newer_build".into(), Value::from(1));
+        off.background_meters = false;
+        let map = off.to_map();
+        assert_eq!(map.get("background_meters"), Some(&Value::Bool(false)));
+        let keys: Vec<&str> = map.keys().map(String::as_str).collect();
+        assert_eq!(
+            keys[keys.len() - 2..],
+            ["background_meters", "from_a_newer_build"],
+            "the switch is not written at the end, ahead only of the extras"
+        );
+        assert!(!Settings::from_map(map).background_meters, "off did not survive the map");
+        assert!(!Settings::from_json(&off.to_json()).background_meters, "off did not survive the file");
+        // And back on writes nothing again, rather than `true`.
+        off.background_meters = true;
+        assert!(!off.to_map().contains_key("background_meters"));
+        // A file that says on in so many words reads on too.
+        assert!(Settings::from_map(map_of(r#"{"background_meters": true}"#)).background_meters);
+        // The Layout reset turns it back on; Colours does not touch it.
+        let mut s = Settings::first_launch();
+        s.background_meters = false;
+        s.reset(ResetScope::Colours);
+        assert!(!s.background_meters, "the colours reset touched the window's pacing");
+        s.reset(ResetScope::Layout);
+        assert!(s.background_meters, "the layout reset left the switch off");
     }
 
     fn map_of(json: &str) -> Map<String, Value> {
