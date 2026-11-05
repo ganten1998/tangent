@@ -3296,6 +3296,40 @@ mod tests {
         );
     }
 
+    /// **No offline build carries the click**, whatever the band says.
+    ///
+    /// The live sends carry what the speakers get, click included (the
+    /// owner, 2026-11-04: "Always send it"), and a file is not a send: an
+    /// export is the offline engine's own output, never the sends' ring, and
+    /// the builder switches the click off (`full_build_with`). An app whose
+    /// metronome is on, at full gain and in the take, on a desk with nothing
+    /// else in it: the export's engine and the probe's are silent for two
+    /// seconds rolled from 0:00. A builder that furnished the band's click
+    /// turns this red.
+    #[test]
+    fn no_offline_build_carries_the_click() {
+        let mut s = blank();
+        s.metronome_on = true;
+        s.metronome_gain = 1.0;
+        s.metronome_in_take = true;
+        let app = app_with(s);
+        assert!(app.metronome_on(), "the band's click is not on, so nothing was proved");
+        let export = BuildFor::Export(tangent_ui::ports::ProjectExportSpec { rate: RATE, ..Default::default() });
+        for (what, build) in [("the export", export), ("the probe", BuildFor::Probe)] {
+            let Built { engine: mut e, .. } = full_build(&app, RATE, Timebase::new(), build).expect("an offline engine");
+            e.set_transport(1, 0);
+            e.set_rolling(true);
+            let mut out = vec![0.0f32; 512 * 2];
+            let mut loudest = 0.0f32;
+            for _ in 0..(2 * RATE as usize).div_ceil(512) {
+                out.fill(0.0);
+                e.render_offline(&mut out);
+                loudest = out.iter().fold(loudest, |m, v| m.max(v.abs()));
+            }
+            assert_eq!(loudest, 0.0, "{what}: the click reached an offline render");
+        }
+    }
+
     /// **The corpus is not vacuous**, on every platform: every master and
     /// every freeze has sound in it, and so does every stem of a lane that
     /// is heard. A golden of silence would pin nothing.
