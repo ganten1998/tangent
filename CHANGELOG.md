@@ -23,19 +23,33 @@ Versions 1.x are the original Python/Qt app; 2.x is the Rust rewrite.
 - **A tempo change is no longer lost when the audio engine is briefly
   busy.** A change the engine could not take at once was dropped until the
   next one. It is now sent again on the next frame.
+- **The metronome reaches whoever listens to Send to Device or Stream to
+  OBS.** Both carried the master from before the click joined it, so a call
+  or a stream fed from them, Discord included, never heard the metronome or
+  the count-in. They now carry what your speakers play, click included, at
+  the level you hear it. Takes still leave the click out unless you ask for
+  it, and exports never have it.
 
 ### Changed
 
-- **A Tangent window you are not looking at no longer redraws its meters at
-  full speed.** With a microphone monitored and the window behind another
-  app, the moving meters kept the window redrawing at the screen's refresh
-  rate, about 60 % of a processor core on a 240 Hz display. An unfocused
-  window now redraws its meters about ten times a second, and a minimised,
-  hidden or covered window, or one on another Space, stops redrawing them
-  until it is seen again. A focused window, a take and a camera or window
-  capture keep the full rate, and monitoring itself is unchanged. The heart
-  and the analyzer now also keep moving while a plugin's own window has the
-  keyboard.
+- **A Tangent window in the background no longer redraws at the screen's
+  refresh rate.** With a microphone monitored and the window behind another
+  app, the moving meters kept it redrawing at full speed, about 60 % of a
+  processor core on a 240 Hz display. A window you are not looking at now
+  moves its meters, needles, heart and analyzer at most 60 times a second,
+  so a Discord stream of the window stays live while it is behind another
+  app, covered, or on another Space or workspace. A minimised or hidden
+  window stops redrawing them until it is seen again. For the lowest load,
+  choose View > Window > Rest Meters in the Background: an unfocused window
+  then redraws its meters about ten times a second, and a covered one not
+  at all. A focused window, a take and a camera or window capture keep the
+  full rate, and monitoring itself is unchanged. The heart and the analyzer
+  now also keep moving while a plugin's own window has the keyboard.
+- **An open plugin window no longer keeps Tangent redrawing at full speed**
+  on macOS and Windows. Tangent only needed to notice the window closing,
+  which it now does within a quarter of a second.
+- **The metronome running on its own and the IR Wizard follow the meters'
+  pace** while the window is in the background.
 
 ## [5.3.0] - 2026-10-20
 

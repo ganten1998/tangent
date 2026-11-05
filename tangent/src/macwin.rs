@@ -415,7 +415,7 @@ mod parked_tests {
         assert!(parked(rect(2556.0, 100.0, 1600.0, 900.0), screen), "a strip down the right edge");
         assert!(parked(rect(3000.0, 100.0, 1600.0, 900.0), screen), "wholly off");
         let sliver = rect(2559.0, -899.0, 1600.0, 900.0);
-        assert_eq!(unseen(false, false, || parked(sliver, screen)), Unseen::Covered, "a parked window is gone");
+        assert_eq!(unseen(false, false, || parked(sliver, screen)), Unseen::Covered, "a parked window is covered");
         let shown = rect(100.0, 100.0, 1600.0, 900.0);
         assert_eq!(unseen(false, false, || parked(shown, screen)), Unseen::Seen);
     }
