@@ -53,13 +53,24 @@
 //! ```text
 //!                   slot gain
 //!   instrument 1 ──►(×)─┐
-//!   instrument 2 ──►(×)─┼─► stereo sum ─┬──────────────► device mix ──► speakers
-//!   instrument 3 ──►(×)─┘               │                 (+ click, always)
+//!   instrument 2 ──►(×)─┼─► stereo sum ─┬──┬───────────► device mix ──► speakers
+//!   instrument 3 ──►(×)─┘               │  │              (+ click, always)
+//!                                       │  ├───────────► ReaStream + device send
+//!                                       │  │              (+ click, always: the
+//!                                       │  │               speakers' pair, as heard)
+//!                                       │  └───────────► scope (never the click)
 //!                                       │
 //!                                       └──────────────► recorder tap ──► the take
 //!   click ──►(×)───────────────────────────────────────►  (+ click ONLY if
 //!         metronome gain                                    metronome_in_take)
 //! ```
+//!
+//! **The sends get exactly what the speakers get, click and count-in
+//! included** (the owner's ruling, 2026-11-04: "Always send it", no switch).
+//! A listener on the ReaStream wire or on the device send's virtual cable is
+//! listening along with the player, so they hear the metronome the player
+//! hears, at the level the player hears it. Only the scope's picture is
+//! taken before the click joins.
 //!
 //! **The click reaches the speakers and NOT the take**, and that default is
 //! deliberate: a click bleeding into the recording is a ruined take, and it is
@@ -13830,8 +13841,10 @@ struct Renderer {
     stems_retiring: Producer<Option<StemTap>>,
     /// **The scope's tap: the SPEAKERS' mix, before the click joins it.**
     /// "Everything the app is doing, minus the metronome" exists as a
-    /// buffer at exactly one point in the block — this is it. A full ring
-    /// drops the block, which is the policy: the scope is a picture.
+    /// buffer at exactly one point in the block, and this is it. The sends
+    /// read the same pair with the click added (`reastream_scratch`); the
+    /// scope alone stays without it. A full ring drops the block, which is
+    /// the policy: the scope is a picture.
     scope_tx: Producer<f32>,
     scope_scratch: Vec<f32>,
     /// The loudness meter, fed the same pair the VU faces read.
@@ -13950,18 +13963,29 @@ struct Renderer {
     /// same shape `pad_io` uses for the drum bus, and for the same reason.
     #[cfg(test)]
     send_io: Vec<Vec<f32>>,
-    /// The master's stereo pair onto the ReaStream send ring — the same signal
-    /// the scope reads (what leaves), pushed only while streaming is on. Its own
-    /// stride-2 scratch so the block is contiguous L,R for the sender to plane.
+    /// The master's stereo pair onto the ReaStream send ring: **what the
+    /// speakers get, click included**. The scope's pair plus the click as
+    /// the speakers hear it (`heard_click`, at its hold and through a room
+    /// fade), on both sides; the count-in is the click and goes too. The
+    /// owner's ruling, 2026-11-04: "Always send it", no switch. Pushed only
+    /// while streaming is on. Its own stride-2 scratch so the block is
+    /// contiguous L,R for the sender to plane.
+    ///
+    /// Filled at PROGRAM rate, in the frame loop where the speakers' click
+    /// joins `out`, so the varispeed (`vs_reastream`, from `vs_out`'s
+    /// phase) and the motor's stage (`ra_tone`) treat the send's click as
+    /// they treat the speakers'.
     ///
     /// **The device send reads this same scratch** into its own ring
-    /// (`devsend_tx`). It wants exactly this signal — the stereo master,
-    /// post-varispeed, at the device rate — so a second copy and a fourth
-    /// varispeed stream would have been the same samples computed twice.
+    /// (`devsend_tx`). It wants exactly this signal (the stereo master as
+    /// heard, post-varispeed, at the device rate), so a second copy and a
+    /// fourth varispeed stream would have been the same samples computed
+    /// twice.
     reastream_tx: Producer<f32>,
     reastream_scratch: Vec<f32>,
-    /// The device send's ring (see `reastream_scratch`), pushed only while
-    /// `Shared::device_send_on`. A full ring drops the block.
+    /// The device send's ring (see `reastream_scratch`: what the speakers
+    /// get, click included), pushed only while `Shared::device_send_on`. A
+    /// full ring drops the block.
     devsend_tx: Producer<f32>,
     /// Whether there are any groups at all. A desk with none — which is
     /// every desk until somebody makes one — takes none of this work.
@@ -16184,22 +16208,11 @@ impl Renderer {
                 } else {
                     &self.mix[at2..at2 + TAP_CHANNELS]
                 };
-                // The scope reads the speakers' pair BEFORE the click joins
-                // — minus-the-click falls out of the tap point, no
-                // subtraction anywhere.
-                let scope_at = (tap_frames - 1) * TAP_CHANNELS;
-                self.scope_scratch[scope_at] = src[0];
-                self.scope_scratch[scope_at + 1] = src.get(1).copied().unwrap_or(src[0]);
-                // ReaStream sends what leaves — the scope's pair, packed
-                // contiguously so the block is L,R,L,R for the sender to plane.
-                let ra_at = (tap_frames - 1) * 2;
-                self.reastream_scratch[ra_at] = src[0];
-                self.reastream_scratch[ra_at + 1] = src.get(1).copied().unwrap_or(src[0]);
-                let at = frame_index * dev_ch;
-                map_frame(src, &mut self.frame[..dev_ch]);
-                // And as the speakers' mix is held (`ClickHold::room`), across
-                // from the road they leave while they cross (`RoomFade`): the
-                // two reads at the weights the mix itself is faded by.
+                // The click as the speakers' mix is held (`ClickHold::room`),
+                // across from the road they leave while they cross
+                // (`RoomFade`): the two reads at the weights the mix itself
+                // is faded by. Read before the pair is handed out, because
+                // the sends below carry it as well as the speakers.
                 let heard_click = ClickHold::read(&self.click_hold.out, &self.click_hold.room, mark, i);
                 let heard_click = match self.room_fade {
                     Some(f) if i < f.left => {
@@ -16208,6 +16221,30 @@ impl Renderer {
                     }
                     _ => heard_click,
                 };
+                // **The scope reads the speakers' pair BEFORE the click
+                // joins it**, and only the scope does: the picture is the
+                // mix minus the metronome, and that falls out of the tap
+                // point, no subtraction anywhere.
+                let scope_at = (tap_frames - 1) * TAP_CHANNELS;
+                self.scope_scratch[scope_at] = src[0];
+                self.scope_scratch[scope_at + 1] = src.get(1).copied().unwrap_or(src[0]);
+                // **The sends carry what the speakers get, click included**
+                // (the owner, 2026-11-04: "Always send it", no switch). The
+                // ReaStream send and the device send both read this pair, so
+                // an OBS or Discord listener on the wire or the cable hears
+                // the click and the count-in at the level the room hears: the
+                // same `heard_click`, its fade included, on both sides. It is
+                // added HERE, at program rate, as the speakers' is below, so
+                // it rides the same varispeed phase (`vs_reastream` beside
+                // `vs_out`) and the same motor stage (`ra_tone` beside
+                // `dev_tone`) and lands on the speakers' sample. Packed
+                // contiguously so the block is L,R,L,R for the sender to
+                // plane.
+                let ra_at = (tap_frames - 1) * 2;
+                self.reastream_scratch[ra_at] = src[0] + heard_click;
+                self.reastream_scratch[ra_at + 1] = src.get(1).copied().unwrap_or(src[0]) + heard_click;
+                let at = frame_index * dev_ch;
+                map_frame(src, &mut self.frame[..dev_ch]);
                 for c in 0..dev_ch {
                     // **The click and the preview live on the MAIN PAIR
                     // only** — the same two channels `map_frame` gives the
@@ -30962,6 +30999,9 @@ impl Engine {
     /// sender thread. `None` if it has already been taken. Taking it does NOT
     /// start the flow — [`Engine::set_reastream_on`] gates the callback's push,
     /// so a consumer that is dropped without the flag on simply drains nothing.
+    ///
+    /// What it carries is what the speakers get, click and count-in included
+    /// (`Renderer::reastream_scratch`): interleaved stereo at the device rate.
     pub fn take_reastream_tap(&mut self) -> Option<Consumer<f32>> {
         self.reastream_rx.take()
     }
@@ -30974,7 +31014,8 @@ impl Engine {
 
     /// Take the device send ring's read end, once per engine. `None` if it
     /// has already been taken. Like the ReaStream tap, taking it starts
-    /// nothing: [`Engine::set_device_send_on`] gates the push.
+    /// nothing: [`Engine::set_device_send_on`] gates the push. It carries the
+    /// ReaStream tap's signal, what the speakers get with the click in it.
     pub fn take_device_send_tap(&mut self) -> Option<Consumer<f32>> {
         self.devsend_rx.take()
     }
@@ -40335,6 +40376,114 @@ mod tests {
         }
         assert!(t0.elapsed() < Duration::from_secs(1), "a full ring held the callback");
         assert_eq!(drx.slots(), 1024, "only whole blocks went in");
+    }
+
+    /// **The sends carry the click the speakers hear; the scope never does,
+    /// and the take only when it is asked to.**
+    ///
+    /// The owner's ruling, 2026-11-04: "Always send it". The ReaStream ring
+    /// and the device send's ring are handed what the speakers get, so a
+    /// call or a stream on the cable hears the metronome at the room's
+    /// level, the count-in too. The real engine with the click on and
+    /// nothing else playing, three ways: the song's click with the take
+    /// leaving it out, the song's click with "click in the take" on, and a
+    /// count-in over a stopped transport. Every way, both sends are the
+    /// speakers' output sample for sample, the scope is silent, the take
+    /// holds the click only under "click in the take", and the master meter
+    /// and the loudness ladder, which read the programme and not the cue,
+    /// measure nothing. The send's pair moved back before the click joins,
+    /// or the click added on one side only, or the scope tapped after the
+    /// click, turns this red.
+    #[test]
+    fn the_sends_carry_the_click_the_speakers_hear_the_scope_never_and_the_take_only_when_asked() {
+        const BLOCK: usize = 256;
+        // (speakers, ReaStream, device send, scope, take), each interleaved
+        // stereo; the master meter's loudest peak; the loudness ladder's
+        // three readings at the end (the integrated one has heard it all).
+        let run = |in_take: bool, count: bool| -> ([Vec<f32>; 5], f32, (f32, f32, f32)) {
+            let mut e = Engine::offline(48_000, Timebase::new()).expect("offline");
+            e.set_tempo(120.0);
+            e.set_meter(4, 4);
+            e.set_metronome_gain(0.5);
+            e.set_metronome_enabled(true);
+            e.set_metronome_in_take(in_take);
+            e.set_count_in_in_take(false);
+            let mut ra = e.take_reastream_tap().expect("the ReaStream tap");
+            let mut ds = e.take_device_send_tap().expect("the device send's tap");
+            e.set_reastream_on(true);
+            e.set_device_send_on(true);
+            let mut tap = e.take_recorder_tap().expect("a take tap");
+            tap.arm();
+            if count {
+                e.start_count_in(4, 120.0);
+            } else {
+                e.set_transport(1, 0);
+                e.set_rolling(true);
+            }
+            let mut got: [Vec<f32>; 5] = Default::default();
+            let mut metered = 0.0f32;
+            let mut out = vec![0.0f32; BLOCK * 2];
+            // Two seconds and a bit: four beats at 120, and the count's go.
+            for _ in 0..(48_000 * 2 / BLOCK + 8) {
+                out.fill(0.0);
+                e.render_offline(&mut out);
+                let m = e.meters();
+                metered = metered.max(m.left.peak).max(m.right.peak);
+                got[0].extend_from_slice(&out);
+                while let Ok(v) = ra.pop() {
+                    got[1].push(v);
+                }
+                while let Ok(v) = ds.pop() {
+                    got[2].push(v);
+                }
+                e.drain_scope(&mut got[3]);
+                tap.drain(&mut got[4]);
+            }
+            (got, metered, e.loudness())
+        };
+        let peak = |of: &[f32]| of.iter().fold(0.0f32, |m, s| m.max(s.abs()));
+        let energy = |of: &[f32]| of.iter().map(|s| f64::from(*s) * f64::from(*s)).sum::<f64>();
+        for (in_take, count, what) in [
+            (false, false, "the song's click, the take without it"),
+            (true, false, "the song's click, the take with it"),
+            (false, true, "a count-in"),
+        ] {
+            let ([heard, ra, ds, scope, take], metered, lufs) = run(in_take, count);
+            assert!(peak(&heard) > 0.05, "{what}: the speakers heard no click, so nothing was proved");
+            // Both sides of the speakers' pair carry it, at one level.
+            let side = |c: usize| heard.iter().skip(c).step_by(2).map(|s| f64::from(*s).powi(2)).sum::<f64>();
+            assert!(side(0) > 0.0 && side(0) == side(1), "{what}: the click was not on both sides alike");
+            for (name, sent) in [("ReaStream", &ra), ("the device send", &ds)] {
+                assert_eq!(sent.len(), heard.len(), "{what}: {name} was handed another length than the speakers");
+                if let Some(k) = sent.iter().zip(&heard).position(|(a, b)| a != b) {
+                    panic!(
+                        "{what}: {name} left the speakers' output at sample {k} (frame {}, {} side): sent {}, heard {}",
+                        k / 2,
+                        if k % 2 == 0 { "left" } else { "right" },
+                        sent[k],
+                        heard[k]
+                    );
+                }
+            }
+            assert!(!scope.is_empty(), "{what}: the scope was handed nothing");
+            assert_eq!(peak(&scope), 0.0, "{what}: the click reached the scope");
+            assert_eq!(metered, 0.0, "{what}: the click reached the master meter");
+            let gate = crate::loudness::ABSOLUTE_GATE;
+            assert!(
+                lufs.0 <= gate && lufs.1 <= gate && lufs.2 <= gate,
+                "{what}: the click reached the loudness ladder ({lufs:?} LUFS)"
+            );
+            if in_take {
+                let (t, h) = (energy(&take), energy(&heard));
+                assert!(
+                    (t - h).abs() <= h * 0.02,
+                    "{what}: the take's click ({t:.4}) is not the speakers' ({h:.4})"
+                );
+            } else {
+                assert!(!take.is_empty(), "{what}: the take was handed nothing");
+                assert_eq!(peak(&take), 0.0, "{what}: the click reached a take that leaves it out");
+            }
+        }
     }
 
     // ── the bypass table ────────────────────────────────────────────────────
@@ -63008,6 +63157,98 @@ mod tape_motor {
         let coast = until(&mut e, &mut t, PASS, MotorShow::Holding, 400);
         let after = tape(&coast[1..]);
         assert!(peak(&after) < 1e-4, "the coast clicked: {}", peak(&after));
+    }
+
+    /// **The sends' click rides the speakers' varispeed and motor.**
+    ///
+    /// The sends carry what the speakers get, click included (the owner,
+    /// 2026-11-04: "Always send it"), and the click joins their pair where it
+    /// joins the speakers', at PROGRAM rate inside the render, so the dial's
+    /// read (`vs_reastream`, from `vs_out`'s phase) and the motor's stage
+    /// (`ra_tone` beside `dev_tone`) treat it alike: it lands on the
+    /// speakers' sample and sounds as they do. A click desk, the dial at rest
+    /// (the motor alone engages the read, and hands back at speed) and at
+    /// 1.25 (always engaged): Play, the start, the tape at speed until a beat
+    /// sounds, Stop in the next pass so that beat's tail coasts down through
+    /// the wind-down's read and reproducer, then the hold. Both sends are
+    /// the device's output sample for sample through all of it, the click is
+    /// in them at speed and still sounding as the tape winds down, and the
+    /// scope (the same desk without the click) stays silent. A click added to
+    /// the sends after the read or after the stage, where the speakers' is
+    /// not, turns this red at the first engaged pass.
+    #[test]
+    fn the_sends_click_rides_the_speakers_varispeed_and_motor() {
+        for dial in [1.0f32, 1.25] {
+            let mut e = click_desk();
+            e.set_varispeed(dial);
+            e.set_tape_motor(true, 0.3, 0.3);
+            let mut ra = e.take_reastream_tap().expect("the ReaStream tap");
+            let mut ds = e.take_device_send_tap().expect("the device send's tap");
+            e.set_reastream_on(true);
+            e.set_device_send_on(true);
+            let mut t = Transport::new();
+            let (mut heard, mut sent_ra, mut sent_ds, mut scope) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
+            let mut shows = Vec::new();
+            // One pass, every ring drained after it; its peak and its show.
+            let mut pass = |e: &mut Engine, t: &mut Transport| -> (f32, MotorShow) {
+                let p = one(e, t, PASS);
+                heard.extend_from_slice(&p.out);
+                while let Ok(v) = ra.pop() {
+                    sent_ra.push(v);
+                }
+                while let Ok(v) = ds.pop() {
+                    sent_ds.push(v);
+                }
+                e.drain_scope(&mut scope);
+                shows.push(p.show);
+                (peak(&p.out), p.show)
+            };
+            for _ in 0..4 {
+                pass(&mut e, &mut t);
+            }
+            t.toggle_play();
+            let ran = (0..1000).any(|_| pass(&mut e, &mut t).1 == MotorShow::Running);
+            assert!(ran, "dial {dial}: the tape never reached speed");
+            // Two seconds at most for a beat at speed.
+            let struck = (0..2 * RATE as usize / PASS).any(|_| pass(&mut e, &mut t).0 > 0.1);
+            assert!(struck, "dial {dial}: no beat sounded at speed, so nothing was proved");
+            t.stop();
+            let mut coasted = 0.0f32;
+            let mut held = false;
+            for _ in 0..400 {
+                let (p, show) = pass(&mut e, &mut t);
+                if show == MotorShow::WindingDown {
+                    coasted = coasted.max(p);
+                }
+                if show == MotorShow::Holding {
+                    held = true;
+                    break;
+                }
+            }
+            assert!(held, "dial {dial}: the stop never reached its hold");
+            for _ in 0..4 {
+                pass(&mut e, &mut t);
+            }
+            for show in [MotorShow::SpinningUp, MotorShow::Running, MotorShow::WindingDown, MotorShow::Holding] {
+                assert!(shows.contains(&show), "dial {dial}: the run never showed {show:?}, so it proved less than it says");
+            }
+            assert!(coasted > 1e-3, "dial {dial}: the beat's tail never reached the wind-down ({coasted}), so the stage on it was not proved");
+            for (name, sent) in [("ReaStream", &sent_ra), ("the device send", &sent_ds)] {
+                assert_eq!(sent.len(), heard.len(), "dial {dial}: {name} did not get every frame the speakers did");
+                if let Some(k) = heard.iter().zip(sent.iter()).position(|(a, b)| a != b) {
+                    panic!(
+                        "dial {dial}: {name} left the speakers at frame {} (pass {}, {:?}): {} against {}",
+                        k / 2,
+                        k / 2 / PASS,
+                        shows[k / 2 / PASS],
+                        sent[k],
+                        heard[k]
+                    );
+                }
+            }
+            assert!(!scope.is_empty(), "dial {dial}: the scope was handed nothing");
+            assert_eq!(peak(&scope), 0.0, "dial {dial}: the click reached the scope");
+        }
     }
 
     /// **A hard edge rolls at once, and bit for bit.**

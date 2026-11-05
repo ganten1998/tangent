@@ -10,6 +10,12 @@
 //! to host a VST2; a cable needs nothing but an input picker, which every
 //! streaming and chat app already has.
 //!
+//! **What it carries is what the speakers get, the metronome included**: the
+//! click and the count-in at the level the room hears them (the owner's
+//! ruling, 2026-11-04: "Always send it", no switch). Somebody listening on
+//! the cable is listening along with the player. Only the engine's scope
+//! picture is taken before the click joins.
+//!
 //! **Why this is more than a copy loop: two devices, two clocks.** The engine's
 //! output runs on the interface's crystal, the cable on whatever clock its
 //! driver keeps, and no two crystals agree. A plain copy fills the ring or
