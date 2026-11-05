@@ -2,11 +2,12 @@
 //! Cockos's ReaStream plug-in reads, so OBS (or REAPER) running the real
 //! ReaStream in *receive* mode picks up Tangent's audio over localhost.
 //!
-//! **The master out here is what the speakers get, the metronome included**:
-//! the engine adds the click and the count-in to the pair it hands this
-//! sender, at the level the room hears them (the owner's ruling, 2026-11-04:
-//! "Always send it", no switch). The device send ([`crate::devsend`]) reads
-//! the same pair.
+//! **The master out here is what the speakers get, the metronome and the
+//! preview included**: the engine adds the click, the count-in and the media
+//! explorer's audition to the pair it hands this sender, at the level the
+//! room hears them (the owner's rulings, 2026-11-04: "Always send it", then
+//! "Send it too"; no switch). The device send ([`crate::devsend`]) reads the
+//! same pair.
 //!
 //! Tangent hosts VST3 and ReaStream ships VST2 only, so Tangent can never LOAD
 //! the plug-in — but ReaStream is a network protocol, not just a plug-in, and

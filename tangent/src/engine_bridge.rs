@@ -3296,18 +3296,25 @@ mod tests {
         );
     }
 
-    /// **No offline build carries the click**, whatever the band says.
+    /// **No offline build carries the click**, whatever the band says, **nor
+    /// an audition**.
     ///
-    /// The live sends carry what the speakers get, click included (the
-    /// owner, 2026-11-04: "Always send it"), and a file is not a send: an
-    /// export is the offline engine's own output, never the sends' ring, and
-    /// the builder switches the click off (`full_build_with`). An app whose
+    /// The live sends carry what the speakers get, the click and the preview
+    /// included (the owner, 2026-11-04: "Always send it", "Send it too"), and
+    /// a file is not a send: an export is the offline engine's own output,
+    /// never the sends' ring, and the builder switches the click off
+    /// (`full_build_with`). The preview reaches an engine only through
+    /// `Engine::set_preview`, which the host calls on the live engine alone,
+    /// and no line of this file outside its tests names it. An app whose
     /// metronome is on, at full gain and in the take, on a desk with nothing
     /// else in it: the export's engine and the probe's are silent for two
-    /// seconds rolled from 0:00. A builder that furnished the band's click
-    /// turns this red.
+    /// seconds rolled from 0:00. A builder that furnished the band's click,
+    /// or handed its engine a preview, turns this red.
     #[test]
     fn no_offline_build_carries_the_click() {
+        let src = include_str!("engine_bridge.rs");
+        let src = &src[..src.find("#[cfg(test)]\nmod tests {").expect("the tests module")];
+        assert!(!src.contains("set_preview"), "the offline builders hand their engine a preview");
         let mut s = blank();
         s.metronome_on = true;
         s.metronome_gain = 1.0;
