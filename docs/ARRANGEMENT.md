@@ -1549,9 +1549,10 @@ channels play back their clips and nothing else. "Ready to play" and
   loopback test through the real sender thread. The master pair is
   tapped where the scope reads (what leaves), pushed to a lock-free
   ring only while streaming — the audio thread never touches a socket.
-  (Since 2026-11-04 the click and the count-in are added to that pair
-  for the sends, the owner's "Always send it": ReaStream and Send to
-  Device carry what the speakers get; only the scope stays without it.)
+  (Since 2026-11-04 the click, the count-in and the media explorer's
+  preview are added to that pair for the sends, the owner's "Always
+  send it" and "Send it too": ReaStream and Send to Device carry what
+  the speakers get; only the scope stays without them.)
   SECOND, the ASIO silence, root-caused to two stacked teardowns and
   both killed: (1) every device lookup built a FRESH `cpal::Host`, and
   a fresh ASIO host's empty driver-guard lets the SDK's process-global
