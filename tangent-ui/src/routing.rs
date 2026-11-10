@@ -253,6 +253,44 @@ impl Routes {
     }
 }
 
+/// **Why a track cannot be routed into a row**: the one answer
+/// `TangentApp::route_track_to` gives, the road the routing window's Add and
+/// every routing drag take. Each refusal changed nothing; the caller says
+/// [`RouteRefusal::said`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RouteRefusal {
+    /// A realtime export is playing through every route (`routes_held`).
+    Held,
+    /// The track and the row are the same.
+    Itself,
+    /// One end is past the desk, or the row has nothing on it: a route into
+    /// an empty row is a route to silence.
+    NotARow,
+    /// A folder's fold runs before routes are gathered, so what is routed
+    /// into one reaches nothing (`routing_dialog` never offers one).
+    Folder,
+    /// The row already feeds the track (`desk_topology::would_cycle`).
+    Loop,
+    /// The same route is already on the desk ([`Routes::add`]).
+    Already,
+}
+
+impl RouteRefusal {
+    /// The one sentence a person reads when the route is refused.
+    pub fn said(self) -> &'static str {
+        match self {
+            RouteRefusal::Held => {
+                "Routes and sidechains stay as they are while an export runs - it is playing through them."
+            }
+            RouteRefusal::Itself => "A track cannot be routed into itself.",
+            RouteRefusal::NotARow => "There is no track there to route into.",
+            RouteRefusal::Folder => "A folder cannot take a route.",
+            RouteRefusal::Loop => "That route would feed the channel back into itself.",
+            RouteRefusal::Already => "That track already routes there.",
+        }
+    }
+}
+
 /// The row a node stands on under `ids`, when it is a track a row holds.
 fn lane_of(node: Node, ids: &[TrackId]) -> Option<usize> {
     match unbind(node, ids)? {

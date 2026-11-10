@@ -1241,6 +1241,12 @@ pub struct TangentApp {
     /// active once the hand has really moved, so a rename's double-click
     /// never turns into a shuffle.
     mixer_reorder: Option<(usize, Pos2, bool)>,
+    /// A strip's routing button being carried onto another strip:
+    /// `(from, origin, active)`, the carry's own shape (design note
+    /// `arrangement-route-drag-and-any-clip`, ruling 1). Active once the hand
+    /// has gone `ROUTE_DRAG_SLOP`; a release before that is the button's
+    /// click, and opens the routing window.
+    mixer_route: Option<(usize, Pos2, bool)>,
     /// **Bay relabels waiting for the HOST** (C11's `take_bay_relabels`):
     /// plugins a gesture carried from one bay to another, composed into one
     /// set the host applies together. Undo and redo of such a gesture send
@@ -1433,8 +1439,10 @@ pub struct TangentApp {
     /// routinely None on exactly the frame `dropped_files` arrives, and the
     /// fallback was lane ZERO. Lane zero is the DX7, a MIDI lane: a `.mid`
     /// landed there and appeared to work (on the wrong lane), and an audio
-    /// file landed there and was REFUSED, because a MIDI lane cannot take
-    /// audio. That is the whole of "drag import only works for MIDI".
+    /// file landed there and was REFUSED, because a MIDI lane could not take
+    /// audio then. That is the whole of "drag import only works for MIDI".
+    /// (A MIDI track takes an audio file now, design note
+    /// `arrangement-route-drag-and-any-clip`; the fallback was wrong anyway.)
     arr_drop: Option<(usize, f64)>,
     /// Files are over the window right now: the lane under them lights.
     arr_drop_hover: bool,
@@ -2347,6 +2355,18 @@ enum FlagMenuAction {
 /// playhead home — see `ArrDrag::HeaderGrip`.
 const HEADER_GRIP_DEAD: f32 = 8.0;
 
+/// **How far a routing control must be carried before it is a drag**, in
+/// points, on either view: less than this and the release is the control's
+/// click, which opens the routing window. The mixer's strip carry's own
+/// distance, so a hand that has learned one has learned the other.
+const ROUTE_DRAG_SLOP: f32 = 8.0;
+
+/// **The amber the drop marks are drawn in**, a routing drag's among them:
+/// its line at full strength, and the row that would take the route filled
+/// at the folder-attach strip's 0.35, so the two drags that land a track
+/// somewhere speak one colour.
+const ROUTE_MARK: egui::Color32 = egui::Color32::from_rgb(0xC9, 0x8B, 0x3D);
+
 /// **A node drag's anchor**: every curve the drag moves, as it stood when
 /// the drag began, and which of its points are moving.
 ///
@@ -2519,6 +2539,19 @@ enum ArrDrag {
         /// The pointer really travelled: what separates a drag that came
         /// home (the eject-in-place gesture) from a plain click on the
         /// name, which must stay inert.
+        moved: bool,
+    },
+    /// **A track being routed into another, by its routing control** (design
+    /// note `arrangement-route-drag-and-any-clip`, ruling 1). The release
+    /// over a row routes the track into it through the one road
+    /// (`land_route_drag`); a release before the hand has gone
+    /// `ROUTE_DRAG_SLOP` from `press` was the control's click, and opens the
+    /// routing window as a press on it always did.
+    RouteLane {
+        from: usize,
+        press: Pos2,
+        /// The hand has gone `ROUTE_DRAG_SLOP` from the press: a drag, not
+        /// a click, from then until the release.
         moved: bool,
     },
     /// The GRIDBOX being dragged: up is finer, one step a notch.
@@ -4673,6 +4706,7 @@ impl TangentApp {
             drumpad_num: None,
             media_sel: None,
             mixer_reorder: None,
+            mixer_route: None,
             bay_relabels: Vec::new(),
             relabels_since_moment: Vec::new(),
             click_moment: None,
@@ -10431,11 +10465,14 @@ impl TangentApp {
         // clips, so the file lands where a drop below the last lane would,
         // on a new row at the end, asking the creation gate for it.
         let lane = if self.is_bus(lane) { self.desk_extent() } else { lane };
-        // A MIDI lane cannot take audio — the one refusal, in the one
-        // place, whichever gesture asked.
-        if self.channel_kind(lane) == Some(recorder::ChannelKind::Midi) {
-            return Err("a MIDI lane cannot take an audio file".to_owned());
-        }
+        // **A MIDI track takes the file too** (design note
+        // `arrangement-route-drag-and-any-clip`, ruling 3): a track's kind is
+        // what it takes IN, and the engine plays an audio clip on any lane.
+        // This was the one refusal, while paste never refused; the drag
+        // (`arr_move`) and this agree with paste now. The track keeps its
+        // kind. Audio aimed at nothing still looks past the MIDI tracks
+        // first (`lane_for_audio`).
+        //
         // **A clip on an empty row makes a track**, and so does a drop
         // below the last row (design section 10: the desk grows for it,
         // where a fixed desk clamped it onto its last row, somebody else's
@@ -12397,9 +12434,9 @@ impl TangentApp {
                 "Inputs stay as they are while the arrangement records - it records each track from its input."
             }
             (ShapeChange::Folder, _) => "Folders keep their shape while an export runs - it writes each folder's bus.",
-            (ShapeChange::Route, _) => {
-                "Routes and sidechains stay as they are while an export runs - it is playing through them."
-            }
+            // The route road's own refusal says it (`route_track_to`), so
+            // the line is kept in one place.
+            (ShapeChange::Route, _) => crate::routing::RouteRefusal::Held.said(),
         };
         Some(why)
     }
@@ -13863,6 +13900,7 @@ impl TangentApp {
         self.mixer_fx_menu = None;
         self.mixer_grab = None;
         self.mixer_reorder = None;
+        self.mixer_route = None;
         self.arr_drag = None;
         self.arr_auto_drag_from = None;
         self.arr_pending = None;
@@ -15812,7 +15850,10 @@ fn matches_stock(d: &crate::arrangement::DeskSnap, shipped: &[(usize, &str)]) ->
         // track reorderable past the eighth row: `header_rows` exists only for
         // the lanes that are drawn, so today a carry simply cannot reach one
         // that is not.
-        let on_header = matches!(drag, ArrDrag::ReorderLane { .. });
+        // A routing control carried down the column walks the stack the
+        // same way, or a bus at the foot of a long desk (where a new one is
+        // made) could not be routed into without scrolling first.
+        let on_header = matches!(drag, ArrDrag::ReorderLane { .. } | ArrDrag::RouteLane { moved: true, .. });
         // **The strip travels sideways only.** A flag and a signature chip
         // live on the ruler, which has one row and no vertical extent to
         // scroll along — but they are carried along the SAME timeline the
@@ -16111,7 +16152,7 @@ fn matches_stock(d: &crate::arrangement::DeskSnap, shipped: &[(usize, &str)]) ->
         let to = self.arr_snap_t(t_at - dt);
         // A GROUP under the hand: every snapshotted clip moves by the
         // grabbed one's deltas — time always, lane relatively, each clip
-        // clamped and kind-checked on its own.
+        // clamped and bus-checked on its own.
         if self.arr_move_orig.len() > 1 {
             let Some(&(_, g_start, g_lane)) = self
                 .arr_move_orig
@@ -16130,25 +16171,15 @@ fn matches_stock(d: &crate::arrangement::DeskSnap, shipped: &[(usize, &str)]) ->
             let orig = std::mem::take(&mut self.arr_move_orig);
             let mut dirty = false;
             for &(cid, start, lane0) in &orig {
-                let kind = self
-                    .arrangement
-                    .clips
-                    .iter()
-                    .find(|c| c.id == cid)
-                    .map(|c| c.kind);
                 let lane_to = (lane0 as i64 + lane_d)
                     .clamp(0, self.desk_extent() as i64 - 1)
                     as usize;
                 // Never onto a bus, which holds no clips (design 9): the
-                // clip keeps its own lane and moves in time alone.
-                let lane_ok = !self.is_bus(lane_to)
-                    && match kind {
-                        Some(crate::arrangement::ClipKind::Midi) => true,
-                        Some(crate::arrangement::ClipKind::Audio) => {
-                            self.channel_kind(lane_to) != Some(recorder::ChannelKind::Midi)
-                        }
-                        None => false,
-                    };
+                // clip keeps its own lane and moves in time alone. Any
+                // other track takes any clip, whatever its kind (the single
+                // clip's rule below), so each clip of the group follows the
+                // same rule on its own.
+                let lane_ok = !self.is_bus(lane_to);
                 if let Some(c) = self.arrangement.clips.iter_mut().find(|c| c.id == cid) {
                     let ns = (start + dt_all).max(0.0);
                     if (c.start_s - ns).abs() > 1e-9 {
@@ -16167,21 +16198,14 @@ fn matches_stock(d: &crate::arrangement::DeskSnap, shipped: &[(usize, &str)]) ->
             }
             return;
         }
-        // The lane rules mirror the imports': MIDI never lands on an AUDIO
-        // channel, audio never on a MIDI one, and an unused lane takes
-        // either — it becomes a clip lane, as a drop would make it.
-        let retarget = lane_at.filter(|l| *l < self.desk_extent() && !self.is_bus(*l)).filter(|l| {
-            let kind = self.channel_kind(*l);
-            match self.arrangement.clips.iter().find(|c| c.id == id).map(|c| c.kind) {
-                // A MIDI clip goes ANYWHERE — on an audio channel it just
-                // does not sound. Audio still refuses a MIDI lane.
-                Some(crate::arrangement::ClipKind::Midi) => true,
-                Some(crate::arrangement::ClipKind::Audio) => {
-                    kind != Some(recorder::ChannelKind::Midi)
-                }
-                None => false,
-            }
-        });
+        // The lane rules mirror the imports' and paste's: **any clip on any
+        // track that is not a bus** (design note
+        // `arrangement-route-drag-and-any-clip`, ruling 3). A MIDI clip has
+        // gone anywhere since 4.62, and an audio clip goes onto a MIDI track
+        // now too: a track's kind is what it takes in, and the engine plays
+        // an audio clip on any lane. The track keeps its kind. An unused
+        // lane takes either, as a drop would make it a clip lane.
+        let retarget = lane_at.filter(|l| *l < self.desk_extent() && !self.is_bus(*l));
         if let Some(c) = self.arr_clip_mut(id) {
             let mut dirty = false;
             if (c.start_s - to).abs() > 1e-9 {
@@ -16658,6 +16682,49 @@ fn matches_stock(d: &crate::arrangement::DeskSnap, shipped: &[(usize, &str)]) ->
             crate::arrangement_panel::folder_drop_strip(row.panel).contains(p)
         });
         Some((at, edge))
+    }
+
+    /// **The row a routing drag let go at `p` aims at**: the row level with
+    /// the hand, its header or its lane alike (`arr_row_under`), or `None`
+    /// over nothing: off the panel, the ruler, the toolbar, the ground below
+    /// the last row. Whether that row can take the route is the road's
+    /// question (`route_refusal`), not this one's. One function for the mark
+    /// and the release, so what is lit is where the release aims.
+    fn arr_route_target(&self, rect: Rect, p: Pos2) -> Option<usize> {
+        if !rect.contains(p) {
+            return None;
+        }
+        self.arr_row_under(rect, p).map(|(at, _)| at)
+    }
+
+    /// **The row a routing drag from `from` marks with the hand at `p`**:
+    /// the row it aims at, only when that row would take the route. A row
+    /// that would refuse it is not marked, so nothing lit is a promise the
+    /// release breaks.
+    fn arr_route_mark(&self, from: usize, rect: Rect, p: Pos2) -> Option<usize> {
+        self.arr_route_target(rect, p).filter(|to| self.route_refusal(from, *to).is_none())
+    }
+
+    /// [`Self::arr_route_target`] on the desk: the TRACK strip under the
+    /// hand (`mixer_panel::strip_at`, the carry's own question), or `None`
+    /// over nothing, which the master, the click and the effects return are
+    /// too: none of them is a row, and every track already reaches the
+    /// master without a route.
+    fn mixer_route_target(&self, rect: Rect, p: Pos2) -> Option<usize> {
+        if !rect.contains(p) {
+            return None;
+        }
+        let view = self.mixer_view_in(rect);
+        match crate::mixer_panel::strip_at(rect, &view, p).and_then(recorder::Column::strip) {
+            Some(recorder::Strip::Channel(to)) => Some(to),
+            _ => None,
+        }
+    }
+
+    /// [`Self::arr_route_mark`] on the desk: the strip a routing drag from
+    /// `from` marks, only when it would take the route.
+    fn mixer_route_mark(&self, from: usize, rect: Rect, p: Pos2) -> Option<usize> {
+        self.mixer_route_target(rect, p).filter(|to| self.route_refusal(from, *to).is_none())
     }
 
     /// Aim the keyboard at one automation row. See `arr_auto_sel`.
@@ -29012,9 +29079,14 @@ fn matches_stock(d: &crate::arrangement::DeskSnap, shipped: &[(usize, &str)]) ->
                             }
                         }
                     }
+                    // **The routing control is a door and a handle**
+                    // (design note `arrangement-route-drag-and-any-clip`,
+                    // ruling 1): carried onto another row it routes the
+                    // track there, and let go where it was pressed it opens
+                    // the window, at the release (`ArrDrag::RouteLane`).
                     Some(A::HdrRouting(n)) => {
                         self.touch_track(n);
-                        self.dialog = Some(self.routing_dialog(n, dialogs::RoutingPage::Main));
+                        self.arr_drag = Some(ArrDrag::RouteLane { from: n, press: p, moved: false });
                     }
                     Some(A::HdrBay(n, bay)) => {
                         // The mixer's own door, from here: picker when
@@ -29576,6 +29648,14 @@ fn matches_stock(d: &crate::arrangement::DeskSnap, shipped: &[(usize, &str)]) ->
                         }
                     }
                 }
+                // A routing control carried past the slop is a drag from
+                // then on; the mark and the release read the hand where it
+                // is (`arr_route_target`).
+                ArrDrag::RouteLane { from, press, moved } => {
+                    if !moved && p.distance(press) > ROUTE_DRAG_SLOP {
+                        self.arr_drag = Some(ArrDrag::RouteLane { from, press, moved: true });
+                    }
+                }
                 ArrDrag::ClipBand => {
                     if let Some((a, _)) = self.arr_band {
                         self.arr_band = Some((a, p));
@@ -29607,9 +29687,8 @@ fn matches_stock(d: &crate::arrangement::DeskSnap, shipped: &[(usize, &str)]) ->
                     // lands in a sampler if it is released over one.
                     self.arm_clip_drag(ctx, id);
                     // The row under the hand: a clip drags ACROSS lanes as
-                    // well as along them — a MIDI item moves to another
-                    // MIDI channel, an audio one to any lane that takes
-                    // audio.
+                    // well as along them, any clip onto any track that is
+                    // not a bus (`arr_move`).
                     // **The NEAREST drawn lane, not the one the pointer is
                     // strictly inside.**
                     //
@@ -29852,6 +29931,20 @@ fn matches_stock(d: &crate::arrangement::DeskSnap, shipped: &[(usize, &str)]) ->
             }
         }
         if released {
+            // **The routing control lets go**: a click opens the window, as
+            // a press on it always did; a drag routes the track into the
+            // row under the hand, or says why that row cannot take it, or,
+            // let go over nothing, does nothing (`land_route_drag`). The
+            // road commits the one moment, here at the release and nowhere
+            // else.
+            if let Some(ArrDrag::RouteLane { from, moved, .. }) = self.arr_drag {
+                if moved {
+                    let to = pointer.and_then(|p| self.arr_route_target(rect, p));
+                    self.land_route_drag(from, to);
+                } else {
+                    self.dialog = Some(self.routing_dialog(from, dialogs::RoutingPage::Main));
+                }
+            }
             // **The carried track lands** on the row under the hand.
             if let Some(ArrDrag::ReorderLane { from, moved }) = self.arr_drag {
                 if let Some(p) = pointer {
@@ -36553,6 +36646,101 @@ fn matches_stock(d: &crate::arrangement::DeskSnap, shipped: &[(usize, &str)]) ->
         at
     }
 
+    /// **Route the track on row `from` into row `to`**: the one road a route
+    /// into a row is made by. The routing window's Add for a channel calls
+    /// it, and so does every routing drag (the arrangement header's routing
+    /// control, the mixer strip's routing button), so what one refuses they
+    /// all refuse.
+    ///
+    /// Every rule is here, asked before anything changes: a running export
+    /// holds the routes (`routes_held`'s line, NOT said here); a row past the
+    /// desk at either end, or a destination nobody uses, is no row to route
+    /// into (an empty slot is a route to silence); a track is not routed into
+    /// itself, nor into a folder (its fold runs before routes are gathered,
+    /// so what reaches it is heard nowhere); no new loop
+    /// (`desk_topology::would_cycle`); and no second copy of a route already
+    /// there (`Routes::add`).
+    ///
+    /// On `Ok` the route is on the desk, the labels are drawn again, the
+    /// settings are saved and the history moved by one moment. On `Err`
+    /// nothing changed and nothing was committed or said: the caller says
+    /// [`crate::routing::RouteRefusal::said`] ([`Self::say_route_refusal`]).
+    pub fn route_track_to(&mut self, from: usize, to: usize) -> Result<(), crate::routing::RouteRefusal> {
+        use crate::routing::{Route, RouteRefusal, Target};
+        if let Some(why) = self.route_refusal(from, to) {
+            return Err(why);
+        }
+        let (src, dst) = (self.row_node(from), self.row_node(to));
+        // `add` owns the no-duplicates rule; `route_refusal` asked it first.
+        if !self.settings.routes.add(Route::new(src, Target::Node(dst))) {
+            return Err(RouteRefusal::Already);
+        }
+        self.refresh_route_labels();
+        self.save_settings();
+        // One gesture, so one moment.
+        self.undo_commit();
+        Ok(())
+    }
+
+    /// **Why [`Self::route_track_to`] would refuse to route row `from` into
+    /// row `to`**, or `None` when it would make the route: its rules, asked
+    /// without changing anything, in the order it asks them. The road asks
+    /// this before it touches the desk, and a routing drag's mark asks it
+    /// for the row under the hand (`arr_route_mark`, `mixer_route_mark`), so
+    /// the row lit is the row that takes the route, and no other.
+    fn route_refusal(&self, from: usize, to: usize) -> Option<crate::routing::RouteRefusal> {
+        use crate::routing::{RouteRefusal, Target};
+        if self.desk_shape_hold_line(ShapeChange::Route).is_some() {
+            return Some(RouteRefusal::Held);
+        }
+        let extent = self.desk_extent();
+        if from >= extent || to >= extent {
+            return Some(RouteRefusal::NotARow);
+        }
+        if from == to {
+            return Some(RouteRefusal::Itself);
+        }
+        if !self.channel_used(to) {
+            return Some(RouteRefusal::NotARow);
+        }
+        if self.is_folder(to) {
+            return Some(RouteRefusal::Folder);
+        }
+        let (src, dst) = (self.row_node(from), self.row_node(to));
+        if self.desk_topology().would_cycle(src, dst) {
+            return Some(RouteRefusal::Loop);
+        }
+        if self.settings.routes.0.iter().any(|r| r.from == src && r.target == Target::Node(dst)) {
+            return Some(RouteRefusal::Already);
+        }
+        None
+    }
+
+    /// **A routing drag let go**, from either view (design note
+    /// `arrangement-route-drag-and-any-clip`, ruling 1): over row `to`, the
+    /// route through the one road, or its refusal said in one sentence; over
+    /// nothing (`None`), nothing happens and nothing is said. The road takes
+    /// the one moment, and only when it made the route.
+    fn land_route_drag(&mut self, from: usize, to: Option<usize>) {
+        let Some(to) = to else {
+            return;
+        };
+        if let Err(why) = self.route_track_to(from, to) {
+            self.say_route_refusal(why);
+        }
+    }
+
+    /// **Say why a route was refused**, in the notice area: the hold as the
+    /// hold is said everywhere else (information, nobody did anything
+    /// wrong), every other refusal as an error.
+    fn say_route_refusal(&mut self, why: crate::routing::RouteRefusal) {
+        let kind = match why {
+            crate::routing::RouteRefusal::Held => crate::notify::Kind::Info,
+            _ => crate::notify::Kind::Error,
+        };
+        self.notify(kind, why.said());
+    }
+
     /// **A new bus with row `from` already routed into it**: the routing
     /// window's New Bus. One moment for both. Refused, making nothing,
     /// under a running export (which holds routes).
@@ -40459,40 +40647,43 @@ fn matches_stock(d: &crate::arrangement::DeskSnap, shipped: &[(usize, &str)]) ->
                 let _ = self.new_bus(role);
             }
             DialogAction::AddRoute { from, target } => {
-                // Not under a realtime export: see `routes_held`.
-                if self.routes_held() {
-                    return;
-                }
-                // `add` owns the no-duplicates rule; the picker greys what is
-                // taken, so a duplicate refusal means the desk changed under
-                // the open window rather than that the user did something
-                // wrong. There is no count to refuse at any more (design 9:
-                // routes are unlimited on every tier), so the full-table
-                // notice went with the cap.
-                // The window named rows, and it is modal: the tracks on them
-                // are the route's ends.
-                let target = match target {
-                    crate::routing::LaneTarget::Hardware { first, stereo } => {
-                        crate::routing::Target::Hardware { first, stereo }
+                // There is no count to refuse at any more (design 9: routes
+                // are unlimited on every tier), so the full-table notice went
+                // with the cap. The window named rows, and it is modal: the
+                // tracks on them are the route's ends.
+                match target {
+                    // **A channel takes the one road** (`route_track_to`),
+                    // the drags' road, so what a drag refuses the window
+                    // refuses: the picker greys a loop and leaves out a
+                    // folder, and this is the gesture asking again, for a
+                    // desk that changed under the open window. A loop a
+                    // legacy file saved stays and plays.
+                    crate::routing::LaneTarget::Channel(row) => {
+                        if let Err(why) = self.route_track_to(from, row) {
+                            self.say_route_refusal(why);
+                            if why == crate::routing::RouteRefusal::Held {
+                                return;
+                            }
+                        }
                     }
-                    crate::routing::LaneTarget::Channel(row) => crate::routing::Target::Node(self.row_node(row)),
-                };
-                let src = self.row_node(from);
-                // **No new loop** (`desk_topology::would_cycle`): the picker
-                // greys every strip that already feeds this one, and this is
-                // the gesture asking again, for a desk that changed under the
-                // open window. A loop a legacy file saved stays and plays.
-                let loops = match target {
-                    crate::routing::Target::Node(to) => self.desk_topology().would_cycle(src, to),
-                    crate::routing::Target::Hardware { .. } => false,
-                };
-                if loops {
-                    self.notify(crate::notify::Kind::Error, "That route would feed the channel back into itself.");
-                } else if self.settings.routes.add(crate::routing::Route::new(src, target)) {
-                    self.refresh_route_labels();
-                    self.save_settings();
-                    // A press, so a moment.
-                    self.undo_commit();
+                    // **A hardware output is the window's alone.** `add` owns
+                    // the no-duplicates rule; the picker greys what is
+                    // taken, so a duplicate refusal means the desk changed
+                    // under the open window rather than that the user did
+                    // something wrong.
+                    crate::routing::LaneTarget::Hardware { first, stereo } => {
+                        // Not under a realtime export: see `routes_held`.
+                        if self.routes_held() {
+                            return;
+                        }
+                        let (src, jacks) = (self.row_node(from), crate::routing::Target::Hardware { first, stereo });
+                        if self.settings.routes.add(crate::routing::Route::new(src, jacks)) {
+                            self.refresh_route_labels();
+                            self.save_settings();
+                            // A press, so a moment.
+                            self.undo_commit();
+                        }
+                    }
                 }
                 // Back to the list, so adding several routes in a row is one
                 // window rather than one window per route.
@@ -44037,6 +44228,25 @@ impl TangentApp {
                     }
                 }
             }
+            // **A routing button mid-carry**, the arrangement's mark stood
+            // upright: a line from the button to the hand, and the strip
+            // under the hand filled with the folder-attach fill when it
+            // would take the route, left as it is when it would not
+            // (`mixer_route_mark`, the release's own aim and the road's own
+            // rules).
+            if let Some((from, _, true)) = self.mixer_route {
+                let l = crate::mixer_panel::Layout::new(rect, &view);
+                if let Some(p) = ui.ctx().input(|i| i.pointer.interact_pos()) {
+                    if let Some(to) = self.mixer_route_mark(from, rect, p) {
+                        if let Some(dst) = l.strips.get(recorder::Column::Track(to)) {
+                            ui.painter().rect_filled(dst.panel, 4.0, ROUTE_MARK.gamma_multiply(0.35));
+                        }
+                    }
+                    if let Some(src) = l.strips.get(recorder::Column::Track(from)).filter(|s| s.routing.is_positive()) {
+                        ui.painter().line_segment([src.routing.center(), p], egui::Stroke::new(2.0_f32, ROUTE_MARK));
+                    }
+                }
+            }
             // **After the view's borrow is done with**, which is the only
             // reason this is not written where the nodes are laid out: the
             // reorder overlay above still needs `view`, and assigning into
@@ -44196,6 +44406,25 @@ impl TangentApp {
                                 egui::StrokeKind::Inside,
                             );
                         }
+                    }
+                }
+            }
+            // **A routing control mid-carry** (design note
+            // `arrangement-route-drag-and-any-clip`, ruling 1): a line from
+            // the control to the hand, and the row under the hand filled
+            // with the folder-attach fill when it would take the route, left
+            // as it is when it would not (`arr_route_mark`, the release's
+            // own aim and the road's own rules).
+            if let Some(ArrDrag::RouteLane { from, moved: true, .. }) = self.arr_drag {
+                let l = crate::arrangement_panel::Layout::new(rect, &view);
+                if let Some(p) = ui.ctx().input(|i| i.pointer.interact_pos()) {
+                    if let Some(to) = self.arr_route_mark(from, rect, p) {
+                        if let Some(row) = l.header_rows.get(to) {
+                            ui.painter().rect_filled(row.panel, 0.0, ROUTE_MARK.gamma_multiply(0.35));
+                        }
+                    }
+                    if let Some(src) = l.header_rows.get(from).filter(|r| r.routing.is_positive()) {
+                        ui.painter().line_segment([src.routing.center(), p], egui::Stroke::new(2.0_f32, ROUTE_MARK));
                     }
                 }
             }
@@ -44708,7 +44937,8 @@ impl TangentApp {
                     && !self.dialog_blocks_pointer(&ctx)
                     && (!drumpad_owns
                         || self.mixer_grab.is_some()
-                        || self.mixer_reorder.is_some())
+                        || self.mixer_reorder.is_some()
+                        || self.mixer_route.is_some())
             })
         {
             // **The wheel scrolls the channels** when the pointer is over the
@@ -45046,6 +45276,19 @@ impl TangentApp {
                                 self.bay_carry = Some((sb, pos, false));
                             }
                         }
+                        // **A track's routing button is a door and a
+                        // handle** (design note
+                        // `arrangement-route-drag-and-any-clip`, ruling 1):
+                        // carried onto another strip it routes the track
+                        // there; let go where it was pressed it opens the
+                        // window, at the release (`mixer_route`).
+                        Some(crate::mixer_panel::Hit::Routing(col))
+                            if matches!(col.strip(), Some(recorder::Strip::Channel(_))) =>
+                        {
+                            if let Some(recorder::Strip::Channel(n)) = col.strip() {
+                                self.mixer_route = Some((n, pos, false));
+                            }
+                        }
                         Some(hit @ (crate::mixer_panel::Hit::Mute(_)
                         | crate::mixer_panel::Hit::Solo(_)
                         | crate::mixer_panel::Hit::Add(_)
@@ -45144,7 +45387,8 @@ impl TangentApp {
             // about whatever column has scrolled under the pointer.
             if pointer_down {
                 let carrying = self.mixer_reorder.is_some_and(|(_, _, live)| live)
-                    || self.bay_carry.is_some_and(|(_, _, live)| live);
+                    || self.bay_carry.is_some_and(|(_, _, live)| live)
+                    || self.mixer_route.is_some_and(|(_, _, live)| live);
                 if let (true, Some(p)) = (carrying, pos) {
                     let region = {
                         let view = self.mixer_view_in(rect);
@@ -45175,6 +45419,30 @@ impl TangentApp {
                     };
                     let _ = active;
                     self.land_bay_carry(target, onto);
+                }
+            }
+            // **The routing button carried**: armed on the press above,
+            // live past the slop, and let go here. A click opens the window,
+            // as a press on the button always did; a drag routes the track
+            // into the strip under the hand through the one road, or says why
+            // that strip cannot take it, or, over nothing, does nothing
+            // (`land_route_drag`). Only on a release this pass SAW: one some
+            // overlay swallowed is dropped, not guessed at, so a later frame
+            // cannot land it wherever the hand happens to be.
+            if let Some((from, origin, active)) = self.mixer_route {
+                if pointer_down {
+                    let gone = pos.is_some_and(|p| (p - origin).length() > ROUTE_DRAG_SLOP);
+                    if !active && gone {
+                        self.mixer_route = Some((from, origin, true));
+                    }
+                } else {
+                    self.mixer_route = None;
+                    if released && active {
+                        let to = pos.and_then(|p| self.mixer_route_target(rect, p));
+                        self.land_route_drag(from, to);
+                    } else if released {
+                        self.apply_mixer_hit(crate::mixer_panel::Hit::Routing(recorder::Column::Track(from)), 0.0);
+                    }
                 }
             }
             if let (Some((from, origin, active)), Some(p)) =
@@ -59136,10 +59404,12 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
-    /// **A clip drags ACROSS lanes, by the import rules**: MIDI to
-    /// another MIDI (or unused) channel, audio anywhere audio goes —
-    /// never MIDI onto an audio channel or audio onto a MIDI one. And a
-    /// `.mid` from the outside world lands as a MIDI clip whole.
+    /// **A clip drags ACROSS lanes, by the import rules**: any clip onto any
+    /// track that is not a bus. MIDI onto an audio channel since 4.62, and
+    /// audio onto a MIDI one now (design note
+    /// `arrangement-route-drag-and-any-clip`, ruling 3), each track keeping
+    /// its kind. And a `.mid` from the outside world lands as a MIDI clip
+    /// whole.
     #[test]
     fn clips_change_lanes_and_midi_files_drop_in() {
         let root = project_scratch("crosslane");
@@ -59184,8 +59454,7 @@ mod tests {
         app.arr_move(id, 8.0, 0.0, Some(0));
         assert_eq!(app.arrangement().clips[0].lane, 0);
         // ...and an AUDIO channel takes it too now — it simply will not
-        // sound there, the owner's rule. Audio clips still refuse MIDI
-        // lanes; the asymmetry is deliberate.
+        // sound there, the owner's rule.
         app.set_channel_input_spec(3, "in:0");
         app.arr_move(id, 8.0, 0.0, Some(3));
         assert_eq!(
@@ -59193,6 +59462,23 @@ mod tests {
             3,
             "a MIDI clip was refused an audio channel"
         );
+        // The other half of what was an asymmetry: an AUDIO clip goes onto
+        // the DX7's MIDI channel, which stays a MIDI channel. It used to
+        // keep its own lane here.
+        let wav = root.join("solo.wav");
+        std::fs::write(&wav, b"pcm, allegedly").expect("write");
+        app.import_audio_at(&wav, 3, 20.0).expect("audio onto an audio channel");
+        let audio = app
+            .arrangement()
+            .clips
+            .iter()
+            .find(|c| c.kind == crate::arrangement::ClipKind::Audio)
+            .map(|c| c.id)
+            .expect("the audio clip");
+        app.arr_move(audio, 20.0, 0.0, Some(0));
+        let lane = app.arrangement().clips.iter().find(|c| c.id == audio).map(|c| c.lane);
+        assert_eq!(lane, Some(0), "an audio clip was refused a MIDI channel");
+        assert_eq!(app.channel_kind(0), Some(recorder::ChannelKind::Midi), "the audio clip changed the track's kind");
         let _ = std::fs::remove_dir_all(&root);
     }
 
@@ -60066,9 +60352,16 @@ mod tests {
         let doc = app.project_doc().unwrap().to_path_buf();
         assert_eq!(Arrangement::load_from(&doc).clips.len(), 1);
 
-        // And a MIDI lane refuses audio, in the one place the rule lives.
-        let err = app.import_audio_at(&file, 0, 0.0).unwrap_err();
-        assert!(err.contains("MIDI lane"), "{err}");
+        // And a MIDI lane takes audio now (design note
+        // `arrangement-route-drag-and-any-clip`, ruling 3): the file lands
+        // on the DX7's track and the track stays a MIDI track. It used to be
+        // refused here, "a MIDI lane cannot take an audio file".
+        app.import_audio_at(&file, 0, 0.0).expect("a MIDI lane refused an audio file");
+        assert!(
+            app.arrangement().clips.iter().any(|c| c.lane == 0 && c.kind == crate::arrangement::ClipKind::Audio),
+            "the file did not land on the MIDI lane it was aimed at"
+        );
+        assert_eq!(app.channel_kind(0), Some(recorder::ChannelKind::Midi), "the audio clip changed the track's kind");
         let _ = std::fs::remove_dir_all(&root);
     }
 
@@ -67693,6 +67986,451 @@ mod tests {
             );
             assert_eq!(app.folder_children(1), vec![2], "the group changed under {held}");
         }
+    }
+
+    // ── a track routed by dragging its routing control ─────────────────────
+    //
+    // Design note `arrangement-route-drag-and-any-clip`, ruling 1: press a
+    // row's routing control, carry it, let go over another row, and the
+    // track is routed into it through the one road (`route_track_to`); a
+    // click still opens the window. Driven as a hand would, a frame at a
+    // time, like the header carries above.
+
+    /// **Five bare tracks on the timeline, tall enough to wear their routing
+    /// controls**, one frame drawn, with track 3 a folder when `folder` says
+    /// so. Answers the panel.
+    fn arrangement_for_routing(ctx: &egui::Context, app: &mut TangentApp, folder: bool) -> Rect {
+        app.arrangement_open = true;
+        app.settings.arr_visible = 5;
+        for n in 0..5 {
+            app.add_bare_track(n);
+        }
+        if folder {
+            app.toggle_folder(3);
+        }
+        let _ = run_frame(ctx, app);
+        let rect = app.arrangement_rect.expect("the arrangement drew nowhere");
+        let l = arr_layout(app, rect);
+        for n in 0..5 {
+            assert!(l.header_rows[n].routing.is_positive(), "fixture: track {n} wears no routing control");
+        }
+        rect
+    }
+
+    /// The timeline's layout as it stands now.
+    fn arr_layout(app: &TangentApp, rect: Rect) -> crate::arrangement_panel::Layout {
+        let clips = app.arr_clip_views();
+        let view = app.arrange_view(&clips);
+        crate::arrangement_panel::Layout::new(rect, &view)
+    }
+
+    /// **A point over row `n` out on its lane**, right of the headers: the
+    /// row is the row level with the hand, its lane as much as its header.
+    fn arr_row_point(app: &TangentApp, rect: Rect, n: usize) -> Pos2 {
+        let l = arr_layout(app, rect);
+        Pos2::new(l.lanes_area.center().x, l.header_rows[n].panel.center().y)
+    }
+
+    /// **One frame with the pointer at `at`**, the primary button going down
+    /// (`Some(true)`) or up (`Some(false)`) there too, and what it painted.
+    fn route_frame(ctx: &egui::Context, app: &mut TangentApp, at: Pos2, button: Option<bool>) -> egui::FullOutput {
+        let mut events = vec![egui::Event::PointerMoved(at)];
+        if let Some(pressed) = button {
+            events.push(egui::Event::PointerButton {
+                pos: at,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            });
+        }
+        ctx.run(
+            egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1300.0, 900.0))),
+                events,
+                ..Default::default()
+            },
+            |ctx| app.frame(ctx),
+        )
+    }
+
+    /// **A whole routing drag on the timeline**: press track `from`'s
+    /// routing control, carry it to `to` by way of the halfway point, and
+    /// let go there.
+    fn route_drag(ctx: &egui::Context, app: &mut TangentApp, rect: Rect, from: usize, to: Pos2) {
+        let grab = arr_layout(app, rect).header_rows[from].routing.center();
+        let _ = route_frame(ctx, app, grab, Some(true));
+        assert!(
+            matches!(app.arr_drag, Some(ArrDrag::RouteLane { from: f, .. }) if f == from),
+            "the press on track {from}'s routing control armed {:?}",
+            app.arr_drag
+        );
+        let _ = route_frame(ctx, app, grab + (to - grab) * 0.5, None);
+        let _ = route_frame(ctx, app, to, None);
+        let _ = route_frame(ctx, app, to, Some(false));
+    }
+
+    /// **A track is routed by dragging its routing control onto another
+    /// track** (ruling 1): track 1's control pressed, carried, and let go out
+    /// on track 3's lane. The route is on the desk, from track 1 into
+    /// track 3 by identity; no window opened, nothing was said, and the drag
+    /// ended with the release.
+    ///
+    /// Revert check performed: the release arm's `land_route_drag` call
+    /// taken out of `arrangement_input` (the drag let go and made nothing),
+    /// and this failed on "the drag made no route"; put back, it passes.
+    #[test]
+    fn a_track_is_routed_by_dragging_its_routing_control_onto_another_track() {
+        let (ctx, mut app) = headless_with_band(Caps::DESKTOP);
+        let rect = arrangement_for_routing(&ctx, &mut app, false);
+        app.messages.clear();
+        let over = arr_row_point(&app, rect, 3);
+        route_drag(&ctx, &mut app, rect, 1, over);
+        assert_eq!(app.settings.routes.0.len(), 1, "the drag made no route");
+        let r = app.settings.routes.0[0];
+        assert_eq!(
+            (r.from, r.target),
+            (app.row_node(1), crate::routing::Target::Node(app.row_node(3))),
+            "the drag routed the wrong tracks"
+        );
+        assert!(app.dialog.is_none(), "the drag opened the routing window as well");
+        assert!(app.said().notes().is_empty(), "a route made said {:?}", app.said().notes()[0].text);
+        assert!(app.arr_drag.is_none(), "the drag outlived its release");
+    }
+
+    /// **A press and release on the routing control still opens the
+    /// window**: the drag is the control's second meaning, not a replacement
+    /// for its first. A tap whose press and release share one frame, and a
+    /// press that wobbles inside the slop before letting go, each open
+    /// track 1's routing window and make nothing, not even a moment.
+    ///
+    /// Revert check performed: the release arm's `routing_dialog` line taken
+    /// out of `arrangement_input` (a click then opened nothing), and this
+    /// failed on "a tap on the routing control did not open its window";
+    /// put back, it passes.
+    #[test]
+    fn a_press_and_release_on_the_routing_control_still_opens_the_window() {
+        let (ctx, mut app) = headless_with_band(Caps::DESKTOP);
+        let rect = arrangement_for_routing(&ctx, &mut app, false);
+        let grab = arr_layout(&app, rect).header_rows[1].routing.center();
+        let at = app.hist_at;
+        let button = |pressed| egui::Event::PointerButton {
+            pos: grab,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let _ = ctx.run(
+            egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1300.0, 900.0))),
+                events: vec![egui::Event::PointerMoved(grab), button(true), button(false)],
+                ..Default::default()
+            },
+            |ctx| app.frame(ctx),
+        );
+        assert!(
+            matches!(app.dialog, Some(Dialog::Routing { channel: 1, .. })),
+            "a tap on the routing control did not open its window"
+        );
+        app.dialog = None;
+        let _ = run_frame(&ctx, &mut app);
+        let wobble = grab + Vec2::new(3.0, 2.0);
+        let _ = route_frame(&ctx, &mut app, grab, Some(true));
+        assert!(app.dialog.is_none(), "the press opened the window before the hand let go");
+        let _ = route_frame(&ctx, &mut app, wobble, None);
+        let _ = route_frame(&ctx, &mut app, wobble, Some(false));
+        assert!(
+            matches!(app.dialog, Some(Dialog::Routing { channel: 1, .. })),
+            "a press that wobbled inside the slop did not open the window"
+        );
+        assert!(app.settings.routes.0.is_empty(), "a click made a route");
+        assert_eq!(app.hist_at, at, "a click left a moment");
+    }
+
+    /// **A route drag let go over what cannot take it makes nothing and says
+    /// why**, and let go over nothing makes nothing and says nothing. From
+    /// track 1: onto the folder on 3, back onto itself, and onto track 2,
+    /// which already feeds it. Each leaves the routes and the history as
+    /// they were and says the road's own sentence for it, once
+    /// (`RouteRefusal::said`). Let go over the ruler, which is no row,
+    /// nothing is said at all.
+    ///
+    /// Revert check performed: the `say_route_refusal` call in
+    /// `land_route_drag` taken out (a refusal made nothing and said
+    /// nothing), and this failed on the folder: "the refusal was not said
+    /// once"; put back, it passes.
+    #[test]
+    fn a_route_drag_let_go_over_what_cannot_take_it_makes_nothing_and_says_why() {
+        use crate::routing::RouteRefusal;
+        let (ctx, mut app) = headless_with_band(Caps::DESKTOP);
+        let rect = arrangement_for_routing(&ctx, &mut app, true);
+        assert_eq!(app.route_track_to(2, 1), Ok(()), "fixture: track 2 feeds track 1");
+        let (routes, at) = (app.settings.routes.clone(), app.hist_at);
+        for (onto, why) in [(3usize, RouteRefusal::Folder), (1, RouteRefusal::Itself), (2, RouteRefusal::Loop)] {
+            app.messages.clear();
+            let over = arr_row_point(&app, rect, onto);
+            route_drag(&ctx, &mut app, rect, 1, over);
+            assert_eq!(app.settings.routes, routes, "{why:?}: a refused drag changed the routes");
+            assert_eq!(app.hist_at, at, "{why:?}: a refused drag left a moment");
+            let said: Vec<&str> = app.said().notes().iter().map(|n| n.text.as_str()).collect();
+            assert_eq!(said, vec![why.said()], "{why:?}: the refusal was not said once");
+            assert!(app.dialog.is_none(), "{why:?}: a refused drag opened the window");
+        }
+        app.messages.clear();
+        let ruler = arr_layout(&app, rect).ruler.center();
+        assert!(app.arr_route_target(rect, ruler).is_none(), "fixture: the ruler is no row");
+        route_drag(&ctx, &mut app, rect, 1, ruler);
+        assert_eq!(app.settings.routes, routes, "a drag let go over nothing changed the routes");
+        assert_eq!(app.hist_at, at, "a drag let go over nothing left a moment");
+        assert!(app.said().notes().is_empty(), "a drag let go over nothing said {:?}", app.said().notes()[0].text);
+        assert!(app.dialog.is_none(), "a drag let go over nothing opened the window");
+    }
+
+    /// **A route drag is one moment, and undo takes the route away.** The
+    /// press and the carry commit nothing; the release that makes the route
+    /// commits exactly one moment; undo takes the route off the desk and
+    /// redo brings it back.
+    ///
+    /// Revert check performed: `route_track_to`'s `undo_commit` taken out
+    /// (the route made, no moment), and this failed on "the drag was not
+    /// one moment"; put back, it passes.
+    #[test]
+    fn a_route_drag_is_one_moment_and_undo_takes_the_route_away() {
+        let (ctx, mut app) = headless_with_band(Caps::DESKTOP);
+        let rect = arrangement_for_routing(&ctx, &mut app, false);
+        let at = app.hist_at;
+        let grab = arr_layout(&app, rect).header_rows[0].routing.center();
+        let over = arr_row_point(&app, rect, 4);
+        let _ = route_frame(&ctx, &mut app, grab, Some(true));
+        let _ = route_frame(&ctx, &mut app, grab + (over - grab) * 0.5, None);
+        let _ = route_frame(&ctx, &mut app, over, None);
+        assert_eq!(app.hist_at, at, "the press or the carry committed a moment");
+        let _ = route_frame(&ctx, &mut app, over, Some(false));
+        assert_eq!(app.settings.routes.0.len(), 1, "the drag made no route");
+        assert_eq!(app.hist_at, at + 1, "the drag was not one moment");
+        app.undo();
+        assert!(app.settings.routes.0.is_empty(), "undo left the route");
+        app.redo();
+        assert_eq!(
+            app.settings.routes.0.iter().map(|r| r.target).collect::<Vec<_>>(),
+            vec![crate::routing::Target::Node(app.row_node(4))],
+            "redo did not bring the route back"
+        );
+    }
+
+    /// **A route drag marks the row that would take it, and no other**, read
+    /// off the frame's own shape list while the control is out: the line
+    /// from the control to the hand always, and the folder-attach fill over
+    /// the header of the row under the hand when that row would take the
+    /// route (track 2), over no row when it would not (the folder on 3, the
+    /// track itself).
+    ///
+    /// Revert check performed: `arr_route_mark`'s refusal filter taken out
+    /// (every row under the hand marked), and this failed on "row 3 would
+    /// refuse the route and was marked"; put back, it passes.
+    #[test]
+    fn a_route_drag_marks_the_row_that_would_take_it_and_no_other() {
+        let (ctx, mut app) = headless_with_band(Caps::DESKTOP);
+        let rect = arrangement_for_routing(&ctx, &mut app, true);
+        let l = arr_layout(&app, rect);
+        let grab = l.header_rows[1].routing.center();
+        let fill = ROUTE_MARK.gamma_multiply(0.35);
+        // What one frame with the hand at `p` paints: every rectangle filled
+        // with the mark, and whether the line runs from the control to `p`.
+        let paint = |app: &mut TangentApp, p: Pos2| -> (Vec<Rect>, bool) {
+            let out = route_frame(&ctx, app, p, None);
+            let filled = out
+                .shapes
+                .iter()
+                .filter_map(|c| match &c.shape {
+                    egui::epaint::Shape::Rect(r) if r.fill == fill => Some(r.rect),
+                    _ => None,
+                })
+                .collect();
+            let line = out.shapes.iter().any(|c| {
+                matches!(&c.shape, egui::epaint::Shape::LineSegment { points, stroke }
+                    if *points == [grab, p] && stroke.color == ROUTE_MARK)
+            });
+            (filled, line)
+        };
+        let over = arr_row_point(&app, rect, 2);
+        let _ = route_frame(&ctx, &mut app, grab, Some(true));
+        let _ = route_frame(&ctx, &mut app, grab + (over - grab) * 0.5, None);
+        let (filled, line) = paint(&mut app, over);
+        assert_eq!(filled, vec![l.header_rows[2].panel], "the row that would take the route was not marked alone");
+        assert!(line, "no line from the routing control to the hand");
+        for refused in [3usize, 1] {
+            let p = arr_row_point(&app, rect, refused);
+            let (filled, line) = paint(&mut app, p);
+            assert!(filled.is_empty(), "row {refused} would refuse the route and was marked: {filled:?}");
+            assert!(line, "over row {refused}, no line from the routing control to the hand");
+        }
+        // Let go over the ruler: nothing is made, and nothing is drawn after.
+        let ruler = l.ruler.center();
+        let _ = route_frame(&ctx, &mut app, ruler, Some(false));
+        let (filled, line) = paint(&mut app, over);
+        assert!(filled.is_empty() && !line, "the mark outlived the drag");
+        assert!(app.settings.routes.0.is_empty());
+    }
+
+    /// **A strip is routed by dragging its routing button onto another
+    /// strip**: the arrangement's gesture on the desk (ruling 1). Track 1's
+    /// button carried onto track 3's strip routes 1 into 3, as one moment;
+    /// a click on it still opens the window, at the release; carried onto
+    /// the folder on 4 it makes nothing and says why.
+    ///
+    /// Revert check performed: the mixer's `Hit::Routing` press arm taken
+    /// out (the press went back to opening the window at once), and this
+    /// failed on "the press on the routing button did not arm a carry";
+    /// put back, it passes.
+    #[test]
+    fn a_strip_is_routed_by_dragging_its_routing_button_onto_another_strip() {
+        use crate::routing::RouteRefusal;
+        let (ctx, mut app) = headless_with_band(Caps::DESKTOP);
+        app.mixer_open = true;
+        for n in 0..5 {
+            app.add_bare_track(n);
+        }
+        app.toggle_folder(4);
+        let _ = run_frame(&ctx, &mut app);
+        let rect = app.mixer_rect.expect("the mixer drew nowhere");
+        // A track strip's routing button and its panel, BY ROW.
+        let strip = |app: &TangentApp, n: usize| {
+            let view = app.mixer_view();
+            let s = &crate::mixer_panel::Layout::new(rect, &view).strips[recorder::Column::Track(n)];
+            (s.routing, s.panel)
+        };
+        let (grab, _) = strip(&app, 1);
+        assert!(grab.is_positive(), "fixture: track 1's strip wears no routing button");
+        let grab = grab.center();
+        let at = app.hist_at;
+        app.messages.clear();
+
+        let onto = strip(&app, 3).1.center();
+        let _ = route_frame(&ctx, &mut app, grab, Some(true));
+        assert!(matches!(app.mixer_route, Some((1, _, false))), "the press on the routing button did not arm a carry");
+        assert!(app.dialog.is_none(), "the press opened the window before the hand let go");
+        let _ = route_frame(&ctx, &mut app, grab + (onto - grab) * 0.5, None);
+        let _ = route_frame(&ctx, &mut app, onto, None);
+        let _ = route_frame(&ctx, &mut app, onto, Some(false));
+        let made: Vec<_> = app.settings.routes.0.iter().map(|r| (r.from, r.target)).collect();
+        assert_eq!(
+            made,
+            vec![(app.row_node(1), crate::routing::Target::Node(app.row_node(3)))],
+            "the strip drag did not route track 1 into track 3"
+        );
+        assert_eq!(app.hist_at, at + 1, "the strip drag was not one moment");
+        assert!(app.dialog.is_none() && app.mixer_route.is_none(), "the drag opened the window or outlived its release");
+        assert!(app.said().notes().is_empty(), "a route made said {:?}", app.said().notes()[0].text);
+
+        // A click still opens the window, at the release.
+        let _ = route_frame(&ctx, &mut app, grab, Some(true));
+        let _ = route_frame(&ctx, &mut app, grab, Some(false));
+        assert!(
+            matches!(app.dialog, Some(Dialog::Routing { channel: 1, .. })),
+            "a click on the strip's routing button did not open its window"
+        );
+        app.dialog = None;
+        let _ = run_frame(&ctx, &mut app);
+
+        // Onto the folder: nothing made, the refusal said once.
+        let folder = strip(&app, 4).1.center();
+        let _ = route_frame(&ctx, &mut app, grab, Some(true));
+        let _ = route_frame(&ctx, &mut app, grab + (folder - grab) * 0.5, None);
+        let _ = route_frame(&ctx, &mut app, folder, None);
+        let _ = route_frame(&ctx, &mut app, folder, Some(false));
+        assert_eq!(app.settings.routes.0.len(), 1, "a folder took a route from the desk");
+        assert_eq!(app.hist_at, at + 1, "a refused strip drag left a moment");
+        let said: Vec<&str> = app.said().notes().iter().map(|n| n.text.as_str()).collect();
+        assert_eq!(said, vec![RouteRefusal::Folder.said()], "the folder's refusal was not said once");
+    }
+
+    /// **A group of clips moved onto a MIDI track all go** (design note
+    /// `arrangement-route-drag-and-any-clip`, ruling 3): two audio clips on
+    /// two audio tracks, chosen together and carried up by the hand onto
+    /// the two MIDI tracks above them, both land, each on its own track,
+    /// and every track keeps its kind. Each clip of a group follows the
+    /// single clip's rule; the group used to leave an audio clip on its own
+    /// lane while it moved in time.
+    ///
+    /// Revert check performed: the group branch of `arr_move` given back its
+    /// kind check (an audio clip refused a MIDI track), and this failed on
+    /// "the group did not land on the MIDI tracks" with the clips on 2 and
+    /// 2: the first refused both MIDI tracks and stayed, the second stopped
+    /// on the audio track it crossed halfway; put back, it passes.
+    #[test]
+    fn a_group_of_clips_moved_onto_a_midi_track_all_go() {
+        use crate::arrangement::{ArrClip, ClipKind};
+        use recorder::ChannelKind;
+        let (ctx, mut app) = headless_with_band(Caps::DESKTOP);
+        app.arrangement_open = true;
+        app.settings.arr_snap = false;
+        app.settings.arr_visible = 5;
+        for n in 0..5 {
+            app.add_bare_track(n);
+        }
+        app.set_channel_input_spec(1, "midi:all");
+        app.set_channel_input_spec(2, "in:0");
+        app.set_channel_input_spec(3, "in:0");
+        let kinds = |app: &TangentApp| (0..4).map(|n| app.channel_kind(n)).collect::<Vec<_>>();
+        let want = vec![Some(ChannelKind::Midi), Some(ChannelKind::Midi), Some(ChannelKind::Audio), Some(ChannelKind::Audio)];
+        assert_eq!(kinds(&app), want, "fixture: two MIDI tracks over two audio tracks");
+        let mut clip = |lane: usize| {
+            app.arrangement.add_clip(ArrClip {
+                kind: ClipKind::Audio,
+                lane,
+                path: format!("take{lane}.wav"),
+                start_s: 2.0,
+                len_s: 4.0,
+                name: format!("take{lane}"),
+                ..Default::default()
+            })
+        };
+        let (a, b) = (clip(2), clip(3));
+        let _ = run_frame(&ctx, &mut app);
+        let rect = app.arrangement_rect.expect("the arrangement drew nowhere");
+        app.arr_multi = vec![a, b];
+        app.arr_selected = Some(a);
+        let grab = arr_clip_centre(&app, rect, a);
+        let up = {
+            let l = arr_layout(&app, rect);
+            Pos2::new(grab.x, l.lane_rows.get(0).expect("lane 0 is drawn").center().y)
+        };
+        press(&ctx, &mut app, grab);
+        assert!(matches!(app.arr_drag, Some(ArrDrag::Move { .. })), "the press did not grab the group: {:?}", app.arr_drag);
+        move_to(&ctx, &mut app, Pos2::new(grab.x, (grab.y + up.y) * 0.5));
+        move_to(&ctx, &mut app, up);
+        release(&ctx, &mut app, up);
+        let lane = |app: &TangentApp, id: u64| app.arrangement.clips.iter().find(|c| c.id == id).map(|c| c.lane);
+        assert_eq!((lane(&app, a), lane(&app, b)), (Some(0), Some(1)), "the group did not land on the MIDI tracks");
+        assert_eq!(kinds(&app), want, "a clip landing changed what a track takes in");
+    }
+
+    /// **A file dropped on a MIDI track lands on it** (design note
+    /// `arrangement-route-drag-and-any-clip`, ruling 3), through the road a
+    /// drop from the Finder and Insert Media both take
+    /// (`insert_media_files`): the DX7's MIDI track takes the audio file at
+    /// the second it was dropped at, nothing is refused, and the track is
+    /// still a MIDI track. It used to come back "a MIDI lane cannot take an
+    /// audio file" and land nowhere.
+    ///
+    /// Revert check performed: the refusal put back in `import_audio_at`
+    /// (`channel_kind(lane) == Midi` answers the old error), and this
+    /// failed on "the drop was refused"; put back as it is, it passes.
+    #[test]
+    fn a_file_dropped_on_a_midi_track_lands_on_it() {
+        use crate::arrangement::ClipKind;
+        let root = project_scratch("drop-on-midi");
+        let (_ctx, mut app) = headless_with(Caps::DESKTOP, Settings::default());
+        app.bootstrap_project(&root.join("Projects"));
+        assert_eq!(app.channel_kind(0), Some(recorder::ChannelKind::Midi), "fixture: the DX7's track takes MIDI");
+        let file = root.join("vox.wav");
+        std::fs::write(&file, b"pcm, allegedly").expect("write");
+        let errors = app.insert_media_files(0, &[file], 3.0);
+        assert!(errors.is_empty(), "the drop was refused: {errors:?}");
+        let landed: Vec<_> = app.arrangement.clips.iter().map(|c| (c.lane, c.kind, c.start_s)).collect();
+        assert_eq!(landed, vec![(0, ClipKind::Audio, 3.0)], "the file did not land where it was dropped");
+        assert_eq!(app.channel_kind(0), Some(recorder::ChannelKind::Midi), "the audio clip changed what the track takes in");
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     /// **A child dragged out lands on its own row** - the owner's "drag a
@@ -90817,6 +91555,7 @@ mod lane_refs_tests {
             from_value: 0.5,
         });
         app.mixer_reorder = Some((2, Pos2::ZERO, true));
+        app.mixer_route = Some((2, Pos2::ZERO, true));
         app.arr_drag = Some(ArrDrag::AutoPoint(AutoLane::Row(2), 0, 0));
         let pt = crate::automation::Point { at_s: 0.0, value: 0.5, shape: crate::automation::Shape::Linear };
         app.arr_auto_drag_from = Some(AutoDragFrom {
@@ -90856,6 +91595,7 @@ mod lane_refs_tests {
         stood("insert menu", app.mixer_fx_menu.is_some());
         stood("fader in hand", app.mixer_grab.is_some());
         stood("strip in hand", app.mixer_reorder.is_some());
+        stood("routing button in hand", app.mixer_route.is_some());
         stood("timeline drag", app.arr_drag.is_some());
         stood("node drag anchor", app.arr_auto_drag_from.is_some());
         stood("drawn item", app.arr_pending.is_some());
@@ -90877,7 +91617,7 @@ mod lane_refs_tests {
     fn a_structural_edit_lets_go_of_the_aims_that_name_rows() {
         let mut app = desk();
         aim(&mut app);
-        assert_eq!(still_aimed(&app).len(), 16, "fixture: {:?}", still_aimed(&app));
+        assert_eq!(still_aimed(&app).len(), 17, "fixture: {:?}", still_aimed(&app));
         app.move_channel(3, 0);
         assert!(still_aimed(&app).is_empty(), "a reorder left {:?}", still_aimed(&app));
         aim(&mut app);
@@ -91013,6 +91753,7 @@ mod lane_refs_tests {
         ("mixer_fx_menu", Shape("self.mixer_fx_menu = None;")),
         ("mixer_grab", Shape("self.mixer_grab = None;")),
         ("mixer_reorder", Shape("self.mixer_reorder = None;")),
+        ("mixer_route", Shape("self.mixer_route = None;")),
         ("arr_drag", Shape("self.arr_drag = None;")),
         ("arr_auto_drag_from", Shape("self.arr_auto_drag_from = None;")),
         ("arr_pending", Shape("self.arr_pending = None;")),
@@ -91392,3 +92133,11 @@ mod width_tests;
 #[cfg(test)]
 #[path = "app_bus_tests.rs"]
 mod bus_tests;
+
+/// Two arrangement interactions through the app's own roads: a track routed
+/// into another by one road every gesture takes, and an audio clip allowed
+/// on any track that is not a bus
+/// (`docs/design/arrangement-route-drag-and-any-clip.md`).
+#[cfg(test)]
+#[path = "app_arrange_tests.rs"]
+mod arrange_tests;
