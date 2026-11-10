@@ -74,6 +74,14 @@ Versions 1.x are the original Python/Qt app; 2.x is the Rust rewrite.
   your speakers play, click and audition included, at the level you hear
   it. Takes still leave the click out unless you ask for it, and exports
   never have either.
+- **The built-in DX7 bends with the pitch wheel again.** The wheel reached
+  the Analog, the sampler and plugin instruments, but never the DX7, so a
+  bend played into a DX7 track did nothing. It now bends two semitones
+  either way, the range the Analog and the sampler ship with, and the
+  whole sound moves together, so a bent note is the same patch at another
+  pitch rather than another patch. A sweep of the wheel glides instead of
+  stepping, even from a keyboard that sends the wheel coarsely. With the
+  wheel at rest the DX7 sounds exactly as it did.
 
 ### Changed
 

@@ -294,11 +294,14 @@ const MAX_EVENTS_PER_BLOCK: usize = 128;
 const MAX_CONTROLS_PER_BLOCK: usize = 32;
 
 /// **What a lane's DX7 and keyboard may be told in one span** (`Cue`): every
-/// note its note list can hold, and where its pedals move, up to twice the
-/// control budget. A span whose pedals move more often than that keeps the
-/// moves that fit; the next span begins at the level they reached, as every
-/// span began before the moves had frames of their own.
-const MAX_CUES_PER_BLOCK: usize = MAX_EVENTS_PER_BLOCK * 2 + 2 * MAX_CONTROLS_PER_BLOCK;
+/// note its note list can hold, where its pedals move, up to twice the
+/// control budget, and every pitch wheel message the live controls can hold,
+/// one more control budget. A span whose pedals move more often than that
+/// keeps the moves that fit; the next span begins at the level they reached,
+/// as every span began before the moves had frames of their own. The wheel
+/// has a budget of its own so a sweep can never crowd out a note: a note
+/// off that found no room would be a note held for good.
+const MAX_CUES_PER_BLOCK: usize = MAX_EVENTS_PER_BLOCK * 2 + 3 * MAX_CONTROLS_PER_BLOCK;
 
 /// **What one lane's rack may be told in one span** (`LaneBody::controls`):
 /// the chunk's live controls whole, and its pedals where they stand at the
@@ -755,17 +758,25 @@ const fn pedal_slot(cc: u8) -> Option<usize> {
 /// walk put before an on (a tied note's end, a re-struck key's release)
 /// stays before it. The lane's render plays the instruments in pieces
 /// between them (`play_cues`).
+///
+/// **And the pitch wheel** (`Bend`, its travel either side of centre as
+/// -1.0..=1.0): the DX7 bends with it (`Dx7::set_bend`), from the lane's own
+/// live controls, so from exactly the messages its route admits, the device
+/// and the channel the Analog and the sampler are handed theirs by. The
+/// wheels lead the notes on a shared frame, so a key struck with the wheel
+/// already moved starts bent.
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Cue {
     On { at: u32, key: u8, vel: f32 },
     Off { at: u32, key: u8 },
     Pedals { at: u32, cc: [u8; 3] },
+    Bend { at: u32, amount: f32 },
 }
 
 impl Cue {
     fn at(&self) -> u32 {
         match *self {
-            Cue::On { at, .. } | Cue::Off { at, .. } | Cue::Pedals { at, .. } => at,
+            Cue::On { at, .. } | Cue::Off { at, .. } | Cue::Pedals { at, .. } | Cue::Bend { at, .. } => at,
         }
     }
 }
@@ -856,6 +867,7 @@ impl Cued for crate::dx7::Dx7 {
             Cue::Off { key, .. } => self.note_off(key),
             // The DX7 knows the sustain alone, as a switch at 64.
             Cue::Pedals { cc, .. } => self.set_pedal(cc[0] >= 64),
+            Cue::Bend { amount, .. } => self.set_bend(amount),
         }
     }
     fn play(&mut self, out: &mut [f32], frames: usize) {
@@ -872,6 +884,10 @@ impl Cued for crate::keys::Keys {
             Cue::On { key, vel, .. } => self.note_on(key, vel),
             Cue::Off { key, .. } => self.note_off(key),
             Cue::Pedals { cc, .. } => self.set_pedals(cc),
+            // The modelled keyboard has no wheel: a piano, a tine, a reed
+            // and a clavinet are tuned where they stand. Dropped by name, so
+            // giving one a wheel is a decision here and not a wildcard.
+            Cue::Bend { .. } => {}
         }
     }
     fn play(&mut self, out: &mut [f32], frames: usize) {
@@ -23128,6 +23144,19 @@ impl Renderer {
                 // render plays them (`play_cues`); nothing is told here any
                 // more.
                 if is_builtin || is_keys {
+                    // **The pitch wheel, for the DX7**, from this lane's own
+                    // live controls (filled above through its route), on
+                    // their frames and ahead of the notes. Its travel is the
+                    // arithmetic the Analog and the sampler read a wheel by.
+                    if is_builtin {
+                        for c in &lane_controls {
+                            if c.controller != Control::PITCH_BEND || lane_cues.len() == lane_cues.capacity() {
+                                continue;
+                            }
+                            let amount = (f32::from(c.value.min(16383)) - 8192.0) / 8192.0;
+                            lane_cues.push(Cue::Bend { at: c.offset.max(0) as u32, amount });
+                        }
+                    }
                     for n in &lane_notes {
                         let Ok(key) = u8::try_from(n.pitch) else {
                             continue;
@@ -45973,6 +46002,78 @@ mod tests {
         // `data2` would make it a constant zero.
         assert_eq!(r.controls[2].controller, Control::AFTERTOUCH);
         assert_eq!(r.controls[2].value, 90);
+    }
+
+    /// **The pitch wheel reaches the built-in DX7 through the renderer's own
+    /// MIDI road, and only on a channel its lane admits.**
+    ///
+    /// The wheel travelled as a `Control` to every hosted instrument, the
+    /// Analog and the sampler, and the DX7 was not one of them: its lane
+    /// tells it notes and pedals as cues (`Cue`), and no cue carried a
+    /// wheel. Here lane 0's DX7 (the INIT VOICE, a sine) listens to a device
+    /// on wire channel 2 alone, A4 is held on channel 2, and the wheel comes
+    /// in from the same device four blocks later: up on channel 2 bends the
+    /// note two semitones, counted by its zero crossings once the glide is
+    /// in; up on channel 5, which the lane's route does not admit, and
+    /// centre on channel 2, are the render with no wheel, to the bit.
+    ///
+    /// Revert checks performed: the decide walk's wheel cue taken out
+    /// failed on "the wheel full up on the lane's channel bent the DX7
+    /// +0.00 cents"; the cue read off the block's whole live list rather
+    /// than the lane's own failed on "a wheel on a channel the lane does
+    /// not admit moved its DX7"; both put back, it passes.
+    #[test]
+    fn the_wheel_reaches_the_dx7_through_the_renderer() {
+        const FRAMES: usize = 1024;
+        fn from_device(tx: &mut Producer<MidiEvent>, bytes: [u8; 3]) {
+            tx.push(MidiEvent { stamp: 0, src: 0, status: bytes[0], data1: bytes[1], data2: bytes[2] })
+                .expect("the test ring is large enough");
+        }
+        let run = |wheel: Option<[u8; 3]>| -> Vec<f32> {
+            let (mut r, mut tx, shared) = renderer_with_midi(2);
+            shared.lanes.get(0).midi_chan.store(1 << 2, Ordering::Relaxed);
+            from_device(&mut tx, [0x92, 69, 100]);
+            let mut out = vec![0.0_f32; FRAMES * 2];
+            let mut heard = Vec::new();
+            for block in 0..12 {
+                if block == 4 {
+                    if let Some(w) = wheel {
+                        from_device(&mut tx, w);
+                    }
+                }
+                out.fill(0.0);
+                r.render(&mut out, 0, 0);
+                // Two blocks after the wheel, eight of the glide's time
+                // constants: what is heard is where it went.
+                if block >= 6 {
+                    heard.extend(out.chunks_exact(2).map(|f| f[0]));
+                }
+            }
+            heard
+        };
+        // Rising zero crossings, each placed between its two samples.
+        let hz = |x: &[f32]| -> f64 {
+            let ups: Vec<f64> = x
+                .windows(2)
+                .enumerate()
+                .filter(|(_, w)| w[0] < 0.0 && w[1] >= 0.0)
+                .map(|(i, w)| i as f64 + f64::from(w[0] / (w[0] - w[1])))
+                .collect();
+            assert!(ups.len() > 10, "the held note is not sounding: {} crossings", ups.len());
+            (ups.len() - 1) as f64 * RATE / (ups[ups.len() - 1] - ups[0])
+        };
+        let none = run(None);
+        let up = run(Some([0xE2, 0x7F, 0x7F]));
+        let elsewhere = run(Some([0xE5, 0x7F, 0x7F]));
+        let centre = run(Some([0xE2, 0x00, 0x40]));
+        let (f0, f) = (hz(&none), hz(&up));
+        assert!((f0 / 440.0 - 1.0).abs() < 0.001, "the held A4 sounds at {f0} Hz");
+        let cents = 1200.0 * (f / f0).log2();
+        assert!((cents - 200.0).abs() < 5.0, "the wheel full up on the lane's channel bent the DX7 {cents:+.2} cents");
+        let first = none.iter().zip(&elsewhere).position(|(a, b)| a.to_bits() != b.to_bits());
+        assert_eq!(first, None, "a wheel on a channel the lane does not admit moved its DX7");
+        let first = none.iter().zip(&centre).position(|(a, b)| a.to_bits() != b.to_bits());
+        assert_eq!(first, None, "a wheel at centre moved the DX7");
     }
 
     /// **A wheel still never reaches the damper's seat.** `live_pedal` is the
