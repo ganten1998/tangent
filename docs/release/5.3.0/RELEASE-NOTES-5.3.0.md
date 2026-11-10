@@ -100,7 +100,10 @@ placement wait with the master's plugins, so both stay on the beat.
   whenever an armed input was monitored, so Play and Stop were instant on a
   desk with a vocal armed. It now spins up and winds down there too. What you
   play keeps its pitch through a start or a stop, dulling and fading with the
-  tape near the halt. Recording, count-ins and exports are still instant.
+  tape near the halt. Behind a plugin that adds delay (a Tape in its deep wow
+  range across the master, an IR), it bends with the tape instead, as it does
+  off a tape machine's playback head. Arrangement recording, count-ins and
+  exports are still instant.
 - **Tape start and stop costs less.** The block where the tape reaches
   speed rendered every track's look-ahead at once, eight times an ordinary
   block's work; tracks now come back a few at a time, and the dearest block

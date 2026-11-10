@@ -116,8 +116,13 @@ Versions 1.x are the original Python/Qt app; 2.x is the Rust rewrite.
   keeps its own pitch through a start or a stop, but it dulls with the tape
   as it slows and fades in the last moments before the tape halts, and
   whatever was still ringing when the tape stops is heard at once, since you
-  are playing, rather than held quiet. Arrangement recording, count-ins and
-  exports are still instant.
+  are playing, rather than held quiet. Behind a plugin that adds delay on
+  its way to the speakers (a Tape in its deep wow range across the master,
+  an IR), what you play bends with the tape instead, the more the longer the
+  delay, as it does off a tape machine's playback head: with a Tape's 25 ms
+  across the master, a semitone and a half down by the end of the first
+  second of a two-second stop. Arrangement recording, count-ins and exports
+  are still instant.
 - **The welcome card comes up once on every new version.** It opened only
   until its "Don't show this again" box was ticked, so nobody who had
   ticked it would read what a new version brings. Each new version now
