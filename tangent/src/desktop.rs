@@ -232,6 +232,9 @@ struct Recorder {
     /// Restarts before a rebuild on a stall — the macOS follow-the-default
     /// unit landing on a device that will not start. Reset with the watch.
     stall_recovery: crate::instrument::StallRecovery,
+    /// **A quiet output on a sleeping machine is waited on, not rebuilt**
+    /// (`instrument::SleepHold`, asked where `engine_watch` is read).
+    sleep_hold: crate::instrument::SleepHold,
     /// **Whether the chosen audio system opens and then serves nothing.**
     /// See `DeadOnArrival`: a driver that says yes and does nothing is not an
     /// error anywhere, so without this the app oscillates between silence and
@@ -452,6 +455,10 @@ struct Recorder {
     /// Cleared whenever an engine is built, because a new stream's first
     /// callback is a new fact.
     out_block_logged: Option<u32>,
+    /// The callback's size has been seen moving by a frame at a time, and
+    /// the log has said so once (see where `out_block_logged` is written).
+    /// Lowered with it, for a new stream.
+    out_block_wobble: bool,
     /// Dropouts already reported, so only the new ones are announced.
     xruns_seen: u64,
     /// What the monitor ring's rest has already said in the log: the frames
@@ -5262,7 +5269,24 @@ impl DesktopApp {
             .as_ref()
             .and_then(|e| e.observed_out_block().map(|b| (b, e.output().buffer_frames)))
         {
-            if self.recorder.out_block_logged != Some(seen) {
+            // **A size that moves by ONE frame is one size, converted.** When
+            // the device runs at another rate than the stream (somebody moved
+            // it; the unit converts until the rate watch follows), CoreAudio
+            // hands over 235 and 236 frames in turn where it would hand 256,
+            // and this wrote a line for every turn: 106 lines in two seconds
+            // of the owner's log on 2026-11-05, burying the lines around
+            // them. Said once, and for what it is.
+            let wobble = self.recorder.out_block_logged.is_some_and(|last| last.abs_diff(seen) == 1);
+            if wobble {
+                if !self.recorder.out_block_wobble {
+                    self.recorder.out_block_wobble = true;
+                    log::info!(
+                        "audio out: the callback's size alternates around {seen} frames - the \
+                         device is running at another rate than the stream, and the system is \
+                         converting between them"
+                    );
+                }
+            } else if self.recorder.out_block_logged != Some(seen) {
                 self.recorder.out_block_logged = Some(seen);
                 log::info!(
                     "audio out: the callback is running {seen} frames{}",
@@ -5522,6 +5546,44 @@ impl DesktopApp {
                 self.recorder
                     .engine_watch
                     .note(running, callbacks, std::time::Instant::now());
+            // **A machine that is asleep is not a device that stalled.**
+            //
+            // A sleeping Mac wakes itself every few minutes with its
+            // displays dark and its audio devices not serving, and runs this
+            // loop while it does. The watch saw an output that claimed to
+            // run and served nothing, the five restarts each failed, and the
+            // engine was retired and built again, every plugin with it, to
+            // go quiet two seconds later: the owner's log for the evening of
+            // 2026-11-07 holds 20 of those rebuilds and 100 restarts with the
+            // lid shut, 15 of the rebuilds in the six minutes after a dock
+            // was plugged in, and the machine woke into whatever the last
+            // one had left.
+            //
+            // So while the main display is asleep a quiet output is waited
+            // on: the watch starts over, nothing is restarted or retired,
+            // and the stall is judged from a clean two seconds once a display
+            // is awake. An output that is SERVING audio with the display
+            // asleep never comes here, so a take or a song left playing with
+            // the screen off is watched as it always was; what waits is only
+            // the recovery of a device that really did stop while nobody
+            // could see the window, until somebody can.
+            // The verdict is `instrument::SleepHold`'s, which is where it is
+            // tested; off macOS nothing is ever asleep and it passes the
+            // watch's word through.
+            let stalled = match self.recorder.sleep_hold.judge(stalled, machine_asleep) {
+                crate::instrument::Wake::Stalled => true,
+                crate::instrument::Wake::Serving => false,
+                crate::instrument::Wake::Asleep(first) => {
+                    if first {
+                        log::info!(
+                            "the audio output is quiet and the display is asleep - waiting \
+                             for the machine to wake before judging it"
+                        );
+                    }
+                    self.recorder.engine_watch = crate::instrument::StallWatch::new();
+                    false
+                }
+            };
             // **On macOS a stall is started again before it is rebuilt.** The
             // output is CoreAudio's default-following unit, and a follow that
             // lands on a device that will not start leaves it "running" with
@@ -16470,6 +16532,7 @@ impl DesktopApp {
                 );
                 // A new stream is a new callback to be measured.
                 self.recorder.out_block_logged = None;
+                self.recorder.out_block_wobble = false;
                 self.recorder.engine = Some(e);
                 self.engine_epoch = self.engine_epoch.wrapping_add(1);
                 self.bridge.engine_replaced();
@@ -17508,6 +17571,28 @@ impl DesktopApp {
             self.app.note_auto_exposed(key, exposed);
         }
     }
+}
+
+/// **Whether the machine is asleep, as far as a window can tell**: its main
+/// display is.
+///
+/// What the stall watch asks before it calls a quiet output a dead one (see
+/// where `engine_watch` is read). A Mac asleep with its lid shut wakes itself
+/// every few minutes, dark, to do its housekeeping, and this process runs
+/// while it does; its audio devices do not. The display is the one thing
+/// that tells such a wake from somebody sitting down: Core Graphics answers
+/// without a server round trip, and a display that is merely dimmed, or a
+/// lid shut on a desk with an external screen awake, reads as awake.
+#[cfg(all(feature = "recorder", target_os = "macos"))]
+fn machine_asleep() -> bool {
+    core_graphics::display::CGDisplay::main().is_asleep()
+}
+
+/// Off macOS nothing here can tell, and nothing has needed to: the stall
+/// watch's customer there is a driver that is gone.
+#[cfg(all(feature = "recorder", not(target_os = "macos")))]
+fn machine_asleep() -> bool {
+    false
 }
 
 /// How many files are sitting in a project's `media/`.
@@ -21621,6 +21706,7 @@ impl DesktopApp {
                 engine: None,
                 engine_error: None,
                 engine_watch: crate::instrument::StallWatch::new(),
+                sleep_hold: crate::instrument::SleepHold::default(),
                 doa: crate::instrument::DeadOnArrival::new(),
                 stall_recovery: crate::instrument::StallRecovery::new(),
                 reprobe: None,
@@ -21657,6 +21743,7 @@ impl DesktopApp {
                 output_open: app.audio_output_device(),
                 rate_watch: RateWatch::default(),
                 out_block_logged: None,
+                out_block_wobble: false,
                 rate_asked: None,
                 #[cfg(feature = "recorder")]
                 overload: crate::outpath::OverloadWatch::default(),

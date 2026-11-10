@@ -34502,6 +34502,59 @@ pub struct StallWatch {
     seen: Option<(u64, Instant)>,
 }
 
+/// **A quiet output on a sleeping machine is waited on, not rebuilt.**
+///
+/// [`StallWatch`] cannot tell a device that stopped from a machine that is
+/// asleep: a sleeping Mac wakes itself every few minutes, displays dark, and
+/// runs the host's loop while its audio devices serve nothing. Each of those
+/// wakes read as a stall, spent the restarts, and rebuilt the engine with
+/// every plugin on the desk, to go quiet again two seconds later. This
+/// stands between the watch and what acts on it: a stall with the machine
+/// asleep is [`Wake::Asleep`], which the host waits out (it starts the watch
+/// over), and the stall is judged again from a clean start once somebody can
+/// see the window.
+///
+/// `asleep` is a question, asked only when the answer can matter: on a
+/// stall, and after one was held, to learn that the sleep is over. An
+/// output that is serving audio is never asked about, so a song left
+/// playing with the screen off costs nothing here and is watched as before.
+#[derive(Debug, Default)]
+pub struct SleepHold {
+    /// A stall has been held in this sleep, and the log has said so.
+    said: bool,
+}
+
+/// What a stall watch's word comes to on a machine that may be asleep.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Wake {
+    /// The output is serving audio.
+    Serving,
+    /// The output stalled with the machine awake: restart it, then rebuild.
+    Stalled,
+    /// The output is quiet and the machine is asleep: wait. `true` the first
+    /// time in each sleep, which is the one the log should carry.
+    Asleep(bool),
+}
+
+impl SleepHold {
+    pub fn judge(&mut self, stalled: bool, asleep: impl FnOnce() -> bool) -> Wake {
+        if !stalled {
+            if self.said && !asleep() {
+                self.said = false;
+            }
+            return Wake::Serving;
+        }
+        if asleep() {
+            let first = !self.said;
+            self.said = true;
+            Wake::Asleep(first)
+        } else {
+            self.said = false;
+            Wake::Stalled
+        }
+    }
+}
+
 /// How long the callback count may sit still, while the stream claims to run,
 /// before the output is declared dead.
 ///
@@ -34812,6 +34865,47 @@ mod tests {
         // new one with its own budget.
         assert_eq!(r.restart_wanted(5_000), Some(1));
         assert_eq!(r.restart_wanted(5_000), Some(2));
+    }
+
+    /// **A quiet output on a sleeping machine is waited on, said once, and
+    /// judged again when the machine wakes.** The evening of 2026-11-07 in
+    /// the owner's log: twenty engine rebuilds with the lid shut. Each dark
+    /// wake is a stall with the machine asleep; none of them may reach the
+    /// restarts or the rebuild, the log carries one line for the whole
+    /// sleep, and the first stall with a display awake is acted on.
+    #[test]
+    fn a_stall_on_a_sleeping_machine_is_waited_on_and_not_acted_on() {
+        use std::cell::Cell;
+        let asked = Cell::new(0u32);
+        let ask = |answer: bool| {
+            let asked = &asked;
+            move || {
+                asked.set(asked.get() + 1);
+                answer
+            }
+        };
+        let mut hold = SleepHold::default();
+        // Serving audio: nobody is asked whether the machine is asleep.
+        for _ in 0..100 {
+            assert_eq!(hold.judge(false, ask(true)), Wake::Serving);
+        }
+        assert_eq!(asked.get(), 0, "an output that serves audio was asked about sleep");
+        // A night of dark wakes: every stall is held, one line for all of it.
+        assert_eq!(hold.judge(true, ask(true)), Wake::Asleep(true));
+        for _ in 0..20 {
+            // The watch starts over, reads fine for two seconds, stalls again.
+            assert_eq!(hold.judge(false, ask(true)), Wake::Serving);
+            assert_eq!(hold.judge(true, ask(true)), Wake::Asleep(false), "the same sleep was announced twice");
+        }
+        // Somebody opens the lid and the device is still quiet: act on it.
+        assert_eq!(hold.judge(true, ask(false)), Wake::Stalled);
+        // Or it serves again, awake; then the next sleep is a new one.
+        assert_eq!(hold.judge(true, ask(true)), Wake::Asleep(true));
+        assert_eq!(hold.judge(false, ask(false)), Wake::Serving);
+        assert_eq!(hold.judge(true, ask(true)), Wake::Asleep(true), "a second sleep was not announced");
+        // Awake, a stall is a stall, as it always was.
+        let mut hold = SleepHold::default();
+        assert_eq!(hold.judge(true, ask(false)), Wake::Stalled);
     }
 
     #[test]
