@@ -1,47 +1,83 @@
 # Tangent workspace and next steps
 
-Updated 2026-10-27 after consolidating the development workspace.
+Updated 2026-11-10. The 2026-10-27 consolidation is the history below this
+section; the backlog it preserved is restated here with what has happened
+to each item since.
 
 ## Working baseline
 
-- The installed application remains 5.3.0.
-- Main's code baseline is `a6c5687253fdc9500515e47271bc567277c82c26`
-  (5.3.1-dev). The consolidation does not change application behavior.
-- There is one active checkout: this repository. Historical branch names
-  remain available; branch age alone does not establish that work is obsolete.
-- The main `target` link still uses `~/Library/Caches/tangent-target`.
-  That build cache, the fulfilment build cache and the main packaged-release
-  directory are retained. The separate experiment build-output folders were
-  retired; rebuild them only when the corresponding work resumes.
+- Main is 5.3.1-dev. The installed application is a notarized build of main
+  (2026-11-10); nothing on main since 5.3.0 has been released or pushed.
+- One normal checkout: this repository. Two lane checkouts are still on
+  disk under `~/Library/Caches/` (`tangent-lane-arrange`,
+  `tangent-lane-melody-m1`), each with a build directory beside it
+  (`tangent-arrange-target`, `tangent-melody-m1-target`, about 12 GB
+  together). Everything they held is merged except the branch named under
+  "Held back" below; remove them when that is settled.
+- The suite is compiled at opt-level 1 and `scripts/check.sh` runs its
+  thirteen legs side by side: about four minutes at full priority. While
+  Tangent itself is open, run cargo and the gate under `taskpolicy -c
+  utility`: full-priority builds drop audio in a live session at a 64-frame
+  buffer, and at utility priority none were logged.
+
+## Held back, on purpose
+
+- **`fix/withheld-folder-delay`** mends what
+  `docs/design/withheld-folder-residue.md` measures: an armed input kept out
+  of the room, under a folder whose rack delays, is played in the speakers
+  against itself. It is built and tested and NOT merged, because the owner
+  is watching for a doubled microphone to come back by itself first. Main
+  only reports the condition (`monitor: the speakers are playing an armed
+  input against itself` in `tangent.log`). Merge it when that watch is
+  over.
 
 ## Short backlog
 
 These are preserved tasks, not promises that their implementations are complete.
 
-1. **Finish verification of the hardware-like monitoring behavior.** The
-   previous session retained the pitch bend while monitoring through a delayed
-   path, matching off-tape monitoring. Its regression-test and wording changes
-   are shelved in `main-pending.patch`. Restore and review that patch, run the
-   tape-motor tests and the release checks, then commit it separately. The
-   previous final verification stopped at a usage limit; it is not a passing
-   release gate. This cleanup did not run or certify that gate.
-2. **Decide Melody's first useful milestone.** Its new crate and workspace
-   wiring are preserved in the source archive under `tangent-lane-melody/`.
-   At preservation it contained 13 Rust files, about 3,052 lines and 29
-   `todo!()` bodies. Resume it as isolated work; do not wire an unfinished
-   scaffold into the main application.
-3. **Implement shared separate windows.** The interrupted request was for
-   plugin windows, a separate drumpad window, and a MIDI editor pop-out, with
-   one shared helper that Melody can use. The existing MIDI floating view
-   remains inside the main window; it does not satisfy this request.
-4. **Review and complete arrangement interactions.** Two requested outcomes
-   remain to be checked against current behavior: dragging a track onto
-   another track to route it, and allowing any clip type on any track.
-   Establish the missing behavior and acceptance checks before implementing.
-5. **Reconcile older branch history when relevant.** Old Keys, performance,
-   screenshot and scrub branches include rewritten or partially equivalent
-   history. Preserve them until their changes are reconciled. Retiring their
-   worktrees and compiled outputs does not discard their committed work.
+1. **Hardware-like monitoring behavior: done.** `main-pending.patch` was
+   restored onto main, applied cleanly, and its test passes
+   (`a_tracking_desks_player_bends_with_the_tape_behind_a_latent_rack`).
+2. **Melody: the first milestone is decided and built.** The analysis half
+   of the `tangent-melody` crate ("Melody hears",
+   `docs/design/melody-m1-hears.md`), a workspace member nothing depends on
+   yet. Known weak spots, from the owner's own vocals: syllables under
+   100 ms are dropped, glides break into short notes, and a streamed take's
+   notes appear about 0.6 s behind the audio. Next is the render (two
+   backends behind one interface, then a listening test), which wants the
+   owner's ears.
+3. **Shared separate windows: not started.** Plugin windows, a separate
+   drumpad window and a MIDI editor pop-out over one helper Melody can use.
+   The agreed design is section 4.3 of the Melody handoff's
+   `DESIGN-INPUTS.md`. Windows were taken out in 4.82 for reasons that
+   design lists; this needs the owner at the machine, not a blind build.
+4. **Arrangement interactions: built.** A track is routed by dragging its
+   routing control onto another track, in both views, and an audio clip may
+   sit on any track that is not a bus
+   (`docs/design/arrangement-route-drag-and-any-clip.md`). The gesture was
+   a ruling made without the owner; the note gives the alternative. Open
+   from the same work: a MIDI clip on an audio track is silent when played
+   and audible when exported, which is a fault whichever way it is ruled.
+5. **Reconcile older branch history when relevant.** Unchanged: old Keys,
+   performance, screenshot and scrub branches include rewritten or partially
+   equivalent history. Preserve them until their changes are reconciled.
+6. **Pitch bend on the built-in DX7: done.** Two semitones either way, the
+   range the Analog and the sampler ship with, gliding. Left open by it:
+   fixed-frequency operators bend with the rest (an emulation question),
+   and MIDI clips carry no pitch bend for any instrument.
+
+Found since and not done:
+
+- The Analog's and the sampler's wheels step where the DX7's now glides.
+- A mixer carry (reorder or routing) is not dropped if the pointer has left
+  the window when the mixer first sees the button up after a release it
+  missed.
+- Each audio open at a 64-frame buffer logs a few dropouts in its first
+  second.
+- The fix to the vendored cpal's macOS host (`tangent-record/vendor/
+  README.md`, the seventh change) has not been sent upstream.
+- What moves the interface's sample rate between 44.1 and 48 kHz is not
+  known. The log now names the other programs running audio when it moves.
 
 ## Recovery archive
 
