@@ -5550,15 +5550,12 @@ impl DesktopApp {
             }
             // **And when the speakers are playing an armed input against
             // itself, the log says so, and says why it is kept out.** The
-            // room keeps an input out by subtraction, which cancels only
-            // through gains: under a folder rack that delays, the dry input
-            // comes off now and the rack's output arrives late, and what is
-            // left is the input combed against itself, up to 6 dB louder
-            // than if it had been let in (measured; `docs/design/
-            // withheld-folder-residue.md`). Not mended here. Written down,
-            // because the owner's report was a microphone that "sometimes"
-            // sounds doubled, and a fault that comes and goes is settled by
-            // reading what state the desk was in when it was heard.
+            // room keeps an input out by subtraction. Under a folder rack
+            // that delays, the subtrahend is written as far ahead as the
+            // rack is late (`instrument::DryLine`), so the two meet; what
+            // is reported here is only a chain later than that line can
+            // reach, where the speakers would be left with the input combed
+            // against itself (`docs/design/withheld-folder-residue.md`).
             let residue = engine.room_residue();
             if residue != self.recorder.residue_seen {
                 if residue > 0 {
@@ -5572,8 +5569,8 @@ impl DesktopApp {
                     let rate = f64::from(engine.output().sample_rate.max(1));
                     log::warn!(
                         "monitor: the speakers are playing an armed input against itself - it is \
-                         kept out of the room ({why}) while its folder's rack delays it {residue} \
-                         frames ({:.1} ms), and the two do not cancel",
+                         kept out of the room ({why}) while its folders' racks delay it {residue} \
+                         frames ({:.1} ms) more than the room can follow, and the two do not cancel",
                         f64::from(residue) * 1000.0 / rate,
                     );
                 } else {
