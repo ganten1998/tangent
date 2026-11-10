@@ -88,7 +88,9 @@ four, two are in the JACK backend, which compiles only where the `jack`
 feature is on, one is in the ALSA host, which macOS and Windows never
 compile, and one is in the ASIO host, which compiles only under
 `#[cfg(all(windows, feature = "asio"))]`. So macOS still builds the code it
-built from crates.io and produces the same binary; so does Windows WITHOUT
+built from crates.io, but for the seventh change below (thirteen `mut`s in
+the CoreAudio host, which is undefined behaviour put right and the one place
+this copy knowingly differs where macOS can see it); so does Windows WITHOUT
 `asio`, but every Windows build meant for a user has it (`release.sh` fails
 a Windows build that lacks the ASIO notice), so the Windows binary Tangent
 ships carries the sixth change below. That constraint is the whole discipline
@@ -338,6 +340,48 @@ only under `#[cfg(all(windows, feature = "asio"))]`, so macOS, Linux and FreeBSD
 build the same bytes they built from crates.io. Type-checked for
 `x86_64-pc-windows-msvc` with `--features recorder,asio` against the Steinberg
 SDK, which is the only configuration that compiles it at all.
+
+## The seventh change: CoreAudio is handed a pointer it is allowed to write through
+
+`src/host/coreaudio/macos/enumerate.rs` and `src/host/coreaudio/macos/mod.rs`,
+thirteen call sites over nine locals. Each read:
+
+```rust
+let data_size = 0u32;
+let status = AudioObjectGetPropertyDataSize(
+    /* ... */
+    NonNull::from(&data_size),
+);
+let device_count = data_size / mem::size_of::<AudioDeviceID>() as u32;
+```
+
+and now reads `let mut data_size` and `NonNull::from(&mut data_size)`.
+
+**It is undefined behaviour, and an optimised build acts on it.** The local
+is immutable and the pointer comes from a shared reference, so the compiler
+may assume nothing writes through it: after the call it reads `data_size` as
+the zero it was declared with. In the device list that is a list of no
+devices, `reserve_exact(0)`, and a dangling pointer handed to
+`AudioObjectGetPropertyData`, which writes every device ID on the machine
+through it. Found 2026-11-09 by compiling the tests at opt-level 1 and at 2:
+`devices::tests::no_chosen_input_means_only_the_outputs_own_box_may_open`
+died with EXC_BAD_ACCESS at address 4 inside `HALDeviceList::GetData`, called
+from `enumerate.rs:43`, eight devices to write. With the thirteen sites
+changed, the whole suite passes at both levels.
+
+At opt-level 0 nothing folds, and the release build that ships has not folded
+it on the pinned toolchain either. That is the compiler's choice and not the
+code's promise: a toolchain bump can move it, and the build it would break is
+the one people run, at the moment it lists their devices. Four of the nine
+locals start at zero and are read after CoreAudio fills them (the device
+list, the stream configurations' buffer list, and the two sample-rate range
+lists); the other five already hold the right size going in, and are changed
+with them so the file says one thing.
+
+**This is the one change macOS can see.** It makes the Rust say what the C
+call always did, and the machine code of a build that was working is the
+same load and store it was. It is still a difference from the crates.io
+bytes, which is why it has a section and the opening paragraph names it.
 
 ## Upstream
 

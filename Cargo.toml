@@ -23,9 +23,12 @@ resolver = "2"
 # fixes behind the `jack` feature, which Linux and FreeBSD turn on; one ALSA
 # fix in the ALSA host (Linux and FreeBSD); and one ASIO fix behind
 # `all(windows, feature = "asio")`, which every Windows build we ship has. So
-# macOS compiles byte-identical code to upstream 0.16.0 and gets an identical
-# binary; Linux, FreeBSD and the shipped Windows build carry the changes
-# `tangent-record/vendor/README.md` lists. Keep it that way: the moment this
+# macOS compiles upstream 0.16.0's code but for one change it CAN see, taken
+# with open eyes: thirteen `mut`s in the CoreAudio host, where upstream hands
+# CoreAudio a pointer made from a shared reference to write through (the
+# README's seventh change; undefined behaviour, and a segfault in the device
+# list at opt-level 1). Linux, FreeBSD and the shipped Windows build carry the
+# changes `tangent-record/vendor/README.md` lists. Keep it that way: the moment this
 # copy diverges where no cfg opts in, it stops being a patch and starts being a
 # fork of everybody's audio.
 [patch.crates-io]
