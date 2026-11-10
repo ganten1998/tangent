@@ -16712,12 +16712,28 @@ impl Renderer {
     /// **A tracking desk spins with the rest** (the owner, 2026-10-20,
     /// reversing the 2026-10-18 ruling that the motor stood aside while an
     /// armed track's bound input was heard with monitoring on: "motor not
-    /// hooked in"). The player keeps their own pitch through a start or a
-    /// stop, because the input is read at real rate and stretched into the
-    /// program, and the program squeezed back out (`mix_monitor`), so the
-    /// two cancel; what they hear of themselves takes the motor's tone and
-    /// its fade with the desk. Recording, a count and an export are still
-    /// instant: the host holds the motor off for them (`motor_quiet`).
+    /// hooked in"). The input is read at real rate and stretched into the
+    /// program, and the program squeezed back out (`mix_monitor`), so with
+    /// nothing holding the input in program frames between the two they
+    /// cancel, and the player keeps their own pitch through a start or a
+    /// stop; what they hear of themselves takes the motor's tone and its
+    /// fade with the desk.
+    ///
+    /// **Behind a unit that holds it, the player bends with the tape, as
+    /// off a machine's playback head** (the owner, 2026-10-25: "keep the
+    /// behavior accurate to hardware"). Whatever reports `L` frames on the
+    /// input's road (its pedalboard and racks, a folder or a bus it passes
+    /// through, either of the master's racks) holds it `L` frames of tape,
+    /// which take `L / r` of real time to pass, so the player hears
+    /// `r(p + L) / r(p)` of their pitch, `r` the read ratio: a tape machine
+    /// monitored off tape, a fixed length of it between the head that
+    /// records and the head they hear. Under the dial alone `r` holds still
+    /// and the two cancel exactly at any `L`. Pinned by
+    /// `a_tracking_desks_player_bends_with_the_tape_behind_a_latent_rack`.
+    ///
+    /// An arrangement record, a count and an export are still instant: the
+    /// host holds the motor off for them (`motor_quiet`). A take is not on
+    /// that list; it films the spin as the room hears it.
     fn motor_allowed(&self) -> bool {
         self.shared.motor_ok.load(Ordering::Acquire) && self.rate > 0.0 && self.hw_lane_n == 0 && self.ir.is_none()
     }
@@ -16926,7 +16942,8 @@ impl Renderer {
         // mix also leaves the room equal to the take.
         self.room_live = false;
         // And no tracking desk until this chunk says so (see the foot, and
-        // `Renderer::motor_allowed`): no ring, no player.
+        // `Renderer::motor_stage`, whose hold lets go for one): no ring, no
+        // player.
         self.room_tracking = false;
         // **And no channel's board belongs to the room until this pass says
         // so.** Cleared here rather than beside `board_ran` at the head of
@@ -31687,8 +31704,8 @@ impl Engine {
 
     /// **The host lets the tape's motor move**: its own word, as
     /// `set_tape_motor` and `park_tape_motor` last stored it. Whether the
-    /// motor does is still the engine's to say (a hardware loop, an IR job,
-    /// a capture or a tracking desk keep it down). What the drawn playhead
+    /// motor does is still the engine's to say (a hardware loop, an IR job
+    /// or a capture keep it down). What the drawn playhead
     /// asks of a Stop the engine has not read yet (`Transport::shown_s`).
     pub(crate) fn motor_armed(&self) -> bool {
         self.shared.motor_ok.load(Ordering::Relaxed)
@@ -65171,11 +65188,14 @@ mod tape_motor {
     /// cursor in the pass that met it, so on the owner's desk, a vocal armed
     /// and monitored, the tape never moved. Both ramp now. The input is read
     /// at real rate and stretched into the program, and the program squeezed
-    /// back out, so the two cancel: through the first second of a two-second
-    /// stop, where the song's 500 Hz tone falls below 400, the player's
-    /// 330 Hz, read off the render less its twin with the input silent, is
-    /// 330 Hz to within one percent. Arming or switching monitoring on in
-    /// the middle of a start no longer snaps it to speed.
+    /// back out, so with nothing on the desk holding the input between the
+    /// two they cancel: through the first second of a two-second stop, where
+    /// the song's 500 Hz tone falls below 400, the player's 330 Hz, read off
+    /// the render less its twin with the input silent, is 330 Hz to within
+    /// one percent. Arming or switching monitoring on in the middle of a
+    /// start no longer snaps it to speed. Behind a latent rack the player
+    /// bends with the tape, as off a playback head
+    /// (`a_tracking_desks_player_bends_with_the_tape_behind_a_latent_rack`).
     #[test]
     fn a_tracking_desk_spins_up_and_winds_down_and_its_player_keeps_their_pitch() {
         let mut d = Tracking::new(1, true, true, false);
@@ -65204,8 +65224,8 @@ mod tape_motor {
         assert!(d.tracking(), "the switch did not make a tracking desk, so nothing was proved");
         assert!(passes.iter().all(|p| p.show == MotorShow::SpinningUp), "a monitoring switch mid-start snapped the tape");
         // Heard is the room's: monitoring on and the armed track muted, the
-        // take still records it (the arm beats the mute there) but the room
-        // plays nobody's input, so it is no player and a hold keeps its tails.
+        // room plays nobody's input, so it is no tracking desk (its hold:
+        // `an_unmonitored_or_muted_desk_holds_its_tails_and_a_tracking_desk_is_never_held`).
         let mut d = Tracking::new(1, true, true, false);
         d.mute_track();
         let mut t = Transport::new();
@@ -65234,44 +65254,227 @@ mod tape_motor {
         assert!((heard / 330.0 - 1.0).abs() < 0.01, "the player's 330 Hz read {heard:.1} Hz through the stop");
     }
 
-    /// **An unmonitored desk holds its slowed tails; a tracking desk is
-    /// never held** (the review's C2, under the owner's ruling).
+    /// **A tracking desk's player bends with the tape behind a latent rack,
+    /// as off a tape machine's playback head** (the owner, 2026-10-25, of
+    /// the bend this test first caught as a fault: "keep the behavior
+    /// accurate to hardware").
+    ///
+    /// The input is stretched into the program at the speed of the chunk it
+    /// lands in, and squeezed back out at the speed of the chunk it leaves
+    /// in, so the two cancel only while nothing holds it in program frames
+    /// between them. A unit on its road reporting `L` frames (its own rack,
+    /// a folder or a bus it passes, either of the master's racks) holds it
+    /// `L` frames of tape: a machine monitored off its playback head, a
+    /// fixed length of tape between the head that records and the head the
+    /// player hears, so what they play bends as the tape slows and that
+    /// length takes longer to pass. Cancelling it would need the tape's
+    /// speed `L` frames ahead, which nothing knows without holding the
+    /// player back as long.
+    ///
+    /// **The off-tape model, from the motor's stop law and nothing of the
+    /// engine's stretch.** From full speed the tape runs at
+    /// `s(t) = (1 + F) e^(-t / tau) - F`, `tau = stop_s rate / LAMBDA`
+    /// device frames (`Motor::wind_down_from`, `Motor::stop_at`), and at 1
+    /// before; its travel `X(t)`, the dial at rest, is that integrated in
+    /// closed form; the output at device frame `t` carries what the player
+    /// played at `t'`, where `X(t') = X(t) - L`, found by bisection; so a
+    /// quarter `[a, b]` hears `330 (t'(b) - t'(a)) / (b - a)` Hz.
+    ///
+    /// A Tape on the deep head, its transport still and on the wire (Drive,
+    /// Wow, Flutter and Hiss at 0, so a plain delay of the 1,200 frames it
+    /// reports), across the master and then on the armed track: the parked
+    /// desk first hears the player 1,200 frames after the bare desk does, so
+    /// the Tape is in circuit, and through the first second of a two-second
+    /// stop, the song's 500 Hz falling below 400 and the player well over
+    /// the park floor, each quarter of the player's 330 Hz reads the model's
+    /// 321.4, 317.8, 312.9 and 305.1 Hz within 2.5 Hz: one zero crossing of
+    /// the quarter (0.5 / 0.248 s, 2.02 Hz; the count gains or loses at most
+    /// one at the quarter's two edges) and half a hertz for what the model
+    /// leaves out, the speed straight across each pass and the resamplers'
+    /// own frame or two (16 frames more of gap would move the last quarter
+    /// 0.3 Hz). The last quarter is more than 5 % flat, so the bend is real:
+    /// a stretch that cancelled it reads 330 there, one that doubled the gap
+    /// 284. With nothing held the player's 330 Hz is 330 Hz to within one
+    /// percent in every quarter.
+    #[test]
+    fn a_tracking_desks_player_bends_with_the_tape_behind_a_latent_rack() {
+        use crate::builtin_fx::{spec_for, state_text, TAPE_PATH};
+        let still = {
+            let spec = spec_for(TAPE_PATH).expect("a built-in");
+            let mut v = spec.defaults();
+            for (i, x) in [(0, 0.0), (3, 0.0), (4, 0.0), (7, 0.0), (9, 1.0)] {
+                v[i] = x;
+            }
+            state_text(spec, &v, &[]).into_bytes()
+        };
+        let stop_s = 2.0f32;
+        let left = |passes: &[Pass]| -> Vec<f32> { passes.iter().flat_map(|p| p.out.chunks_exact(2).map(|f| f[0])).collect() };
+        // The pin's stop with the Tape at `on`: twenty parked passes from
+        // the player's first frame, the first second of the stop, what the
+        // Tape's seat reports and the desk's alignment target.
+        let stop = |level: f64, on: Option<RackAddr>| {
+            let mut d = Tracking::new(1, true, true, false);
+            if let Some(addr) = on {
+                d.e.load_insert_at(addr, 0, Some(Path::new(TAPE_PATH)), Some(&still))
+                    .expect("the Tape loads")
+                    .expect("and seats");
+            }
+            d.e.set_tape_motor(true, 0.5, stop_s);
+            let mut t = Transport::new();
+            // Parked and silent past the Tape's delay, and past the chunk
+            // before the room claims the track's rack, which hears the
+            // input raw; then the player starts.
+            d.level = 0.0;
+            d.run(&mut t, 20, PASS);
+            d.level = level;
+            let parked = left(&d.run(&mut t, 20, PASS));
+            t.toggle_play();
+            d.run(&mut t, RATE as usize / PASS, PASS);
+            t.stop();
+            let passes = d.run(&mut t, RATE as usize / PASS, PASS);
+            // **Where the model's clock starts.** The pass that meets Stop
+            // was planned at speed and rolls on (`Motor::chunk`); the next
+            // plan takes the edge and starts the stop law at its own first
+            // device frame, `s(0) = 1` (`Motor::wind_down_from`). So the
+            // ramp's frame 0 is the first frame read, `passes[1]`'s.
+            assert_eq!(passes[0].show, MotorShow::Running, "the pass that met Stop did not roll on at speed, so the model's clock is not the render's");
+            assert!(passes[1..].iter().all(|p| p.show == MotorShow::WindingDown), "the first second of a two-second stop is not all winding down");
+            let reported = on.and_then(RackAddr::seat).map_or(0, |s| d.e.seat_latency_for_test(s, 0));
+            (parked, left(&passes[1..]), reported, d.e.published_max_latency_for_test())
+        };
+        let crossing_hz = |x: &[f32]| x.windows(2).filter(|w| (w[0] <= 0.0) != (w[1] <= 0.0)).count() as f64 / 2.0 / (x.len() as f64 / f64::from(RATE));
+        let quarters = |x: &[f32]| -> Vec<f64> { x.chunks(x.len() / 4).take(4).map(crossing_hz).collect() };
+        let onset = |x: &[f32]| x.iter().position(|s| s.abs() > PARK_FLOOR).expect("the parked desk never heard the player");
+        let off = |hz: &[f64]| hz.iter().any(|h| (h / 330.0 - 1.0).abs() >= 0.01);
+        // **The off-tape model.** `F` restated from `motor::FRICTION`,
+        // private to the motor as `instrument::PARK_FLOOR` is to the
+        // renderer; `LAMBDA` derived from it and the floor as the motor's
+        // own doc derives it. In device frames from the stop's first.
+        const FRICTION: f64 = 0.25;
+        let lambda = ((1.0 + FRICTION) / (crate::motor::FLOOR + FRICTION)).ln();
+        let tau = f64::from(stop_s) * f64::from(RATE) / lambda;
+        let speed = |t: f64| if t < 0.0 { 1.0 } else { (1.0 + FRICTION) * (-t / tau).exp() - FRICTION };
+        let travel = |t: f64| if t < 0.0 { t } else { -(1.0 + FRICTION) * tau * (-t / tau).exp_m1() - FRICTION * t };
+        // `t'`: the speed only falls, so the gap passes in at most
+        // `gap / s(t)` frames, and the bisection starts from there.
+        let played = |t: f64, gap: f64| {
+            let want = travel(t) - gap;
+            let (mut lo, mut hi) = (t - gap / speed(t) - 1.0, t);
+            for _ in 0..100 {
+                let mid = 0.5 * (lo + hi);
+                if travel(mid) < want {
+                    lo = mid;
+                } else {
+                    hi = mid;
+                }
+            }
+            0.5 * (lo + hi)
+        };
+        let model = |frames: usize, gap: f64| -> Vec<f64> {
+            let q = (frames / 4) as f64;
+            (0..4).map(|k| 330.0 * (played((k + 1) as f64 * q, gap) - played(k as f64 * q, gap)) / q).collect()
+        };
+        // Each desk: the player's quarters, the song's, where the parked
+        // desk first heard the player, the player's peak, the seat's report,
+        // the target and the frames read.
+        let desk = |on: Option<RackAddr>| {
+            let (with, without) = (stop(1e-3, on), stop(0.0, on));
+            let player: Vec<f32> = with.1.iter().zip(&without.1).map(|(a, b)| a - b).collect();
+            (quarters(&player), crossing_hz(&without.1), onset(&with.0), peak(&player), with.2, with.3, player.len())
+        };
+        let (bare, bare_song, bare_onset, bare_peak, _, _, _) = desk(None);
+        assert!(bare_song < 400.0, "the song's 500 Hz tone read {bare_song:.1} Hz through the stop: it did not slow, so nothing was proved");
+        assert!(bare_peak > 5.0 * PARK_FLOOR, "the player peaked at {bare_peak} through the stop, so nothing was proved");
+        assert!(!off(&bare), "with nothing held the player's 330 Hz read {bare:.1?} Hz through the stop's quarters");
+        let mut read = Vec::new();
+        let mut wrong = false;
+        for (name, addr) in [
+            ("the master", RackAddr { owner: RackOwner::Master, rack: 0 }),
+            ("the armed track", RackAddr { owner: RackOwner::Lane(Slot(TRACK as u32)), rack: 0 }),
+        ] {
+            let (hz, song, first, loudest, reported, target, frames) = desk(Some(addr));
+            assert_eq!(reported, 1_200, "fixture: the Tape on {name} reports {reported} frames, not 1,200");
+            if addr.owner != RackOwner::Master {
+                assert_eq!(target, 1_200, "fixture: the Tape on {name} does not hold the desk 1,200 frames");
+            }
+            let late = first as i64 - bare_onset as i64;
+            assert!((late - 1_200).abs() <= 16, "fixture: the Tape on {name} is not in circuit: the parked desk heard the player {late} frames after the bare desk, not 1,200");
+            assert!(song < 400.0, "{name}: the song's 500 Hz tone read {song:.1} Hz through the stop: it did not slow, so nothing was proved");
+            assert!(loudest > 5.0 * PARK_FLOOR, "{name}: the player peaked at {loudest} through the stop, so nothing was proved");
+            // One zero crossing of the quarter, and half a hertz for what
+            // the model leaves out (see the doc).
+            let want = model(frames, f64::from(reported));
+            let tol = 0.5 / ((frames / 4) as f64 / f64::from(RATE)) + 0.5;
+            let bent = hz[3] <= 0.95 * 330.0;
+            let fits = hz.iter().zip(&want).all(|(h, w)| (h - w).abs() <= tol);
+            wrong |= !(bent && fits);
+            let each: Vec<String> = hz.iter().zip(&want).map(|(h, w)| format!("{h:.1} for {w:.1}")).collect();
+            read.push(format!("on {name} {} Hz within {tol:.2} (heard {late} frames late, peak {loudest:.2e}, the song {song:.1} Hz)", each.join(", ")));
+        }
+        assert!(
+            !wrong,
+            "the player's 330 Hz through the stop's quarters, 1,200 frames held, measured for the off-tape model's, the last to be 5 % flat: {}; nothing held: {bare:.1?} Hz (peak {bare_peak:.2e}, the song {bare_song:.1} Hz)",
+            read.join("; ")
+        );
+    }
+
+    /// **An unmonitored or muted desk holds its slowed tails; a tracking
+    /// desk is never held** (the review's C2, under the owner's ruling).
     ///
     /// A plate on the tone's lane and an armed input bound at -60 dBFS, the
     /// stop at 0.2 s. Monitoring off: the tape winds down and the plate's
     /// tail, slowed with it, would come back at full pitch the moment the
     /// parked desk played on, so it is held: the output stays below
-    /// -90 dBFS while the plate's own strip meter, which reads before the
-    /// motor, says it still rings above the park floor. Monitoring on: the
-    /// tape winds down too (the owner, 2026-10-20), and the tail is heard
-    /// ring out once it parks, never held: the player is live, so the hold
-    /// lets go in the pass that parks.
+    /// -90 dBFS for more than four passes in which the plate's own strip
+    /// meter, which reads before the motor, says it still rings above the
+    /// park floor. Monitoring on and the armed track muted: held the same.
+    /// Heard is the room's; the take still records the input (the arm beats
+    /// the mute there), and the armed track's meter reads it at the jack
+    /// as the tape parks, but the room plays nobody's, so the desk is no
+    /// player and its tails wait as an unmonitored desk's do. Monitoring on:
+    /// the tape winds down too (the owner, 2026-10-20), and the tail is
+    /// heard ring out once it parks, never held: the player is live, so the
+    /// hold lets go in the pass that parks.
     #[test]
-    fn an_unmonitored_desk_holds_its_tails_and_a_tracking_desk_is_never_held() {
-        let ring = |e: &Engine| {
-            let cells = e.lane_shared(Slot(LANE as u32)).expect("the lane's numbers");
+    fn an_unmonitored_or_muted_desk_holds_its_tails_and_a_tracking_desk_is_never_held() {
+        let ring = |e: &Engine, lane: usize| {
+            let cells = e.lane_shared(Slot(lane as u32)).expect("the lane's numbers");
             (0..2).map(|c| f32::from_bits(cells.peak[c].swap(0, Ordering::Relaxed))).fold(0.0f32, f32::max)
         };
-        let mut d = Tracking::new(1, false, true, true);
-        d.e.set_tape_motor(true, 0.5, 0.2);
-        let mut t = Transport::new();
-        t.toggle_play();
-        d.run(&mut t, RATE as usize / PASS, PASS);
-        t.stop();
-        d.until(&mut t, PASS, MotorShow::Holding, 400);
-        let mut held = 0usize;
-        loop {
-            let p = d.one(&mut t, PASS);
-            if p.show != MotorShow::Holding {
-                break;
+        // Nobody playing: monitoring off, then on with the armed track muted.
+        for (name, monitor, muted) in [("unmonitored", false, false), ("muted", true, true)] {
+            let mut d = Tracking::new(1, monitor, true, true);
+            if muted {
+                d.mute_track();
             }
-            let plate = ring(&d.e);
-            assert!(db(f64::from(peak(&p.out)).max(1e-12)) < -90.0, "a held tail was heard: {}", peak(&p.out));
-            if plate > PARK_FLOOR {
-                held += 1;
+            d.e.set_tape_motor(true, 0.5, 0.2);
+            let mut t = Transport::new();
+            t.toggle_play();
+            d.run(&mut t, RATE as usize / PASS, PASS);
+            assert!(!d.tracking(), "fixture: the {name} desk is a tracking desk");
+            t.stop();
+            d.until(&mut t, PASS, MotorShow::Holding, 400);
+            // Cleared, so each read below is one pass's.
+            let _ = (ring(&d.e, LANE), ring(&d.e, TRACK));
+            let (mut first, mut held) = (None, 0usize);
+            loop {
+                let p = d.one(&mut t, PASS);
+                let (plate, input) = (ring(&d.e, LANE), ring(&d.e, TRACK));
+                first.get_or_insert((plate, input));
+                if p.show != MotorShow::Holding {
+                    break;
+                }
+                assert!(db(f64::from(peak(&p.out)).max(1e-12)) < -90.0, "the {name} desk's held tail was heard: {}", peak(&p.out));
+                if plate > PARK_FLOOR {
+                    held += 1;
+                }
             }
+            // Both meters read before the motor, held or not.
+            let (plate, input) = first.expect("a pass after the hold was shown");
+            assert!(plate > PARK_FLOOR, "the {name} desk's plate read {plate:.1e} as the tape parked: no tail, so nothing was proved");
+            assert!(input > PARK_FLOOR, "the {name} desk's armed track read {input:.1e} as the tape parked: no input at the jack, so nothing was proved");
+            assert!(held > 4, "the {name} desk held the plate's ringing tail for {held} passes, not more than 4");
         }
-        assert!(held > 4, "the plate never rang while the tape held it, so nothing was proved");
         // Monitored: wound down, then nothing held, the tail heard.
         let mut d = Tracking::new(1, true, true, true);
         d.e.set_tape_motor(true, 0.5, 0.2);
@@ -65425,10 +65628,10 @@ mod tape_motor {
     /// the fade is 0, and a frame or none in a stop; the engine review's
     /// two-second ramps dropped up to 96 and 34. Widening the allowance
     /// instead only carries the excess to the ramp's end, where the trim
-    /// lands at full level (47 frames at speed, tried). And under the
-    /// owner's third ruling a monitored input never rides a ramp (a
-    /// tracking desk stops the motor): this is an unmonitored input, in a
-    /// take and not in the room.
+    /// lands at full level (47 frames at speed, tried). This is an
+    /// unmonitored input, in a take and not in the room; a monitored one
+    /// rides the same stretch since the owner's ruling of 2026-10-20
+    /// (`a_tracking_desk_spins_up_and_winds_down_and_its_player_keeps_their_pitch`).
     #[test]
     fn the_input_keeps_its_place_through_a_ramp() {
         for dial in [1.0f32, 0.85, 0.5] {
