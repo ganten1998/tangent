@@ -1597,15 +1597,15 @@ impl Session {
                            // the channel rather than lost with the thread.
         self.plugin_audio = None;
         let tap = self.recover_tap();
-        // **A saved device that will not open falls back to the DEFAULT
-        // input rather than dead air.** A saved key lives in ONE host's
-        // namespace: switch WASAPI and ASIO, or unplug the interface, and
-        // the name resolves nowhere — the old behavior parked a sticky
-        // "is not connected" on the banner and captured nothing until the
-        // user re-picked a device by hand. The default is whatever the OS
-        // says the machine's microphone is, which is the right degraded
-        // answer; the banner still tells the truth about the device that
-        // was asked for.
+        // **A saved device that will not open is stood in for, and by what
+        // is decided in one place** (`devices::stand_in`): the input side of
+        // the interface the output is on, else the system's default input
+        // unless that is a virtual device, else nothing. A saved key lives
+        // in ONE host's namespace: switch WASAPI and ASIO, or unplug the
+        // interface, and the name resolves nowhere, and a sticky "is not
+        // connected" that captured nothing until somebody re-picked a device
+        // by hand was the old answer. The banner still tells the truth about
+        // the device that was asked for, and now says what stands in.
         let mut fallback_note = None;
         let opened = Audio::open(
             selection,
@@ -1617,11 +1617,34 @@ impl Session {
             duplex_with,
         )
         .or_else(|e| {
-            if matches!(selection, InputSelection::Default) {
-                return Err(e);
-            }
+            use crate::devices::StandIn;
+            use cpal::traits::DeviceTrait;
+            let inputs = audio::input_devices().unwrap_or_default();
+            let default_input = inputs.iter().find(|d| d.is_default).map(|d| d.key.name.clone());
+            let keys: Vec<audio::DeviceKey> = inputs.into_iter().map(|d| d.key).collect();
+            let output = duplex_with.and_then(|d| d.name().ok());
+            let (stand_in, said) = match crate::devices::stand_in(
+                selection,
+                output.as_deref(),
+                &keys,
+                default_input.as_deref(),
+                crate::outpath::is_virtual,
+            ) {
+                StandIn::OwnBox(key) => {
+                    let said = format!("{e} - using the input of {} instead, the interface the output is on", key.name);
+                    (InputSelection::Key(key), said)
+                }
+                StandIn::Default => (InputSelection::Default, format!("{e} - using the default input instead")),
+                StandIn::Virtual(name) => {
+                    return Err(format!(
+                        "{e} - and the default input, {name}, is a virtual device, which is \
+                         opened only when it is chosen"
+                    ));
+                }
+                StandIn::Nothing => return Err(e),
+            };
             Audio::open(
-                &InputSelection::Default,
+                &stand_in,
                 picks.clone(),
                 self.timebase,
                 self.tap_tx.clone(),
@@ -1630,7 +1653,7 @@ impl Session {
                 duplex_with,
             )
             .map(|a| {
-                fallback_note = Some(format!("{e} - using the default input instead"));
+                fallback_note = Some(said);
                 a
             })
             .map_err(|_| e)

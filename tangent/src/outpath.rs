@@ -146,6 +146,22 @@ pub(crate) fn device_id(_device: Option<&str>) -> Option<u32> {
     None
 }
 
+/// See `mac::is_virtual` and `mac::io_clients`. Off macOS nothing here can
+/// tell a virtual device from a real one or name another program's audio,
+/// so nothing is called virtual and nobody is named.
+#[cfg(all(target_os = "macos", feature = "recorder"))]
+pub use mac::{io_clients, is_virtual};
+
+#[cfg(all(not(target_os = "macos"), feature = "recorder"))]
+pub fn is_virtual(_name: &str) -> bool {
+    false
+}
+
+#[cfg(all(not(target_os = "macos"), feature = "recorder"))]
+pub fn io_clients() -> Vec<String> {
+    Vec::new()
+}
+
 /// See `mac::output_names`. Read only by the reprobe, which only the recorder
 /// has; off macOS the reprobe names outputs through cpal.
 #[cfg(all(target_os = "macos", feature = "recorder"))]
@@ -173,6 +189,17 @@ mod mac {
     const SYSTEM_OBJECT: AudioObjectID = 1;
 
     const DEVICES: u32 = fourcc(b"dev#");
+    /// `kAudioHardwarePropertyProcessObjectList` and the three properties of
+    /// a process object read below (macOS 14.2 and later; before it the list
+    /// is not there and reads as empty).
+    #[cfg(feature = "recorder")]
+    const PROCESSES: u32 = fourcc(b"prs#");
+    #[cfg(feature = "recorder")]
+    const PROCESS_PID: u32 = fourcc(b"ppid");
+    #[cfg(feature = "recorder")]
+    const PROCESS_BUNDLE: u32 = fourcc(b"pbid");
+    #[cfg(feature = "recorder")]
+    const PROCESS_RUNNING: u32 = fourcc(b"pir?");
     const DEFAULT_OUTPUT: u32 = fourcc(b"dOut");
     const SCOPE_GLOBAL: u32 = fourcc(b"glob");
     const SCOPE_OUTPUT: u32 = fourcc(b"outp");
@@ -327,7 +354,14 @@ mod mac {
 
     /// Every audio object the system currently publishes.
     fn all_devices() -> Vec<AudioObjectID> {
-        let address = PropertyAddress::global(DEVICES);
+        object_list(DEVICES)
+    }
+
+    /// One of the system object's lists of audio objects, by its selector:
+    /// the devices, or the processes doing audio. Empty where the HAL will
+    /// not answer, which is also what a system without the list says.
+    fn object_list(selector: u32) -> Vec<AudioObjectID> {
+        let address = PropertyAddress::global(selector);
         let mut bytes: u32 = 0;
         // SAFETY: an out-parameter of exactly the width the API documents.
         let status = unsafe {
@@ -362,6 +396,61 @@ mod mac {
         }
         ids.truncate(io as usize / size_of::<AudioObjectID>());
         ids
+    }
+
+    /// **Whether a device of this name is a VIRTUAL one**: one a program
+    /// publishes and fills with other programs' audio, rather than a box
+    /// with a converter in it. By `kAudioDevicePropertyTransportType`, the
+    /// property `probe` reads for the output. Any device of the name
+    /// counts, input or output side; a name the HAL does not know is not
+    /// virtual, because nothing can be said about it.
+    ///
+    /// Asked on the UI thread when a saved input will not open
+    /// (`devices::stand_in`), which is an open that has already failed and
+    /// not a path anything times.
+    #[cfg(feature = "recorder")]
+    pub fn is_virtual(name: &str) -> bool {
+        all_devices().into_iter().any(|id| {
+            get_string(id, &PropertyAddress::global(NAME)).as_deref() == Some(name)
+                && get::<u32>(id, &PropertyAddress::global(TRANSPORT)) == Some(T_VIRTUAL)
+        })
+    }
+
+    /// **Which other programs are running audio right now**, by bundle
+    /// identifier (or `pid N` for one that has none), this process left out.
+    ///
+    /// CoreAudio does not say WHO changed a device's sample rate: the
+    /// property changes and that is all a listener is told. What it will say
+    /// is who has audio running at that moment, and a device that moved
+    /// under the engine was moved by one of them (or by a hand in the
+    /// system's own settings, which is none of them). So this is read when
+    /// the rate follower acts, and the names go into the log line it already
+    /// writes: after "something keeps moving my interface between 44.1 and
+    /// 48" the log has suspects in it where it had only the fact.
+    ///
+    /// Three property reads a process, on the UI thread, at the one moment
+    /// the audio path is about to be reopened anyway.
+    #[cfg(feature = "recorder")]
+    pub fn io_clients() -> Vec<String> {
+        let me = std::process::id();
+        let mut names: Vec<String> = object_list(PROCESSES)
+            .into_iter()
+            .filter(|&id| get::<u32>(id, &PropertyAddress::global(PROCESS_RUNNING)).unwrap_or(0) != 0)
+            .filter_map(|id| {
+                let pid: i32 = get(id, &PropertyAddress::global(PROCESS_PID))?;
+                if pid as u32 == me {
+                    return None;
+                }
+                Some(
+                    get_string(id, &PropertyAddress::global(PROCESS_BUNDLE))
+                        .filter(|b| !b.is_empty())
+                        .unwrap_or_else(|| format!("pid {pid}")),
+                )
+            })
+            .collect();
+        names.sort();
+        names.dedup();
+        names
     }
 
     /// Whether the device has anything to play OUT of.
@@ -866,6 +955,17 @@ mod mac {
                     "format {id:#x}, flags {flags:#b}, {bits} bits"
                 );
             }
+        }
+
+        /// **The two readers the device lifecycle asks answer without a
+        /// device to name**: a name the HAL does not know is not virtual, and
+        /// the programs running audio never include this one, which is the
+        /// one the log line is written by.
+        #[test]
+        fn an_unknown_name_is_not_virtual_and_this_process_is_not_named() {
+            assert!(!is_virtual("no device on any machine has this name"));
+            let me = format!("pid {}", std::process::id());
+            assert!(!io_clients().contains(&me), "the reader named its own process");
         }
 
         /// A watch installs, answers a number, and comes back down without

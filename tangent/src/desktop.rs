@@ -16186,11 +16186,22 @@ impl DesktopApp {
         if !self.recorder.rate_watch.note(engine_at, opened_at, device_at) {
             return;
         }
+        // **And who else had audio running when it moved.** CoreAudio does not
+        // say who changed a rate, only who is using audio now, and the device
+        // was moved by one of them or by a hand in the system's settings:
+        // see `outpath::io_clients`. Nobody named is said as that, so the
+        // line never reads as if the question had not been asked.
+        let others = crate::outpath::io_clients();
         log::info!(
             "the audio device moved to {} Hz on its own (the engine renders at \
              {engine_at} and the device was at {opened_at} when it opened) - \
-             reopening the audio path to follow it",
+             reopening the audio path to follow it; audio is also running in: {}",
             device_at.unwrap_or(0),
+            if others.is_empty() {
+                "no other program this system will name".to_owned()
+            } else {
+                others.join(", ")
+            },
         );
         // The same teardown `path_changed` does, for the same reason: the old
         // stream's Drop releases the device before the new one asks for it,

@@ -580,22 +580,11 @@ pub fn audio_selection(shared: &Shared) -> Option<AudioChoice> {
             let out_name = tangent_record::audio::with_host(|host| {
                 host.default_output_device().and_then(|d| d.name().ok())
             })?;
-            // **The HARDWARE inside the endpoint name.** CoreAudio names a
-            // duplex interface identically on both sides; WASAPI wraps it —
-            // "Speakers (Scarlett 2i2 USB)" vs "Microphone (Scarlett 2i2
-            // USB)" — so exact equality NEVER matched on Windows and no
-            // input ever opened: the tester's takes recorded silence. The
-            // core is what sits inside the parentheses when there are any.
-            fn core(name: &str) -> &str {
-                match (name.find('('), name.rfind(')')) {
-                    (Some(a), Some(b)) if b > a + 1 => &name[a + 1..b],
-                    _ => name,
-                }
-            }
+            // By the hardware inside the endpoint name: see `same_box`.
             let matched = tangent_record::audio::input_devices()
                 .ok()?
                 .into_iter()
-                .find(|d| d.key.name == out_name || core(&d.key.name) == core(&out_name))?;
+                .find(|d| same_box(&d.key.name, &out_name))?;
             // **The match BECOMES the wanted device.** Leaving `wanted` at
             // None while the session opens the match kept the selection
             // stale for ever — `wanted != open` — so every frame paid a
@@ -611,6 +600,92 @@ pub fn audio_selection(shared: &Shared) -> Option<AudioChoice> {
                 channels: tangent_record::audio::Picks::from_slice(&[]),
             })
         }
+    }
+}
+
+/// **Whether two endpoint names are the two sides of one box**: the HARDWARE
+/// inside the name.
+///
+/// CoreAudio names a duplex interface identically on both sides; WASAPI
+/// wraps it, "Speakers (Scarlett 2i2 USB)" and "Microphone (Scarlett 2i2
+/// USB)", so exact equality NEVER matched on Windows and no input ever
+/// opened: the tester's takes recorded silence. The core is what sits inside
+/// the parentheses when there are any.
+pub(crate) fn same_box(a: &str, b: &str) -> bool {
+    fn core(name: &str) -> &str {
+        match (name.find('('), name.rfind(')')) {
+            (Some(a), Some(b)) if b > a + 1 => &name[a + 1..b],
+            _ => name,
+        }
+    }
+    a == b || core(a) == core(b)
+}
+
+/// What stands in for a saved input that would not open.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum StandIn {
+    /// The input side of the interface the output is playing through.
+    OwnBox(tangent_record::audio::DeviceKey),
+    /// The system's default input.
+    Default,
+    /// Nothing: the default input is a virtual device, named here.
+    Virtual(String),
+    /// Nothing, and nothing to say beyond the open's own error.
+    Nothing,
+}
+
+/// **What stands in for a saved input that would not open**, decided from
+/// what is on the machine. The opens themselves are `record::Session`'s.
+///
+/// A saved input that is not there (the interface unplugged, or a name from
+/// another host's list) used to fall straight to the system's default input,
+/// "whatever the OS says the machine's microphone is". Two things were wrong
+/// with that on the owner's own machine, where the log holds thirty opens of
+/// it:
+///
+/// - **The default input was not a microphone.** It was a virtual device
+///   that another program fills with applications' audio, Tangent's own
+///   output among them: monitored, that is Tangent played back into itself,
+///   and in a take it is a recording of the wrong thing under a banner
+///   nobody reads. And the open imposed the engine's sample rate on it,
+///   which is another program's device. A virtual device is somebody's
+///   routing. It is opened when it is chosen and never as a stand-in.
+/// - **The interface on the desk was passed over.** The rule for a session
+///   that never chose an input is the owner's: the input side of the box
+///   the output plays through, or nothing (`audio_selection`). A saved name
+///   that resolves nowhere under this host deserves the same first answer,
+///   before any other device is considered.
+///
+/// So, in order: the output's own box when it has an input side and is not
+/// the device that just failed; then the default input, unless it is
+/// virtual; then nothing. A default input nobody could name is still tried,
+/// as it always was: where nothing can say what a device is (every platform
+/// but macOS today), nothing here refuses one.
+pub(crate) fn stand_in(
+    saved: &tangent_record::audio::InputSelection,
+    output: Option<&str>,
+    inputs: &[tangent_record::audio::DeviceKey],
+    default_input: Option<&str>,
+    is_virtual: impl Fn(&str) -> bool,
+) -> StandIn {
+    use tangent_record::audio::InputSelection;
+    let saved_key = match saved {
+        // The default would not open: there is nothing behind it to try.
+        InputSelection::Default => return StandIn::Nothing,
+        InputSelection::Key(k) => Some(k),
+        InputSelection::PipewireNode(_) => None,
+    };
+    let own = output.and_then(|out| {
+        inputs
+            .iter()
+            .find(|k| same_box(&k.name, out) && Some(*k) != saved_key && !is_virtual(&k.name))
+    });
+    if let Some(key) = own {
+        return StandIn::OwnBox(key.clone());
+    }
+    match default_input {
+        Some(name) if is_virtual(name) => StandIn::Virtual(name.to_owned()),
+        _ => StandIn::Default,
     }
 }
 
@@ -1446,6 +1521,66 @@ mod tests {
     }
 
     /// The None row in the picker.
+    /// **A saved input that is gone is stood in for by the output's own box,
+    /// then by a real default input, and never by a virtual device.**
+    ///
+    /// The owner's machine, 2026-11-07, as the log has it: the Scarlett
+    /// unplugged, the output on the laptop's speakers, and the default input
+    /// a virtual device another program fills with applications' audio,
+    /// Tangent's own among them. The session opened it, thirty times in that
+    /// log, at the engine's rate. Revert-check, performed: answer
+    /// `StandIn::Default` whatever the default is and the first assertion
+    /// fails with the virtual device named.
+    #[test]
+    fn a_missing_input_is_never_stood_in_for_by_a_virtual_device() {
+        use tangent_record::audio::{DeviceKey, InputSelection};
+        let saved = InputSelection::Key(DeviceKey::named("Scarlett 18i20 USB"));
+        let key = |n: &str| DeviceKey::named(n);
+        let virt = |n: &str| n == "Virtual Mic" || n == "GAMES";
+        // The laptop away from the desk: speakers out, a virtual default in.
+        let inputs = [key("MacBook Pro Microphone"), key("Virtual Mic")];
+        assert_eq!(
+            stand_in(&saved, Some("MacBook Pro Speakers"), &inputs, Some("Virtual Mic"), virt),
+            StandIn::Virtual("Virtual Mic".to_owned()),
+            "a virtual device stood in for the interface"
+        );
+        // The same desk with a real microphone as the default: as it was.
+        assert_eq!(
+            stand_in(&saved, Some("MacBook Pro Speakers"), &inputs, Some("MacBook Pro Microphone"), virt),
+            StandIn::Default
+        );
+        // A saved name from another host's list, the interface itself on the
+        // desk and playing: its own input side, before any default.
+        let saved_elsewhere = InputSelection::Key(key("Focusrite USB ASIO"));
+        let wasapi = [key("Microphone (Scarlett 2i2 USB)"), key("Microphone Array (Realtek)")];
+        assert_eq!(
+            stand_in(&saved_elsewhere, Some("Speakers (Scarlett 2i2 USB)"), &wasapi, Some("Microphone Array (Realtek)"), |_| false),
+            StandIn::OwnBox(key("Microphone (Scarlett 2i2 USB)")),
+            "the interface the output is on was passed over for the default"
+        );
+        // The box that just failed is not its own stand-in, and neither is a
+        // virtual device that happens to be the output.
+        let failed = InputSelection::Key(key("Scarlett 18i20 USB"));
+        assert_eq!(
+            stand_in(&failed, Some("Scarlett 18i20 USB"), &[key("Scarlett 18i20 USB")], None, virt),
+            StandIn::Default,
+            "the device that would not open was offered again as its own stand-in"
+        );
+        assert_eq!(
+            stand_in(&saved, Some("GAMES"), &[key("GAMES"), key("Virtual Mic")], Some("Virtual Mic"), virt),
+            StandIn::Virtual("Virtual Mic".to_owned()),
+            "a virtual output's input side stood in for the interface"
+        );
+        // A default nobody can name is still tried, and the default itself
+        // failing has nothing behind it.
+        assert_eq!(stand_in(&saved, None, &[], None, |_| false), StandIn::Default);
+        assert_eq!(stand_in(&InputSelection::Default, Some("Scarlett 18i20 USB"), &[key("Scarlett 18i20 USB")], Some("Virtual Mic"), virt), StandIn::Nothing);
+        // And two sides of one box are one box, by the hardware in the name.
+        assert!(same_box("Speakers (Scarlett 2i2 USB)", "Microphone (Scarlett 2i2 USB)"));
+        assert!(same_box("Scarlett 18i20 USB", "Scarlett 18i20 USB"));
+        assert!(!same_box("MacBook Pro Speakers", "MacBook Pro Microphone"));
+    }
+
     #[test]
     fn an_empty_uid_selects_nothing_rather_than_a_device_named_empty() {
         let (mut a, _shared) = AudioInputs::new();
