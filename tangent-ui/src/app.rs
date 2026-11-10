@@ -10431,11 +10431,14 @@ impl TangentApp {
         // clips, so the file lands where a drop below the last lane would,
         // on a new row at the end, asking the creation gate for it.
         let lane = if self.is_bus(lane) { self.desk_extent() } else { lane };
-        // A MIDI lane cannot take audio — the one refusal, in the one
-        // place, whichever gesture asked.
-        if self.channel_kind(lane) == Some(recorder::ChannelKind::Midi) {
-            return Err("a MIDI lane cannot take an audio file".to_owned());
-        }
+        // **A MIDI track takes the file too** (design note
+        // `arrangement-route-drag-and-any-clip`, ruling 3): a track's kind is
+        // what it takes IN, and the engine plays an audio clip on any lane.
+        // This was the one refusal, while paste never refused; the drag
+        // (`arr_move`) and this agree with paste now. The track keeps its
+        // kind. Audio aimed at nothing still looks past the MIDI tracks
+        // first (`lane_for_audio`).
+        //
         // **A clip on an empty row makes a track**, and so does a drop
         // below the last row (design section 10: the desk grows for it,
         // where a fixed desk clamped it onto its last row, somebody else's
@@ -12397,9 +12400,9 @@ impl TangentApp {
                 "Inputs stay as they are while the arrangement records - it records each track from its input."
             }
             (ShapeChange::Folder, _) => "Folders keep their shape while an export runs - it writes each folder's bus.",
-            (ShapeChange::Route, _) => {
-                "Routes and sidechains stay as they are while an export runs - it is playing through them."
-            }
+            // The route road's own refusal says it (`route_track_to`), so
+            // the line is kept in one place.
+            (ShapeChange::Route, _) => crate::routing::RouteRefusal::Held.said(),
         };
         Some(why)
     }
@@ -16111,7 +16114,7 @@ fn matches_stock(d: &crate::arrangement::DeskSnap, shipped: &[(usize, &str)]) ->
         let to = self.arr_snap_t(t_at - dt);
         // A GROUP under the hand: every snapshotted clip moves by the
         // grabbed one's deltas — time always, lane relatively, each clip
-        // clamped and kind-checked on its own.
+        // clamped and bus-checked on its own.
         if self.arr_move_orig.len() > 1 {
             let Some(&(_, g_start, g_lane)) = self
                 .arr_move_orig
@@ -16130,25 +16133,15 @@ fn matches_stock(d: &crate::arrangement::DeskSnap, shipped: &[(usize, &str)]) ->
             let orig = std::mem::take(&mut self.arr_move_orig);
             let mut dirty = false;
             for &(cid, start, lane0) in &orig {
-                let kind = self
-                    .arrangement
-                    .clips
-                    .iter()
-                    .find(|c| c.id == cid)
-                    .map(|c| c.kind);
                 let lane_to = (lane0 as i64 + lane_d)
                     .clamp(0, self.desk_extent() as i64 - 1)
                     as usize;
                 // Never onto a bus, which holds no clips (design 9): the
-                // clip keeps its own lane and moves in time alone.
-                let lane_ok = !self.is_bus(lane_to)
-                    && match kind {
-                        Some(crate::arrangement::ClipKind::Midi) => true,
-                        Some(crate::arrangement::ClipKind::Audio) => {
-                            self.channel_kind(lane_to) != Some(recorder::ChannelKind::Midi)
-                        }
-                        None => false,
-                    };
+                // clip keeps its own lane and moves in time alone. Any
+                // other track takes any clip, whatever its kind (the single
+                // clip's rule below), so each clip of the group follows the
+                // same rule on its own.
+                let lane_ok = !self.is_bus(lane_to);
                 if let Some(c) = self.arrangement.clips.iter_mut().find(|c| c.id == cid) {
                     let ns = (start + dt_all).max(0.0);
                     if (c.start_s - ns).abs() > 1e-9 {
@@ -16167,21 +16160,14 @@ fn matches_stock(d: &crate::arrangement::DeskSnap, shipped: &[(usize, &str)]) ->
             }
             return;
         }
-        // The lane rules mirror the imports': MIDI never lands on an AUDIO
-        // channel, audio never on a MIDI one, and an unused lane takes
-        // either — it becomes a clip lane, as a drop would make it.
-        let retarget = lane_at.filter(|l| *l < self.desk_extent() && !self.is_bus(*l)).filter(|l| {
-            let kind = self.channel_kind(*l);
-            match self.arrangement.clips.iter().find(|c| c.id == id).map(|c| c.kind) {
-                // A MIDI clip goes ANYWHERE — on an audio channel it just
-                // does not sound. Audio still refuses a MIDI lane.
-                Some(crate::arrangement::ClipKind::Midi) => true,
-                Some(crate::arrangement::ClipKind::Audio) => {
-                    kind != Some(recorder::ChannelKind::Midi)
-                }
-                None => false,
-            }
-        });
+        // The lane rules mirror the imports' and paste's: **any clip on any
+        // track that is not a bus** (design note
+        // `arrangement-route-drag-and-any-clip`, ruling 3). A MIDI clip has
+        // gone anywhere since 4.62, and an audio clip goes onto a MIDI track
+        // now too: a track's kind is what it takes in, and the engine plays
+        // an audio clip on any lane. The track keeps its kind. An unused
+        // lane takes either, as a drop would make it a clip lane.
+        let retarget = lane_at.filter(|l| *l < self.desk_extent() && !self.is_bus(*l));
         if let Some(c) = self.arr_clip_mut(id) {
             let mut dirty = false;
             if (c.start_s - to).abs() > 1e-9 {
@@ -36553,6 +36539,68 @@ fn matches_stock(d: &crate::arrangement::DeskSnap, shipped: &[(usize, &str)]) ->
         at
     }
 
+    /// **Route the track on row `from` into row `to`**: the one road a route
+    /// into a row is made by. The routing window's Add for a channel calls
+    /// it, and so does every routing drag (the arrangement header's routing
+    /// control, the mixer strip's routing button), so what one refuses they
+    /// all refuse.
+    ///
+    /// Every rule is here, asked before anything changes: a running export
+    /// holds the routes (`routes_held`'s line, NOT said here); a row past the
+    /// desk at either end, or a destination nobody uses, is no row to route
+    /// into (an empty slot is a route to silence); a track is not routed into
+    /// itself, nor into a folder (its fold runs before routes are gathered,
+    /// so what reaches it is heard nowhere); no new loop
+    /// (`desk_topology::would_cycle`); and no second copy of a route already
+    /// there (`Routes::add`).
+    ///
+    /// On `Ok` the route is on the desk, the labels are drawn again, the
+    /// settings are saved and the history moved by one moment. On `Err`
+    /// nothing changed and nothing was committed or said: the caller says
+    /// [`crate::routing::RouteRefusal::said`] ([`Self::say_route_refusal`]).
+    pub fn route_track_to(&mut self, from: usize, to: usize) -> Result<(), crate::routing::RouteRefusal> {
+        use crate::routing::{Route, RouteRefusal, Target};
+        if self.desk_shape_hold_line(ShapeChange::Route).is_some() {
+            return Err(RouteRefusal::Held);
+        }
+        let extent = self.desk_extent();
+        if from >= extent || to >= extent {
+            return Err(RouteRefusal::NotARow);
+        }
+        if from == to {
+            return Err(RouteRefusal::Itself);
+        }
+        if !self.channel_used(to) {
+            return Err(RouteRefusal::NotARow);
+        }
+        if self.is_folder(to) {
+            return Err(RouteRefusal::Folder);
+        }
+        let (src, dst) = (self.row_node(from), self.row_node(to));
+        if self.desk_topology().would_cycle(src, dst) {
+            return Err(RouteRefusal::Loop);
+        }
+        if !self.settings.routes.add(Route::new(src, Target::Node(dst))) {
+            return Err(RouteRefusal::Already);
+        }
+        self.refresh_route_labels();
+        self.save_settings();
+        // One gesture, so one moment.
+        self.undo_commit();
+        Ok(())
+    }
+
+    /// **Say why a route was refused**, in the notice area: the hold as the
+    /// hold is said everywhere else (information, nobody did anything
+    /// wrong), every other refusal as an error.
+    fn say_route_refusal(&mut self, why: crate::routing::RouteRefusal) {
+        let kind = match why {
+            crate::routing::RouteRefusal::Held => crate::notify::Kind::Info,
+            _ => crate::notify::Kind::Error,
+        };
+        self.notify(kind, why.said());
+    }
+
     /// **A new bus with row `from` already routed into it**: the routing
     /// window's New Bus. One moment for both. Refused, making nothing,
     /// under a running export (which holds routes).
@@ -40459,40 +40507,43 @@ fn matches_stock(d: &crate::arrangement::DeskSnap, shipped: &[(usize, &str)]) ->
                 let _ = self.new_bus(role);
             }
             DialogAction::AddRoute { from, target } => {
-                // Not under a realtime export: see `routes_held`.
-                if self.routes_held() {
-                    return;
-                }
-                // `add` owns the no-duplicates rule; the picker greys what is
-                // taken, so a duplicate refusal means the desk changed under
-                // the open window rather than that the user did something
-                // wrong. There is no count to refuse at any more (design 9:
-                // routes are unlimited on every tier), so the full-table
-                // notice went with the cap.
-                // The window named rows, and it is modal: the tracks on them
-                // are the route's ends.
-                let target = match target {
-                    crate::routing::LaneTarget::Hardware { first, stereo } => {
-                        crate::routing::Target::Hardware { first, stereo }
+                // There is no count to refuse at any more (design 9: routes
+                // are unlimited on every tier), so the full-table notice went
+                // with the cap. The window named rows, and it is modal: the
+                // tracks on them are the route's ends.
+                match target {
+                    // **A channel takes the one road** (`route_track_to`),
+                    // the drags' road, so what a drag refuses the window
+                    // refuses: the picker greys a loop and leaves out a
+                    // folder, and this is the gesture asking again, for a
+                    // desk that changed under the open window. A loop a
+                    // legacy file saved stays and plays.
+                    crate::routing::LaneTarget::Channel(row) => {
+                        if let Err(why) = self.route_track_to(from, row) {
+                            self.say_route_refusal(why);
+                            if why == crate::routing::RouteRefusal::Held {
+                                return;
+                            }
+                        }
                     }
-                    crate::routing::LaneTarget::Channel(row) => crate::routing::Target::Node(self.row_node(row)),
-                };
-                let src = self.row_node(from);
-                // **No new loop** (`desk_topology::would_cycle`): the picker
-                // greys every strip that already feeds this one, and this is
-                // the gesture asking again, for a desk that changed under the
-                // open window. A loop a legacy file saved stays and plays.
-                let loops = match target {
-                    crate::routing::Target::Node(to) => self.desk_topology().would_cycle(src, to),
-                    crate::routing::Target::Hardware { .. } => false,
-                };
-                if loops {
-                    self.notify(crate::notify::Kind::Error, "That route would feed the channel back into itself.");
-                } else if self.settings.routes.add(crate::routing::Route::new(src, target)) {
-                    self.refresh_route_labels();
-                    self.save_settings();
-                    // A press, so a moment.
-                    self.undo_commit();
+                    // **A hardware output is the window's alone.** `add` owns
+                    // the no-duplicates rule; the picker greys what is
+                    // taken, so a duplicate refusal means the desk changed
+                    // under the open window rather than that the user did
+                    // something wrong.
+                    crate::routing::LaneTarget::Hardware { first, stereo } => {
+                        // Not under a realtime export: see `routes_held`.
+                        if self.routes_held() {
+                            return;
+                        }
+                        let (src, jacks) = (self.row_node(from), crate::routing::Target::Hardware { first, stereo });
+                        if self.settings.routes.add(crate::routing::Route::new(src, jacks)) {
+                            self.refresh_route_labels();
+                            self.save_settings();
+                            // A press, so a moment.
+                            self.undo_commit();
+                        }
+                    }
                 }
                 // Back to the list, so adding several routes in a row is one
                 // window rather than one window per route.
@@ -59136,10 +59187,12 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
-    /// **A clip drags ACROSS lanes, by the import rules**: MIDI to
-    /// another MIDI (or unused) channel, audio anywhere audio goes —
-    /// never MIDI onto an audio channel or audio onto a MIDI one. And a
-    /// `.mid` from the outside world lands as a MIDI clip whole.
+    /// **A clip drags ACROSS lanes, by the import rules**: any clip onto any
+    /// track that is not a bus. MIDI onto an audio channel since 4.62, and
+    /// audio onto a MIDI one now (design note
+    /// `arrangement-route-drag-and-any-clip`, ruling 3), each track keeping
+    /// its kind. And a `.mid` from the outside world lands as a MIDI clip
+    /// whole.
     #[test]
     fn clips_change_lanes_and_midi_files_drop_in() {
         let root = project_scratch("crosslane");
@@ -59184,8 +59237,7 @@ mod tests {
         app.arr_move(id, 8.0, 0.0, Some(0));
         assert_eq!(app.arrangement().clips[0].lane, 0);
         // ...and an AUDIO channel takes it too now — it simply will not
-        // sound there, the owner's rule. Audio clips still refuse MIDI
-        // lanes; the asymmetry is deliberate.
+        // sound there, the owner's rule.
         app.set_channel_input_spec(3, "in:0");
         app.arr_move(id, 8.0, 0.0, Some(3));
         assert_eq!(
@@ -59193,6 +59245,23 @@ mod tests {
             3,
             "a MIDI clip was refused an audio channel"
         );
+        // The other half of what was an asymmetry: an AUDIO clip goes onto
+        // the DX7's MIDI channel, which stays a MIDI channel. It used to
+        // keep its own lane here.
+        let wav = root.join("solo.wav");
+        std::fs::write(&wav, b"pcm, allegedly").expect("write");
+        app.import_audio_at(&wav, 3, 20.0).expect("audio onto an audio channel");
+        let audio = app
+            .arrangement()
+            .clips
+            .iter()
+            .find(|c| c.kind == crate::arrangement::ClipKind::Audio)
+            .map(|c| c.id)
+            .expect("the audio clip");
+        app.arr_move(audio, 20.0, 0.0, Some(0));
+        let lane = app.arrangement().clips.iter().find(|c| c.id == audio).map(|c| c.lane);
+        assert_eq!(lane, Some(0), "an audio clip was refused a MIDI channel");
+        assert_eq!(app.channel_kind(0), Some(recorder::ChannelKind::Midi), "the audio clip changed the track's kind");
         let _ = std::fs::remove_dir_all(&root);
     }
 
@@ -60066,9 +60135,16 @@ mod tests {
         let doc = app.project_doc().unwrap().to_path_buf();
         assert_eq!(Arrangement::load_from(&doc).clips.len(), 1);
 
-        // And a MIDI lane refuses audio, in the one place the rule lives.
-        let err = app.import_audio_at(&file, 0, 0.0).unwrap_err();
-        assert!(err.contains("MIDI lane"), "{err}");
+        // And a MIDI lane takes audio now (design note
+        // `arrangement-route-drag-and-any-clip`, ruling 3): the file lands
+        // on the DX7's track and the track stays a MIDI track. It used to be
+        // refused here, "a MIDI lane cannot take an audio file".
+        app.import_audio_at(&file, 0, 0.0).expect("a MIDI lane refused an audio file");
+        assert!(
+            app.arrangement().clips.iter().any(|c| c.lane == 0 && c.kind == crate::arrangement::ClipKind::Audio),
+            "the file did not land on the MIDI lane it was aimed at"
+        );
+        assert_eq!(app.channel_kind(0), Some(recorder::ChannelKind::Midi), "the audio clip changed the track's kind");
         let _ = std::fs::remove_dir_all(&root);
     }
 
