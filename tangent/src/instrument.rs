@@ -64928,6 +64928,106 @@ mod tape_motor {
             .any(|p| matches!(p.show, MotorShow::Dipping | MotorShow::SpinningUp | MotorShow::WindingDown | MotorShow::Cutting))
     }
 
+    /// **What the speakers play of a microphone they were told to leave
+    /// out, when its folder's rack looks ahead.** The measurement behind
+    /// `docs/design/withheld-folder-residue.md`.
+    ///
+    /// The owner's desk, 2026-11-09: a microphone armed on a track inside a
+    /// folder, the folder's rack holding the denoiser with its lookahead up
+    /// (its default, 3 ms of honest delay), nothing learned, so the rack is a
+    /// wire and a delay. With monitoring ON the room hears the microphone
+    /// once, through the rack. With monitoring OFF the room is `mix -
+    /// input_dry`, and the subtrahend is the DRY input at this instant while
+    /// the mix holds the rack's output 3 ms late: the speakers play the
+    /// microphone against itself. Printed for each tone: the room's level
+    /// with monitoring off, in dB against the same room with monitoring on.
+    /// Silence would be minus infinity; 0 dB is as loud as if it were heard.
+    #[test]
+    #[ignore = "a measurement for docs/design/withheld-folder-residue.md, not an assertion"]
+    fn what_the_room_plays_of_a_withheld_input_under_a_folder_rack_that_looks_ahead() {
+        use crate::desk_plan::{InLane, LaneFlags};
+        use crate::engine_bridge::{InputRow, InputStream, LaneAt, PickTable};
+        use tangent_record::audio::{ChannelPick, Picks};
+        use tangent_ui::desk_id::TrackId;
+        const FOLDER: usize = 4;
+        let room = |monitor: bool, rack: Option<usize>, hz: f64| -> f64 {
+            let mut e = Engine::offline(RATE, Timebase::new()).expect("an offline engine needs no device");
+            e.settle_offline();
+            let lanes: Vec<InLane> = (0..LEGACY_LANES)
+                .map(|s| InLane {
+                    slot: Slot(s as u32),
+                    gen: e.lane_gen(Slot(s as u32)).expect("a lane at every slot"),
+                    flags: if s == TRACK { LaneFlags::ARMED | LaneFlags::MIDI_OFF } else { LaneFlags::MIDI_OFF },
+                    parent: (s == TRACK).then_some(Slot(FOLDER as u32)),
+                    punch: None,
+                    midi: tangent_ui::recorder::MidiRoute::EVERYTHING,
+                    pick: None,
+                })
+                .collect();
+            e.publish_plan(&PlanInputs { lanes, ..PlanInputs::default() }).expect("the plan goes");
+            e.settle_offline();
+            if let Some(seat) = rack {
+                e.load_insert(seat, 0, Some(Path::new(crate::builtin_fx::DENOISE_PATH)), None)
+                    .expect("the denoiser loads")
+                    .expect("and is seated");
+            }
+            let rows: Vec<InputRow> = (0..LEGACY_LANES)
+                .map(|i| InputRow {
+                    id: TrackId(i as u32),
+                    audio: i == TRACK,
+                    spec: (i == TRACK).then_some(ChannelPick::Mono(0)),
+                    armed: i == TRACK,
+                })
+                .collect();
+            let stream = InputStream { device_channels: Some(1), picks: Picks::EVERYTHING };
+            let mut table = PickTable::default();
+            table.bind(&rows, &stream);
+            e.set_monitor_on(monitor);
+            let (mut tx, rx) = RingBuffer::<f32>::new(RATE as usize);
+            e.set_monitor(Some((rx, 1, vec![1u8].into_boxed_slice(), PASS as u32, Picks::EVERYTHING)));
+            let lane_of = |id: TrackId| {
+                let slot = Slot(id.0);
+                e.lane_gen(slot).map(|gen| LaneAt { slot, gen })
+            };
+            let monitor_table = table.monitor(lane_of);
+            e.set_monitor_inputs(&monitor_table, &Picks::EVERYTHING);
+            let mut t = Transport::new();
+            let (mut fed, mut sum, mut n) = (0usize, 0.0f64, 0usize);
+            for pass in 0..600 {
+                for _ in 0..PASS {
+                    let v = (std::f64::consts::TAU * hz * fed as f64 / f64::from(RATE)).sin() * 0.1;
+                    let _ = tx.push(v as f32);
+                    fed += 1;
+                }
+                let p = one(&mut e, &mut t, PASS);
+                // The last second, long past every fade.
+                if pass >= 400 {
+                    for f in p.out.chunks(2) {
+                        sum += f64::from(f[0]) * f64::from(f[0]);
+                        n += 1;
+                    }
+                }
+            }
+            (sum / n.max(1) as f64).sqrt()
+        };
+        let db = |x: f64, against: f64| 20.0 * (x.max(1e-12) / against.max(1e-12)).log10();
+        for hz in [167.0, 330.0, 500.0, 1_000.0, 2_500.0] {
+            let heard = room(true, Some(FOLDER), hz);
+            let withheld_racked = room(false, Some(FOLDER), hz);
+            let withheld_bare = room(false, None, hz);
+            // The same denoiser on ANOTHER lane, the folder's rack empty:
+            // whether a delay anywhere on the desk reaches the fold.
+            let withheld_elsewhere = room(false, Some(LANE), hz);
+            println!(
+                "{hz:>6} Hz: withheld under the folder's rack {:+6.1} dB of heard; no rack anywhere {:+6.1} dB; \
+                 the rack on another lane {:+6.1} dB",
+                db(withheld_racked, heard),
+                db(withheld_bare, heard),
+                db(withheld_elsewhere, heard),
+            );
+        }
+    }
+
     /// **A tracking desk spins up and winds down like any other, and its
     /// player keeps their own pitch through it** (the owner, 2026-10-20:
     /// "motor not hooked in", reversing the 2026-10-18 ruling that the motor
