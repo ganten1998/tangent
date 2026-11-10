@@ -3897,6 +3897,18 @@ struct Shared {
     /// How much audio the monitor ring is holding, in frames: the monitoring
     /// path's own latency, on top of the two device buffers, as a number.
     monitor_backlog: AtomicU32,
+    /// **Whether the monitor ring may be brought to rest** (`MonitorRest`).
+    /// The host's word, every frame: the input and the output are one device
+    /// in one cycle, and nothing is being recorded. Off by default, and off
+    /// leaves the ring exactly the block it has always kept.
+    monitor_rest_ok: AtomicBool,
+    /// Frames the monitor ring has let go of on its way down to rest, for
+    /// the host's log. Apart from `monitor_slip`, which counts what stood
+    /// above the allowance: these stood inside it.
+    monitor_rested: AtomicU64,
+    /// A read came up short soon after a rest, so this ring keeps its block
+    /// from here on (`MonitorRest::off`). Lowered when a new ring arrives.
+    monitor_rest_off: AtomicBool,
     /// **How many plugin hand-offs are in flight.** Bumped by the host
     /// before it pushes into a seat's ring, drained by the callback as it
     /// takes them. Zero means `swap_plugins` can skip the whole seat map,
@@ -4910,6 +4922,9 @@ impl Shared {
             device_send_on: AtomicBool::new(false),
             monitor_slip: AtomicU64::new(0),
             monitor_backlog: AtomicU32::new(0),
+            monitor_rest_ok: AtomicBool::new(false),
+            monitor_rested: AtomicU64::new(0),
+            monitor_rest_off: AtomicBool::new(false),
             pending_swaps: AtomicU32::new(0),
             out_block_seen: AtomicU32::new(0),
             out_ring_asked: AtomicU32::new(0),
@@ -13831,6 +13846,9 @@ struct Renderer {
     /// The INPUT device's own block, in frames. What the monitor ring is
     /// allowed to hold before the surplus is stale rather than in flight.
     monitor_block: usize,
+    /// The ring's way down from that allowance to what it needs
+    /// ([`MonitorRest`]).
+    monitor_rest: MonitorRest,
     monitor_scratch: Vec<f32>,
     /// **The STEM tap, while one is armed**: the post-fader stereo of the
     /// slots it names, interleaved in that order, a frame at a time. The
@@ -16954,6 +16972,10 @@ impl Renderer {
             } else {
                 std::mem::swap(&mut self.monitor, &mut plan.ring);
                 self.hw_input_gen = self.hw_input_gen.wrapping_add(1);
+                // A new ring owes the old one's rest nothing: its watch, its
+                // probation and its latch start over (`MonitorRest`).
+                self.monitor_rest = MonitorRest::new();
+                self.shared.monitor_rest_off.store(false, Ordering::Relaxed);
                 // The ring's own scratch, sized for its device, when it
                 // brought one (see `MonitorPlan::scratch`).
                 if !plan.scratch.is_empty() {
@@ -17142,6 +17164,26 @@ impl Renderer {
                 Err(_) => 0,
             }
         };
+        // **The read after a rest crosses into it** (`MonitorRest::fade`):
+        // the frames the rest let go of began where the last read ended, and
+        // their head was kept in the scratch's tail, so the first frames here
+        // fade from the stream that was playing to the one it skipped to. A
+        // read so long it reaches that tail keeps its own frames whole.
+        let fade = std::mem::take(&mut self.monitor_rest.fade);
+        if fade > 0 {
+            let kept = fade * ch_in;
+            let cap = self.monitor_scratch.len();
+            if kept <= cap && got <= cap - kept {
+                let (now, old) = self.monitor_scratch.split_at_mut(cap - kept);
+                for f in 0..fade.min(got / ch_in) {
+                    let w = (f + 1) as f32 / (fade + 1) as f32;
+                    for c in 0..ch_in {
+                        let i = f * ch_in + c;
+                        now[i] = old[i] * (1.0 - w) + now[i] * w;
+                    }
+                }
+            }
+        }
         // **The interface's frames are made finite where they enter the
         // desk** (`scrub_samples`), before the hardware inserts, the IR tap,
         // the stretch, the tees and the walk below read any of them. A
@@ -17157,6 +17199,51 @@ impl Renderer {
         // **The hardware inserts' returns**, raw device frames like the IR
         // tap below, before any fader or pick binding touches them.
         self.shared.hw.feed(&self.monitor_scratch[..got], &[], ch_in);
+        // **And then the ring comes to rest** (`MonitorRest`): where the
+        // host says the two streams cannot slip, and nothing is being
+        // recorded or measured, a second of reads that each left frames
+        // behind lets go of the least any of them left. After the feed
+        // above, so the hardware loops count the frames in the order the
+        // device delivered them, these included.
+        let judged = self.shared.monitor_rest_ok.load(Ordering::Relaxed)
+            && !vs.engaged
+            && self.go_cut == 0
+            && self.ir.as_ref().is_none_or(|job| job.done)
+            && self.spine.capturing.is_empty();
+        if judged {
+            let left = ring.slots() / ch_in;
+            let spare = self
+                .monitor_rest
+                .note(real_frames, left, got / ch_in < real_frames, self.rate as usize, self.monitor_block)
+                .min(left);
+            if spare > 0 {
+                if let Ok(chunk) = ring.read_chunk(spare * ch_in) {
+                    let (a, b) = chunk.as_slices();
+                    // The head of what is let go, for the next read to cross
+                    // from, in the scratch's tail where no read of an
+                    // ordinary length reaches.
+                    let fade = spare.min(REST_FADE);
+                    let kept = fade * ch_in;
+                    let cap = self.monitor_scratch.len();
+                    if kept <= cap / 2 {
+                        let tail = &mut self.monitor_scratch[cap - kept..];
+                        let from_a = a.len().min(kept);
+                        tail[..from_a].copy_from_slice(&a[..from_a]);
+                        tail[from_a..].copy_from_slice(&b[..kept - from_a]);
+                        scrub_samples(tail);
+                        self.monitor_rest.fade = fade;
+                    }
+                    self.shared.hw.feed(a, b, ch_in);
+                    chunk.commit_all();
+                    self.shared.monitor_rested.fetch_add(spare as u64, Ordering::Relaxed);
+                }
+            }
+            if self.monitor_rest.off {
+                self.shared.monitor_rest_off.store(true, Ordering::Relaxed);
+            }
+        } else {
+            self.monitor_rest.hold();
+        }
         // **The IR wizard's capture tap — RAW device frames, right here.**
         //
         // Before the varispeed stretch, before pick-to-strip binding, before
@@ -27336,6 +27423,115 @@ const STEM_TAPS: usize = 8;
 /// (`widest * 4096`).
 const MONITOR_SCRATCH_FRAMES: usize = 4096;
 
+/// **The monitor ring's way down to rest**: the block it was handed late,
+/// let go of once a second of reads has shown that nothing needed it.
+///
+/// `mix_monitor` allows the ring one output block and one input block, and
+/// drops what stands above that. So a ring that was ever above it rests ON
+/// it: after the trim every read leaves one whole input block behind, the
+/// next cycle brings another, and the allowance is met exactly, for good.
+/// Every open puts a ring there (the input's callback pushes for a frame of
+/// the interface or more before the renderer is handed the ring, which is
+/// why `monitor_slip` starts above zero "by design"), and so does one
+/// output callback that came late. The live input is then heard an input
+/// block later than the device could play it: 5.8 ms at 256 frames and
+/// 44.1 kHz, which is the 11.6 ms the Setup panel showed the owner under a
+/// 256 buffer where 5.8 would do
+/// (`a_ring_handed_over_late_rests_a_block_above_empty`).
+///
+/// **That block is slack only where the two streams can slip.** Two devices
+/// drift, and two threads on one device race for the head of a period, and
+/// there the spare block is what lets an input block land a moment after the
+/// read it was for. So this stands aside unless the host says the pair
+/// cannot slip (`Shared::monitor_rest_ok`): one CoreAudio device, whose
+/// input and output callbacks are served in the same cycle.
+///
+/// **And it trusts the ring over the host.** It moves only on what the ring
+/// has shown: a whole [`REST_WINDOW_S`] of reads that each left at least
+/// half an input block unread. What it lets go of is the least any of them
+/// left, so the tightest read of that window would still have been served.
+/// If a read comes up short within [`REST_PROBATION_S`] of a rest, the block
+/// was doing something after all, and this ring keeps its allowance from
+/// then on (`off`): the cost of being wrong about a device is one short
+/// read, once.
+///
+/// It stands aside while anything is being recorded or measured (a pick
+/// capturing, an impulse response under way, and the host withdraws its word
+/// for a take): dropping frames there would be a cut in a file.
+#[derive(Clone, Copy, Debug)]
+struct MonitorRest {
+    /// Real input frames this window has watched.
+    span: usize,
+    /// The fewest whole frames a read has left in the ring, this window.
+    low: usize,
+    /// Real input frames since the last rest, while it is on probation.
+    since: Option<usize>,
+    /// A read came up short on probation: this ring keeps its block.
+    off: bool,
+    /// Frames to cross over at the head of the next read, from the stream
+    /// the rest left to the one it joined ([`REST_FADE`], kept in the
+    /// scratch's tail).
+    fade: usize,
+}
+
+/// How long the ring is watched before a rest, in seconds of its own input.
+const REST_WINDOW_S: usize = 1;
+/// How long after a rest a short read still counts against it, in seconds.
+const REST_PROBATION_S: usize = 10;
+/// The longest crossfade over a rest, in frames: the skip is a block of
+/// live input, and a step in a held note is a click.
+const REST_FADE: usize = 64;
+
+impl MonitorRest {
+    const fn new() -> Self {
+        Self { span: 0, low: usize::MAX, since: None, off: false, fade: 0 }
+    }
+
+    /// A pass that is not to be judged (varispeed, a count's go, a
+    /// recording): the window starts over after it.
+    fn hold(&mut self) {
+        self.span = 0;
+        self.low = usize::MAX;
+    }
+
+    /// One read: `frames` of real input time were asked for, `left` whole
+    /// frames stayed in the ring, and `short` says the ring ran dry.
+    /// Returns the frames to let go of now, or zero.
+    fn note(&mut self, frames: usize, left: usize, short: bool, rate: usize, block: usize) -> usize {
+        if self.off {
+            return 0;
+        }
+        if let Some(since) = self.since.as_mut() {
+            if short {
+                self.off = true;
+                return 0;
+            }
+            *since = since.saturating_add(frames);
+            if *since >= rate.saturating_mul(REST_PROBATION_S) {
+                self.since = None;
+            }
+        }
+        if short {
+            // A ring that ran dry has nothing spare, whatever it held before.
+            self.hold();
+            return 0;
+        }
+        self.span = self.span.saturating_add(frames);
+        self.low = self.low.min(left);
+        if self.span < rate.saturating_mul(REST_WINDOW_S).max(1) {
+            return 0;
+        }
+        let spare = self.low;
+        self.hold();
+        if block > 0 && spare.saturating_mul(2) >= block {
+            self.since = Some(0);
+            spare
+        } else {
+            0
+        }
+    }
+}
+
 /// **What the host last told the monitor**, so that every road that changes
 /// one part of it (a new ring, the stream's own picks, the desk's bindings)
 /// can send all of it: a monitor plan is whole (design 7.4: the ring and its
@@ -28954,6 +29150,7 @@ impl Engine {
             hw_lane_n: 0,
             monitor_fades: Box::new([]),
             monitor_block: 0,
+            monitor_rest: MonitorRest::new(),
             monitor_scratch: vec![0.0; widest * MONITOR_SCRATCH_FRAMES],
             stem: None,
             stems_incoming,
@@ -32629,6 +32826,25 @@ impl Engine {
         (n > 0).then_some(n)
     }
 
+    /// **Whether the monitor ring may come down to rest** (`MonitorRest`):
+    /// the host's word that the input and the output are one device served
+    /// in one cycle, and that nothing is being recorded. Pushed every frame
+    /// like the monitor switch; off leaves the ring the block it has always
+    /// kept.
+    pub fn set_monitor_rest(&self, ok: bool) {
+        self.shared.monitor_rest_ok.store(ok, Ordering::Relaxed);
+    }
+
+    /// The frames the monitor ring has let go of coming to rest since the
+    /// engine started, and whether the ring it holds now has been left its
+    /// block after a short read (`MonitorRest::off`). For the log.
+    pub fn monitor_rested(&self) -> (u64, bool) {
+        (
+            self.shared.monitor_rested.load(Ordering::Relaxed),
+            self.shared.monitor_rest_off.load(Ordering::Relaxed),
+        )
+    }
+
     pub fn monitor_backlog_ms(&self) -> f64 {
         let rate = f64::from(self.output.sample_rate.max(1));
         f64::from(self.shared.monitor_backlog.load(Ordering::Relaxed)) * 1000.0 / rate
@@ -36220,6 +36436,7 @@ mod tests {
             hw_lane_n: 0,
             monitor_fades: Box::new([]),
             monitor_block: 0,
+            monitor_rest: MonitorRest::new(),
             monitor_scratch: Vec::new(),
             stem: None,
             stems_incoming: RingBuffer::<Option<StemTap>>::new(2).1,
@@ -45829,6 +46046,297 @@ mod tests {
             r.monitor.as_ref().is_some_and(|m| m.slots() <= BLOCK * 3),
             "the ring is still holding a backlog"
         );
+    }
+
+    /// A mono monitor ring on lane 1 of a test renderer, monitoring on, every
+    /// gain at rest, `ahead` frames of silence already waiting in it: the
+    /// frames an input callback pushes before the renderer has the ring.
+    fn rest_rig(block: usize, ahead: usize) -> (Renderer, Arc<Shared>, Producer<f32>) {
+        let shared = Arc::new(Shared::new());
+        let (tap_tx, _tap_rx) = RingBuffer::<f32>::new(1 << 16);
+        let mut r = Renderer::for_tests(LEGACY_LANES, Arc::clone(&shared), tap_tx, 2);
+        let (mut in_tx, in_rx) = RingBuffer::<f32>::new(1 << 16);
+        for _ in 0..ahead {
+            let _ = in_tx.push(0.0);
+        }
+        r.monitor = Some(in_rx);
+        r.monitor_channels = 1;
+        test_widths(&mut r, &[1]);
+        r.monitor_block = block;
+        r.monitor_scratch = vec![0.0; 8192];
+        test_bind(&mut r, 0, 1);
+        shared.midi_off.store(1 << 1, Ordering::Relaxed);
+        shared.lanes.get(1).gain.store(1.0f32.to_bits(), Ordering::Relaxed);
+        r.lane_body_mut(1).channel_gain = 1.0;
+        shared.monitor_on.store(true, Ordering::Relaxed);
+        r.room_gain = 1.0;
+        (r, shared, in_tx)
+    }
+
+    /// One device cycle of `block` frames: the input's block of `value`
+    /// arrives, the output's block is rendered. The loudest sample out.
+    fn rest_cycle(r: &mut Renderer, in_tx: &mut Producer<f32>, block: usize, value: f32) -> f32 {
+        for _ in 0..block {
+            let _ = in_tx.push(value);
+        }
+        let mut out = vec![0.0f32; block * 2];
+        r.render(&mut out, 0, 0);
+        out.iter().fold(0.0f32, |a, s| a.max(s.abs()))
+    }
+
+    /// **How late the monitor is, in frames**: one frame of full scale goes
+    /// in at the head of a cycle, and this is how far behind it the frame
+    /// leaves the renderer, the ring fed a block a cycle throughout.
+    fn rest_delay(r: &mut Renderer, in_tx: &mut Producer<f32>, block: usize) -> usize {
+        for f in 0..block {
+            let _ = in_tx.push(if f == 0 { 1.0 } else { 0.0 });
+        }
+        let mut out = vec![0.0f32; block * 2];
+        for k in 0..8 {
+            out.fill(0.0);
+            r.render(&mut out, 0, 0);
+            if let Some(i) = out.chunks(2).position(|f| f[0].abs() > 0.2 || f[1].abs() > 0.2) {
+                return k * block + i;
+            }
+            for _ in 0..block {
+                let _ = in_tx.push(0.0);
+            }
+        }
+        panic!("the frame never left the renderer");
+    }
+
+    /// **A ring handed over late costs the monitor a block for good.**
+    ///
+    /// The probe behind `MonitorRest`. A ring that starts empty and is fed a
+    /// block a cycle plays an input frame in the cycle it arrives. A ring
+    /// the renderer is handed with blocks already waiting (every open: the
+    /// input's callback pushes for a user-interface frame or more before
+    /// the hand-off) is trimmed to one output block and one input block,
+    /// reads the output block, and rests with a whole input block left:
+    /// every frame after it is heard a block late, for as long as the
+    /// stream lives, and one skipped output callback does the same to a ring
+    /// that started clean.
+    #[test]
+    fn a_ring_handed_over_late_rests_a_block_above_empty() {
+        const BLOCK: usize = 256;
+        // The control: nothing waiting, and the frame is heard at once.
+        let (mut r, _shared, mut tx) = rest_rig(BLOCK, 0);
+        for _ in 0..400 {
+            rest_cycle(&mut r, &mut tx, BLOCK, 0.0);
+        }
+        assert_eq!(rest_delay(&mut r, &mut tx, BLOCK), 0, "a ring that started empty is not at rest on nothing");
+        // One output callback skipped under it: two input blocks, one read.
+        for _ in 0..BLOCK {
+            let _ = tx.push(0.0);
+        }
+        for _ in 0..400 {
+            rest_cycle(&mut r, &mut tx, BLOCK, 0.0);
+        }
+        let skipped = rest_delay(&mut r, &mut tx, BLOCK);
+        // And a ring handed over three blocks behind, two seconds on.
+        let (mut r, shared, mut tx) = rest_rig(BLOCK, 3 * BLOCK);
+        for _ in 0..400 {
+            rest_cycle(&mut r, &mut tx, BLOCK, 0.0);
+        }
+        let late = rest_delay(&mut r, &mut tx, BLOCK);
+        let held = shared.monitor_backlog.load(Ordering::Relaxed) as usize;
+        assert_eq!(
+            (skipped, late, held),
+            (BLOCK, BLOCK, 2 * BLOCK),
+            "without leave to rest, a ring keeps the block it was handed late: \
+             (frames late after a skipped callback, frames late after a late \
+             hand-off, frames the ring holds at a read)"
+        );
+    }
+
+    /// **Given leave, the ring lets that block go, and the live input is
+    /// heard a block sooner.**
+    ///
+    /// The same two rings as the probe above, with the host's word that the
+    /// streams cannot slip (`Shared::monitor_rest_ok`): a second of reads
+    /// that each left a whole block behind, and the block goes. From then on
+    /// a frame is heard in the cycle it arrives, the ring holds one block at
+    /// a read where it held two, and nothing was counted as stale, because
+    /// nothing stood above the allowance.
+    #[test]
+    fn a_ring_given_leave_comes_down_to_rest() {
+        const BLOCK: usize = 256;
+        for ahead in [3 * BLOCK, 0] {
+            let (mut r, shared, mut tx) = rest_rig(BLOCK, ahead);
+            shared.monitor_rest_ok.store(true, Ordering::Relaxed);
+            for _ in 0..40 {
+                rest_cycle(&mut r, &mut tx, BLOCK, 0.0);
+            }
+            if ahead == 0 {
+                // The ring that started clean, and one output callback late.
+                for _ in 0..BLOCK {
+                    let _ = tx.push(0.0);
+                }
+            }
+            let slipped = shared.monitor_slip.load(Ordering::Relaxed);
+            assert_eq!(rest_delay(&mut r, &mut tx, BLOCK), BLOCK, "{ahead} ahead: the ring was not a block late to begin with");
+            for _ in 0..400 {
+                rest_cycle(&mut r, &mut tx, BLOCK, 0.0);
+            }
+            assert_eq!(rest_delay(&mut r, &mut tx, BLOCK), 0, "{ahead} ahead: the ring kept the block it was handed late");
+            assert_eq!(shared.monitor_backlog.load(Ordering::Relaxed) as usize, BLOCK, "{ahead} ahead: the ring holds more than a read");
+            assert_eq!(shared.monitor_rested.load(Ordering::Relaxed), BLOCK as u64, "{ahead} ahead: the rest let go of other than the one block");
+            assert_eq!(shared.monitor_slip.load(Ordering::Relaxed), slipped, "{ahead} ahead: a rest was counted as stale input");
+            assert!(!shared.monitor_rest_off.load(Ordering::Relaxed), "{ahead} ahead: a ring that never ran short was left its block");
+            // And it stays there: ten more seconds, and nothing else goes.
+            for _ in 0..2000 {
+                rest_cycle(&mut r, &mut tx, BLOCK, 0.0);
+            }
+            assert_eq!(shared.monitor_rested.load(Ordering::Relaxed), BLOCK as u64, "{ahead} ahead: a ring at rest went on dropping");
+            assert_eq!(rest_delay(&mut r, &mut tx, BLOCK), 0);
+        }
+    }
+
+    /// **A rest is crossed, not cut.** A held note through the moment the
+    /// block goes: the read after it fades from the stream that was playing
+    /// to the one a block on, so the speakers see no step larger than the
+    /// note's own, where a bare skip of 256 frames of a 100 Hz sine is a
+    /// jump of most of its swing.
+    #[test]
+    fn a_rest_is_crossed_and_not_cut() {
+        const BLOCK: usize = 256;
+        let (mut r, shared, mut tx) = rest_rig(BLOCK, 3 * BLOCK);
+        shared.monitor_rest_ok.store(true, Ordering::Relaxed);
+        let rate = r.rate;
+        let mut fed = 0usize;
+        let mut last = None::<f32>;
+        let (mut step, mut peak) = (0.0f32, 0.0f32);
+        let mut out = vec![0.0f32; BLOCK * 2];
+        for cycle in 0..600 {
+            for _ in 0..BLOCK {
+                let v = (std::f64::consts::TAU * 100.0 * fed as f64 / rate).sin() as f32 * 0.25;
+                let _ = tx.push(v);
+                fed += 1;
+            }
+            out.fill(0.0);
+            r.render(&mut out, 0, 0);
+            // Past the fade-in every new ring starts with.
+            if cycle >= 60 {
+                for f in out.chunks(2) {
+                    if let Some(prev) = last {
+                        step = step.max((f[0] - prev).abs());
+                    }
+                    peak = peak.max(f[0].abs());
+                    last = Some(f[0]);
+                }
+            }
+        }
+        assert_eq!(shared.monitor_rested.load(Ordering::Relaxed), BLOCK as u64, "the ring never came to rest, so nothing was proved");
+        assert!(peak > 0.05, "the note was not heard ({peak}), so its steps prove nothing");
+        // The note's own largest step is its peak times 2 pi f / rate, about
+        // 1.3 percent of the peak here; the fade adds a 65th of the jump.
+        assert!(
+            step < peak * 0.08,
+            "the rest cut the note: a step of {step} in a note of peak {peak}"
+        );
+    }
+
+    /// **Without the host's word, and while anything is recording, the ring
+    /// keeps its block**, and a ring that runs short after a rest keeps it
+    /// from then on.
+    ///
+    /// The spare block is what lets an input block land a moment after the
+    /// read it was for, on streams that can slip. So no word, no rest; a
+    /// pick capturing to the arrangement, no rest (a dropped frame there is
+    /// a cut in a recording); and where the word was wrong about the
+    /// device, the first short read after a rest is the last rest that ring
+    /// gets.
+    #[test]
+    fn a_ring_keeps_its_block_where_it_may_be_needed() {
+        const BLOCK: usize = 256;
+        // No word from the host.
+        let (mut r, shared, mut tx) = rest_rig(BLOCK, 3 * BLOCK);
+        for _ in 0..800 {
+            rest_cycle(&mut r, &mut tx, BLOCK, 0.0);
+        }
+        assert_eq!(shared.monitor_rested.load(Ordering::Relaxed), 0, "a ring rested without leave");
+        // The word, and a pick capturing.
+        let (mut r, shared, mut tx) = rest_rig(BLOCK, 3 * BLOCK);
+        shared.monitor_rest_ok.store(true, Ordering::Relaxed);
+        shared.arr_capture[0].fetch_or(1, Ordering::Release);
+        for _ in 0..800 {
+            rest_cycle(&mut r, &mut tx, BLOCK, 0.0);
+        }
+        assert_eq!(shared.monitor_rested.load(Ordering::Relaxed), 0, "a ring rested under a recording");
+        // The recording ends, and the watch starts from there.
+        shared.arr_capture[0].fetch_and(!1, Ordering::Release);
+        for _ in 0..100 {
+            rest_cycle(&mut r, &mut tx, BLOCK, 0.0);
+        }
+        assert_eq!(shared.monitor_rested.load(Ordering::Relaxed), 0, "the rest did not wait a whole window after the recording");
+        for _ in 0..300 {
+            rest_cycle(&mut r, &mut tx, BLOCK, 0.0);
+        }
+        assert_eq!(shared.monitor_rested.load(Ordering::Relaxed), BLOCK as u64, "the ring never rested once the recording ended");
+        // And then an input block lands late: the read for it comes up
+        // short, soon after the rest, so the host was wrong about this pair.
+        let mut out = vec![0.0f32; BLOCK * 2];
+        r.render(&mut out, 0, 0);
+        for _ in 0..BLOCK {
+            let _ = tx.push(0.0);
+        }
+        assert!(shared.monitor_rest_off.load(Ordering::Relaxed), "a short read after a rest was not held against it");
+        // The late block is the spare one again, and it stays.
+        for _ in 0..2000 {
+            rest_cycle(&mut r, &mut tx, BLOCK, 0.0);
+        }
+        assert_eq!(shared.monitor_rested.load(Ordering::Relaxed), BLOCK as u64, "a ring that ran short was rested again");
+        assert_eq!(rest_delay(&mut r, &mut tx, BLOCK), BLOCK, "the ring did not keep the block it turned out to need");
+    }
+
+    /// **The rest's own arithmetic** (`MonitorRest::note`): nothing before a
+    /// whole window, nothing for less than half a block, the least any read
+    /// left and no more, and a probation that ends.
+    #[test]
+    fn the_rest_lets_go_of_the_least_a_window_left() {
+        const RATE: usize = 48_000;
+        const BLOCK: usize = 256;
+        let reads = RATE / BLOCK + 1;
+        // Less than half a block spare is jitter's, not the rest's.
+        let mut rest = MonitorRest::new();
+        assert!((0..reads * 3).all(|_| rest.note(BLOCK, BLOCK / 2 - 1, false, RATE, BLOCK) == 0), "a sliver was let go");
+        // The least of the window, however much the other reads left.
+        let mut rest = MonitorRest::new();
+        let mut gone = Vec::new();
+        for k in 0..reads {
+            let left = if k == 7 { 200 } else { 256 };
+            gone.push(rest.note(BLOCK, left, false, RATE, BLOCK));
+        }
+        assert!(gone[..reads - 1].iter().all(|g| *g == 0), "the rest moved before its window was whole");
+        assert_eq!(gone[reads - 1], 200, "the rest let go of other than the least a read left");
+        // A short read starts the window over, and off probation is no latch.
+        let mut rest = MonitorRest::new();
+        for _ in 0..reads - 1 {
+            assert_eq!(rest.note(BLOCK, BLOCK, false, RATE, BLOCK), 0);
+        }
+        assert_eq!(rest.note(BLOCK, 0, true, RATE, BLOCK), 0);
+        assert!(!rest.off, "a short read with no rest behind it was held against the ring");
+        assert_eq!(rest.note(BLOCK, BLOCK, false, RATE, BLOCK), 0, "the window did not start over after a short read");
+        // A rest, its probation run out, and a short read after it: no latch.
+        let mut rest = MonitorRest::new();
+        let mut let_go = 0;
+        for _ in 0..reads {
+            let_go += rest.note(BLOCK, BLOCK, false, RATE, BLOCK);
+        }
+        assert_eq!(let_go, BLOCK);
+        for _ in 0..reads * REST_PROBATION_S {
+            assert_eq!(rest.note(BLOCK, 0, false, RATE, BLOCK), 0);
+        }
+        rest.note(BLOCK, 0, true, RATE, BLOCK);
+        assert!(!rest.off, "a short read long after a rest was held against it");
+        // And inside the probation it is.
+        let mut rest = MonitorRest::new();
+        for _ in 0..reads {
+            rest.note(BLOCK, BLOCK, false, RATE, BLOCK);
+        }
+        rest.note(BLOCK, 0, true, RATE, BLOCK);
+        assert!(rest.off, "a short read on probation was not held against the rest");
+        assert!((0..reads * 3).all(|_| rest.note(BLOCK, BLOCK, false, RATE, BLOCK) == 0), "a latched ring rested again");
     }
 
     /// **The monitor drain takes WHOLE frames even when the scratch cuts it
