@@ -465,6 +465,10 @@ struct Recorder {
     /// it had let go of, and whether its ring had been left its block
     /// (`Engine::monitor_rested`). A new engine counts from nothing.
     rested_seen: (u64, bool),
+    /// The folder-rack delay under a kept-out input that the log last
+    /// spoke of (`Engine::room_residue`); 0 when it last said there was
+    /// none. A new engine starts from none.
+    residue_seen: u32,
     /// The graph's own count of this process's xruns, watched on a timer.
     ///
     /// The authority on a PipeWire desktop, where the client-side counter is
@@ -5531,16 +5535,54 @@ impl DesktopApp {
                 let (frames_seen, kept_seen) = self.recorder.rested_seen;
                 if frames > frames_seen {
                     log::info!(
-                        "monitor: the input ring stood {} frames above what it needs for a                          second, and let them go - the live input is heard that much sooner",
+                        "monitor: the input ring stood {} frames above what it needs for a \
+                         second, and let them go - the live input is heard that much sooner",
                         frames - frames_seen,
                     );
                 }
                 if kept && !kept_seen {
                     log::warn!(
-                        "monitor: a read came up short soon after the ring was brought to rest -                          this input keeps its spare block from here on"
+                        "monitor: a read came up short soon after the ring was brought to rest - \
+                         this input keeps its spare block from here on"
                     );
                 }
                 self.recorder.rested_seen = rested;
+            }
+            // **And when the speakers are playing an armed input against
+            // itself, the log says so, and says why it is kept out.** The
+            // room keeps an input out by subtraction, which cancels only
+            // through gains: under a folder rack that delays, the dry input
+            // comes off now and the rack's output arrives late, and what is
+            // left is the input combed against itself, up to 6 dB louder
+            // than if it had been let in (measured; `docs/design/
+            // withheld-folder-residue.md`). Not mended here. Written down,
+            // because the owner's report was a microphone that "sometimes"
+            // sounds doubled, and a fault that comes and goes is settled by
+            // reading what state the desk was in when it was heard.
+            let residue = engine.room_residue();
+            if residue != self.recorder.residue_seen {
+                if residue > 0 {
+                    let why = if !self.app.input_monitor() {
+                        "monitoring is off"
+                    } else if self.armed_racks_pending() {
+                        "its racks are still loading"
+                    } else {
+                        "its strip is muted or soloed out"
+                    };
+                    let rate = f64::from(engine.output().sample_rate.max(1));
+                    log::warn!(
+                        "monitor: the speakers are playing an armed input against itself - it is \
+                         kept out of the room ({why}) while its folder's rack delays it {residue} \
+                         frames ({:.1} ms), and the two do not cancel",
+                        f64::from(residue) * 1000.0 / rate,
+                    );
+                } else {
+                    log::info!(
+                        "monitor: the armed input under a delaying folder rack is no longer \
+                         played against itself"
+                    );
+                }
+                self.recorder.residue_seen = residue;
             }
             let stalled =
                 self.recorder
@@ -5826,6 +5868,7 @@ impl DesktopApp {
             // would hide every dropout the next one has until it beat the last.
             self.recorder.xruns_seen = 0;
             self.recorder.rested_seen = (0, false);
+            self.recorder.residue_seen = 0;
             // The system FIRST, and before anything is opened: every device
             // lookup in `tangent_record::audio` goes through it, so setting it
             // after the streams were built would open them on the old stack and
@@ -21761,6 +21804,7 @@ impl DesktopApp {
                 rate_poll: RatePoll::start(),
                 xruns_seen: 0,
                 rested_seen: (0, false),
+                residue_seen: 0,
                 graph_dropouts: tangent_record::audio::GraphDropouts::start(),
                 graph_floor: tangent_record::audio::graph_clock().map(|g| g.floor()),
                 seen_take: None,

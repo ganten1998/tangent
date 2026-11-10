@@ -3909,6 +3909,15 @@ struct Shared {
     /// A read came up short soon after a rest, so this ring keeps its block
     /// from here on (`MonitorRest::off`). Lowered when a new ring arrives.
     monitor_rest_off: AtomicBool,
+    /// **Frames by which an armed input the room is keeping out is delayed
+    /// by its folders' racks**, the most of any such input this chunk; 0
+    /// when there is none. While it is not 0 the speakers are playing that
+    /// input against itself (`Renderer::input_dry`: the subtrahend is the
+    /// dry input now, the mix holds the rack's output late), which is the
+    /// fault `docs/design/withheld-folder-residue.md` measures. Written by
+    /// `mix_monitor` for the host's log, so that somebody who HEARS a
+    /// doubled microphone can read whether this was on when they did.
+    room_residue: AtomicU32,
     /// **How many plugin hand-offs are in flight.** Bumped by the host
     /// before it pushes into a seat's ring, drained by the callback as it
     /// takes them. Zero means `swap_plugins` can skip the whole seat map,
@@ -4925,6 +4934,7 @@ impl Shared {
             monitor_rest_ok: AtomicBool::new(false),
             monitor_rested: AtomicU64::new(0),
             monitor_rest_off: AtomicBool::new(false),
+            room_residue: AtomicU32::new(0),
             pending_swaps: AtomicU32::new(0),
             out_block_seen: AtomicU32::new(0),
             out_ring_asked: AtomicU32::new(0),
@@ -17011,6 +17021,8 @@ impl Renderer {
         let vs = self.vs_now;
         let steps = vs.engaged.then(|| vs.steps(self.vs_chunk_from, frames));
         let Some(ring) = self.monitor.as_mut() else {
+            // No input, so none is kept out through a rack.
+            self.shared.room_residue.store(0, Ordering::Relaxed);
             return;
         };
         let ch_in = self.monitor_channels.max(1);
@@ -17449,6 +17461,9 @@ impl Renderer {
         let room_from = self.room_gain;
         let mut room_to = room_from;
         let mut withheld = 0.0f32;
+        // The most any input kept out of the room is delayed by its
+        // folders' racks (`Shared::room_residue`).
+        let mut residue = 0u32;
         // **Whether any input is withheld by what the room is ASKED for**,
         // monitoring off or its strip muted or soloed out, whatever the slew
         // has reached: the speakers' road (`RoomRoad`) answers to that, so
@@ -18055,6 +18070,12 @@ impl Renderer {
             }
             room_to = room;
             self.monitor_fades[input][1] = room_in;
+            // **Kept out, and through a folder rack that delays it**: said,
+            // not mended (`Shared::room_residue`). Asked where the chunk
+            // ends, past the slews, of an input that is on the bus at all.
+            if live && 1.0 - room * room_in > 0.5 {
+                residue = residue.max(self.folder_chain_latency(lane));
+            }
             // **And the input's share of its strip's sends**: what it put on
             // the bus, post-fader as the line above made it, and before its
             // pan for a pre-fader send. On the live path the strip's fader
@@ -18109,6 +18130,7 @@ impl Renderer {
             }
         }
         self.room_gain = room_to;
+        self.shared.room_residue.store(residue, Ordering::Relaxed);
         // A hundredth of a decibel of an input still withheld is still two
         // mixes. The threshold is what stops a fully-monitored rig from
         // running a second limiter forever over a rounding error.
@@ -26363,6 +26385,35 @@ impl Renderer {
         self.spine.lanes.get(ch).and_then(Option::as_deref).map_or(1.0, |l| l.peek().channel_gain)
     }
 
+    /// **How late the folders above a lane make its audio**, in frames: the
+    /// latency of each one's two racks, summed up the chain, the folder
+    /// itself first for a folder's own strip. The walk `folder_chain_gain`
+    /// makes, asking the other question: that one answers what the room's
+    /// subtrahend models (the gains), this one what it does not (the
+    /// delay), which is exactly the part of a withheld input the speakers
+    /// are left playing. A folder's pedalboard is not counted: no pedal
+    /// looks ahead.
+    fn folder_chain_latency(&self, lane: usize) -> u32 {
+        let mut frames = 0u32;
+        let mut up = if self.spine.ext.folder_is.get(lane).copied().unwrap_or(false) {
+            i32::try_from(lane).unwrap_or(-1)
+        } else {
+            self.spine.ext.folders.get(lane).copied().unwrap_or(-1)
+        };
+        let mut hops = 0;
+        while let Ok(a) = usize::try_from(up) {
+            if a >= self.spine.capacity() || hops > self.spine.capacity() {
+                break;
+            }
+            for rack in [CHAIN_OWN, CHAIN_EXTRA] {
+                frames = frames.saturating_add(Rack::latency(&self.shared, &self.spine.ext.desk.frozen, lane_seat(a, rack)));
+            }
+            up = self.spine.ext.folders.get(a).copied().unwrap_or(-1);
+            hops += 1;
+        }
+        frames
+    }
+
     /// **What the folders a lane's audio is folded through will make of
     /// what it puts on the bus**, per side: the product of each one's slewed
     /// gain and pan. For a folder's own strip the folder itself is the
@@ -32843,6 +32894,12 @@ impl Engine {
             self.shared.monitor_rested.load(Ordering::Relaxed),
             self.shared.monitor_rest_off.load(Ordering::Relaxed),
         )
+    }
+
+    /// Frames by which an armed input the room is keeping out is delayed by
+    /// its folders' racks, or 0: see `Shared::room_residue`. For the log.
+    pub fn room_residue(&self) -> u32 {
+        self.shared.room_residue.load(Ordering::Relaxed)
     }
 
     pub fn monitor_backlog_ms(&self) -> f64 {
@@ -64926,6 +64983,82 @@ mod tape_motor {
         passes
             .iter()
             .any(|p| matches!(p.show, MotorShow::Dipping | MotorShow::SpinningUp | MotorShow::WindingDown | MotorShow::Cutting))
+    }
+
+    /// **The engine says when the room is playing a kept-out input against
+    /// itself, and only then.** The owner's desk in miniature (an armed
+    /// input on a track inside a folder): with the denoiser on the folder's
+    /// rack, its lookahead up, and monitoring off, `Engine::room_residue`
+    /// answers the rack's own delay, 3 ms of frames. With monitoring on, with
+    /// no rack, and with the same rack on another lane, it answers 0: those
+    /// are the three desks the measurement below finds silent. The host
+    /// writes the change into the log (`desktop.rs`, beside the rest's
+    /// line), which is the whole use of it. Revert check, performed: with
+    /// the store at the foot of `mix_monitor` taken out, the first assertion
+    /// fails at 0 frames.
+    #[test]
+    fn the_engine_says_when_the_room_plays_a_kept_out_input_against_itself() {
+        const FOLDER: usize = 4;
+        let said = |monitor: bool, rack: Option<usize>| -> u32 {
+            let mut e = Engine::offline(RATE, Timebase::new()).expect("an offline engine needs no device");
+            e.settle_offline();
+            let lanes: Vec<crate::desk_plan::InLane> = (0..LEGACY_LANES)
+                .map(|s| crate::desk_plan::InLane {
+                    slot: Slot(s as u32),
+                    gen: e.lane_gen(Slot(s as u32)).expect("a lane at every slot"),
+                    flags: if s == TRACK {
+                        crate::desk_plan::LaneFlags::ARMED | crate::desk_plan::LaneFlags::MIDI_OFF
+                    } else {
+                        crate::desk_plan::LaneFlags::MIDI_OFF
+                    },
+                    parent: (s == TRACK).then_some(Slot(FOLDER as u32)),
+                    punch: None,
+                    midi: tangent_ui::recorder::MidiRoute::EVERYTHING,
+                    pick: None,
+                })
+                .collect();
+            e.publish_plan(&PlanInputs { lanes, ..PlanInputs::default() }).expect("the plan goes");
+            e.settle_offline();
+            if let Some(seat) = rack {
+                e.load_insert(seat, 0, Some(Path::new(crate::builtin_fx::DENOISE_PATH)), None)
+                    .expect("the denoiser loads")
+                    .expect("and is seated");
+            }
+            let rows: Vec<crate::engine_bridge::InputRow> = (0..LEGACY_LANES)
+                .map(|i| crate::engine_bridge::InputRow {
+                    id: tangent_ui::desk_id::TrackId(i as u32),
+                    audio: i == TRACK,
+                    spec: (i == TRACK).then_some(tangent_record::audio::ChannelPick::Mono(0)),
+                    armed: i == TRACK,
+                })
+                .collect();
+            let picks = tangent_record::audio::Picks::EVERYTHING;
+            let stream = crate::engine_bridge::InputStream { device_channels: Some(1), picks: picks.clone() };
+            let mut table = crate::engine_bridge::PickTable::default();
+            table.bind(&rows, &stream);
+            e.set_monitor_on(monitor);
+            let (mut tx, rx) = RingBuffer::<f32>::new(RATE as usize);
+            e.set_monitor(Some((rx, 1, vec![1u8].into_boxed_slice(), PASS as u32, picks.clone())));
+            let lane_of = |id: tangent_ui::desk_id::TrackId| {
+                let slot = Slot(id.0);
+                e.lane_gen(slot).map(|gen| crate::engine_bridge::LaneAt { slot, gen })
+            };
+            let monitor_table = table.monitor(lane_of);
+            e.set_monitor_inputs(&monitor_table, &picks);
+            let mut t = Transport::new();
+            for _ in 0..200 {
+                for f in 0..PASS {
+                    let _ = tx.push((f as f32 * 0.05).sin() * 0.1);
+                }
+                one(&mut e, &mut t, PASS);
+            }
+            e.room_residue()
+        };
+        let three_ms = RATE * 3 / 1000;
+        assert_eq!(said(false, Some(FOLDER)), three_ms, "an input kept out under a delaying folder rack was not reported");
+        assert_eq!(said(true, Some(FOLDER)), 0, "an input the room hears was reported as played against itself");
+        assert_eq!(said(false, None), 0, "an input kept out under no rack was reported");
+        assert_eq!(said(false, Some(LANE)), 0, "a delaying rack on another lane was reported");
     }
 
     /// **What the speakers play of a microphone they were told to leave
