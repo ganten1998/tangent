@@ -664,6 +664,11 @@ impl LanePool {
             job: Mutex::new(Job::default()),
         });
         let mut hands = Vec::with_capacity(width);
+        // The test binary's counting allocator counts a pool's hands for the
+        // thread that built the pool and for nobody else: see
+        // `rt_alloc::mark_hand_of`. Nothing in a build that ships.
+        #[cfg(test)]
+        let owner = crate::rt_alloc::thread_token();
         for i in 0..width {
             let gate = Arc::clone(&gate);
             let wg = wg.clone();
@@ -676,7 +681,11 @@ impl LanePool {
             let spawned = std::thread::Builder::new()
                 .name(format!("tangent-lane-{i}"))
                 .stack_size(512 * 1024)
-                .spawn(move || worker(&gate, wg.as_ref(), plan, hand))
+                .spawn(move || {
+                    #[cfg(test)]
+                    crate::rt_alloc::mark_hand_of(owner);
+                    worker(&gate, wg.as_ref(), plan, hand);
+                })
                 .ok();
             if let Some(h) = spawned {
                 hands.push(h);

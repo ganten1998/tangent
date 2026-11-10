@@ -15,7 +15,7 @@
 //! system's untouched.
 
 use std::cell::Cell;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::Mutex;
 
 /// A global allocator that counts, for one armed window at a time.
@@ -23,9 +23,10 @@ use std::sync::Mutex;
 /// `cargo test` runs tests in parallel in one process, so a global counter
 /// would be measuring the whole suite. The counter is therefore keyed: the
 /// thread inside [`count_allocs`] counts in a thread-local, and while it is
-/// armed, any thread NAMED `tangent-lane-*` (an `rtwork` hand) counts into a
-/// shared figure, because a forked render allocates on the hands as surely as
-/// on the callback. Every other thread pays one relaxed load per allocation.
+/// armed, the `rtwork` hands of the pools THAT thread built count into a
+/// shared figure (`HAND_OF`), because a forked render allocates on the hands
+/// as surely as on the callback. Every other thread, another test's hands
+/// included, pays one relaxed load per allocation and is not counted.
 ///
 /// **Frees are counted too.** The hazard is the allocator's lock and its slow
 /// paths, and `free` takes the same lock.
@@ -72,29 +73,59 @@ static HANDS: AtomicUsize = AtomicUsize::new(0);
 /// other's hands.
 static WINDOW: Mutex<()> = Mutex::new(());
 
-/// Whether this thread is an `rtwork` hand, asked of the OS by name.
-///
-/// `pthread_getname_np`, not `std::thread::current()`: this runs inside the
-/// allocator, and `current()` can itself allocate on a thread that has never
-/// asked, or panic on one whose thread-locals are being torn down, either of
-/// which here would be an abort in an unrelated test. The C call reads a
-/// fixed buffer and touches neither. Where there is no such call (Windows),
-/// the hands are not counted and the callback thread still is.
-#[cfg(any(target_os = "macos", target_os = "linux", target_os = "freebsd"))]
-fn on_a_lane_hand() -> bool {
-    const PREFIX: &[u8] = b"tangent-lane-";
-    let mut buf = [0u8; 64];
-    // SAFETY: `pthread_self` is always valid for the calling thread, and the
-    // buffer is ours, of the length passed.
-    let rc = unsafe {
-        libc::pthread_getname_np(libc::pthread_self(), buf.as_mut_ptr().cast(), buf.len())
-    };
-    rc == 0 && buf.starts_with(PREFIX)
+thread_local! {
+    /// **Whose hand this thread is**: the token of the thread that built the
+    /// pool it works for (`mark_hand_of`), or 0 on a thread that is no hand.
+    ///
+    /// A hand used to be known by its NAME, `tangent-lane-N`, read off the OS
+    /// inside the allocator. Every pool in the process names its hands that way,
+    /// and `cargo test` runs dozens of tests with pools of their own beside the
+    /// one test that is counting, so a window counted its neighbours' hands too.
+    /// `least_of` took the least of a few windows to get past that, which held
+    /// while the neighbours were slow and few. With the suite compiled at
+    /// opt-level 1 and the gate's legs running together they are neither, and
+    /// two tests failed on hands that were never theirs (2026-11-09:
+    /// `no_keys_patch_allocates_after_new` beside a 200-track render, and
+    /// `no_built_in_effect_allocates_to_process_a_block` in the gate, 0
+    /// allocations of its own and 8 on "hands").
+    ///
+    /// So a hand carries its owner, and a window counts the hands of the thread
+    /// that opened it and nobody else's. A `const` thread-local `Cell`: no
+    /// destructor and no lazy allocation, the same shape as `TOUCHES`, which is
+    /// what may be read inside an allocator.
+    static HAND_OF: Cell<u64> = const { Cell::new(0) };
+    /// This thread's own token, 0 until it first asks (`thread_token`).
+    static TOKEN: Cell<u64> = const { Cell::new(0) };
 }
 
-#[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "freebsd")))]
-fn on_a_lane_hand() -> bool {
-    false
+/// The next token to hand out. Zero is "nobody".
+static NEXT_TOKEN: AtomicU64 = AtomicU64::new(1);
+/// The token of the thread holding the open window; 0 while none is open.
+static OWNER: AtomicU64 = AtomicU64::new(0);
+
+/// **This thread's token**: a number no other thread in the process has,
+/// assigned the first time it is asked for. What a pool takes when it is
+/// built, to give its hands (`mark_hand_of`), and what a window takes when
+/// it opens.
+pub fn thread_token() -> u64 {
+    TOKEN.with(|t| {
+        if t.get() == 0 {
+            t.set(NEXT_TOKEN.fetch_add(1, Ordering::Relaxed));
+        }
+        t.get()
+    })
+}
+
+/// **This thread is a hand of the pool `owner` built**: called first thing
+/// on the hand, with the token its pool's builder took. See `HAND_OF`.
+pub fn mark_hand_of(owner: u64) {
+    HAND_OF.with(|h| h.set(owner));
+}
+
+/// Whether this thread is a hand of the thread whose window is open.
+fn on_the_owners_hand() -> bool {
+    let owner = OWNER.load(Ordering::Relaxed);
+    owner != 0 && HAND_OF.try_with(Cell::get).unwrap_or(0) == owner
 }
 
 fn touch() {
@@ -109,7 +140,7 @@ fn touch() {
             None => false,
         })
         .unwrap_or(false);
-    if !mine && ARMED.load(Ordering::Relaxed) && on_a_lane_hand() {
+    if !mine && ARMED.load(Ordering::Relaxed) && on_the_owners_hand() {
         HANDS.fetch_add(1, Ordering::Relaxed);
     }
 }
@@ -173,9 +204,11 @@ pub fn count_allocs<T>(f: impl FnOnce() -> T) -> (T, Counted) {
     TOUCHES.with(|c| c.set(None));
     HANDS.store(0, Ordering::SeqCst);
     TOUCHES.with(|c| c.set(Some(0)));
+    OWNER.store(thread_token(), Ordering::SeqCst);
     ARMED.store(true, Ordering::SeqCst);
     let out = f();
     ARMED.store(false, Ordering::SeqCst);
+    OWNER.store(0, Ordering::SeqCst);
     let here = TOUCHES.with(Cell::take).unwrap_or(0);
     let hands = HANDS.load(Ordering::SeqCst);
     (out, Counted { here, hands })
@@ -204,11 +237,12 @@ pub fn count_freed<T>(f: impl FnOnce() -> T) -> (T, usize) {
 
 /// The smallest of `tries` windows over `f`, element by element.
 ///
-/// The hands' figure is keyed by a thread NAME, and another test's pool has
-/// hands of the same names, so a window can catch a neighbour's allocation.
-/// That only ever ADDS, and a real allocation in the measured path happens
-/// every time; the minimum of a few windows is therefore the path's own
-/// figure and never hides one.
+/// The hands' figure was keyed by a thread NAME once, and a window caught
+/// its neighbours' allocations; it is keyed by the pool's builder now
+/// (`HAND_OF`) and catches none. The least of a few windows is kept for what
+/// is still not the path's own: a hand of this thread's pool starting or
+/// ending inside the window. That only ever ADDS, and a real allocation in
+/// the measured path happens every time, so the minimum never hides one.
 pub fn least_of<T>(tries: usize, mut f: impl FnMut() -> T) -> (T, Counted) {
     let (mut out, mut best) = count_allocs(&mut f);
     for _ in 1..tries {
@@ -240,28 +274,39 @@ mod tests {
     fn the_counter_sees_the_callback_and_the_lane_hands_and_nobody_else() {
         let (_, c) = count_allocs(|| drop(vec![0u8; 4096]));
         assert_eq!(c.here, 2, "one allocation and one free");
-        // Nothing in the window is nothing counted, hands included; through
-        // `least_of`, because a neighbour test's pool shares the hands' names
-        // and a single window can catch its thread starting or ending.
-        let (_, quiet) = least_of(5, || ());
+        // Nothing in the window is nothing counted, hands included, and in
+        // ONE window: no neighbour's hand is this thread's.
+        let (_, quiet) = count_allocs(|| ());
         assert_eq!(quiet.total(), 0, "{quiet:?}");
 
-        let spawn = |name: &str| {
+        // A hand of a pool this thread built, as `rtwork` marks one; a hand
+        // of somebody else's pool, with a hand's name and all; and a thread
+        // that is nobody's hand.
+        let mine = thread_token();
+        let spawn = |name: &str, owner: Option<u64>| {
             std::thread::Builder::new()
                 .name(name.to_owned())
-                .spawn(|| {
+                .spawn(move || {
+                    if let Some(owner) = owner {
+                        mark_hand_of(owner);
+                    }
                     // Inside the window, on the spawned thread.
                     let v = std::hint::black_box(vec![1u8; 64]);
                     drop(v);
                 })
                 .expect("a thread")
         };
-        let (_, hand) = count_allocs(|| spawn("tangent-lane-9").join().expect("joined"));
+        let (_, hand) = count_allocs(|| spawn("tangent-lane-9", Some(mine)).join().expect("joined"));
         assert!(
             hand.hands >= 2,
             "a lane hand's allocation went unseen: {hand:?}"
         );
-        let (_, other) = least_of(5, || spawn("someone-else").join().expect("joined"));
+        let (_, theirs) = count_allocs(|| spawn("tangent-lane-9", Some(mine + 1_000_000)).join().expect("joined"));
+        assert_eq!(
+            theirs.hands, 0,
+            "a hand of another thread's pool was counted: {theirs:?}"
+        );
+        let (_, other) = count_allocs(|| spawn("someone-else", None).join().expect("joined"));
         assert_eq!(
             other.hands, 0,
             "a thread that is not a lane hand was counted: {other:?}"
