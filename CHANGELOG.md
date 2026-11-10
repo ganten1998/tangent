@@ -20,6 +20,14 @@ Versions 1.x are the original Python/Qt app; 2.x is the Rust rewrite.
   opens, and again after a dropout, with a short crossfade. It waits while
   a take, an arrangement recording or an IR measurement is running, and
   Setup's Round trip figure shows the difference.
+- **A missing interface is no longer replaced by a virtual input.** When
+  the input you chose is not connected, Tangent opened the system's default
+  input in its place. On a Mac where that default is a virtual device, one
+  that another program fills with applications' audio, it now opens nothing
+  and says so: such a device often carries Tangent's own output, so
+  monitoring it is a loop and recording it is the wrong take. Tangent first
+  tries the input side of the interface your output is on. A real
+  microphone that is the system default still stands in, as before.
 - **A sleeping Mac no longer rebuilds the audio engine over and over.**
   While a Mac slept with Tangent open, each of its brief wake-ups in the
   dark looked to Tangent like an output that had stopped, and it restarted
