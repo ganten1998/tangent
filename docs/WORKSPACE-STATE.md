@@ -75,7 +75,8 @@ Found since and not done:
 - Each audio open at a 64-frame buffer logs a few dropouts in its first
   second.
 - The fix to the vendored cpal's macOS host (`tangent-record/vendor/
-  README.md`, the seventh change) has not been sent upstream.
+  README.md`, the seventh change) needs nothing sent upstream: cpal's
+  `master` already reads that way. It goes when the vendored version does.
 - What moves the interface's sample rate between 44.1 and 48 kHz is not
   known. The log now names the other programs running audio when it moves.
 

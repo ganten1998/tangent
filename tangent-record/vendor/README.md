@@ -383,6 +383,12 @@ call always did, and the machine code of a build that was working is the
 same load and store it was. It is still a difference from the crates.io
 bytes, which is why it has a section and the opening paragraph names it.
 
+**Upstream already reads this way.** cpal's `master` declares the size
+`let mut` and passes `NonNull::from(&mut data_size)` in `audio_devices()`
+(`src/host/coreaudio/macos/enumerate.rs`, read 2026-11-10), so this is the
+0.16.0 copy brought level with its own upstream at these lines, and the
+change goes away by itself the day the vendored version moves past it.
+
 ## Upstream
 
 This should go back: <https://github.com/RustAudio/cpal>. FreeBSD is a
