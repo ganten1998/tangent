@@ -82,6 +82,13 @@ Versions 1.x are the original Python/Qt app; 2.x is the Rust rewrite.
   pitch rather than another patch. A sweep of the wheel glides instead of
   stepping, even from a keyboard that sends the wheel coarsely. With the
   wheel at rest the DX7 sounds exactly as it did.
+- **A mixer strip you were dragging no longer lands somewhere you did not
+  let it go.** If a message or a window came up while you were carrying a
+  strip to a new place on the mixer and you let go while it was showing,
+  the strip stayed in your hand, and the first moment after it closed it
+  moved the track to wherever the pointer happened to be. A drag let go
+  like that is now dropped and the order stays as it was, as the routing
+  button's drag already did.
 
 ### Changed
 
