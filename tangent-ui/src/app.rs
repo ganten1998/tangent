@@ -45455,7 +45455,11 @@ impl TangentApp {
                 } else {
                     // The release: an ACTIVE carry lands on the column
                     // under the hand; a motionless one was just a press.
-                    if active {
+                    // Only on a release this pass SAW, as the routing drag
+                    // above: one an overlay swallowed is dropped, or the
+                    // first frame after it, button up, landed the track
+                    // wherever the hand had wandered since.
+                    if active && released {
                         // **The arrangement's drop grammar, stood upright.**
                         // A strip's RIGHT quarter is its folder-drop strip
                         // (the row's bottom quarter, turned); landing there
@@ -68342,6 +68346,98 @@ mod tests {
         assert_eq!(app.hist_at, at + 1, "a refused strip drag left a moment");
         let said: Vec<&str> = app.said().notes().iter().map(|n| n.text.as_str()).collect();
         assert_eq!(said, vec![RouteRefusal::Folder.said()], "the folder's refusal was not said once");
+    }
+
+    /// **A strip carried on the mixer lands only on a release the mixer
+    /// saw.** The routing drag beside it was built that way (`mixer_route`):
+    /// a release some overlay swallowed drops the drag. The reorder's
+    /// landing asked only whether the button was up, so a release taken by
+    /// a question raised mid-drag left the carry live, and the first frame
+    /// after the question went, button up and the hand wherever it had
+    /// wandered, moved the track there.
+    ///
+    /// Track 3 carried by its name plate onto track 1's strip: let go in
+    /// plain sight, it moves (the gesture is a real reorder, so a still
+    /// order below means something). On a fresh desk the same carry let go
+    /// under a question, then the question gone and the hand moved on to
+    /// track 0 with no button down for two frames: no track moves, and the
+    /// carry is gone. The arrangement's header carry (`ArrDrag::ReorderLane`)
+    /// is driven through the same and holds: its landing sits inside its
+    /// release block, and its quiet-frame sweep (`end_arr_gesture`) ends it.
+    ///
+    /// Revert checks performed: without the reorder's `released` guard
+    /// (the code as it was), this failed on "the mixer: a release it never
+    /// saw moved a track", track 3 standing first, where the hand wandered
+    /// to, and not second, where it was let go; with the arrangement's
+    /// quiet-frame sweep taken out it failed on "the arrangement: the carry
+    /// outlived a release it never saw", its order still untouched; both
+    /// put back, it passes.
+    #[test]
+    fn a_mixer_reorder_lands_only_on_a_release_it_saw() {
+        let order = |app: &TangentApp| (0..5).map(|n| app.row_node(n)).collect::<Vec<_>>();
+        let let_go_under_a_question = |ctx: &egui::Context, app: &mut TangentApp, at: Pos2| {
+            app.dialog = Some(Dialog::About { supporter: false });
+            release(ctx, app, at);
+            app.dialog = None;
+        };
+        // A desk of five tracks, the mixer showing or the arrangement, and
+        // where the hand grabs track 3, lets go over track 1 and wanders to
+        // over track 0.
+        let desk = |mixer: bool| {
+            let (ctx, mut app) = headless_with_band(Caps::DESKTOP);
+            app.mixer_open = mixer;
+            app.arrangement_open = !mixer;
+            for n in 0..5 {
+                app.add_bare_track(n);
+            }
+            let _ = run_frame(&ctx, &mut app);
+            let spots = if mixer {
+                let rect = app.mixer_rect.expect("the mixer drew nowhere");
+                let view = app.mixer_view();
+                let l = crate::mixer_panel::Layout::new(rect, &view);
+                let body = |n: usize| {
+                    let p = l.strips[recorder::Column::Track(n)].panel;
+                    Pos2::new(p.left() + p.width() * 0.3, p.center().y)
+                };
+                (l.strips[recorder::Column::Track(3)].name.center(), body(1), body(0))
+            } else {
+                let rect = app.arrangement_rect.expect("the arrangement drew nowhere");
+                let clips = app.arr_clip_views();
+                let view = app.arrange_view(&clips);
+                let l = crate::arrangement_panel::Layout::new(rect, &view);
+                (l.header_rows[3].name.center(), l.header_rows[1].panel.center(), l.header_rows[0].panel.center())
+            };
+            (ctx, app, spots)
+        };
+        let carrying = |app: &TangentApp, mixer: bool| {
+            if mixer {
+                app.mixer_reorder.is_some()
+            } else {
+                matches!(app.arr_drag, Some(ArrDrag::ReorderLane { from: 3, .. }))
+            }
+        };
+        for (mixer, surface) in [(true, "the mixer"), (false, "the arrangement")] {
+            // Let go in plain sight: the carry is a reorder.
+            let (ctx, mut app, (grab, onto, _)) = desk(mixer);
+            let before = order(&app);
+            press(&ctx, &mut app, grab);
+            assert!(carrying(&app, mixer), "{surface}: the press did not arm a carry");
+            move_to(&ctx, &mut app, onto);
+            release(&ctx, &mut app, onto);
+            assert_ne!(order(&app), before, "{surface}: fixture: the carry let go in plain sight moved nothing");
+
+            // Let go under a question, then the hand wanders with no button.
+            let (ctx, mut app, (grab, onto, wander)) = desk(mixer);
+            let before = order(&app);
+            press(&ctx, &mut app, grab);
+            move_to(&ctx, &mut app, onto);
+            let_go_under_a_question(&ctx, &mut app, onto);
+            assert!(carrying(&app, mixer), "{surface}: fixture: the question did not swallow the release");
+            move_to(&ctx, &mut app, wander);
+            let _ = run_frame(&ctx, &mut app);
+            assert_eq!(order(&app), before, "{surface}: a release it never saw moved a track");
+            assert!(!carrying(&app, mixer), "{surface}: the carry outlived a release it never saw");
+        }
     }
 
     /// **A group of clips moved onto a MIDI track all go** (design note

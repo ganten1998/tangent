@@ -17,12 +17,18 @@
 //! or decay a shade differently than the original. It will not be a different
 //! sound.
 //!
+//! The pitch wheel is here (`Dx7::set_bend`): two semitones either way, the
+//! range the Analog and the sampler ship with, every operator moved by the
+//! same ratio so a bent note is the patch at another pitch and not another
+//! patch, and glided rather than stepped (`BEND_GLIDE_SECS`). The range is
+//! the house's and not a per-patch setting, because on the hardware it is a
+//! function setting of the instrument and not part of a voice.
+//!
 //! Not implemented: portamento and the mono modes, which are performance
-//! controls rather than part of a patch, and pitch bend, which nothing sends
-//! here yet. Nor the LFO's delay and key sync, which are part of one: the
-//! cartridge keeps both and the editor shows both, and here the LFO comes
-//! in at once and a phrase after a silence finds it where the last run left
-//! it (see `RUN_GRID`).
+//! controls rather than part of a patch. Nor the LFO's delay and key sync,
+//! which are part of one: the cartridge keeps both and the editor shows
+//! both, and here the LFO comes in at once and a phrase after a silence
+//! finds it where the last run left it (see `RUN_GRID`).
 //!
 //! # The rules this file lives by
 //!
@@ -94,6 +100,32 @@ const GAIN: f32 = 0.11;
 /// stopped and such an export is the file it was. Any other length would
 /// move those files.
 const RUN_GRID: usize = 512;
+
+/// **How far the wheel bends at full travel, in semitones either way.**
+///
+/// Two, because two is what the Analog's Bend Range dial and the sampler's
+/// Bend dial both ship at (`analog::P_BEND_RANGE`, `sampler::P_BEND`), so a
+/// wheel moved over a layered track bends every built-in voice on it by the
+/// same interval. The DX7 keeps its own range as a function setting of the
+/// instrument rather than in a voice, so no cartridge carries one to honour.
+const BEND_SEMIS: f32 = 2.0;
+
+/// **The wheel's glide: the one-pole time constant, in seconds.**
+///
+/// A wheel arrives as a stream of messages, a millisecond or more apart and
+/// each a small step, and a keyboard that sends seven bits steps by a
+/// hundred and twenty-eighth of the travel. Taken as they come, a sweep is a
+/// staircase of pitches. Five milliseconds is long against the gap between
+/// messages, so the steps fuse into one glide, and short against anything a
+/// hand does with a wheel: a six hertz vibrato on it keeps 98 percent of its
+/// depth.
+const BEND_GLIDE_SECS: f32 = 0.005;
+
+/// **Where the glide lands**: within this many semitones of the wheel (a
+/// hundredth of a cent) it is the wheel, exactly. A one-pole only ever
+/// approaches, and a wheel back at centre has to be centre to the bit, so
+/// the note is the patch at rest again rather than a hair off it forever.
+const BEND_LANDS: f32 = 1.0e-4;
 
 // ── the parts of a voice ────────────────────────────────────────────────────
 
@@ -348,6 +380,14 @@ pub struct Dx7 {
     /// call or the all-notes-off that ended the last run, to the note that
     /// wakes the next.
     still: bool,
+    /// **Where the wheel is, in semitones** (`set_bend`), and where the
+    /// glide toward it has reached: the pitch every operator of every note
+    /// is moved by. Both zero until a wheel moves, and back at zero to the
+    /// bit once it is home (`BEND_LANDS`).
+    bend_to: f32,
+    bend_at: f32,
+    /// The glide's one-pole step per frame (`BEND_GLIDE_SECS`).
+    bend_coef: f32,
     feedback_gain: f32,
     feedback_op: usize,
 }
@@ -368,9 +408,13 @@ impl Dx7 {
             lfo_rng: 0x1234_5678,
             run_at: 0,
             still: true,
+            bend_to: 0.0,
+            bend_at: 0.0,
+            bend_coef: 0.0,
             feedback_gain: 0.0,
             feedback_op: 5,
         };
+        d.bend_coef = 1.0 - (-1.0 / (BEND_GLIDE_SECS * d.sample_rate)).exp();
         d.set_voice(Voice::default());
         d
     }
@@ -590,10 +634,39 @@ impl Dx7 {
         }
     }
 
+    /// **The pitch wheel**: `amount` is its travel either side of centre,
+    /// -1.0 at the bottom, 0.0 at rest and 1.0 at the top, as the Analog and
+    /// the sampler are handed it, and [`BEND_SEMIS`] is what full travel
+    /// bends.
+    ///
+    /// **Glided, not stepped, while the instrument sounds**: the pitch
+    /// follows the wheel through a one-pole (`BEND_GLIDE_SECS`), advanced
+    /// frame by frame in `render` as the LFO is, so a stream of small
+    /// messages is one glide and the same frames render the same however
+    /// the calls fall. **Taken at once while it is still** (no run, see
+    /// `RUN_GRID`): nothing is sounding to hear a step, and a key struck
+    /// with the wheel already up has to start at the bent pitch rather than
+    /// scoop up to it.
+    pub fn set_bend(&mut self, amount: f32) {
+        // A wheel that is not a number is a wheel at rest, as the sampler
+        // reads one: a NaN here would be a NaN in every phase.
+        let amount = if amount.is_finite() { amount.clamp(-1.0, 1.0) } else { 0.0 };
+        self.bend_to = amount * BEND_SEMIS;
+        if self.still {
+            self.bend_at = self.bend_to;
+        }
+    }
+
     pub fn all_notes_off(&mut self) {
         self.notes = [Note::SILENT; VOICES];
         self.sounding = 0;
         self.pedal = false;
+        // The wheel goes home with the pedal. The engine calls this where a
+        // lane stops listening (a disarm while it sounds) and on a flush, and
+        // a lane that has stopped listening cannot hear the wheel come back
+        // to centre: kept, the next note on it would sound bent for good.
+        self.bend_to = 0.0;
+        self.bend_at = 0.0;
         // The run ends where it stands, as the LFO always stopped here.
         self.still = true;
     }
@@ -637,11 +710,19 @@ impl Dx7 {
                 break;
             }
             self.advance_lfo();
+            self.advance_bend();
             // Pitch modulation is in semitones, and seven is the most a DX7
             // will bend with the wheel wide open.
             let pitch_lfo = self.lfo_value * pmd * pms * 7.0;
             let amp_lfo = (1.0 - amd * (0.5 - 0.5 * self.lfo_value)).clamp(0.0, 1.0);
-            let pitch_mul = 2.0_f32.powf(pitch_lfo / 12.0);
+            // **The wheel rides the LFO's multiplier**, so it reaches every
+            // operator of every note by one ratio, carriers and modulators
+            // alike, and the bent note is the same patch at another pitch.
+            // At rest it is exactly the instrument it was: `bend_at` is
+            // zero, adding zero gives back the same float (or turns a
+            // negative zero positive, and two to either zero is one), and
+            // it costs no second `powf`.
+            let pitch_mul = 2.0_f32.powf((pitch_lfo + self.bend_at) / 12.0);
 
             let mut sum = 0.0_f32;
             for note in &mut self.notes {
@@ -719,10 +800,29 @@ impl Dx7 {
         if self.sounding == 0 && !self.still {
             for _ in self.run_at..RUN_GRID {
                 self.advance_lfo();
+                // The glide runs on with the LFO: called whole, these frames
+                // went by inside the loop above and moved it.
+                self.advance_bend();
             }
             self.run_at = 0;
             self.still = true;
         }
+    }
+
+    /// One frame of the wheel's glide toward where the wheel is
+    /// (`set_bend`), landing on it exactly once within `BEND_LANDS` or once
+    /// a step no longer moves the float.
+    #[inline]
+    fn advance_bend(&mut self) {
+        if self.bend_at == self.bend_to {
+            return;
+        }
+        let next = self.bend_at + self.bend_coef * (self.bend_to - self.bend_at);
+        self.bend_at = if next == self.bend_at || (self.bend_to - next).abs() <= BEND_LANDS {
+            self.bend_to
+        } else {
+            next
+        };
     }
 
     fn advance_lfo(&mut self) {
@@ -1352,6 +1452,8 @@ mod tests {
         On(u8),
         Off(u8),
         Pedal(bool),
+        /// The pitch wheel, as `set_bend` takes it.
+        Bend(f32),
     }
 
     fn at(secs: f32) -> usize {
@@ -1379,6 +1481,7 @@ mod tests {
                     Ev::On(p) => d.note_on(p, 0.8),
                     Ev::Off(p) => d.note_off(p),
                     Ev::Pedal(x) => d.set_pedal(x),
+                    Ev::Bend(x) => d.set_bend(x),
                 }
                 next += 1;
             }
@@ -1702,6 +1805,7 @@ mod tests {
             Ev::On(p) => d.note_on(p, 0.8),
             Ev::Off(p) => d.note_off(p),
             Ev::Pedal(x) => d.set_pedal(x),
+            Ev::Bend(x) => d.set_bend(x),
         }
     }
 
@@ -1957,5 +2061,436 @@ mod tests {
             }
         }
         assert!(off_grid > 0, "{name}: every silence began on its run's grid, so no carry ran");
+    }
+
+    // ── the pitch wheel ─────────────────────────────────────────────────
+
+    /// A wheel's 14-bit message as `set_bend` is handed it: the arithmetic
+    /// the renderer reads a `Control::PITCH_BEND` by, the Analog's and the
+    /// sampler's own.
+    fn wheel(value: u16) -> f32 {
+        (f32::from(value.min(16383)) - 8192.0) / 8192.0
+    }
+
+    /// **A patch that holds still to be measured**, built on the INIT
+    /// VOICE: every operator in tune (detune at none), no keyboard level or
+    /// rate scaling, no velocity, a flat pitch envelope and no LFO, so what
+    /// moves the pitch is the wheel alone and a note played two keys up is
+    /// the same patch at that pitch, level for level.
+    fn steady(name: &str, edit: impl FnOnce(&mut Voice)) -> (String, Voice) {
+        let mut v = Voice::init();
+        edit(&mut v);
+        (name.to_owned(), v)
+    }
+
+    /// The three patches the wheel is measured on: the INIT VOICE's sine (a
+    /// carrier at ratio 1); two modulated pairs, ratios 1 by 3 and 2 by 5,
+    /// so carriers AND modulators sit off 1.0 and a modulator left behind
+    /// by the wheel is a different spectrum; and a fed-back operator, whose
+    /// loop reads its own last two samples.
+    fn steady_patches() -> Vec<(String, Voice)> {
+        vec![
+            steady("INIT VOICE", |_| {}),
+            steady("TWO PAIRS", |v| {
+                v.algorithm = 4; // 5: 6>5, 4>3, 2>1
+                v.ops[0].output_level = 99;
+                v.ops[1].output_level = 78;
+                v.ops[1].coarse = 3;
+                v.ops[2].output_level = 90;
+                v.ops[2].coarse = 2;
+                v.ops[3].output_level = 72;
+                v.ops[3].coarse = 5;
+            }),
+            steady("FED BACK", |v| {
+                v.algorithm = 31; // 32: six carriers, feedback on 6
+                v.feedback = 6;
+                v.ops[0].output_level = 0;
+                v.ops[5].output_level = 99;
+            }),
+        ]
+    }
+
+    /// Normalised correlation of `x` with itself `lag` frames on.
+    fn corr(x: &[f32], lag: usize) -> f64 {
+        let n = x.len() - lag;
+        let (mut xy, mut xx, mut yy) = (0.0_f64, 0.0_f64, 0.0_f64);
+        for i in 0..n {
+            let (a, b) = (f64::from(x[i]), f64::from(x[i + lag]));
+            xy += a * b;
+            xx += a * a;
+            yy += b * b;
+        }
+        xy / (xx * yy).sqrt().max(1e-30)
+    }
+
+    /// The best-correlated lag in `lo..=hi`, refined by a parabola through
+    /// it and its two neighbours.
+    fn peak_lag(x: &[f32], lo: usize, hi: usize) -> f64 {
+        let (mut best, mut top) = (lo, f64::MIN);
+        for lag in lo..=hi {
+            let c = corr(x, lag);
+            if c > top {
+                (best, top) = (lag, c);
+            }
+        }
+        let (a, c) = (corr(x, best - 1), corr(x, best + 1));
+        let den = a - 2.0 * top + c;
+        best as f64 + if den.abs() > 1e-12 { 0.5 * (a - c) / den } else { 0.0 }
+    }
+
+    /// **The pitch of a steady note, in hertz**, by autocorrelation: its
+    /// period found within a third of an octave of `guess`, then measured
+    /// across as many whole periods as half the window holds, so a
+    /// fraction of a frame of error is shared among fifty of them.
+    fn pitch_of(x: &[f32], guess: f64) -> f64 {
+        let t = f64::from(SR) / guess;
+        let one = peak_lag(x, (t * 0.75) as usize, (t * 1.33) as usize);
+        let periods = ((x.len() / 2) as f64 / one).floor();
+        let span = periods * one;
+        let many = peak_lag(x, (span - one / 3.0) as usize, (span + one / 3.0) as usize);
+        f64::from(SR) * periods / many
+    }
+
+    /// **The shape of a spectrum**: the magnitudes of the first 4,096 frames
+    /// under a Hann window, every bin up to a quarter of the rate, scaled to
+    /// unit length so two notes compare by shape and not by level.
+    fn shape(x: &[f32]) -> Vec<f64> {
+        const N: usize = 4096;
+        let tau = std::f64::consts::TAU;
+        let turn: Vec<(f64, f64)> =
+            (0..N).map(|m| (tau * m as f64 / N as f64).sin_cos()).collect();
+        let w: Vec<f64> = (0..N)
+            .map(|i| f64::from(x[i]) * (0.5 - 0.5 * (tau * i as f64 / N as f64).cos()))
+            .collect();
+        let mut mag: Vec<f64> = (1..N / 4)
+            .map(|k| {
+                let (mut re, mut im) = (0.0_f64, 0.0_f64);
+                for (i, s) in w.iter().enumerate() {
+                    let (sin, cos) = turn[(k * i) % N];
+                    re += s * cos;
+                    im -= s * sin;
+                }
+                (re * re + im * im).sqrt()
+            })
+            .collect();
+        let len = mag.iter().map(|m| m * m).sum::<f64>().sqrt().max(1e-30);
+        for m in &mut mag {
+            *m /= len;
+        }
+        mag
+    }
+
+    /// How far apart two shapes are, in dB: the length of their difference.
+    /// Two unit vectors at right angles, nothing in common, are +3 dB.
+    fn shape_gap_db(a: &[f64], b: &[f64]) -> f64 {
+        let d = a.iter().zip(b).map(|(x, y)| (x - y) * (x - y)).sum::<f64>().sqrt();
+        20.0 * d.max(1e-12).log10()
+    }
+
+    /// **The wheel at rest is the DX7 it was, to the bit.** A held chord
+    /// and its release, rendered on every factory voice whose LFO is heard,
+    /// every LFO wave, the INIT VOICE and the tine piano: the hashes are
+    /// the ones the instrument rendered before it had a wheel, taken from
+    /// the code at 9ba392c7 with this same script. Then the same chord with
+    /// the wheel told centre before the first key, under the held chord,
+    /// on the frame the keys come up and in the release: not a bit moves.
+    /// Bits, because the rest state is a promise to every export and every
+    /// render golden made before the wheel arrived, not a level to stay
+    /// under.
+    ///
+    /// Revert checks performed: the wheel's multiplier written with the
+    /// reciprocal, `* (1.0 / 12.0)` for `/ 12.0`, failed on "the factory
+    /// voices whose LFO is heard: the wheel's arrival moved the instrument
+    /// at rest" (a one-ulp change on every LFO voice); centre read half a
+    /// 14-bit step high in `set_bend` failed on "a wheel told centre moved
+    /// the render from sample Some(101)", the chord's first strike; both put
+    /// back, it passes.
+    #[test]
+    fn a_wheel_at_rest_is_the_dx7_it_was() {
+        let chord = vec![
+            (100usize, Ev::On(48)),
+            (100, Ev::On(60)),
+            (160, Ev::On(64)),
+            (220, Ev::On(67)),
+            (280, Ev::On(71)),
+            (24_000, Ev::Off(48)),
+            (24_000, Ev::Off(60)),
+            (24_000, Ev::Off(64)),
+            (24_000, Ev::Off(67)),
+            (24_000, Ev::Off(71)),
+        ];
+        let mut centred = chord.clone();
+        for f in [0, 5_000, 12_345, 24_000, 30_000] {
+            centred.push((f, Ev::Bend(wheel(8192))));
+        }
+        const FRAMES: usize = 40_000;
+        let sets: Vec<(&str, Vec<Voice>, u64)> = vec![
+            ("the INIT VOICE and the tine piano", vec![Voice::default(), Voice::electric_piano()], 5_469_547_066_245_375_940),
+            ("the factory voices whose LFO is heard", heard_lfo().into_iter().map(|(_, v)| v).collect(), 1_985_826_738_914_005_991),
+            ("every wave, key sync on and off", every_lfo_wave().into_iter().map(|(_, v)| v).collect(), 2_321_477_806_276_331_101),
+        ];
+        for (set, voices, before) in sets {
+            let mut never = Vec::new();
+            let mut centre = Vec::new();
+            for v in &voices {
+                never.extend(cut_render(*v, &chord, FRAMES, &[], false, &[]).0);
+                centre.extend(cut_render(*v, &centred, FRAMES, &[], false, &[]).0);
+            }
+            let first = never.iter().zip(&centre).position(|(a, b)| a.to_bits() != b.to_bits());
+            assert_eq!(first, None, "{set}: a wheel told centre moved the render from sample {first:?}");
+            // The hashes are aarch64 macOS floats, as every hash pin here is;
+            // the bit-for-bit comparison above holds everywhere.
+            if cfg!(all(target_arch = "aarch64", target_os = "macos")) {
+                assert_eq!(fnv(&never), before, "{set}: the wheel's arrival moved the instrument at rest");
+                assert_eq!(fnv(&centre), before, "{set}: a wheel told centre moved the instrument");
+            }
+        }
+    }
+
+    /// **The wheel bends the DX7 by its range: two semitones either way.**
+    /// Three patches, a key held, the wheel moved after the note has
+    /// settled: full up, full down and half up, each measured against the
+    /// same note unbent by autocorrelation over 0.4 seconds, the interval
+    /// within 5 cents of +200, -200 and +100.
+    ///
+    /// **And it bends the PITCH, not the timbre.** Every operator has to
+    /// move by the same ratio, modulators as much as carriers, or the bent
+    /// note is another patch: so its spectrum's shape is held to that of
+    /// the key PLAYED at the bent pitch, within -40 dB (the difference
+    /// vector a hundredth of either spectrum's length). That comparison is
+    /// only fair because these patches scale nothing by key: keyboard level
+    /// and rate scaling follow the KEY on the hardware too, so a key played
+    /// two up may rightly differ from one bent two up on a patch that uses
+    /// them, and that difference is not the wheel's. The fed-back patch
+    /// is held to the same: its loop reads its last two samples, and that
+    /// is the same arithmetic at the same pitch either way.
+    ///
+    /// Revert checks performed: the wheel given to the carriers alone, the
+    /// modulators left at the unbent pitch, failed on TWO PAIRS at +69.7,
+    /// -56.4 and +33.8 cents with its shape -1.8 dB from the played key
+    /// (the sine and the fed-back patch, all carriers, passed, as they
+    /// should); the range set to one semitone failed every patch at +100,
+    /// -100 and +50 cents; both put back, it passes, worst shape -61 dB.
+    #[test]
+    fn the_wheel_bends_the_dx7_by_its_range() {
+        const KEY: u8 = 60;
+        let moved = at(0.1);
+        let (from, to) = (at(0.2), at(0.6));
+        let hz = |key: f32| 440.0 * 2.0_f64.powf((f64::from(key) - 69.0) / 12.0);
+        let mut report = Vec::new();
+        let mut failed = Vec::new();
+        for (name, v) in steady_patches() {
+            let plain = script(v, &[(0, Ev::On(KEY))], to);
+            let f0 = pitch_of(&plain[from..to], hz(f32::from(KEY)));
+            for (what, value, cents, played) in
+                [("full up", 16383_u16, 200.0, KEY + 2), ("full down", 0, -200.0, KEY - 2), ("half up", 12288, 100.0, KEY + 1)]
+            {
+                let bent = script(v, &[(0, Ev::On(KEY)), (moved, Ev::Bend(wheel(value)))], to);
+                let f = pitch_of(&bent[from..to], hz(f32::from(KEY)) * 2.0_f64.powf(cents / 1200.0));
+                let got = 1200.0 * (f / f0).log2();
+                let there = script(v, &[(0, Ev::On(played))], to);
+                let gap = shape_gap_db(&shape(&bent[from..]), &shape(&there[from..]));
+                report.push(format!("{name}, {what}: {got:+.3} cents, shape {gap:.1} dB from key {played}"));
+                if (got - cents).abs() > 5.0 || gap > -40.0 {
+                    failed.push(format!("{name}, {what}: {got:+.3} cents (want {cents:+}), shape {gap:.1} dB from key {played}"));
+                }
+            }
+        }
+        eprintln!("{}", report.join("\n"));
+        assert!(failed.is_empty(), "the wheel did not bend by its range, or bent the timbre:\n{}", failed.join("\n"));
+    }
+
+    /// **A wheel swept across its travel is a glide, not a staircase.**
+    /// The wheel at the bottom before the key goes down, then up to the top
+    /// in 200 ms: as 14-bit messages one a millisecond, about the wire's
+    /// own rate, and as a keyboard that sends seven bits, 128 messages at
+    /// 75-frame gaps. Measured frame by frame, one frame a call, over the
+    /// sweep and 50 ms after it, on a sine and on the two modulated pairs:
+    ///
+    /// * the waveform takes no step from one sample to the next larger than
+    ///   1.25 times the unbent note's own largest over the same frames (the
+    ///   top of the sweep is 2^(2/12), 1.12 times the frequency, so a
+    ///   sine's steepest step grows by that and no more);
+    /// * the pitch, read off OP1's phase advance frame by frame, moves in
+    ///   no one frame by more than twice what the sweep moves it per frame
+    ///   on average. That is the staircase test: OP1's phase runs on
+    ///   whatever the wheel does, so a stepped wheel puts no step in the
+    ///   waveform for the first check to see, only in the pitch, a whole
+    ///   message's worth (2 cents at 14 bits, 3.1 at seven) in one frame;
+    /// * and the glide arrives: 50 ms after the last message the pitch is
+    ///   the wheel's within half a cent.
+    ///
+    /// Revert check performed: `set_bend` taking the wheel at once, no
+    /// glide, failed on the largest one-frame pitch move, 48.8 times the
+    /// sweep's mean at 14 bits and 75.8 times at seven (a whole message in
+    /// one frame), while the sample-step check stayed at 1.12 times, as
+    /// the second point says it must; put back, it passes at 1.33 times.
+    #[test]
+    fn a_wheel_sweep_is_a_glide_and_not_a_staircase() {
+        // A5, so a frame's phase advance is long against the phase's own
+        // float step and the pitch reads clean to a few thousandths of a
+        // cent per frame.
+        const KEY: u8 = 81;
+        let start = at(0.1);
+        let len = ms(200.0);
+        let end = start + len + ms(50.0);
+        let tau = f64::from(std::f32::consts::TAU);
+        // Mono samples and OP1's phase advance, frame by frame.
+        let run = |v: Voice, wheel_at: &[(usize, u16)]| -> (Vec<f32>, Vec<f64>) {
+            let mut d = Dx7::new(SR);
+            d.set_voice(v);
+            let (mut out, mut adv) = (Vec::with_capacity(end), Vec::with_capacity(end));
+            let mut next = 0;
+            for f in 0..end {
+                while next < wheel_at.len() && wheel_at[next].0 == f {
+                    d.set_bend(wheel(wheel_at[next].1));
+                    next += 1;
+                }
+                if f == 0 {
+                    d.note_on(KEY, 0.8);
+                }
+                let slot = d.notes.iter().position(|n| n.on).expect("the key is held");
+                let before = f64::from(d.notes[slot].phase[0]);
+                let mut frame = [0.0_f32; 2];
+                d.render(&mut frame, 1, 2);
+                let mut a = f64::from(d.notes[slot].phase[0]) - before;
+                if a < 0.0 {
+                    a += tau;
+                }
+                out.push(frame[0]);
+                adv.push(a);
+            }
+            (out, adv)
+        };
+        let fourteen: Vec<(usize, u16)> = std::iter::once((0, 0))
+            .chain((0..200).map(|k| (start + k * len / 200, (k * 16383 / 199) as u16)))
+            .collect();
+        let seven: Vec<(usize, u16)> = std::iter::once((0, 0))
+            .chain((0..128).map(|k| (start + k * len / 128, (k as u16) << 7)))
+            .collect();
+        let mut report = Vec::new();
+        let mut failed = Vec::new();
+        for (name, v) in steady_patches().into_iter().take(2) {
+            let (plain, plain_adv) = run(v, &[]);
+            let plain_step = d1(&plain, start, end);
+            let rest = plain_adv[end - 1];
+            for (how, sweep) in [("14-bit, one a millisecond", &fourteen), ("seven bits", &seven)] {
+                let (x, adv) = run(v, sweep);
+                let step = d1(&x, start, end);
+                let cents: Vec<f64> = adv.iter().map(|a| 1200.0 * (a / rest).log2()).collect();
+                let travel = (cents[end - 1] - cents[start - 1]) / len as f64;
+                let jump = (start..end).fold(0.0_f64, |m, f| m.max((cents[f] - cents[f - 1]).abs()));
+                let top = f64::from(wheel(sweep[sweep.len() - 1].1)) * 200.0;
+                let landed = cents[end - 1] - top;
+                report.push(format!(
+                    "{name}, {how}: largest sample step {:.3}x the unbent note's, largest one-frame pitch move \
+                     {:.2}x the sweep's mean ({jump:.4} cents), {landed:+.4} cents from the wheel at the end",
+                    step / plain_step,
+                    jump / travel
+                ));
+                if step > plain_step * 1.25 || jump > travel * 2.0 || landed.abs() > 0.5 {
+                    failed.push(report.last().cloned().unwrap_or_default());
+                }
+            }
+        }
+        eprintln!("{}", report.join("\n"));
+        assert!(failed.is_empty(), "the sweep is a staircase or a click:\n{}", failed.join("\n"));
+    }
+
+    /// **A bend renders the same called whole or cut anywhere**, its glide
+    /// and the LFO beside it, as every other thing the instrument is told
+    /// does (`a_phrase_after_a_silence_renders_the_same_called_whole_or_cut_anywhere`).
+    /// The glide moves frame by frame inside the render, so where the calls
+    /// fall must not reach it: not inside a sweep, not when the wheel is
+    /// told on a key's frame, not when it is told in a silence (where it is
+    /// taken at once), and not when the last voice retires mid-glide and
+    /// the run is carried on to its line (`RUN_GRID`), where the glide has
+    /// to run on with the LFO or the next phrase after the silence starts
+    /// at another pitch.
+    ///
+    /// Two scripts: the three phrases with the wheel swept, parked, told in
+    /// the silences and on a strike, on every voice of both LFO sets; and a
+    /// sine let go as a four-semitone glide begins, its fast release
+    /// retiring it long before the glide lands, then a second note after a
+    /// silence with nothing told between. Rendered whole and at 1, 7, 64,
+    /// 333 and 512-frame calls and two runs of random cuts, one with empty
+    /// calls: the same to the bit. And the wheel is heard: every render
+    /// differs from the same script without it.
+    ///
+    /// Revert check performed: the glide left out of the carry to the
+    /// run's line failed on the sine let go mid-glide at five of the seven
+    /// cuts (from frame 30001, the second note, up to -0.4 dB re peak) and
+    /// on two factory voices from frame 117014, the third phrase; put back,
+    /// it passes.
+    #[test]
+    fn a_bend_renders_the_same_called_whole_or_cut_anywhere() {
+        let (phrases, wakes, frames) = three_phrases();
+        let mut swept = Vec::new();
+        // Up from centre across the first chord, then down past it.
+        for k in 0..100 {
+            swept.push((3_000 + k * 50, Ev::Bend(wheel(8192 + (k as u16) * 81))));
+        }
+        for k in 0..40 {
+            swept.push((10_000 + k * 50, Ev::Bend(wheel(16_291 - (k as u16) * 300))));
+        }
+        // Told as the first phrase's last key comes up: a glide into its
+        // release. Then once in the silence, taken at once.
+        swept.push((16_127, Ev::Bend(wheel(0))));
+        swept.push((40_000, Ev::Bend(wheel(12_000))));
+        // On the second phrase's first strike, ahead of it as the renderer
+        // tells it, and under it.
+        swept.push((61_007, Ev::Bend(wheel(4_000))));
+        swept.push((65_432, Ev::Bend(wheel(9_999))));
+        // As its last key comes up, and nothing in the silence after.
+        swept.push((71_001, Ev::Bend(wheel(16_383))));
+        // Home under the third.
+        swept.push((120_000, Ev::Bend(wheel(8192))));
+        let mut bent = phrases.clone();
+        bent.extend(swept);
+        bent.sort_by_key(|e| e.0);
+
+        let sine = steady_patches().remove(0).1;
+        let glide_off = 10_000;
+        let again = 30_000;
+        let retired = vec![
+            (0usize, Ev::On(69)),
+            (2_000, Ev::Bend(wheel(16_383))),
+            (glide_off, Ev::Bend(wheel(0))),
+            (glide_off, Ev::Off(69)),
+            (again, Ev::On(72)),
+            (again + 8_000, Ev::Off(72)),
+        ];
+        let plain_retired: Vec<(usize, Ev)> =
+            retired.iter().copied().filter(|e| !matches!(e.1, Ev::Bend(_))).collect();
+
+        let mut cases: Vec<(String, Voice, &[(usize, Ev)], &[(usize, Ev)], usize, Vec<usize>)> = heard_lfo()
+            .into_iter()
+            .chain(every_lfo_wave())
+            .map(|(name, v)| (name, v, bent.as_slice(), phrases.as_slice(), frames, wakes.to_vec()))
+            .collect();
+        cases.push(("a sine let go mid-glide".to_owned(), sine, &retired, &plain_retired, 50_000, vec![again]));
+
+        let mut moved = Vec::new();
+        for (i, (name, v, script, plain, frames, wakes)) in cases.into_iter().enumerate() {
+            let (whole, slept) = cut_render(v, script, frames, &[], false, &wakes);
+            assert!(slept, "{name} still sounded when a phrase began, so no silence was tried");
+            let (unbent, _) = cut_render(v, plain, frames, &[], false, &[]);
+            assert!(
+                whole.iter().zip(&unbent).any(|(a, b)| a.to_bits() != b.to_bits()),
+                "{name}: the wheel changed nothing, so nothing was tried"
+            );
+            let peak = whole.iter().fold(0.0_f32, |m, s| m.max(s.abs()));
+            for (how, cuts, empty) in host_cuts(frames, 0x5bd1_e995 ^ i as u32) {
+                let (got, _) = cut_render(v, script, frames, &cuts, empty, &[]);
+                let first = whole.iter().zip(&got).position(|(a, b)| a.to_bits() != b.to_bits());
+                if let Some(first) = first {
+                    let worst = whole.iter().zip(&got).fold(0.0_f32, |m, (a, b)| m.max((a - b).abs()));
+                    let db = 20.0 * (worst / peak).log10();
+                    moved.push(format!("{name}, {how}: from frame {first}, {db:.1} dB re peak"));
+                }
+            }
+        }
+        let moved = moved.join("\n");
+        assert!(moved.is_empty(), "a bend renders differently by where its calls fall:\n{moved}");
     }
 }
