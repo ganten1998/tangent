@@ -266,7 +266,7 @@ leg_firewall() {
 
 leg_clippy() {
   echo "==> cargo clippy  (the Cargo.toml lint policy only — no broad groups)"
-  # **Our five packages by name, not --workspace.**
+  # **Our six packages by name, not --workspace.**
   #
   # The vendored crates are path dependencies, and cargo does not cap lints on a
   # path dependency the way it does on one from the registry — so `--workspace`
@@ -278,7 +278,7 @@ leg_clippy() {
   # A new crate of ours has to be added here. That is the cost of the approach
   # and it is the cheaper mistake: a package missing from this line is a package
   # nobody lints, which shows up as a warning count that never moves.
-  cargo clippy -p tangent-core -p tangent-ui -p tangent -p tangent-record -p tangent-host \
+  cargo clippy -p tangent-core -p tangent-melody -p tangent-ui -p tangent -p tangent-record -p tangent-host \
     --all-targets -- -A clippy::all -D warnings
 }
 

@@ -20,6 +20,7 @@ COPY tangent-ui ./tangent-ui
 COPY tangent ./tangent
 COPY tangent-record ./tangent-record
 COPY tangent-host ./tangent-host
+COPY tangent-melody ./tangent-melody
 COPY tools/tangent-fulfil ./tools/tangent-fulfil
 WORKDIR /src/tools/tangent-fulfil
 RUN cargo build --release
