@@ -1,5 +1,5 @@
 [workspace]
-members = ["tangent-core", "tangent-ui", "tangent", "tangent-record", "tangent-host"]
+members = ["tangent-core", "tangent-melody", "tangent-ui", "tangent", "tangent-record", "tangent-host"]
 # `tangent-record/vendor/linuxvideo` is a patched copy of a crates.io crate, not
 # a crate of ours. A path dependency living inside the workspace directory has
 # to be either a member or excluded, and excluded is what it should be: it must
