@@ -11,6 +11,22 @@ Versions 1.x are the original Python/Qt app; 2.x is the Rust rewrite.
 
 ### Fixed
 
+- **Live monitoring through one interface is a buffer closer.** On macOS,
+  with the input and the output on the same interface, Tangent kept one
+  spare buffer of the live input between the two that it never needed, so a
+  microphone or a guitar monitored through Tangent was heard one buffer
+  later than the interface could play it: 5.8 ms at 256 frames and 44.1 kHz,
+  1.5 ms at 64. It now lets that buffer go about a second after the audio
+  opens, and again after a dropout, with a short crossfade. It waits while
+  a take, an arrangement recording or an IR measurement is running, and
+  Setup's Round trip figure shows the difference.
+- **A sleeping Mac no longer rebuilds the audio engine over and over.**
+  While a Mac slept with Tangent open, each of its brief wake-ups in the
+  dark looked to Tangent like an output that had stopped, and it restarted
+  the audio and reloaded every plugin each time: twenty times in one
+  evening on one machine, which then woke into the result. Tangent now
+  waits for the display to be awake before it decides an output has
+  stalled.
 - **Plugin instruments follow the song.** Once a third-party instrument's
   track had been silent for half a minute, Tangent stood it down to save
   processor time and stopped telling the plugin anything, so Superior

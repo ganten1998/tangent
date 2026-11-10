@@ -118,29 +118,15 @@ strip = true
 [profile.test]
 opt-level = 1
 
-# **And the vendored cpal is NOT optimised under test**, because at level 1
-# its macOS device list is a segfault and this directory's rule is that
-# macOS builds upstream's bytes.
-#
-# `src/host/coreaudio/macos/enumerate.rs` and `mod.rs` hand CoreAudio a
-# pointer made from a SHARED reference to an immutable local
-# (`let data_size = 0u32; ... NonNull::from(&data_size)`) for CoreAudio to
-# write the size through, thirteen times. Writing through that pointer is
-# undefined, and at level 1 and 2 the compiler does what it is entitled to:
-# it reads `data_size` as the zero it was declared with, reserves a list of
-# no devices, and CoreAudio writes eight device IDs through a dangling
-# pointer (`devices::tests::no_chosen_input_means_only_the_outputs_own_box_
-# may_open`, EXC_BAD_ACCESS at address 4 inside `HALDeviceList::GetData`,
-# called from `enumerate.rs:43`). At level 0 nothing folds, and the release
-# build that ships has not folded it either, on this toolchain: that is
-# luck with a pinned compiler, not a property of the code. The fix is
-# `let mut` and `&mut` at those thirteen sites, it belongs upstream, and
-# taking it here ends "the same binary as crates.io" on macOS, which is the
-# owner's call and not this profile's (`tangent-record/vendor/README.md`).
-# Until then the copy is compiled under test exactly as it was before this
-# profile existed.
-[profile.test.package.cpal]
-opt-level = 0
+# **Optimising the tests found a fault of its own, and that is worth the
+# line it takes here.** At level 1 the vendored cpal's macOS device list was
+# a segfault: upstream hands CoreAudio a pointer made from a shared reference
+# to an immutable local, to write a size through, and an optimiser is
+# entitled to read that local as the zero it was declared with. The copy is
+# fixed (`tangent-record/vendor/README.md`, the seventh change), so it is
+# compiled under test like everything else, and
+# `devices::tests::no_chosen_input_means_only_the_outputs_own_box_may_open`
+# is the test that dies if the fix is ever lost in a re-vendor.
 
 # Shared lint policy. Deliberately narrow: broad groups (clippy::all,
 # clippy::pedantic) are NOT enabled — the scoring ladder in detector.rs trips
