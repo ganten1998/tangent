@@ -141,6 +141,9 @@ struct NoteHmm {
     pad_z: Vec<f32>,
     pad_s: Vec<f32>,
     next: Vec<f32>,
+    em_a: Vec<f32>,
+    em_s: Vec<f32>,
+    into: Vec<f32>,
 }
 
 impl NoteHmm {
@@ -172,10 +175,7 @@ impl NoteHmm {
         let ln = |p: f64| detmath::ln(p) as f32;
         let on = weights(true).into_iter().map(|w| w + ln(SILENT_TO_ATTACK)).collect();
         let leg = weights(false).into_iter().map(|w| w + ln(STABLE_TO_LEGATO)).collect();
-        let slots = lag + 1;
-        let mut ring = vec![f32::NEG_INFINITY; slots * 3 * k];
-        // Before the first hop: silence, any pitch.
-        let _ = &mut ring;
+        let ring = vec![f32::NEG_INFINITY; (lag + 1) * 3 * k];
         Self {
             k,
             lo_c,
@@ -197,6 +197,9 @@ impl NoteHmm {
             pad_z: vec![f32::NEG_INFINITY; k + 2 * MAX_INTERVAL],
             pad_s: vec![f32::NEG_INFINITY; k + 2 * MAX_INTERVAL],
             next: vec![f32::NEG_INFINITY; 3 * k],
+            em_a: vec![0.0; k],
+            em_s: vec![0.0; k],
+            into: vec![f32::NEG_INFINITY; k],
         }
     }
 
@@ -214,15 +217,14 @@ impl NoteHmm {
     /// due, if any.
     fn step(&mut self, f0: f32, pv: f32, forced: bool) -> Option<(usize, State)> {
         let k = self.k;
-        // Emissions.
-        let (mut em_a, mut em_s) = (vec![0.0f32; 0], vec![0.0f32; 0]);
+        // Emissions: per pitch where the hop has one, else the same for all.
         let em_z: f32;
-        let (flat_a, flat_s): (f32, f32);
+        let per_pitch = !forced && f0.is_finite();
         if forced {
             em_z = 0.0;
-            flat_a = f32::NEG_INFINITY;
-            flat_s = f32::NEG_INFINITY;
-        } else if f0.is_finite() {
+            self.em_a.fill(f32::NEG_INFINITY);
+            self.em_s.fill(f32::NEG_INFINITY);
+        } else if per_pitch {
             let v = f64::from(pv).clamp(V_MARGIN, 1.0 - V_MARGIN);
             let ln_v = detmath::ln(v) as f32;
             // Silence explains the pitch as well as any pitch: uniformly over
@@ -231,17 +233,17 @@ impl NoteHmm {
             // cheaper to call silent than a note, and every vowel began a
             // hop or two late.
             em_z = (detmath::ln(1.0 - v) - detmath::ln(k as f64)) as f32;
-            em_a = (0..k).map(|j| ln_v + self.ln_pitch(&self.ln_attack, f64::from(f0) - (self.lo_c + j as f64 * self.step_c))).collect();
-            em_s = (0..k).map(|j| ln_v + self.ln_pitch(&self.ln_stable, f64::from(f0) - (self.lo_c + j as f64 * self.step_c))).collect();
-            flat_a = 0.0;
-            flat_s = 0.0;
+            for j in 0..k {
+                let dist = f64::from(f0) - (self.lo_c + j as f64 * self.step_c);
+                self.em_a[j] = ln_v + self.ln_pitch(&self.ln_attack, dist);
+                self.em_s[j] = ln_v + self.ln_pitch(&self.ln_stable, dist);
+            }
         } else {
             em_z = 0.0;
-            flat_a = detmath::ln(NOTE_UNVOICED) as f32;
-            flat_s = flat_a;
+            let flat = detmath::ln(NOTE_UNVOICED) as f32;
+            self.em_a.fill(flat);
+            self.em_s.fill(flat);
         }
-        let ea = |j: usize| if em_a.is_empty() { flat_a } else { em_a[j] };
-        let es = |j: usize| if em_s.is_empty() { flat_s } else { em_s[j] };
 
         let here = self.slot(self.hops);
         if self.hops == 0 {
@@ -260,25 +262,25 @@ impl NoteHmm {
             }
             // Attack: from its own attack, from any silence, from another
             // pitch's stable (legato).
-            let mut into = vec![f32::NEG_INFINITY; k];
+            self.into.fill(f32::NEG_INFINITY);
             for (di, (&lon, &lleg)) in self.on.iter().zip(&self.leg).enumerate() {
                 if lon.is_finite() {
-                    for (b, &z) in into.iter_mut().zip(&self.pad_z[di..di + k]) {
+                    for (b, &z) in self.into.iter_mut().zip(&self.pad_z[di..di + k]) {
                         *b = b.max(z + lon);
                     }
                 }
                 if lleg.is_finite() {
-                    for (b, &s) in into.iter_mut().zip(&self.pad_s[di..di + k]) {
+                    for (b, &s) in self.into.iter_mut().zip(&self.pad_s[di..di + k]) {
                         *b = b.max(s + lleg);
                     }
                 }
             }
             for j in 0..k {
-                let a = (self.ring[pa + j] + self.aa).max(into[j]);
+                let a = (self.ring[pa + j] + self.aa).max(self.into[j]);
                 let s = (self.ring[pa + j] + self.as_).max(self.ring[ps + j] + self.ss);
                 let z = (self.ring[ps + j] + self.sz).max(self.ring[pz + j] + self.zz);
-                self.next[j] = ea(j) + a;
-                self.next[k + j] = es(j) + s;
+                self.next[j] = self.em_a[j] + a;
+                self.next[k + j] = self.em_s[j] + s;
                 self.next[2 * k + j] = em_z + z;
             }
         }

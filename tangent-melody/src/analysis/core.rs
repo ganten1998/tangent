@@ -221,3 +221,117 @@ fn fold(frame: &[f32]) -> f32 {
         _ => frame.iter().sum::<f32>() / frame.len() as f32,
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use crate::analysis::{analyse, hop_count, Analysis, Options, Streaming};
+    use crate::synth::{sing, Onset, SynthNote, VoiceSpec};
+
+    fn same(a: &Analysis, b: &Analysis) -> bool {
+        a.frames == b.frames
+            && a.f0_cents.len() == b.f0_cents.len()
+            && a.f0_cents.iter().zip(b.f0_cents.iter()).all(|(x, y)| x.to_bits() == y.to_bits())
+            && a.voiced[..] == b.voiced[..]
+            && a.energy_db[..] == b.energy_db[..]
+            && a.notes[..] == b.notes[..]
+    }
+
+    fn little_tune(rate: u32) -> Vec<f32> {
+        let spec = VoiceSpec::new(rate)
+            .note(SynthNote::new(6000.0, 0.3))
+            .rest(0.1)
+            .note(SynthNote::new(6400.0, 0.3).onset(Onset::Plosive))
+            .note(SynthNote::new(6200.0, 0.3).onset(Onset::Legato(0.05)));
+        sing(&spec).0
+    }
+
+    #[test]
+    fn a_frame_split_across_pushes_is_the_same_frame() {
+        let mono = little_tune(48_000);
+        let stereo: Vec<f32> = mono.iter().flat_map(|s| [*s, *s]).collect();
+        let want = analyse(&stereo, 2, 48_000, &[], &Options::default());
+        assert_eq!(want.notes.len(), 3, "{:?}", want.notes);
+        // Odd pieces: every other push ends in the middle of a frame.
+        let mut s = Streaming::new(2, 48_000, Options::default());
+        let mut at = 0;
+        for n in [1usize, 3, 7, 1000, 4097].iter().cycle() {
+            if at >= stereo.len() {
+                break;
+            }
+            let n = (*n).min(stereo.len() - at);
+            s.push(&stereo[at..at + n]);
+            at += n;
+        }
+        assert_eq!(s.frames(), mono.len() as u64);
+        assert!(same(&want, &s.finish(&[])));
+    }
+
+    #[test]
+    fn any_lag_agrees_with_itself_and_finds_the_notes() {
+        let mono = little_tune(44_100);
+        for lag in [0usize, 1, 7, 400] {
+            let opts = Options { lag_hops: lag, ..Options::default() };
+            let want = analyse(&mono, 1, 44_100, &[], &opts);
+            assert_eq!(want.notes.len(), 3, "lag {lag}: {:?}", want.notes);
+            let mut s = Streaming::new(1, 44_100, opts);
+            for piece in mono.chunks(333) {
+                s.push(piece);
+                let snap = s.snapshot();
+                assert!(snap.f0_cents.len() == snap.voiced.len() && snap.voiced.len() == snap.energy_db.len());
+            }
+            assert!(same(&want, &s.finish(&[])), "lag {lag}");
+        }
+    }
+
+    #[test]
+    fn odd_inputs_give_an_answer_and_never_a_panic() {
+        let mono = little_tune(48_000);
+        // Nothing at all, one sample, less than a window.
+        for len in [0usize, 1, 100, 2_000] {
+            let a = analyse(&mono[..len], 1, 48_000, &[], &Options::default());
+            assert!(a.done && a.f0_cents.len() == hop_count(len as u64, 48_000, a.hop_s) && a.notes.is_empty());
+        }
+        // No rate: no hops.
+        let a = analyse(&mono, 1, 0, &[], &Options::default());
+        assert!(a.done && a.f0_cents.is_empty() && a.notes.is_empty());
+        // Rates from a telephone to a studio, three channels, odd options.
+        for rate in [8_000u32, 22_050, 32_000, 88_200, 192_000] {
+            let x = little_tune(rate);
+            let a = analyse(&x, 1, rate, &[], &Options::default());
+            assert_eq!(a.f0_cents.len(), hop_count(x.len() as u64, rate, a.hop_s), "{rate} Hz");
+            let found = a.notes.len();
+            if rate >= 22_050 {
+                assert_eq!(found, 3, "{rate} Hz: {:?}", a.notes);
+            }
+        }
+        let three: Vec<f32> = mono.iter().flat_map(|s| [*s, *s, *s]).collect();
+        assert_eq!(analyse(&three, 3, 48_000, &[], &Options::default()).notes.len(), 3);
+        for bin_c in [20.0f32, 0.0, f32::NAN, 50.0] {
+            let a = analyse(&mono, 1, 48_000, &[], &Options { bin_c, ..Options::default() });
+            assert_eq!(a.notes.len(), 3, "bin_c {bin_c}");
+        }
+        // Onsets out of order, repeated, negative, past the end.
+        let a = analyse(&mono, 1, 48_000, &[9.0, 0.5, -1.0, 0.5, f64::NAN, 0.42], &Options::default());
+        assert!(a.done && a.notes.windows(2).all(|w| w[0].end <= w[1].start));
+        // Garbage samples are unvoiced, not a crash.
+        let mut bad = mono.clone();
+        bad[20_000] = f32::NAN;
+        bad[30_000] = f32::INFINITY;
+        let a = analyse(&bad, 1, 48_000, &[], &Options::default());
+        assert!(a.done);
+    }
+
+    #[test]
+    fn every_hop_has_a_runner_up_slot_and_notes_keep_their_order() {
+        let mono = little_tune(48_000);
+        let a = analyse(&mono, 1, 48_000, &[], &Options::default());
+        let alt = a.alt_cents.as_ref().expect("the analysis keeps the runner-up");
+        assert_eq!(alt.len(), a.f0_cents.len());
+        assert!(alt.iter().zip(a.f0_cents.iter()).all(|(r, f)| f.is_finite() || r.is_nan()), "an unvoiced hop has no runner-up");
+        for d in a.notes.iter() {
+            assert!(d.start <= d.vowel && d.vowel < d.end && d.end <= a.frames, "{d:?}");
+            assert!((0.0..=1.0).contains(&d.confidence));
+        }
+        assert!(a.notes.windows(2).all(|w| w[0].end <= w[1].start));
+    }
+}

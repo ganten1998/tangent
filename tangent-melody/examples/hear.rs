@@ -25,7 +25,8 @@
 //! analysis took, and writes the picture to `out.svg` (default: the input's
 //! name with `.svg`). Time runs across, a line a semitone up the side with
 //! its name at the left; the pitch curve is drawn where the voice is
-//! voiced, and each note is a rounded bar at its centre.
+//! voiced (faint where the voicing is less than even odds), and each note
+//! is a rounded bar at its centre, a thin lead-in marking its consonant.
 
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
@@ -210,25 +211,38 @@ fn draw(a: &Analysis, input: &Path, took: f64) -> String {
             0.8 * row
         );
     }
-    // The pitch curve, one polyline per voiced run.
+    // The pitch curve, one polyline per voiced run, faint where the hop is
+    // voiced with less than even odds (the HMM carries the voicing through
+    // short weak stretches, and a pitch there is a guess).
     let mut run: Vec<(f64, f64)> = Vec::new();
-    let flush = |run: &mut Vec<(f64, f64)>, s: &mut String| {
+    let flush = |run: &mut Vec<(f64, f64)>, weak: bool, s: &mut String| {
+        let opacity = if weak { 0.3 } else { 1.0 };
         if run.len() >= 2 {
             let pts: Vec<String> = run.iter().map(|(px, py)| format!("{px:.1},{py:.1}")).collect();
-            let _ = writeln!(s, r##"<polyline points="{}" fill="none" stroke="#2c5aa0" stroke-width="1.3"/>"##, pts.join(" "));
+            let _ = writeln!(s, r##"<polyline points="{}" fill="none" stroke="#2c5aa0" stroke-width="1.3" stroke-opacity="{opacity}"/>"##, pts.join(" "));
         } else if let Some((px, py)) = run.first() {
-            let _ = writeln!(s, r##"<circle cx="{px:.1}" cy="{py:.1}" r="1" fill="#2c5aa0"/>"##);
+            let _ = writeln!(s, r##"<circle cx="{px:.1}" cy="{py:.1}" r="1" fill="#2c5aa0" fill-opacity="{opacity}"/>"##);
         }
         run.clear();
     };
+    let mut weak_run = false;
     for (h, &c) in a.f0_cents.iter().enumerate() {
-        if c.is_finite() {
-            run.push((x(h as f64 * a.hop_s), y(f64::from(c))));
-        } else {
-            flush(&mut run, &mut s);
+        if !c.is_finite() {
+            flush(&mut run, weak_run, &mut s);
+            continue;
         }
+        let weak = a.voiced.get(h).is_some_and(|&v| v < 128);
+        let p = (x(h as f64 * a.hop_s), y(f64::from(c)));
+        if weak != weak_run && !run.is_empty() {
+            // Change of class: the joining segment belongs to both.
+            let last = run[run.len() - 1];
+            flush(&mut run, weak_run, &mut s);
+            run.push(last);
+        }
+        weak_run = weak;
+        run.push(p);
     }
-    flush(&mut run, &mut s);
+    flush(&mut run, weak_run, &mut s);
     s.push_str("</svg>\n");
     s
 }

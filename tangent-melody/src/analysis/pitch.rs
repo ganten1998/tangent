@@ -156,9 +156,12 @@ pub(super) struct PitchTrack {
     hops: usize,
     decided: usize,
     prior: Prior,
-    /// Scratch: the unvoiced predecessors, padded with `dmax` minus
-    /// infinities each side.
+    /// Scratch: the best predecessors, padded with `dmax` minus infinities
+    /// each side; the next hop's scores; the best way into each bin.
     pad: Vec<f32>,
+    next_v: Vec<f32>,
+    next_u: Vec<f32>,
+    into: Vec<f32>,
 }
 
 impl PitchTrack {
@@ -192,6 +195,9 @@ impl PitchTrack {
             decided: 0,
             prior: Prior { mean: 0.0, count: 0 },
             pad: vec![f32::NEG_INFINITY; m + 2 * dmax],
+            next_v: vec![f32::NEG_INFINITY; m],
+            next_u: vec![f32::NEG_INFINITY; m],
+            into: vec![f32::NEG_INFINITY; m],
         }
     }
 
@@ -225,13 +231,13 @@ impl PitchTrack {
             }
         }
         let here = self.slot(self.hops);
-        let mut new_v = vec![f32::NEG_INFINITY; m];
-        let mut new_u = vec![em_u; m];
+        self.next_v.fill(f32::NEG_INFINITY);
+        self.next_u.fill(em_u);
         if self.hops == 0 {
             // Start unvoiced; a voiced start pays one switch.
             for &(b, mass) in &bins[..nb] {
                 if mass > 0.0 {
-                    new_v[b] = detmath::ln(mass) as f32 + self.switch;
+                    self.next_v[b] = detmath::ln(mass) as f32 + self.switch;
                 }
             }
         } else {
@@ -242,13 +248,13 @@ impl PitchTrack {
             for i in 0..m {
                 self.pad[i + dmax] = (pu[i] + self.stay).max(pv[i] + self.switch);
             }
-            let mut best = vec![f32::NEG_INFINITY; m];
+            self.into.fill(f32::NEG_INFINITY);
             for (di, &lt) in self.logt.iter().enumerate() {
-                for (b, &s) in best.iter_mut().zip(&self.pad[di..di + m]) {
+                for (b, &s) in self.into.iter_mut().zip(&self.pad[di..di + m]) {
                     *b = b.max(s + lt);
                 }
             }
-            for (u, b) in new_u.iter_mut().zip(&best) {
+            for (u, b) in self.next_u.iter_mut().zip(&self.into) {
                 *u = em_u + b;
             }
             // Voiced, sparse: only bins a candidate fell in.
@@ -263,18 +269,18 @@ impl PitchTrack {
                     let lt = self.logt[i + dmax - j];
                     b = b.max((pv[i] + self.stay).max(pu[i] + self.switch) + lt);
                 }
-                new_v[j] = detmath::ln(mass) as f32 + b;
+                self.next_v[j] = detmath::ln(mass) as f32 + b;
             }
         }
         // Normalise so the scores stay near zero.
-        let top = new_v.iter().chain(new_u.iter()).fold(f32::NEG_INFINITY, |a, &b| a.max(b));
+        let top = self.next_v.iter().chain(self.next_u.iter()).fold(f32::NEG_INFINITY, |a, &b| a.max(b));
         if top.is_finite() {
-            for v in new_v.iter_mut().chain(new_u.iter_mut()) {
+            for v in self.next_v.iter_mut().chain(self.next_u.iter_mut()) {
                 *v -= top;
             }
         }
-        self.ring_v[here * m..(here + 1) * m].copy_from_slice(&new_v);
-        self.ring_u[here * m..(here + 1) * m].copy_from_slice(&new_u);
+        self.ring_v[here * m..(here + 1) * m].copy_from_slice(&self.next_v);
+        self.ring_u[here * m..(here + 1) * m].copy_from_slice(&self.next_u);
         self.ring_obs[here] = obs;
         self.hops += 1;
         if self.hops > self.lag {
@@ -372,21 +378,24 @@ impl PitchTrack {
         if !voiced {
             return Decision { cents: f32::NAN, alt: f32::NAN, pv };
         }
-        let chosen = best_cand(obs.cands().iter().copied().filter(|c| self.bin(c.cents) == bin).collect::<Vec<_>>().as_slice());
+        let mut chosen: Option<Cand> = None;
+        for c in obs.cands() {
+            if self.bin(c.cents) == bin && chosen.is_none_or(|b| c.p > b.p) {
+                chosen = Some(*c);
+            }
+        }
         let Some(chosen) = chosen else {
             // Unreachable on a valid path (a voiced state needs a candidate);
             // answered as unvoiced rather than invented.
             return Decision { cents: f32::NAN, alt: f32::NAN, pv };
         };
-        let alt = best_cand(
-            obs.cands()
-                .iter()
-                .copied()
-                .filter(|c| (c.cents - chosen.cents).abs() > ALT_APART_C)
-                .collect::<Vec<_>>()
-                .as_slice(),
-        )
-        .map_or(f32::NAN, |c| c.cents);
+        let mut alt: Option<Cand> = None;
+        for c in obs.cands() {
+            if (c.cents - chosen.cents).abs() > ALT_APART_C && alt.is_none_or(|b| c.p > b.p) {
+                alt = Some(*c);
+            }
+        }
+        let alt = alt.map_or(f32::NAN, |c| c.cents);
         Decision { cents: chosen.cents, alt, pv }
     }
 }
