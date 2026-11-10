@@ -6,7 +6,8 @@
 //! most about 215 cents wide per 5 ms hop (pYIN's 25 bins per 5.8 ms frame,
 //! scaled to this hop), a voicing switch probability of 0.01. A voiced
 //! state's observation is the candidate mass in its bin and an unvoiced
-//! state's is the mass left over, spread over the bins.
+//! state's is a fixed share of the mass left over (see [`UNVOICED_SHARE`]
+//! for why not pYIN's spread over the bins).
 //!
 //! **What it answers is the exact candidate**, never a bin centre: a
 //! voiced state is only possible where a candidate fell, so the decoded bin
@@ -43,6 +44,19 @@ const SWITCH: f64 = 0.01;
 /// The least unvoiced mass an observation is credited with, so a hop of
 /// perfect periodicity does not make unvoiced impossible.
 const MIN_UNVOICED: f64 = 1e-3;
+/// **The share of a hop's unvoiced mass each unvoiced state sees**, the
+/// same whatever the bin width. pYIN as librosa writes it spreads the mass
+/// over the bins (`1 / M`, 1/561 here), which makes the decoder M times
+/// keener on a voiced state than on an unvoiced one and ties the voicing to
+/// the grid: measured, 10-cent bins voiced 7 hops of breath (F5's bar is 9)
+/// and 20-cent bins none. Swept (VDE on the synthetic phrase at 48 kHz,
+/// voiced hops of breath, the owner's v02 and v05 looked at):
+/// 1/561: 1.11 %, 7; 0.01: 1.06 %, 0; 0.03: 0.66 %, 0; 0.1: 0.60 %, 0 but
+/// v02's low voice starts to lose voiced hops inside a note; 0.3: 0.86 %
+/// (now too unvoiced); 1: 1.11 %. At 0.03 the stray blips on the owner's
+/// takes (a B3 a hop long between two notes, a climb to B3 after a phrase)
+/// are gone and no note is lost or split.
+const UNVOICED_SHARE: f64 = 0.03;
 /// The octave prior's width, cents.
 const PRIOR_SIGMA_C: f64 = 800.0;
 /// Confident hops seen before the prior applies.
@@ -170,7 +184,7 @@ impl PitchTrack {
             logt,
             stay: detmath::ln(1.0 - SWITCH) as f32,
             switch: detmath::ln(SWITCH) as f32,
-            ln_unvoiced_share: -detmath::ln(m as f64),
+            ln_unvoiced_share: detmath::ln(UNVOICED_SHARE),
             ring_v: vec![f32::NEG_INFINITY; slots * m],
             ring_u: vec![f32::NEG_INFINITY; slots * m],
             ring_obs: vec![Obs::default(); slots],

@@ -106,7 +106,9 @@ pub struct Detected {
     pub vowel: u64,
     /// One past the last frame of the note.
     pub end: u64,
-    /// The note's centre in cents of MIDI ([`crate::shape::centre`]).
+    /// The note's centre in cents of MIDI ([`crate::shape::centre`] of its
+    /// body: a scoop into the note or a fall out of it that the analysis
+    /// joined to it counts as its attack or release, and is left out).
     pub centre_c: f32,
     /// How sure the note HMM is, 0 to 1. Drawn, never used to drop a note.
     pub confidence: f32,

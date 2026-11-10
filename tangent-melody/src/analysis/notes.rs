@@ -18,6 +18,19 @@
 //! onsets: the hop just before an onset is made unvoiced for the note HMM,
 //! which cuts any note running through it, and no merge crosses an onset.
 //!
+//! **The prune and the merges** (DESIGN-INPUTS 3.1 stage 8, in hop order):
+//! neighbours on one pitch (within a note pitch, 33 cents) less than 50 ms
+//! apart are one note unless an onset parts them; a note under 100 ms joins
+//! a neighbour on its pitch, or is dropped. One departure from the design's
+//! rule, measured on the owner's vocals: a short fragment whose voicing runs
+//! straight into a neighbour, with no gap and no onset, joins that
+//! neighbour whatever its pitch (the following one first), because it is a
+//! scoop into the note or a fall out of it, which the HMM grouped apart
+//! because it paused on the way. Dropped, it left the note's vowel up to
+//! 200 ms after the voice began. A note's centre is taken over its body,
+//! the part that was not such a fragment: the design's "Attack-state
+//! frames out".
+//!
 //! **Emitted once.** A note leaves this stage only when nothing that comes
 //! later can change it: the next note has been seen far enough to know it
 //! will not be merged into it, or the voicing has stayed off long enough
@@ -61,6 +74,14 @@ const MIN_NOTE_HOPS: usize = 20;
 const CONSONANT_MAX_HOPS: usize = 40;
 const CONSONANT_RANGE_DB: i16 = 35;
 const CONSONANT_FLOOR_DB: i16 = -75;
+/// The walk back crosses at most this many quiet hops (20 ms, a voice
+/// onset time) to reach a plosive's burst, which must be at most this far
+/// under the vowel, dB: a fading tail of the note before is not a burst.
+const CONSONANT_GAP_HOPS: usize = 4;
+const CONSONANT_BURST_DB: i16 = 25;
+/// A hop this sure of its voicing is sung, and ends the walk; a weaker one
+/// outside any note is part of the consonant.
+const CONSONANT_SUNG_PV: f32 = 0.5;
 /// A host onset this close before the walked-back start still marks it, s.
 const ONSET_SNAP_S: f64 = 0.030;
 
@@ -373,19 +394,46 @@ impl NoteHmm {
     }
 }
 
-/// A note as the HMM grouped it: its first and last voiced hops and its
-/// note pitch at each end.
+/// A note as the HMM grouped it (and the merges joined it): its first and
+/// last voiced hops, its note pitch at each end, and its body: the hops of
+/// the note proper, without the fragments it absorbed; `None` for a chain
+/// of fragments with no note in it yet.
 #[derive(Debug, Clone, Copy)]
 struct Raw {
     h0: usize,
     h1: usize,
     pitch_first: usize,
     pitch_last: usize,
+    body: Option<(usize, usize)>,
 }
 
 impl Raw {
-    fn len(&self) -> usize {
-        self.h1 + 1 - self.h0
+    fn new(h0: usize, h1: usize, pitch_first: usize, pitch_last: usize) -> Self {
+        Self { h0, h1, pitch_first, pitch_last, body: Some((h0, h1)) }
+    }
+
+    /// Under 100 ms of note proper: a fragment.
+    fn short(&self) -> bool {
+        self.body.is_none_or(|(a, b)| b + 1 - a < MIN_NOTE_HOPS)
+    }
+
+    /// One note with the next on its pitch: the bodies and what lies
+    /// between them are one body.
+    fn joined_same(self, b: Raw) -> Raw {
+        let first = self.body.map_or(self.h0, |x| x.0);
+        let last = b.body.map_or(b.h1, |x| x.1);
+        Raw { h0: self.h0, h1: b.h1, pitch_first: self.pitch_first, pitch_last: b.pitch_last, body: Some((first, last)) }
+    }
+
+    /// A fragment and the note it runs into or out of (or two fragments):
+    /// the note's pitch and body are the whole's.
+    fn joined_touching(self, b: Raw) -> Raw {
+        let (pitch_first, pitch_last, body) = match (self.short(), b.short()) {
+            (false, _) => (self.pitch_first, self.pitch_last, self.body),
+            (true, false) => (b.pitch_first, b.pitch_last, b.body),
+            (true, true) => (self.pitch_first, b.pitch_last, None),
+        };
+        Raw { h0: self.h0, h1: b.h1, pitch_first, pitch_last, body }
     }
 }
 
@@ -485,7 +533,7 @@ impl NoteStage {
     fn close(&mut self) {
         if let Some(o) = self.open.take() {
             if let Some(h0) = o.first_voiced {
-                self.pending.push(Raw { h0, h1: o.last_voiced, pitch_first: o.pitch_first, pitch_last: o.pitch_last });
+                self.pending.push(Raw::new(h0, o.last_voiced, o.pitch_first, o.pitch_last));
             }
         }
     }
@@ -523,20 +571,55 @@ impl NoteStage {
         self.forced.get(i).is_some_and(|&h| h < b)
     }
 
-    /// Emits or drops every pending note whose fate is sealed.
+    /// Pending note `i`, or past the pending ones the open note if it has
+    /// voicing in it (and then `false`: not complete).
+    fn item(&self, i: usize) -> Option<(Raw, bool)> {
+        match self.pending.get(i) {
+            Some(&b) => Some((b, true)),
+            None if i == self.pending.len() => {
+                self.open.and_then(|o| o.first_voiced.map(|h0| (Raw::new(h0, o.last_voiced, o.pitch_first, o.pitch_last), false)))
+            }
+            None => None,
+        }
+    }
+
+    /// Whether `b` follows `a` with no gap in the voicing and no onset.
+    fn touch(&self, a: &Raw, b: &Raw) -> bool {
+        b.h0 == a.h1 + 1 && !self.onset_between(a.h1, b.h0)
+    }
+
+    /// **Where the chain of touching fragments from item `i` leads**: into a
+    /// note (`Some(true)`), or out into a gap (`Some(false)`); `None` while
+    /// that cannot be known yet.
+    fn chain_reaches_note(&self, mut i: usize) -> Option<bool> {
+        loop {
+            let (e, done) = self.item(i)?;
+            if !e.short() {
+                return Some(true);
+            }
+            if !done {
+                return None;
+            }
+            // A complete fragment: a touching successor would already be
+            // visible, as the next item.
+            match self.item(i + 1) {
+                Some((n, _)) if self.touch(&e, &n) => i += 1,
+                _ => return Some(false),
+            }
+        }
+    }
+
+    /// Emits or drops every pending note whose fate is sealed: decided on
+    /// the head note and what follows it, waiting whenever what follows is
+    /// not known well enough yet.
     fn settle(&mut self, c: &Curves<'_>) {
         let Some(frontier) = self.frontier else {
             return;
         };
         while let Some(&a) = self.pending.first() {
-            // The next note: complete, or still open with voicing in it.
-            let next: Option<(Raw, bool)> = match self.pending.get(1) {
-                Some(&b) => Some((b, true)),
-                None => self.open.and_then(|o| {
-                    o.first_voiced.map(|h0| (Raw { h0, h1: o.last_voiced, pitch_first: o.pitch_first, pitch_last: o.pitch_last }, false))
-                }),
-            };
-            let Some((b, complete)) = next else {
+            let Some((b, b_done)) = self.item(1) else {
+                // Nothing has followed: once the gap is past merging, nothing
+                // can.
                 if frontier >= a.h1 + MERGE_GAP_HOPS {
                     self.resolve_alone(c);
                     continue;
@@ -544,30 +627,59 @@ impl NoteStage {
                 return;
             };
             let gap = b.h0 - a.h1 - 1;
-            let adjacent = gap < MERGE_GAP_HOPS && a.pitch_last.abs_diff(b.pitch_first) <= 1;
-            if !adjacent {
+            let onset = self.onset_between(a.h1, b.h0);
+            let same = gap < MERGE_GAP_HOPS && a.pitch_last.abs_diff(b.pitch_first) <= 1;
+            // Same pitch and near: one note, unless an onset parts two long
+            // ones (an open note that is still short may yet be long).
+            if same && (!onset || a.short() || b.short()) {
+                if !b_done {
+                    return;
+                }
+                self.pending[0] = a.joined_same(b);
+                self.pending.remove(1);
+                continue;
+            }
+            if !self.touch(&a, &b) || (!a.short() && !b.short()) {
                 self.resolve_alone(c);
                 continue;
             }
-            let merge_when_complete = !self.onset_between(a.h1, b.h0) || a.len() < MIN_NOTE_HOPS;
-            if !merge_when_complete && b.len() >= MIN_NOTE_HOPS {
-                // Across an onset, both long: two notes.
-                self.resolve_alone(c);
-                continue;
+            if a.short() {
+                // A fragment: it scoops into the note its chain leads to, or,
+                // leading nowhere, is dropped.
+                match self.chain_reaches_note(1) {
+                    None => return,
+                    Some(false) => {
+                        self.resolve_alone(c);
+                        continue;
+                    }
+                    Some(true) => {
+                        if !b_done {
+                            return;
+                        }
+                    }
+                }
+            } else {
+                // A note, and a fragment after it: the fragment falls out of
+                // this note, unless its chain scoops into the next one.
+                match self.chain_reaches_note(1) {
+                    None => return,
+                    Some(true) => {
+                        self.resolve_alone(c);
+                        continue;
+                    }
+                    Some(false) => {}
+                }
             }
-            if !complete {
-                return;
-            }
-            self.pending[0] = Raw { h0: a.h0, h1: b.h1, pitch_first: a.pitch_first, pitch_last: b.pitch_last };
+            self.pending[0] = a.joined_touching(b);
             self.pending.remove(1);
         }
     }
 
     /// The head note has nothing to merge with: emit it, or drop it if it
-    /// is too short to be a note.
+    /// has under 100 ms of note proper.
     fn resolve_alone(&mut self, c: &Curves<'_>) {
         let a = self.pending.remove(0);
-        if a.len() >= MIN_NOTE_HOPS {
+        if !a.short() {
             let d = self.detected(a, c);
             self.last = Some((a.h1, d.end));
             self.out.push(d);
@@ -580,13 +692,25 @@ impl NoteStage {
         let vowel = frame(a.h0 as f64 - 0.5);
         let end = frame(a.h1 as f64 + 0.5).min(c.frames).max(vowel + 1);
         // The consonant: back over unvoiced hops loud enough to be part of
-        // the note, never into the previous note.
+        // the note (across a short silence, to a plosive's burst), never
+        // into the previous note.
         let lower = self.last.map_or(0, |(h1, _)| h1 + 1).max(a.h0.saturating_sub(CONSONANT_MAX_HOPS));
         let reference = c.energy[a.h0..=a.h1.min(a.h0 + MIN_NOTE_HOPS - 1)].iter().map(|&e| i16::from(e)).max().unwrap_or(i16::from(i8::MIN));
         let floor = (reference - CONSONANT_RANGE_DB).max(CONSONANT_FLOOR_DB);
-        let mut k = a.h0;
-        while k > lower && !c.f0[k - 1].is_finite() && i16::from(c.energy[k - 1]) >= floor {
-            k -= 1;
+        let burst = reference - CONSONANT_BURST_DB;
+        let (mut k, mut at, mut quiet) = (a.h0, a.h0, 0usize);
+        while at > lower && !(c.f0[at - 1].is_finite() && c.pv[at - 1] >= CONSONANT_SUNG_PV) {
+            at -= 1;
+            let e = i16::from(c.energy[at]);
+            if e >= if quiet == 0 { floor } else { burst } {
+                k = at;
+                quiet = 0;
+            } else {
+                quiet += 1;
+                if quiet > CONSONANT_GAP_HOPS {
+                    break;
+                }
+            }
         }
         let prev_end = self.last.map_or(0, |(_, e)| e);
         let mut start = if k == a.h0 { vowel } else { frame(k as f64 - 0.5).max(prev_end).min(vowel) };
@@ -599,7 +723,12 @@ impl NoteStage {
                 start = o;
             }
         }
-        let hops = super::hops_span(hf, c.f0.len(), vowel, end);
+        // The centre of the body: a scoop or a fall the note absorbed is its
+        // attack and release, not where it is sung.
+        let (b0, b1) = a.body.unwrap_or((a.h0, a.h1));
+        let body_vowel = frame(b0 as f64 - 0.5);
+        let body_end = frame(b1 as f64 + 0.5).min(c.frames).max(body_vowel + 1);
+        let hops = super::hops_span(hf, c.f0.len(), body_vowel, body_end);
         let centre_c = crate::shape::centre_of(c.f0, c.voiced, c.energy, hops, c.hop_s);
         let (mut sum, mut n) = (0.0f64, 0u32);
         for h in a.h0..=a.h1 {
