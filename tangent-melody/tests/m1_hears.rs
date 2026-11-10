@@ -334,6 +334,40 @@ fn n2_repeated_syllables_on_one_pitch_are_split_at_their_onsets() {
     }
 }
 
+/// **The host's onsets split what the pitch alone cannot.** Five syllables
+/// sung on one pitch with no gap in the voicing and no change of pitch are,
+/// to a pitch tracker, one long note; the host's transient detector hears
+/// the five attacks and hands them over. With its onsets there are five
+/// notes, each beginning within 15 ms of its onset; without them, one. (The
+/// lane's builder found that no test here made the onsets change a note,
+/// and it was right.)
+#[test]
+fn the_hosts_onsets_split_syllables_the_pitch_cannot() {
+    const RATE: u32 = 48_000;
+    let spec = (0..5).fold(VoiceSpec::new(RATE), |s, k| {
+        let note = SynthNote::new(6400.0, 0.36);
+        s.note(if k == 0 { note } else { note.onset(Onset::Legato(0.02)) })
+    });
+    let (mono, truth) = sing(&spec);
+    let alone = whole(&mono, RATE);
+    assert_eq!(alone.notes.len(), 1, "one unbroken pitch with no onsets is {} notes: {:?}", alone.notes.len(), alone.notes);
+    let onsets: Vec<f64> = truth.notes.iter().skip(1).map(|n| n.start as f64 / f64::from(RATE)).collect();
+    let split = analyse(&mono, 1, RATE, &onsets, &Options::default());
+    assert_eq!(split.notes.len(), 5, "five syllables with their onsets handed over are {} notes: {:?}", split.notes.len(), split.notes);
+    let fifteen_ms = u64::from(RATE) * 15 / 1000;
+    for (d, t) in split.notes.iter().zip(&truth.notes).skip(1) {
+        assert!(
+            d.start.abs_diff(t.start) <= fifteen_ms,
+            "a syllable that began at frame {} was split at {} (over 15 ms off)",
+            t.start,
+            d.start
+        );
+    }
+    for pair in split.notes.windows(2) {
+        assert!(pair[0].end <= pair[1].start, "two notes overlap: {pair:?}");
+    }
+}
+
 /// **A legato pair is two notes.** A glide of 60 ms between two pitches a
 /// tone apart, the voicing never stopping (the corpus's v09 in miniature):
 /// two notes, split inside the glide.
