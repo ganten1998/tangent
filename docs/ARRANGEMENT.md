@@ -171,7 +171,12 @@ channels play back their clips and nothing else. "Ready to play" and
 
 - **Dropping audio on an EMPTY lane makes that channel AUDIO** and lands
   the clip. Dropping on a MIDI lane refuses with one status-line sentence.
-  *(Approved by the owner.)*
+  *(Approved by the owner.)* (Reversed 2026-11-10, ruling 3 of
+  `docs/design/arrangement-route-drag-and-any-clip.md`: an audio clip goes
+  onto any track that is not a bus, by a drop, Insert Media, a drag, a
+  group drag and a paste alike, and a MIDI track holding one stays a MIDI
+  track, because a track's kind is what it takes in. Audio dropped on
+  nothing still looks past the MIDI tracks first, `lane_for_audio`.)
 - **What an armed lane records**: an AUDIO channel records its input pick;
   a MIDI channel records the notes played into it (same routing the
   monitor already uses).
@@ -934,7 +939,8 @@ channels play back their clips and nothing else. "Ready to play" and
 - **4.58.0 — clips travel**: a clip DRAGS ACROSS LANES as well as
   along them (the row under the hand retargets it; the import rules
   hold — MIDI never lands on an audio channel, audio never on a MIDI
-  one, an unused lane takes either), and `.mid`/`.midi`/`.smf` files
+  one, an unused lane takes either; both halves since lifted, MIDI in
+  4.62.0 and audio on 2026-11-10), and `.mid`/`.midi`/`.smf` files
   DROP IN from the outside world as MIDI clips — a hand-rolled SMF
   reader in `tangent-ui/src/smf_read.rs` (format 0/1, running status,
   tempo map, metrical division only; the firewall keeps `midly` out),
@@ -1034,7 +1040,12 @@ channels play back their clips and nothing else. "Ready to play" and
   box — still work). Defaults: 1/4 grid in both views, DARK arrange
   and editor (theory stays light), band colour 97,55,58 from last
   time. MIDI clips go ANYWHERE — draw, drop, drag, paste — an audio
-  channel just doesn't sound them. Arrange dials reset on
+  channel just doesn't sound them. (Audio clips go anywhere but a bus
+  too since 2026-11-10, ruling 3 of
+  `docs/design/arrangement-route-drag-and-any-clip.md`. Whether a MIDI
+  clip on an audio channel sounds is open there, ruling 4, for the
+  owner: today the answer can differ between playing and exporting.)
+  Arrange dials reset on
   double-click like the desk's; paste lands on the SELECTED channel;
   Shift+1 works (the chord arrives as `!`, a key egui names); the
   heart answers on every drawn pixel; a seam at every channel

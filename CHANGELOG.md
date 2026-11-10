@@ -9,6 +9,20 @@ Versions 1.x are the original Python/Qt app; 2.x is the Rust rewrite.
 
 ## [Unreleased]
 
+### Added
+
+- **A track is routed by dragging its routing button onto another track.**
+  In the arrangement, press a track's routing button, drag, and let go over
+  another track's row, on its header or out on its lane; in the mixer, drag
+  a strip's routing button onto another strip. The track's sound goes into
+  that track, exactly as if you had added the route in the routing window,
+  and one undo takes it back. While you drag, a line follows the pointer and
+  the track that would take the route lights up. A track that cannot take
+  it stays dark (the track itself, a folder, an empty slot, a track that
+  already feeds this one, or one it already goes to), and letting go there
+  makes nothing and says why. A click on the button still opens the routing
+  window.
+
 ### Fixed
 
 - **Live monitoring through one interface is a buffer closer.** On macOS,
@@ -82,6 +96,14 @@ Versions 1.x are the original Python/Qt app; 2.x is the Rust rewrite.
   which it now does within a quarter of a second.
 - **The metronome running on its own and the IR Wizard follow the meters'
   pace** while the window is in the background.
+- **An audio clip can go on a MIDI track.** Dropping an audio file on a
+  MIDI track, choosing Insert Media on one, and dragging an audio clip, or
+  a group of clips, onto one all refused ("a MIDI lane cannot take an audio
+  file") or left the clip where it was, while pasting one there worked. All
+  of them land the clip now. It plays, and the track stays a MIDI track,
+  recording from its MIDI input as before. A bus still holds no clips, and
+  an audio file dropped on empty space still looks for an empty or audio
+  track before a MIDI one.
 
 ## [5.3.0] - 2026-10-20
 

@@ -42,6 +42,21 @@ a third flag (`strip_folder_shut`). Consequences, all deliberate:
   a drag that comes home EJECTS in place (tail child by flag, middle
   child just past the run). Both gestures are pinned by event-level
   simulations in `app.rs` tests.
+- **The routing control has a drag of its own, in both views**
+  (2026-11-10, ruling 1 of
+  `docs/design/arrangement-route-drag-and-any-clip.md`). The arrangement
+  header's routing control or the mixer strip's routing button, carried
+  past eight points and let go over another row or strip, routes the
+  track into it through `route_track_to`, the routing window's own road,
+  as one undo moment. While it is out a line runs from the control to
+  the hand, and the row under the hand wears the folder-attach fill when
+  it would take the route and nothing when it would not. Let go over a
+  row that cannot take it (the track itself, a folder, an empty row, a
+  row that already feeds it, a route already there) and nothing is made
+  and the refusal is said in one sentence; let go over nothing and
+  nothing happens. A click still opens the routing window, at the
+  release. It never reorders and never changes membership: the name and
+  the number carry a track, the routing control routes it.
 
 ## No Untitled folders. Period.
 
