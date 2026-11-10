@@ -3574,6 +3574,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "tangent-melody"
+version = "5.3.1-dev"
+dependencies = [
+ "serde",
+ "serde_json",
+ "tangent-melody",
+]
+
+[[package]]
 name = "tangent-record"
 version = "5.3.1-dev"
 dependencies = [

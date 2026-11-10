@@ -1,0 +1,43 @@
+[package]
+# Melody's DSP and edit math. MIT, like everything else in this repo.
+#
+# Pure on purpose: pitch analysis, the note model, the macros and the two
+# render backends are arithmetic over buffers, and the GUI (for its preview
+# and its view data) and the binary (for the renders it plays) both need the
+# SAME arithmetic. So it lives below both of them, where either can call it
+# and neither can be called from it. No egui, no host crate, no audio device:
+# the binary's transient detector reaches the analysis as a slice of onset
+# seconds, because this crate cannot see the binary and must never be able to.
+#
+# Its own FFT, for the reason `tangent/src/stretch.rs` writes its own: two
+# hundred lines are cheaper than a dependency tree, and the analysis and the
+# renderers want the same one.
+name = "tangent-melody"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[features]
+# **The synthetic singer** (`synth`): a generator of test vocals with an
+# answer key. Always on under `cfg(test)`; this feature is for the OTHER
+# crates' test builds and the offline harnesses, which turn it on from a
+# `[dev-dependencies]` line so no shipped build compiles it.
+synth = []
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+# The same two features as tangent-ui, for the same reason: what this crate
+# writes is read back into the document, and undo and the unsaved asterisk
+# lean on `to_json(from_json(x)) == x`. See the note in tangent-ui's manifest.
+serde_json = { version = "1", features = ["preserve_order", "float_roundtrip"] }
+
+[dev-dependencies]
+# The synthetic singer for this crate's own `tests/`: an integration test
+# links the library as any other crate does, without `cfg(test)`, so the
+# feature has to come from a line. A dev-dependency's features reach test
+# builds alone (resolver 2), the road `tangent-core` takes for `test-home`.
+tangent-melody = { path = ".", features = ["synth"] }
+
+[lints]
+workspace = true
