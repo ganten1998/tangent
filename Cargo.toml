@@ -85,6 +85,60 @@ opt-level = 3
 lto = true
 strip = true
 
+# **The tests are compiled at opt-level 1, and that is the whole of why the
+# suite takes a minute and not eleven.**
+#
+# Measured 2026-11-09 on the machine the gate runs on (15 cores), the same
+# tree both ways: `cargo test --workspace` ran its binaries in 687 s
+# unoptimised and in 54 s at level 1. All but a minute of the 687 was the
+# binary's own suite (625 s), and four fifths of THAT was 131 tests that
+# each render seconds of the modelled instruments, the tape or the denoiser
+# through code the compiler had been told not to optimise; one of them alone
+# (thirty seconds of pedalled chords through the sympathetic strings) took
+# 460 s, which no number of cores can shorten. Every test still runs, and
+# they are the same tests: nothing was thinned to get here.
+#
+# What it costs: nothing that was measured. A rebuild after an edit to the
+# engine took 14 to 16 s at level 1 against 12 to 25 s at level 0, because
+# with incremental compilation the time is the front end and the link.
+# What it keeps: the debug build's assertions and overflow checks, which a
+# test profile has at any level, so a `debug_assert!` still fires here and
+# not in the release leg.
+#
+# **Level 1 and not 2.** Level 2 ran the same suite in 47 s and failed one
+# test of the test harness itself (`rt_alloc`'s counter counted no
+# allocation where the optimiser had removed the one it was shown). Seven
+# seconds do not buy a test that has to be rewritten around an optimiser.
+#
+# The render goldens are pinned to the bit and pass at 0, at 1, at 2 and in
+# the release leg: one more profile that agrees.
+[profile.test]
+opt-level = 1
+
+# **And the vendored cpal is NOT optimised under test**, because at level 1
+# its macOS device list is a segfault and this directory's rule is that
+# macOS builds upstream's bytes.
+#
+# `src/host/coreaudio/macos/enumerate.rs` and `mod.rs` hand CoreAudio a
+# pointer made from a SHARED reference to an immutable local
+# (`let data_size = 0u32; ... NonNull::from(&data_size)`) for CoreAudio to
+# write the size through, thirteen times. Writing through that pointer is
+# undefined, and at level 1 and 2 the compiler does what it is entitled to:
+# it reads `data_size` as the zero it was declared with, reserves a list of
+# no devices, and CoreAudio writes eight device IDs through a dangling
+# pointer (`devices::tests::no_chosen_input_means_only_the_outputs_own_box_
+# may_open`, EXC_BAD_ACCESS at address 4 inside `HALDeviceList::GetData`,
+# called from `enumerate.rs:43`). At level 0 nothing folds, and the release
+# build that ships has not folded it either, on this toolchain: that is
+# luck with a pinned compiler, not a property of the code. The fix is
+# `let mut` and `&mut` at those thirteen sites, it belongs upstream, and
+# taking it here ends "the same binary as crates.io" on macOS, which is the
+# owner's call and not this profile's (`tangent-record/vendor/README.md`).
+# Until then the copy is compiled under test exactly as it was before this
+# profile existed.
+[profile.test.package.cpal]
+opt-level = 0
+
 # Shared lint policy. Deliberately narrow: broad groups (clippy::all,
 # clippy::pedantic) are NOT enabled — the scoring ladder in detector.rs trips
 # ~14 style lints whose "fixes" would churn frozen, differential-locked code.
