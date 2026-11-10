@@ -454,6 +454,10 @@ struct Recorder {
     out_block_logged: Option<u32>,
     /// Dropouts already reported, so only the new ones are announced.
     xruns_seen: u64,
+    /// What the monitor ring's rest has already said in the log: the frames
+    /// it had let go of, and whether its ring had been left its block
+    /// (`Engine::monitor_rested`). A new engine counts from nothing.
+    rested_seen: (u64, bool),
     /// The graph's own count of this process's xruns, watched on a timer.
     ///
     /// The authority on a PipeWire desktop, where the client-side counter is
@@ -5491,6 +5495,29 @@ impl DesktopApp {
                 );
                 self.recorder.xruns_seen = xruns;
             }
+            // **The monitor ring's rest, in the log as it happens**
+            // (`instrument::MonitorRest`). The frames are latency the live
+            // input just lost, and the second line is the one case where the
+            // ring said the host was wrong about the device: both are what
+            // somebody reading a log after "the monitor sounded doubled"
+            // needs, and neither is on any panel.
+            let rested = engine.monitor_rested();
+            if rested != self.recorder.rested_seen {
+                let (frames, kept) = rested;
+                let (frames_seen, kept_seen) = self.recorder.rested_seen;
+                if frames > frames_seen {
+                    log::info!(
+                        "monitor: the input ring stood {} frames above what it needs for a                          second, and let them go - the live input is heard that much sooner",
+                        frames - frames_seen,
+                    );
+                }
+                if kept && !kept_seen {
+                    log::warn!(
+                        "monitor: a read came up short soon after the ring was brought to rest -                          this input keeps its spare block from here on"
+                    );
+                }
+                self.recorder.rested_seen = rested;
+            }
             let stalled =
                 self.recorder
                     .engine_watch
@@ -5736,6 +5763,7 @@ impl DesktopApp {
             // A new stream has a new counter; keeping the old high-water mark
             // would hide every dropout the next one has until it beat the last.
             self.recorder.xruns_seen = 0;
+            self.recorder.rested_seen = (0, false);
             // The system FIRST, and before anything is opened: every device
             // lookup in `tangent_record::audio` goes through it, so setting it
             // after the streams were built would open them on the old stack and
@@ -16834,6 +16862,8 @@ impl DesktopApp {
         // guitar through a bay that has not loaded yet is the DI, and it is
         // the loudest thing in the room.
         let racks_ready = !self.armed_racks_pending();
+        // Read before the engine is borrowed, as the line above is.
+        let may_rest = self.monitor_may_rest();
         // **The DX7 voices, for every DX7 lane the bridge just shipped an
         // instance to**: a voice is the strip's OWN cartridge's patch, which
         // the cartridge cache answers (a map lookup, not a file read), and a
@@ -16916,6 +16946,9 @@ impl DesktopApp {
         // rather than a pair of clicks, and the TAKE is untouched: mute
         // decides the take, monitoring decides only the room.
         e.set_monitor_on(self.app.input_monitor() && racks_ready);
+        // **And whether the ring between the two streams may come down to
+        // rest** (`instrument::MonitorRest`), pushed with the switch.
+        e.set_monitor_rest(may_rest);
         // The backing track's level, pushed with the rest for the same
         // reason: the settings are the one live value, so a fader moved, a
         // project loaded and a hand-edited file all arrive by one path.
@@ -21629,6 +21662,7 @@ impl DesktopApp {
                 overload: crate::outpath::OverloadWatch::default(),
                 rate_poll: RatePoll::start(),
                 xruns_seen: 0,
+                rested_seen: (0, false),
                 graph_dropouts: tangent_record::audio::GraphDropouts::start(),
                 graph_floor: tangent_record::audio::graph_clock().map(|g| g.floor()),
                 seen_take: None,
@@ -23234,6 +23268,36 @@ impl DesktopApp {
     /// processing, and a nonlinear one plays its residue for that long - as
     /// it does on Open or New when an empty bay is held beside an occupied
     /// one.
+    /// **Whether the monitor ring may come down to rest**
+    /// (`instrument::MonitorRest`): the host's half of that decision.
+    ///
+    /// The ring keeps a spare input block so that an input block landing a
+    /// moment after the read it was for is not a gap. That can only happen
+    /// where the two streams slip against each other, and on one CoreAudio
+    /// device they do not: the input's and the output's callbacks are served
+    /// in the same cycle of the same device. So the word is given there and
+    /// nowhere else. A second box has a second clock, and on the other
+    /// hosts each stream of one device has a thread of its own.
+    ///
+    /// By name, as `tangent_record::audio::is_second_device` asks it and for
+    /// its reason: two interfaces of one model read as one device here, and
+    /// the engine does not take this word alone (the ring has to show a
+    /// second of spare frames first, and a short read after a rest ends it
+    /// for that ring).
+    ///
+    /// **Not during a take.** A rest drops frames of the live input, which
+    /// is in the take: nothing housekeeping does may cut a recording.
+    #[cfg(feature = "recorder")]
+    fn monitor_may_rest(&self) -> bool {
+        if !cfg!(target_os = "macos") || self.recorder.session.state().is_active() {
+            return false;
+        }
+        match (self.recorder.session.audio_device_name(), self.recorder.engine.as_ref()) {
+            (Some(input), Some(engine)) => input == engine.output().device,
+            _ => false,
+        }
+    }
+
     #[cfg(feature = "recorder")]
     fn armed_racks_pending(&self) -> bool {
         if !self.racks_restoring || self.recorder.engine.is_none() {
