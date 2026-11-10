@@ -91392,3 +91392,11 @@ mod width_tests;
 #[cfg(test)]
 #[path = "app_bus_tests.rs"]
 mod bus_tests;
+
+/// Two arrangement interactions through the app's own roads: a track routed
+/// into another by one road every gesture takes, and an audio clip allowed
+/// on any track that is not a bus
+/// (`docs/design/arrangement-route-drag-and-any-clip.md`).
+#[cfg(test)]
+#[path = "app_arrange_tests.rs"]
+mod arrange_tests;
