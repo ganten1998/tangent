@@ -1,14 +1,24 @@
 //! **What was sung: the pitch curve, the voicing, and the notes.**
 //!
 //! The pipeline (DESIGN-INPUTS 3.1, stages 1 to 9): fold to mono, decimate
-//! to about 16 kHz, YIN difference by FFT with the pYIN threshold prior,
-//! the pYIN pitch-and-voicing HMM (output the exact interpolated candidate
-//! nearest the decoded bin, not the bin centre), a track-level octave prior,
-//! then a three-state note HMM with the host's onsets folded in, a short
-//! prune and a same-pitch merge, and each note's centre from
-//! [`crate::shape::centre`]. Everything is implemented from the papers (de
-//! Cheveigne and Kawahara 2002; Mauch and Dixon 2014; Mauch et al. 2015);
-//! no GPL code is read, let alone ported.
+//! to about 16 kHz, the YIN difference with the pYIN threshold prior
+//! (`front`), the pYIN pitch-and-voicing HMM, which answers the exact
+//! interpolated candidate in the decoded bin and never a bin centre, with
+//! an octave prior (`pitch`), then a three-state note HMM with the host's
+//! onsets folded in, a short prune and a same-pitch merge, and each note's
+//! centre from [`crate::shape::centre`] (`notes`). Everything is
+//! implemented from the papers (de Cheveigne and Kawahara 2002; Mauch and
+//! Dixon 2014; Mauch et al. 2015); no GPL code is read, let alone ported.
+//!
+//! **One pipeline, fixed lag** (`core`). Both HMMs decide hop `t` once hop
+//! `t + Options::lag_hops` has been seen, and decide the last hops of a
+//! decode at its end. [`analyse`] is a stream pushed the whole decode at
+//! once, so a stream finished after any chunking is the same analysis bit
+//! for bit, and a note a running stream shows is final.
+//!
+//! **The same bits on any machine.** No threads, no hash maps, no fused
+//! multiply-add, and every exponential, logarithm, sine and cosine through
+//! `crate::detmath` rather than the platform's library.
 //!
 //! **Derived data**: an [`Analysis`] is never stored in the document. The
 //! host keeps one per resolved FILE (not per clip: a split or a duplicate
@@ -29,6 +39,11 @@ use std::ops::Range as Span;
 use std::sync::Arc;
 
 use crate::HOP_S;
+
+mod core;
+mod front;
+mod notes;
+mod pitch;
 
 /// **Which instrument the tracker listens for**, per track (D16): the f0
 /// search range and the priors tuned to it. Voice is the default.
@@ -193,14 +208,7 @@ impl Analysis {
     /// (index 0 of a note's curve is hop `hops_in(..).start`). Real now.
     #[must_use]
     pub fn hops_in(&self, start: u64, end: u64) -> Span<usize> {
-        let hf = self.hop_frames();
-        if hf <= 0.0 || end <= start {
-            return 0..0;
-        }
-        let first = (start as f64 / hf).ceil() as usize;
-        let past = (end as f64 / hf).ceil() as usize;
-        let past = past.min(self.hops());
-        first.min(past)..past
+        hops_span(self.hop_frames(), self.hops(), start, end)
     }
 
     /// The decode's length in seconds. Real now.
@@ -208,6 +216,18 @@ impl Analysis {
     pub fn duration_s(&self) -> f64 {
         if self.rate == 0 { 0.0 } else { self.frames as f64 / f64::from(self.rate) }
     }
+}
+
+/// [`Analysis::hops_in`] for curves of `hops` hops of `hop_frames` frames,
+/// for the stages that build an analysis before there is one.
+pub(crate) fn hops_span(hop_frames: f64, hops: usize, start: u64, end: u64) -> Span<usize> {
+    if hop_frames <= 0.0 || end <= start {
+        return 0..0;
+    }
+    let first = (start as f64 / hop_frames).ceil() as usize;
+    let past = (end as f64 / hop_frames).ceil() as usize;
+    let past = past.min(hops);
+    first.min(past)..past
 }
 
 /// **How many hops a finished analysis of `frames` holds**: every hop whose
@@ -277,24 +297,13 @@ pub fn content_hash(interleaved: &[f32], channels: usize) -> u64 {
 /// (sorted; may be empty), which the note HMM may split at. The result is
 /// [`Analysis::done`], deterministic (identical bits on any machine and
 /// any worker count), and its `content` is [`content_hash`] of the input.
-#[expect(clippy::todo, reason = "a lane stub: the analysis lane fills it and drops this line")]
 #[must_use]
-pub fn analyse(
-    _interleaved: &[f32],
-    _channels: usize,
-    _rate: u32,
-    _onsets_s: &[f64],
-    _opts: &Options,
-) -> Analysis {
-    // MERGE-ME(melody/analysis): the stage 1-9 pipeline of DESIGN-INPUTS 3.1:
-    // mid fold, decimate to ~16 kHz, YIN-FFT + CMNDF (W 20 ms, hop 5 ms) with
-    // the pYIN Beta(2, 11 1/3) threshold prior, the pYIN HMM at
-    // `opts.bin_c` cents (exact interpolated candidate, Viterbi chunked at
-    // long unvoiced runs), the octave prior, the 3-state note HMM with
-    // `onsets_s` folded in, the 100 ms prune and same-pitch merge, centres
-    // via `shape::centre`, `alt_cents` from the runner-up candidate. Must
-    // equal `Streaming` fed the same audio in any chunking, then finished.
-    todo!()
+pub fn analyse(interleaved: &[f32], channels: usize, rate: u32, onsets_s: &[f64], opts: &Options) -> Analysis {
+    // The stream, pushed the whole decode at once: one pipeline, so a take
+    // analysed as it arrives cannot end anywhere else.
+    let mut s = Streaming::new(channels, rate, opts.clone());
+    s.push(interleaved);
+    s.finish(onsets_s)
 }
 
 /// **Analysis of audio that arrives in pieces**: a take while it records
@@ -309,13 +318,15 @@ pub struct Streaming {
     rate: u32,
     opts: Options,
     frames: u64,
+    core: Box<core::Core>,
 }
 
 impl Streaming {
     /// A stream of `channels`-channel audio at `rate`. Real now.
     #[must_use]
     pub fn new(channels: usize, rate: u32, opts: Options) -> Self {
-        Self { channels: channels.max(1), rate, opts, frames: 0 }
+        let core = Box::new(core::Core::new(channels, rate, &opts));
+        Self { channels: channels.max(1), rate, opts, frames: 0, core }
     }
 
     /// The channel count it was made for. Real now.
@@ -346,37 +357,26 @@ impl Streaming {
     /// **More audio**, interleaved, any length (a partial frame is a
     /// caller's bug). Cheap enough to call sixty times a second from the
     /// host's crew; never blocks, never allocates per sample.
-    #[expect(clippy::todo, reason = "a lane stub: the analysis lane fills it and drops this line")]
-    pub fn push(&mut self, _interleaved: &[f32]) {
-        // MERGE-ME(melody/analysis): decimate and frame incrementally, run
-        // the YIN candidates per new hop, advance the fixed-lag pYIN
-        // (`opts.lag_hops`) and the note HMM, keep a `ContentHasher` going,
-        // and count `self.frames`.
-        todo!()
+    pub fn push(&mut self, interleaved: &[f32]) {
+        self.core.push(interleaved);
+        self.frames = self.core.frames();
     }
 
     /// **What is known so far**, as an [`Analysis`] that is not done: the
     /// curves up to the fixed lag, the notes that have ended before it.
     /// `frames` is what has been pushed.
-    #[expect(clippy::todo, reason = "a lane stub: the analysis lane fills it and drops this line")]
     #[must_use]
     pub fn snapshot(&self) -> Analysis {
-        // MERGE-ME(melody/analysis): an `Analysis` up to the lag edge, with
-        // `analysed_to_s` at that edge and `done == false`. Cheap: Arc the
-        // curves, do not re-run anything.
-        todo!()
+        self.core.snapshot()
     }
 
     /// **The final answer**, with the host's onsets for the whole take (it
     /// runs its transient detector once the take is written). Equal, bit for
     /// bit, to [`analyse`] of the same audio with the same onsets: the
     /// at-Stop handover must not move a single note.
-    #[expect(clippy::todo, reason = "a lane stub: the analysis lane fills it and drops this line")]
     #[must_use]
-    pub fn finish(self, _onsets_s: &[f64]) -> Analysis {
-        // MERGE-ME(melody/analysis): flush the lag, decode the tail, fold in
-        // `onsets_s`, and return a done `Analysis` identical to `analyse`.
-        todo!()
+    pub fn finish(self, onsets_s: &[f64]) -> Analysis {
+        self.core.finish(onsets_s)
     }
 }
 

@@ -52,6 +52,7 @@
 //!   does: [`plan::TimeMap`] converts.
 
 pub mod analysis;
+mod detmath;
 pub mod fft;
 pub mod model;
 pub mod plan;
