@@ -10584,7 +10584,8 @@ impl TangentApp {
         }
         self.arrangement.add_clip(crate::arrangement::ArrClip {
             pedal: import.pedal,
-            bend: Vec::new(),
+            // And the wheel, kept by the pedal's rule (`smf_read`).
+            bend: import.bend,
             kind: crate::arrangement::ClipKind::Midi,
             notes: import.notes,
             lane,
@@ -31241,6 +31242,7 @@ fn matches_stock(d: &crate::arrangement::DeskSnap, shipped: &[(usize, &str)]) ->
                 Vec<crate::arrangement::ArrNote>,
                 Vec<crate::arrangement::ArrPedal>,
                 f64,
+                Vec<crate::arrangement::ArrBend>,
             ),
         > = std::collections::BTreeMap::new();
         let clips: Vec<&crate::arrangement::ArrClip> = self
@@ -31252,7 +31254,7 @@ fn matches_stock(d: &crate::arrangement::DeskSnap, shipped: &[(usize, &str)]) ->
         for c in &clips {
             let entry = by_lane
                 .entry(c.lane)
-                .or_insert_with(|| (Vec::new(), Vec::new(), 0.0));
+                .or_insert_with(|| (Vec::new(), Vec::new(), 0.0, Vec::new()));
             entry.0.extend(crate::arrangement::clip_notes_in_song_time(c));
             entry.2 = entry.2.max(c.start_s + c.len_s);
         }
@@ -31265,6 +31267,13 @@ fn matches_stock(d: &crate::arrangement::DeskSnap, shipped: &[(usize, &str)]) ->
         // and the next one's press were written side by side.
         for (lane, entry) in by_lane.iter_mut() {
             entry.1 = crate::arrangement::lane_pedal_in_song_time(
+                clips.iter().copied().filter(|c| c.lane == *lane),
+            );
+            // And the wheel, joined as playback joins it, the clip that
+            // started last speaking where two overlap
+            // (`lane_bend_in_song_time`). Empty on a lane nobody bent, so a
+            // file with no wheel is written as it always was.
+            entry.3 = crate::arrangement::lane_bend_in_song_time(
                 clips.iter().copied().filter(|c| c.lane == *lane),
             );
         }
@@ -31286,14 +31295,14 @@ fn matches_stock(d: &crate::arrangement::DeskSnap, shipped: &[(usize, &str)]) ->
             .unwrap_or_default();
         let mut written = 0usize;
         let mut failed: Vec<String> = Vec::new();
-        for (lane, (mut notes, mut pedal, end_s)) in by_lane {
+        for (lane, (mut notes, mut pedal, end_s, bend)) in by_lane {
             notes.sort_by(|a, b| {
                 a.at_s.partial_cmp(&b.at_s).unwrap_or(std::cmp::Ordering::Equal)
             });
             pedal.sort_by(|a, b| a.at_s.total_cmp(&b.at_s));
             let name = self.midi_export_stem(lane);
             let bytes =
-                crate::smf_write::write(&name, &notes, &pedal, end_s, &tempo, &meter);
+                crate::smf_write::write(&name, &notes, &pedal, &bend, end_s, &tempo, &meter);
             let at = if several {
                 // A stem for all of them, the first included, and never over
                 // a file that is already there.
@@ -64140,6 +64149,97 @@ mod tests {
             got.pedal
         );
         assert_eq!(damper(2.5), 0, "the pedal stayed down past the last clip's end: {:?}", got.pedal);
+    }
+
+    /// **A `.mid` keeps its wheel in and out.** A bent clip exported through
+    /// the clip menu's road writes its wheel, its return at the clip's end
+    /// included; read back, the file holds what the clip plays, each
+    /// movement within a tick; and the file brought in again onto a lane
+    /// gives a clip whose wheel is the same list, within a tick. A file the
+    /// export wrote with no wheel holds none, and one with no wheel in its
+    /// lanes is written byte for byte as before
+    /// (`arrangement::tests::a_session_with_no_wheel_in_it_is_written_as_it_always_was`).
+    ///
+    /// Revert check, run: the writer's wheel loop taken out failed "the
+    /// file's wheel: [] against" the four movements the clip plays; and the
+    /// import made to leave the file's wheel behind failed "the import did
+    /// not keep the file's wheel in the clip", `left: []`. The reader's own
+    /// revert is on `smf_read::tests::the_wheel_is_read_from_every_track_and_channel`.
+    #[test]
+    fn a_mid_file_keeps_its_wheel_in_and_out() {
+        use crate::arrangement::{clip_bend_in_song_time, ArrBend, ArrClip, ArrNote, ClipKind};
+        let root = project_scratch("wheel-mid");
+        let (_ctx, mut app) = headless_with(Caps::DESKTOP, Settings::default());
+        app.bootstrap_project(&root.join("Projects"));
+        let bend = vec![
+            ArrBend { at_s: 0.25, value: 8_191 },
+            ArrBend { at_s: 0.5, value: -8_192 },
+            ArrBend { at_s: 1.0, value: 1_234 },
+        ];
+        app.arrangement.clips.push(ArrClip {
+            id: 1,
+            lane: 3,
+            kind: ClipKind::Midi,
+            start_s: 2.0,
+            len_s: 2.0,
+            notes: vec![ArrNote { at_s: 0.0, dur_s: 1.5, key: 60, vel: 100, muted: false }],
+            bend: bend.clone(),
+            ..Default::default()
+        });
+        app.arrangement.clips.push(ArrClip {
+            id: 2,
+            lane: 4,
+            kind: ClipKind::Midi,
+            start_s: 2.0,
+            len_s: 2.0,
+            notes: vec![ArrNote { at_s: 0.0, dur_s: 1.5, key: 62, vel: 100, muted: false }],
+            ..Default::default()
+        });
+        let heard = clip_bend_in_song_time(&app.arrangement.clips[0]);
+        assert_eq!(heard.last().map(|e| (e.at_s, e.value)), Some((4.0, 0)), "the clip does not recentre at its end");
+        app.arr_export_midi(vec![1, 2]);
+        let _ = app.take_save_request().expect("no save panel was asked for");
+        let dir = export_dir("wheel");
+        let path = dir.join("part.mid");
+        app.finish_save_choice(crate::ports::SavePurpose::ExportMidi, &path);
+        let files: Vec<std::path::PathBuf> = std::fs::read_dir(&dir)
+            .expect("the folder")
+            .filter_map(|e| e.ok().map(|e| e.path()))
+            .filter(|p| p.extension().is_some_and(|x| x == "mid"))
+            .collect();
+        let read = |p: &std::path::Path| crate::smf_read::read(&std::fs::read(p).expect("the file")).expect("not an SMF");
+        let (mut bent, mut straight) = (None, None);
+        for p in &files {
+            let got = read(p);
+            if got.notes.iter().any(|n| n.key == 60) {
+                bent = Some((p.clone(), got));
+            } else {
+                straight = Some(got);
+            }
+        }
+        let (bent_path, bent) = bent.expect("no file for the bent lane");
+        assert!(straight.expect("no file for the straight lane").bend.is_empty(), "a lane with no wheel wrote one");
+        let tick = 0.5 / f64::from(crate::smf_write::PPQ);
+        assert_eq!(bent.bend.len(), heard.len(), "the file's wheel: {:?} against {heard:?}", bent.bend);
+        for (got, want) in bent.bend.iter().zip(&heard) {
+            assert_eq!(got.value, want.value, "{:?} against {heard:?}", bent.bend);
+            assert!((got.at_s - want.at_s).abs() <= tick, "{:?} against {heard:?}", bent.bend);
+        }
+        // Brought in again, at 0:00, where the file's own time begins (the
+        // export writes from 0:00, silence before the clip and all): the
+        // file's list in the clip, and the same wheel played.
+        let before = app.arrangement.clips.len();
+        app.import_midi_at(&bent_path, 6, 0.0).expect("the import");
+        assert_eq!(app.arrangement.clips.len(), before + 1, "the import made no clip");
+        let back = app.arrangement.clips.last().expect("no clip from the import").clone();
+        assert!(back.notes.iter().any(|n| n.key == 60), "the last clip is not the import's");
+        assert_eq!(back.bend, bent.bend, "the import did not keep the file's wheel in the clip");
+        let back = clip_bend_in_song_time(&back);
+        assert_eq!(back.len(), heard.len(), "the imported wheel: {back:?} against {heard:?}");
+        for (got, want) in back.iter().zip(&heard) {
+            assert_eq!(got.value, want.value, "{back:?} against {heard:?}");
+            assert!((got.at_s - want.at_s).abs() <= 2.0 * tick, "{back:?} against {heard:?}");
+        }
     }
 
     /// **Glue and the MIDI export hold the pedal where an overlapping clip

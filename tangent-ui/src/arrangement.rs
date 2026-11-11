@@ -6106,6 +6106,9 @@ mod tests {
     /// The era fixtures' own pins (`era_corpus::FORMAT2_BYTES`, six MIDI
     /// documents) say the same of six older sessions.
     ///
+    /// And a `.mid` of it, its keys lane written as the MIDI export writes a
+    /// lane, pinned the same way.
+    ///
     /// Revert check, run: the writer made to write the key whatever the list
     /// held (`if true` for `if !c.bend.is_empty()`) failed the first assert,
     /// "a session with no wheel wrote a key for it", and with that assert
@@ -6118,6 +6121,22 @@ mod tests {
         assert_eq!((fnv_of(&text), text.len()), (0x416e_342d_1417_e94a, 1745), "the bytes moved");
         // And it is still a fixed point, which is what undo leans on.
         assert_eq!(Arrangement::from_json(&text).to_json(), text);
+        // Nor a `.mid` of it: its keys lane, written as the MIDI export
+        // writes a lane, is the base build's bytes too.
+        let a = a_session_with_no_wheel();
+        let lane: Vec<&ArrClip> = a.clips.iter().filter(|c| c.lane == 1).collect();
+        let notes: Vec<ArrNote> = lane.iter().flat_map(|c| clip_notes_in_song_time(c)).collect();
+        let pedal = lane_pedal_in_song_time(lane.iter().copied());
+        let bend = lane_bend_in_song_time(lane.iter().copied());
+        let tempo = crate::tempo::TempoMap::constant(120.0);
+        let meter = crate::tempo::MeterMap::constant(crate::recorder::TimeSignature { beats: 4, unit: 4 });
+        let bytes = crate::smf_write::write("Keys", &notes, &pedal, &bend, 10.0, &tempo, &meter);
+        let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+        for b in &bytes {
+            h ^= u64::from(*b);
+            h = h.wrapping_mul(0x0100_0000_01b3);
+        }
+        assert_eq!((h, bytes.len()), (0xcca9_b519_7330_5a66, 192), "the .mid's bytes moved");
     }
 
     /// **A clip's wheel survives a save and a load**, every value and its
