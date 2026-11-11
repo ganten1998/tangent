@@ -4567,6 +4567,7 @@ fn frozen_lane_clip(z: &tangent_ui::arrangement::FrozenLane) -> tangent_ui::arra
         kind: tangent_ui::arrangement::ClipKind::Audio,
         notes: Vec::new(),
         pedal: Vec::new(),
+        bend: Vec::new(),
         lane: z.lane,
         path: z.path.clone(),
         start_s: 0.0,
@@ -32578,6 +32579,7 @@ mod tests {
         });
         let clip = tangent_ui::arrangement::ArrClip {
             pedal: Vec::new(),
+            bend: Vec::new(),
             kind: tangent_ui::arrangement::ClipKind::Audio,
             notes: Vec::new(),
             lane: 0,
@@ -32751,6 +32753,7 @@ mod tests {
         use std::sync::Arc;
         let audio = |loop_s: f64, len_s: f64| tangent_ui::arrangement::ArrClip {
             pedal: Vec::new(),
+            bend: Vec::new(),
             kind: tangent_ui::arrangement::ClipKind::Audio,
             notes: Vec::new(),
             lane: 2,
@@ -35276,6 +35279,7 @@ mod tests {").expect("the tests module")];
                 muted: false,
             }],
             pedal: Vec::new(),
+            bend: Vec::new(),
             lane: 0,
             path: String::new(),
             start_s: 5.0,

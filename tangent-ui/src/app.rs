@@ -3847,6 +3847,7 @@ fn kit_shortfall(report: &crate::drumpad::KitEmbedReport) -> String {
 fn clip_at(rel_path: &str, lane: usize, start_s: f64) -> crate::arrangement::ArrClip {
     crate::arrangement::ArrClip {
         pedal: Vec::new(),
+        bend: Vec::new(),
         kind: crate::arrangement::ClipKind::Audio,
         notes: Vec::new(),
         lane,
@@ -7309,6 +7310,7 @@ impl TangentApp {
         // eventually be used to prove something false.
         let backing = arr.add_clip(crate::arrangement::ArrClip {
             pedal: Vec::new(),
+            bend: Vec::new(),
             kind: crate::arrangement::ClipKind::Audio,
             notes: Vec::new(),
             lane: 3,
@@ -7333,6 +7335,7 @@ impl TangentApp {
         });
         let take = arr.add_clip(crate::arrangement::ArrClip {
             pedal: Vec::new(),
+            bend: Vec::new(),
             kind: crate::arrangement::ClipKind::Audio,
             notes: Vec::new(),
             lane: 2,
@@ -7357,6 +7360,7 @@ impl TangentApp {
         });
         let solo = arr.add_clip(crate::arrangement::ArrClip {
             pedal: Vec::new(),
+            bend: Vec::new(),
             kind: crate::arrangement::ClipKind::Audio,
             notes: Vec::new(),
             lane: 2,
@@ -7398,6 +7402,7 @@ impl TangentApp {
         .collect();
         arr.add_clip(crate::arrangement::ArrClip {
             pedal: Vec::new(),
+            bend: Vec::new(),
             kind: crate::arrangement::ClipKind::Midi,
             notes: phrase,
             lane: 1,
@@ -10575,6 +10580,7 @@ impl TangentApp {
         }
         self.arrangement.add_clip(crate::arrangement::ArrClip {
             pedal: import.pedal,
+            bend: Vec::new(),
             kind: crate::arrangement::ClipKind::Midi,
             notes: import.notes,
             lane,
@@ -10731,6 +10737,7 @@ impl TangentApp {
                 // **What the pedal foot did, kept with what the hands did.**
                 // Empty on audio, and on a part played without one.
                 pedal: r.pedal,
+                bend: Vec::new(),
                 kind,
                 notes: r.notes,
                 lane,
@@ -12870,6 +12877,7 @@ impl TangentApp {
         }
         self.arrangement.add_clip(crate::arrangement::ArrClip {
             pedal: Vec::new(),
+            bend: Vec::new(),
             kind: crate::arrangement::ClipKind::Midi,
             notes: Vec::new(),
             lane,
@@ -19571,6 +19579,7 @@ fn matches_stock(d: &crate::arrangement::DeskSnap, shipped: &[(usize, &str)]) ->
             kind: crate::arrangement::ClipKind::Audio,
             notes: Vec::new(),
             pedal: Vec::new(),
+            bend: Vec::new(),
             lane: glued.lane,
             path: glued.path,
             start_s: glued.start_s,
@@ -19735,6 +19744,7 @@ fn matches_stock(d: &crate::arrangement::DeskSnap, shipped: &[(usize, &str)]) ->
         self.arrangement.clips.retain(|c| !doomed.contains(&c.id));
         self.arrangement.add_clip(crate::arrangement::ArrClip {
             pedal,
+            bend: Vec::new(),
             kind: crate::arrangement::ClipKind::Midi,
             notes,
             lane,
@@ -52054,6 +52064,7 @@ mod tests {
         app.settings.midi_grid_exp = -4;
         let id = app.arrangement.add_clip(crate::arrangement::ArrClip {
             pedal: Vec::new(),
+            bend: Vec::new(),
             kind: crate::arrangement::ClipKind::Midi,
             notes: Vec::new(),
             lane: 1,
@@ -52276,6 +52287,7 @@ mod tests {
         };
         let id = app.arrangement.add_clip(crate::arrangement::ArrClip {
             pedal: Vec::new(),
+            bend: Vec::new(),
             kind: crate::arrangement::ClipKind::Midi,
             // One on the very first tick, so the clip's left wall is in play,
             // and a ghost at 2 so the velocity floor is.
@@ -52400,6 +52412,7 @@ mod tests {
         };
         let id = app.arrangement.add_clip(crate::arrangement::ArrClip {
             pedal: Vec::new(),
+            bend: Vec::new(),
             kind: crate::arrangement::ClipKind::Midi,
             notes: vec![note(0.06, 60), note(1.02, 64), note(2.10, 67)],
             lane: 1,
@@ -52869,6 +52882,7 @@ mod tests {
         };
         app.arrangement.add_clip(crate::arrangement::ArrClip {
             pedal: Vec::new(),
+            bend: Vec::new(),
             kind: crate::arrangement::ClipKind::Midi,
             notes: vec![note(0.0), note(4.0), note(9.0)],
             lane: 0,
@@ -52929,6 +52943,7 @@ mod tests {
         app.bootstrap_project(&root.join("Projects"));
         app.arrangement.add_clip(crate::arrangement::ArrClip {
             pedal: Vec::new(),
+            bend: Vec::new(),
             kind: crate::arrangement::ClipKind::Midi,
             notes: vec![crate::arrangement::ArrNote {
                 at_s: 1.0,
@@ -52987,6 +53002,7 @@ mod tests {
         app.bootstrap_project(&root.join("Projects"));
         let clip = |lane: usize, start: f64, len: f64| crate::arrangement::ArrClip {
             pedal: Vec::new(),
+            bend: Vec::new(),
             kind: crate::arrangement::ClipKind::Audio,
             notes: Vec::new(),
             lane,
@@ -53523,6 +53539,7 @@ mod tests {
         app.settings.midi_grid_exp = -3;
         let id = app.arrangement.add_clip(crate::arrangement::ArrClip {
             pedal: Vec::new(),
+            bend: Vec::new(),
             kind: crate::arrangement::ClipKind::Midi,
             notes: Vec::new(),
             lane: 1,
@@ -53610,6 +53627,7 @@ mod tests {
         app.settings.midi_grid_exp = -3; // a quarter of a beat: 0.125 s
         let id = app.arrangement.add_clip(crate::arrangement::ArrClip {
             pedal: Vec::new(),
+            bend: Vec::new(),
             kind: crate::arrangement::ClipKind::Midi,
             notes: Vec::new(),
             lane: 1,
@@ -53720,6 +53738,7 @@ mod tests {
         app.settings.midi_grid_exp = -3; // a quarter of a beat: 0.125 s
         let id = app.arrangement.add_clip(crate::arrangement::ArrClip {
             pedal: Vec::new(),
+            bend: Vec::new(),
             kind: crate::arrangement::ClipKind::Midi,
             notes: Vec::new(),
             lane: 1,
@@ -53799,6 +53818,7 @@ mod tests {
         app.set_insert(lower_src, 1, Some("/x/Saturn 2.vst3"));
         let id = app.arrangement.add_clip(crate::arrangement::ArrClip {
             pedal: Vec::new(),
+            bend: Vec::new(),
             kind: crate::arrangement::ClipKind::Midi,
             notes: vec![crate::arrangement::ArrNote {
                 at_s: 1.0,
@@ -54295,6 +54315,7 @@ mod tests {
         // clipboard is not disturbed and the clip one fills.
         let id = app.arrangement.add_clip(crate::arrangement::ArrClip {
             pedal: Vec::new(),
+            bend: Vec::new(),
             kind: crate::arrangement::ClipKind::Midi,
             notes: Vec::new(),
             lane: 1,
@@ -54338,6 +54359,7 @@ mod tests {
         app.bootstrap_project(&root.join("Projects"));
         let id = app.arrangement.add_clip(crate::arrangement::ArrClip {
             pedal: Vec::new(),
+            bend: Vec::new(),
             kind: crate::arrangement::ClipKind::Midi,
             notes: Vec::new(),
             lane: 1,
@@ -56097,6 +56119,7 @@ mod tests {
         let (ctx, mut app) = headless_with_band(Caps::DESKTOP);
         app.arrangement.add_clip(crate::arrangement::ArrClip {
             pedal: Vec::new(),
+            bend: Vec::new(),
             kind: crate::arrangement::ClipKind::Midi,
             notes: Vec::new(),
             lane: 0,
@@ -56833,6 +56856,7 @@ mod tests {
         app.project_doc = crate::arrangement::doc_in(&dir);
         app.arrangement.add_clip(crate::arrangement::ArrClip {
             pedal: Vec::new(),
+            bend: Vec::new(),
             kind: crate::arrangement::ClipKind::Midi,
             notes: vec![crate::arrangement::ArrNote {
                 at_s: 0.0,
@@ -62262,6 +62286,7 @@ mod tests {
         app.set_channel_input_spec(0, "midi:all");
         app.arrangement.add_clip(crate::arrangement::ArrClip {
             pedal: Vec::new(),
+            bend: Vec::new(),
             kind: crate::arrangement::ClipKind::Midi,
             notes: Vec::new(),
             lane: 0,
@@ -65346,6 +65371,7 @@ mod tests {
         app.settings.record_export.tempo_bpm = 120.0;
         app.arrangement.add_clip(ArrClip {
             pedal: Vec::new(),
+            bend: Vec::new(),
             kind: ClipKind::Midi,
             notes: vec![ArrNote { at_s: 0.5, dur_s: 0.5, key: 60, vel: 100, muted: false }],
             lane: 0,
@@ -65370,6 +65396,7 @@ mod tests {
         });
         app.arrangement.add_clip(ArrClip {
             pedal: Vec::new(),
+            bend: Vec::new(),
             kind: ClipKind::Audio,
             notes: Vec::new(),
             lane: 1,
@@ -65576,6 +65603,7 @@ mod tests {
             .collect();
         app.arrangement.add_clip(ArrClip {
             pedal: Vec::new(),
+            bend: Vec::new(),
             kind: ClipKind::Midi,
             notes,
             lane: 0,
@@ -67596,6 +67624,7 @@ mod tests {
         let mut add = |kind: ClipKind| {
             app.arrangement.add_clip(ArrClip {
                 pedal: Vec::new(),
+                bend: Vec::new(),
                 kind,
                 notes: Vec::new(),
                 lane: 0,
@@ -70456,6 +70485,7 @@ mod tests {
         assert!(app.arr_copy_auto_nodes());
         let id = app.arrangement.add_clip(ArrClip {
             pedal: Vec::new(),
+            bend: Vec::new(),
             kind: ClipKind::Midi,
             notes: Vec::new(),
             lane: 1,
@@ -70496,6 +70526,7 @@ mod tests {
     fn bench_item(lane: usize, start_s: f64) -> crate::arrangement::ArrClip {
         crate::arrangement::ArrClip {
             pedal: Vec::new(),
+            bend: Vec::new(),
             kind: crate::arrangement::ClipKind::Midi,
             notes: Vec::new(),
             lane,
@@ -76635,6 +76666,7 @@ mod tests {").expect("the tests module")];
         for (start, len, id) in [(2.0_f64, 30.0_f64, 1_u64), (90.0, 4.0, 2)] {
             app.arrangement.add_clip(ArrClip {
                 pedal: Vec::new(),
+                bend: Vec::new(),
                 kind: ClipKind::Midi,
                 notes: Vec::new(),
                 lane: 0,
@@ -76724,6 +76756,7 @@ mod tests {").expect("the tests module")];
         let _ = run_frame(ctx, app);
         app.arrangement.add_clip(ArrClip {
             pedal: Vec::new(),
+            bend: Vec::new(),
             kind: ClipKind::Midi,
             notes: vec![ArrNote { at_s: 0.5, dur_s: 1.0, key: 60, vel: 100, muted: false }],
             lane: 0,
@@ -77487,6 +77520,7 @@ mod tests {").expect("the tests module")];
         let _ = run_frame(ctx, app);
         app.arrangement.add_clip(ArrClip {
             pedal: Vec::new(),
+            bend: Vec::new(),
             kind: ClipKind::Midi,
             notes: vec![ArrNote { at_s: 0.5, dur_s: 1.0, key: 60, vel: 100, muted: false }],
             lane: 0,
@@ -77986,6 +78020,7 @@ mod tests {").expect("the tests module")];
         app.settings.arr_snap = false;
         app.arrangement.add_clip(ArrClip {
             pedal: Vec::new(),
+            bend: Vec::new(),
             kind: ClipKind::Midi,
             notes: Vec::new(),
             lane: 0,
@@ -82631,6 +82666,7 @@ mod velocity_selection_tests {
             .collect();
         app.arrangement.add_clip(ArrClip {
             pedal: Vec::new(),
+            bend: Vec::new(),
             kind: ClipKind::Midi,
             notes,
             lane: 0,
@@ -89400,6 +89436,7 @@ mod arrange_peaks_tests {
     fn an_audio_clip(lane: usize, start_s: f64) -> ArrClip {
         ArrClip {
             pedal: Vec::new(),
+            bend: Vec::new(),
             kind: ClipKind::Audio,
             notes: Vec::new(),
             lane,
@@ -89507,6 +89544,7 @@ mod sampler_road_tests {
     fn a_clip(kind: ClipKind, path: &str) -> ArrClip {
         ArrClip {
             pedal: Vec::new(),
+            bend: Vec::new(),
             kind,
             notes: Vec::new(),
             lane: 0,

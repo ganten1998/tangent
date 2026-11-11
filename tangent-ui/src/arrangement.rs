@@ -396,7 +396,7 @@ fn clip_key_is_readable(key: &str, value: Option<&Value>) -> bool {
         "start_s" | "offset_s" | "len_s" | "fade_in_s" | "fade_out_s" | "stretch"
         | "loop_s" => v.is_number(),
         "follow_tempo" => v.is_boolean(),
-        "notes" | "pedal" => v.is_array(),
+        "notes" | "pedal" | "bend" => v.is_array(),
         "warp_rate" => v.is_number(),
         "warp" => v.is_array(),
         "warp_fit" => v.is_string(),
@@ -446,13 +446,14 @@ pub fn stretch_mode_label(key: &str) -> &'static str {
 /// read and `tangent-ui` cannot name a constant that lives with the DSP.
 pub const STRETCH_RATIO: (f64, f64) = (0.25, 4.0);
 
-const CLIP_KEYS: [&str; 21] = [
+const CLIP_KEYS: [&str; 22] = [
     "kind",
     "lane",
     "path",
     "name",
     "notes",
     "pedal",
+    "bend",
     "id",
     "start_s",
     "offset_s",
@@ -530,6 +531,31 @@ pub struct ArrPedal {
     pub value: u8,
 }
 
+/// **One movement of the pitch wheel inside a MIDI clip**, in the same
+/// source seconds a note's `at_s` and a pedal's speak.
+///
+/// The pedal's precedent, kept to the letter: its own list on the clip, not
+/// a property of any note, because a wheel moves under a held note and
+/// between notes as often as at a strike.
+///
+/// The value is what the keyboard sent, the wheel's fourteen bits less its
+/// centre: -8192 to 8191, 0 at rest. It says how far the wheel travelled and
+/// not how far the pitch moved; the range a full throw means is the
+/// instrument's (two semitones on the three built-ins), so a clip moved to
+/// another instrument bends by that one's range, as the live wheel would.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ArrBend {
+    pub at_s: f64,
+    /// -8192..=8191, centre 0.
+    pub value: i16,
+}
+
+/// The wheel's travel either side of centre: the fourteen bits a pitch-bend
+/// message carries, less 8192.
+pub const BEND_MIN: i16 = -8192;
+/// See [`BEND_MIN`].
+pub const BEND_MAX: i16 = 8191;
+
 /// What one lane RECORDED, handed over by the host when arrangement record
 /// stops. The host owns the files — it wrote the WAVs into `media/` — and
 /// the document work (the clip row, the save) is the app's.
@@ -606,6 +632,16 @@ pub struct ArrClip {
     /// between two notes as often as under one, and it goes down when nothing
     /// is sounding at all. See [`ArrPedal`].
     pub pedal: Vec<ArrPedal>,
+    /// **A MIDI clip's pitch wheel**, sorted by `at_s`, in the same source
+    /// seconds as the notes and the pedal. Empty on audio, and on a part
+    /// played without touching the wheel, which is nearly every part.
+    ///
+    /// The pedal's twin in every road it takes (record, playback, export,
+    /// loops, edits, `.mid`), and different in one: where two clips overlap
+    /// on a lane the one that started last speaks, because a wheel has no
+    /// "highest" to join by. See [`ArrBend`], [`clip_bend_in_song_time`] and
+    /// [`lane_bend_in_song_time`].
+    pub bend: Vec<ArrBend>,
     /// Which lane it stands on. Lane 0 is the backing track's.
     pub lane: usize,
     /// The file it came from — `media/<file>` inside a project, or absolute.
@@ -768,6 +804,7 @@ impl Default for ArrClip {
             kind: ClipKind::default(),
             notes: Vec::new(),
             pedal: Vec::new(),
+            bend: Vec::new(),
             lane: 0,
             path: String::new(),
             start_s: 0.0,
@@ -3995,10 +4032,33 @@ impl Arrangement {
                     }
                     pedal.sort_by(|a, b| a.at_s.total_cmp(&b.at_s));
                 }
+                // **The wheel, read as the pedal is read**: an entry without
+                // a usable time dropped, a value clamped into the wheel's
+                // fourteen bits, and the list sorted on the way in, because
+                // the engine binary-searches it for the value at a frame.
+                let mut bend = Vec::new();
+                if let Some(Value::Array(list)) = c.get("bend") {
+                    for e in list {
+                        let Value::Object(e) = e else { continue };
+                        let Some(at_s) = e.get("at_s").and_then(Value::as_f64) else {
+                            continue;
+                        };
+                        if !at_s.is_finite() {
+                            continue;
+                        }
+                        let value = e.get("value").and_then(Value::as_i64).unwrap_or(0);
+                        bend.push(ArrBend {
+                            at_s: at_s.max(0.0),
+                            value: value.clamp(i64::from(BEND_MIN), i64::from(BEND_MAX)) as i16,
+                        });
+                    }
+                    bend.sort_by(|a, b| a.at_s.total_cmp(&b.at_s));
+                }
                 let clip = ArrClip {
                     kind,
                     notes,
                     pedal,
+                    bend,
                     lane,
                     path: path.to_owned(),
                     start_s: secs(&c, "start_s"),
@@ -4506,6 +4566,33 @@ impl Arrangement {
                                 ),
                             );
                         }
+                        // **The wheel, omitted when there is none**, the
+                        // pedal's rule above: a session nobody bent a note in
+                        // is written byte for byte as it was before the wheel
+                        // had a key.
+                        if !c.bend.is_empty() {
+                            m.insert(
+                                "bend".into(),
+                                Value::Array(
+                                    c.bend
+                                        .iter()
+                                        .map(|e| {
+                                            let mut o = Map::new();
+                                            if let Some(x) =
+                                                serde_json::Number::from_f64(e.at_s)
+                                            {
+                                                o.insert("at_s".into(), Value::Number(x));
+                                            }
+                                            o.insert(
+                                                "value".into(),
+                                                Value::Number(i64::from(e.value).into()),
+                                            );
+                                            Value::Object(o)
+                                        })
+                                        .collect(),
+                                ),
+                            );
+                        }
                         m.insert("id".into(), Value::Number(c.id.into()));
                         // Written only when they say something, so a document
                         // full of ordinary time-anchored clips keeps the shape
@@ -4872,6 +4959,15 @@ impl Arrangement {
             // move other seconds, so a rate change is an edit undo can take
             // back and the asterisk can see.
             f.u64(u64::from(c.warp_rate));
+            // **The wheel, appended by the same rule**, and walked as the
+            // pedal is: the length is the word that tells "no wheel" (no key
+            // written) from "a wheel", so Clear Pitch Bend is a step undo can
+            // see and the title bar marks.
+            f.len(c.bend.len());
+            for e in &c.bend {
+                f.f64(e.at_s);
+                f.u64(i64::from(e.value) as u64);
+            }
         }
         // **A constant map is not written, so its VALUE is not in the
         // document.** One tempo all the way through lives on the desk
@@ -5110,10 +5206,72 @@ mod tests {
         assert_eq!(old.clips[0].loop_s, 0.0, "an old clip came back looping");
     }
     use super::*;
+    /// **A session as every one so far has been: MIDI parts with notes, a
+    /// pedal, a loop and a trim, and an audio take, and no wheel anywhere.**
+    /// Built from the fields the build before the wheel already had, so the
+    /// same lines build it on both sides of the change.
+    fn a_session_with_no_wheel() -> Arrangement {
+        let mut a = Arrangement::default();
+        a.add_clip(ArrClip {
+            kind: ClipKind::Midi,
+            notes: vec![
+                ArrNote { at_s: 0.0, dur_s: 0.5, key: 60, vel: 90, muted: false },
+                ArrNote { at_s: 0.5, dur_s: 0.25, key: 64, vel: 70, muted: true },
+                ArrNote { at_s: 1.25, dur_s: 1.0, key: 67, vel: 110, muted: false },
+            ],
+            pedal: vec![
+                ArrPedal { at_s: 0.0, cc: 64, value: 127 },
+                ArrPedal { at_s: 1.0, cc: 64, value: 40 },
+                ArrPedal { at_s: 1.5, cc: 66, value: 100 },
+                ArrPedal { at_s: 2.0, cc: 64, value: 0 },
+            ],
+            lane: 1,
+            name: "Keys".into(),
+            start_s: 2.0,
+            offset_s: 0.25,
+            len_s: 8.0,
+            loop_s: 2.0,
+            anchor: Anchor::Beat,
+            ..Default::default()
+        });
+        a.add_clip(ArrClip {
+            kind: ClipKind::Midi,
+            notes: vec![ArrNote { at_s: 0.125, dur_s: 0.375, key: 48, vel: 100, muted: false }],
+            lane: 2,
+            name: "Bass".into(),
+            start_s: 4.0,
+            len_s: 1.0,
+            ..Default::default()
+        });
+        a.add_clip(ArrClip {
+            kind: ClipKind::Audio,
+            lane: 3,
+            path: "media/rec-3-1.wav".into(),
+            name: "rec-3-1".into(),
+            start_s: 1.5,
+            len_s: 6.0,
+            fade_in_s: 0.1,
+            gain: 0.8,
+            ..Default::default()
+        });
+        a
+    }
+
+    /// FNV-1a over a text, the era corpus's way of pinning bytes without
+    /// committing them.
+    fn fnv_of(text: &str) -> u64 {
+        let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+        for b in text.bytes() {
+            h ^= u64::from(b);
+            h = h.wrapping_mul(0x0100_0000_01b3);
+        }
+        h
+    }
 
     fn a_clip(lane: usize, path: &str, start_s: f64) -> ArrClip {
         ArrClip {
             pedal: Vec::new(),
+            bend: Vec::new(),
             kind: ClipKind::Audio,
             notes: Vec::new(),
             lane,
@@ -5665,6 +5823,7 @@ mod tests {
             kind: ClipKind::Midi,
             notes: vec![ArrNote { at_s: 0.5, dur_s: 1.0, key: 64, vel: 99, muted: false }],
             pedal: vec![ArrPedal { at_s: 0.5, cc: 64, value: 127 }],
+            bend: vec![ArrBend { at_s: 0.75, value: -2048 }],
             lane: 2,
             path: String::new(),
             start_s: 3.0,
@@ -5788,6 +5947,120 @@ mod tests {
         let mut plain = Arrangement::default();
         plain.add_clip(ArrClip { kind: ClipKind::Midi, len_s: 1.0, ..Default::default() });
         assert!(!plain.to_json().contains("pedal"));
+    }
+
+    /// **A session with no wheel in it is written byte for byte as it was
+    /// before the wheel had a key.**
+    ///
+    /// The pin is the bytes the build before this change wrote for the same
+    /// session (`a_session_with_no_wheel`, built from the fields that build
+    /// had): computed there, from a copy of the base commit, and copied here.
+    /// The era fixtures' own pins (`era_corpus::FORMAT2_BYTES`, six MIDI
+    /// documents) say the same of six older sessions.
+    ///
+    /// Revert check, run: the writer made to write the key whatever the list
+    /// held (`if true` for `if !c.bend.is_empty()`) failed the first assert,
+    /// "a session with no wheel wrote a key for it", and with that assert
+    /// taken out, the pin: "the bytes moved", `left: (5060265036320556295,
+    /// 1799)` against `(4714763228118772042, 1745)`, two `"bend": []` lines.
+    #[test]
+    fn a_session_with_no_wheel_in_it_is_written_as_it_always_was() {
+        let text = a_session_with_no_wheel().to_json();
+        assert!(!text.contains("bend"), "a session with no wheel wrote a key for it");
+        assert_eq!((fnv_of(&text), text.len()), (0x416e_342d_1417_e94a, 1745), "the bytes moved");
+        // And it is still a fixed point, which is what undo leans on.
+        assert_eq!(Arrangement::from_json(&text).to_json(), text);
+    }
+
+    /// **A clip's wheel survives a save and a load**, every value and its
+    /// sign, sorted on the way in, clamped into the fourteen bits a wheel
+    /// has, and never read as a stranger.
+    ///
+    /// Revert check, run: the reader's `bend` arm pointed at another key
+    /// failed the first assert, `left: []` against the three movements
+    /// written.
+    #[test]
+    fn a_clips_wheel_survives_a_save_and_a_load() {
+        let mut a = Arrangement::default();
+        a.add_clip(ArrClip {
+            kind: ClipKind::Midi,
+            notes: vec![ArrNote { at_s: 0.0, dur_s: 2.0, key: 60, vel: 90, muted: false }],
+            bend: vec![
+                ArrBend { at_s: 0.25, value: 8191 },
+                ArrBend { at_s: 0.5, value: -8192 },
+                ArrBend { at_s: 1.0, value: 0 },
+            ],
+            lane: 1,
+            len_s: 4.0,
+            ..Default::default()
+        });
+        let text = a.to_json();
+        let back = Arrangement::from_json(&text);
+        assert_eq!(back.clips[0].bend, a.clips[0].bend);
+        assert!(back.clips[0].extra.is_empty(), "the wheel read as a stranger");
+        assert_eq!(back.to_json(), text, "a session with a wheel is not a fixed point");
+
+        // Out of order and out of range by hand: sorted, and clamped to the
+        // wheel's own travel rather than wrapped through an i16.
+        let by_hand = r#"{"clips":[{"kind":"midi","lane":0,"start_s":0.0,"len_s":4.0,
+            "bend":[{"at_s":2.0,"value":40000},{"at_s":1.0,"value":-40000},{"value":5},{"at_s":0.5}]}]}"#;
+        let got = &Arrangement::from_json(by_hand).clips[0].bend;
+        assert_eq!(
+            got,
+            &vec![
+                ArrBend { at_s: 0.5, value: 0 },
+                ArrBend { at_s: 1.0, value: BEND_MIN },
+                ArrBend { at_s: 2.0, value: BEND_MAX },
+            ]
+        );
+
+        // A document from before the wheel: no list, and nothing invented.
+        let older = r#"{"version":3,"clips":[{"kind":"midi","lane":0,"start_s":0.0,"len_s":4.0,"notes":[]}] }"#;
+        assert!(Arrangement::from_json(older).clips[0].bend.is_empty());
+
+        // A `bend` this build cannot read (not a list) is kept, not eaten.
+        let odd = r#"{"clips":[{"kind":"midi","lane":0,"start_s":0.0,"len_s":4.0,"bend":{"curve":3}}]}"#;
+        let o = Arrangement::from_json(odd);
+        assert!(o.clips[0].bend.is_empty());
+        assert!(o.clips[0].extra.contains_key("bend"), "an unreadable wheel was dropped");
+    }
+
+    /// **What a build without the wheel does with a session that has one**:
+    /// it keeps the list in the clip's `extra`, verbatim, plays none of it,
+    /// and writes it back after the keys it knows, so the wheel comes home
+    /// whole when the session is opened here again.
+    ///
+    /// Read off that build's clip reader: `bend` is not in its `CLIP_KEYS`,
+    /// so the extras loop leaves it in the object it keeps. Pinned here by
+    /// the same road under a name this build does not own either: the
+    /// wheel's own written list, renamed, must come back byte for byte.
+    ///
+    /// Revert check, run: the reader made to drop a stranger whose name
+    /// begins `bend` failed with "the list was dropped".
+    #[test]
+    fn a_build_without_the_wheel_keeps_it_as_a_stranger() {
+        let mut a = Arrangement::default();
+        a.add_clip(ArrClip {
+            kind: ClipKind::Midi,
+            bend: vec![ArrBend { at_s: 0.25, value: 4096 }, ArrBend { at_s: 1.0, value: -1 }],
+            lane: 1,
+            len_s: 4.0,
+            ..Default::default()
+        });
+        let ours = a.to_json();
+        let theirs = ours.replace("\"bend\"", "\"bend_of_a_newer_build\"");
+        let opened = Arrangement::from_json(&theirs);
+        assert!(opened.clips[0].bend.is_empty(), "a stranger's key was played");
+        let kept = opened.clips[0].extra.get("bend_of_a_newer_build").expect("the list was dropped");
+        let Ok(Value::Object(doc)) = serde_json::from_str::<Value>(&ours) else {
+            panic!("the document did not parse");
+        };
+        let written = doc["clips"][0]["bend"].clone();
+        assert_eq!(kept, &written, "the list was not kept verbatim");
+        // And written back, so the session reopened where the wheel is known
+        // reads it whole once its name is its own again.
+        let saved = opened.to_json().replace("\"bend_of_a_newer_build\"", "\"bend\"");
+        assert_eq!(Arrangement::from_json(&saved).clips[0].bend, a.clips[0].bend);
     }
 
     /// **Every pass of a loop restates the pedal it opens with.**
@@ -6138,6 +6411,7 @@ mod tests {
                 ArrPedal { at_s: 0.5, cc: 64, value: 127 },
                 ArrPedal { at_s: 2.0, cc: 64, value: 0 },
             ],
+            bend: vec![ArrBend { at_s: 0.25, value: 4096 }, ArrBend { at_s: 1.0, value: 0 }],
             kind: ClipKind::Midi,
             notes: vec![
                 ArrNote { at_s: 0.0, dur_s: 0.5, key: 60, vel: 100, muted: false },
@@ -6847,6 +7121,12 @@ mod tests {
             a.clips[0].pedal.push(ArrPedal { at_s: 3.0, cc: 64, value: 127 });
         });
         moves_both("the pedal leaving", |a| a.clips[0].pedal.clear());
+        moves_both("a wheel movement MOVED", |a| a.clips[0].bend[0].at_s = 0.5);
+        moves_both("how far the wheel went", |a| a.clips[0].bend[0].value = -4096);
+        moves_both("a wheel movement arriving", |a| {
+            a.clips[0].bend.push(ArrBend { at_s: 3.0, value: 100 });
+        });
+        moves_both("the wheel leaving", |a| a.clips[0].bend.clear());
         moves_both("a clip's id", |a| a.clips[0].id += 100);
         moves_both("a clip's anchor", |a| a.clips[1].anchor = Anchor::Beat);
         moves_both("following the tempo", |a| a.clips[1].follow_tempo = true);
