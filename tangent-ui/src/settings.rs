@@ -1904,6 +1904,19 @@ pub struct Settings {
     /// lit cell. Defaults to the page holding the classic kit (keys
     /// 36..51).
     pub drumpad_page: u8,
+    /// **The drumpad opens in a window of its own** rather than over the
+    /// canvas: the WIN chip on its strip. Per machine (which screens a
+    /// computer has is not a fact about the song), so it is in no document
+    /// and no undo moment. Off by default, which is the panel in the canvas
+    /// it has always been; and where a window is not allowed (fullscreen, a
+    /// screen reader) the pads are in the canvas whatever this says.
+    pub drumpad_window: bool,
+    /// Where that window stood last: its outer top-left in monitor points,
+    /// read off the window and written once the hand stops moving it.
+    /// Absent until it has been placed; clamped onto a screen at the next
+    /// opening, not here, as the main window's own place is.
+    pub drumpad_window_x: Option<i64>,
+    pub drumpad_window_y: Option<i64>,
     /// Where the swung off-beat sits, percent of its pair: 66.7 is the
     /// standard shuffle, 50 is straight. One decimal, the SWG menu's rule.
     pub midi_swing_pct: f64,
@@ -2499,6 +2512,9 @@ impl Default for Settings {
             arr_dark: false,
             media_default_dir: String::new(),
             drumpad_page: 2,
+            drumpad_window: false,
+            drumpad_window_x: None,
+            drumpad_window_y: None,
             // The editor SHIPPED dark — its warm browns are the dark face
             // now, and its light face is the arrange view's greys.
             me_dark: true,
@@ -3995,6 +4011,17 @@ impl Settings {
         if let Some(v) = map.shift_remove("drumpad_page").and_then(|v| v.as_u64()) {
             s.drumpad_page = (v as u8).min(crate::recorder::DRUM_PAGES as u8 - 1);
         }
+        take_bool(&mut map, "drumpad_window", &mut s.drumpad_window);
+        // Optional, like the main window's place: absent until placed, and
+        // a negative coordinate is a display to the left, not an error.
+        for (key, dst) in [
+            ("drumpad_window_x", &mut s.drumpad_window_x),
+            ("drumpad_window_y", &mut s.drumpad_window_y),
+        ] {
+            if let Some(n) = map.shift_remove(key).and_then(|v| v.as_i64()) {
+                *dst = Some(n);
+            }
+        }
         if let Some(Value::String(v)) = map.shift_remove("media_default_dir") {
             s.media_default_dir = v;
         }
@@ -5421,6 +5448,20 @@ impl Settings {
             "drumpad_page".into(),
             Value::Number(self.drumpad_page.into()),
         );
+        // **Written only once it is on**, like the place below it only once
+        // placed: a machine whose chip was never pressed (or was pressed and
+        // pressed back) writes the file it always wrote, byte for byte.
+        if self.drumpad_window {
+            map.insert("drumpad_window".into(), Value::Bool(true));
+        }
+        for (key, v) in [
+            ("drumpad_window_x", self.drumpad_window_x),
+            ("drumpad_window_y", self.drumpad_window_y),
+        ] {
+            if let Some(n) = v {
+                map.insert(key.into(), Value::Number(n.into()));
+            }
+        }
         map.insert("me_dark".into(), Value::Bool(self.me_dark));
         map.insert(
             "midi_swing_pct".into(),
@@ -6109,6 +6150,11 @@ impl Settings {
         self.welcome_seen = fresh.welcome_seen.clone();
         self.show_take_summary = fresh.show_take_summary;
         self.drumpad_page = fresh.drumpad_page;
+        // Where the pads open is a question about windows, asked with the
+        // main window's own place above.
+        self.drumpad_window = fresh.drumpad_window;
+        self.drumpad_window_x = fresh.drumpad_window_x;
+        self.drumpad_window_y = fresh.drumpad_window_y;
     }
 
     /// How the teaching surfaces and the editors are SET UP — the tuning, the
@@ -6308,6 +6354,16 @@ impl Settings {
         (size.x >= MIN_WINDOW.x && size.y >= MIN_WINDOW.y && size.x.is_finite()
             && size.y.is_finite())
         .then_some(size)
+    }
+
+    /// Where the drumpad's window stood last, if both coordinates are
+    /// stored. Unclamped: the window is clamped onto a screen at its birth
+    /// (`detached::birth_place`).
+    pub fn drumpad_window_pos(&self) -> Option<egui::Pos2> {
+        match (self.drumpad_window_x, self.drumpad_window_y) {
+            (Some(x), Some(y)) => Some(egui::Pos2::new(x as f32, y as f32)),
+            _ => None,
+        }
     }
 
     /// Remembered main-window position, if both coordinates are stored.

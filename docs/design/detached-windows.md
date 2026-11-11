@@ -1,0 +1,290 @@
+# A panel in a window of its own: the shared helper, and the drumpad first
+
+Written 2026-11-11. The behaviour, decided where the backlog said "shared
+separate windows: not started", and the brief for whoever builds it. The
+owner may overrule any ruling below; each says what it was chosen over.
+The design this follows is section 4.3 of the Melody handoff
+(`~/Library/CloudStorage/Dropbox/Projects/Apps/tangent-melody-handoff/DESIGN-INPUTS.md`),
+whose line numbers are stale: find everything by symbol.
+
+## What is there today (read off the code, 2026-11-11)
+
+**One decider.** `shell::surface` is the only place in `tangent-ui` that
+chooses between an OS window and a layer in the canvas, and holds the only
+`show_viewport_immediate`. Its callers are the menu, the submenu, the
+dialog slot (`dialogs::show_dialog_viewport`, id `DIALOG_ID`), the stacked
+pedal window (`PEDAL_ID`) and the export window (`EXPORT_ID`). A plugin
+face is a dialog: it wears the in-house bar (`shell::Chrome`), floats, and
+there is one of it.
+
+**The drumpad is not a window.** It is a panel painted into the main
+canvas by a pure painter (`drumpad_panel::draw_dressed` at the rect
+`drumpad_panel::place` gives), over every view, and all its input is one
+function reading the main window's input (`TangentApp::drumpad_input`). Its
+strip moves it about the canvas (`Hit::Strip`, `drumpad_pos`), its cross
+closes it, and Escape peels one layer at a time (a typed field, the pad
+menu, then the panel).
+
+**Windows were taken out in 4.82** (`menu.rs`,
+`nothing_can_be_detached_any_more`). Four bands could be popped into
+windows from menu rows, and they were the source of most of what felt
+wrong: a band on screen and in a window at once, a window that outlived
+what it showed, children stacked behind a fullscreen main window. The
+settings keys that placed them are left unread.
+
+**A child window hears only its own keys.** While one has the focus the
+main window reads nothing, which is why the chrome bar carries T and Space
+back (`SurfaceReport::cycle_theme`, `transport`) and why the quantize
+window once stopped playback. Undo, redo and save are read in
+`TangentApp::paint` from the main window's input and are not carried by
+anything.
+
+## Rulings
+
+### 1. One helper stands between a panel and `shell::surface`
+
+`tangent-ui/src/detached.rs`. It is the only new caller of
+`shell::surface`, and every panel that gets a window of its own goes
+through it: the drumpad now, the MIDI editor and Melody's editor later,
+plugin faces after that. What it owns, so no client can get it differently:
+
+- **Whether a window is allowed right now.** Not in fullscreen or
+  maximised-as-fullscreen (wherever the dialogs' `Placement` caps are
+  cleared for it, the helper asks the same question the same way), not in
+  screen-reader mode, not under `Caps::NONE` or any host with
+  `child_windows` off. One function answers; the client asks it and
+  nothing else.
+- **Its own id.** Never `DIALOG_ID`, `PEDAL_ID` or `EXPORT_ID`: two
+  immediate viewports under one id in one frame are one window. The id is
+  a `&str` the client passes, so a later client can have one window per
+  instance.
+- **Its level.** An ordinary application window: `on_top: false`, tier
+  `Ordinary`, `window_type: None`, `modal: false`. It is not bound to the
+  main window, a tiling manager tiles it, and a question still comes
+  forward over it because a question stands at `SurfaceTier::Asking`.
+- **Where it opens, decided once.** The position is settled on the pass
+  the window is born and the same value is handed to the builder for as
+  long as it lives (egui sends a move whenever the builder's position
+  changes, so echoing the window's own position back is a window that
+  fights the hand moving it). Born at the remembered place if there is
+  one, clamped onto a screen that exists (`dialogs::clamp_into`,
+  `settings::clamp_size_to_monitor`; make what is needed `pub(crate)`),
+  else beside the main window's centre as a dialog would be.
+- **Where it was, remembered per machine.** Read from the child itself
+  (`i.viewport().outer_rect` inside the window), handed back in the
+  report, and only when `caps.child_windows && caps.window_sizing` (an
+  embedded context reports the root's rect, which is not the window's).
+  The client stores it in `Settings` and writes the file with the
+  discipline the main window's own geometry write-back uses: not on every
+  frame of a move.
+- **Escape is the body's.** `SurfaceSpec` gains `escape_closes: bool`,
+  default `true`, which is what every surface does today. The helper
+  passes `false`: a panel with layers of its own peels them first and
+  closes last, and the helper only reports that Escape was pressed.
+- **The keys that belong to no surface, carried back.** Transport (Space),
+  theme (T), undo, redo, save: read from the window's own input, through
+  the one keymap where the keymap has them (`keys::pressed`, asked once,
+  transport ungated as the chrome bar asks it) and by the same chords
+  `paint` reads for the other three. Not while a field is being typed
+  into; the app's own painted fields are not egui widgets, so the client
+  says whether one is open. The report carries which were pressed; the
+  client runs each down the road the main window's press takes.
+- **A question holds it.** While a modal dialog is up (the dialog slot's
+  or the stacked window's), the panel goes on drawing and takes no input,
+  and a press on it raises the question (`raise_dialog`), as a press on
+  the main window does.
+- **It asks for no frames.** An immediate child is repainted whenever the
+  parent is and asking from the child repaints the parent, so the helper
+  asks only for the one reveal pass a newborn window needs. A panel left
+  open and still costs nothing.
+
+*Chosen over* the zero-new-API road (`dialogs::Placement` with a
+`surface` id, the pedal window's road). That road hard-codes
+`window_type: Dialog` and floats above the main window, which is a plugin
+window's manners and the opposite of "a window of its own".
+
+### 2. The drumpad is its first client, by a chip on its own strip
+
+A chip on the drumpad's title strip, beside MIDI and DEF, reading `WIN`,
+lit while the pads are in a window. Pressing it moves the open drumpad
+between the canvas and a window; nothing else changes about it. The
+choice is remembered per machine (`Settings::drumpad_window`, default
+`false`), so the pads open where they were last put. With no press of
+that chip, nothing about the app is different from today.
+
+- **The window IS the panel.** Borderless, no bar of ours on top of it:
+  the panel's own strip is the window's bar. A press on the strip's empty
+  run moves the window (`ViewportCommand::StartDrag`, from the press, as
+  the chrome bar does), the cross closes the drumpad, and the panel fills
+  the window edge to edge. Title "Drumpad", constant.
+- **Its size is the panel's.** The size `drumpad_panel::place` would give
+  on the monitor the main window is on (so at most 1160 points wide), not
+  resizable in this build. The layout already takes whatever rect it is
+  given, so a tiling manager that resizes the window anyway gets a panel
+  that fits it.
+- **Where windows are not allowed, the chip is not there** and the
+  drumpad is the panel in the canvas it has always been, whatever the
+  setting says. An inert control is worse than an absent one. Going
+  fullscreen with the window up brings the pads into the canvas on that
+  frame and back out when fullscreen ends; a gesture in flight is let go
+  the way `close_drumpad` lets it go, and the drumpad stays open.
+- **One instance, a window or a panel and never both.** Every read the
+  drumpad makes of the pointer and the keyboard is made on the surface it
+  is drawn on: in the window, `drumpad_input` runs inside the window with
+  the window's input, and the main window's pass skips it. Nothing in the
+  main window stands down for a rect that is in another window
+  (`drumpad_owns` and anything like it answers for the canvas panel only).
+- **It goes when what it shows goes.** Whatever closes or re-points the
+  canvas panel today (its lane removed, a session loaded, the kit gone)
+  does the same to the window, checked each frame and not on an event.
+- **Not carried in this build, and said in the docs:** a file dragged
+  from the main window's media manager onto pads in the window does not
+  land (the release is the main window's and the window never sees it);
+  the window's own explorer pane and a drop from the Finder do. A take's
+  picture is the main window, so pads in their own window are not in it.
+
+*Chosen over* a menu row (the 4.82 lesson, and the menu budget), over the
+in-house chrome bar (two bars with two crosses on one small panel), and
+over floating above the main window (see ruling 1).
+
+### 3. NOT in this build
+
+The MIDI editor in a window, Melody's editor, more than one plugin face
+at a time, a resizable panel window and its remembered size, an `Area`
+fallback of the helper's own (the drumpad's fallback is its panel;
+`shell::surface` already has the inline path for a client that needs
+one). The helper must not make any of them harder: nothing in it may name
+the drumpad.
+
+## The brief
+
+### Build
+
+1. `SurfaceSpec::escape_closes` in `shell.rs`, on both paths, default
+   `true`, with a test beside the shell's own that the default is
+   unchanged and `false` leaves Escape to the body.
+2. `tangent-ui/src/detached.rs` (ruling 1), registered in `lib.rs`. Pure
+   decisions as plain functions with unit tests (allowed-or-not, the birth
+   position and its clamp, which keys a frame's input means, what is
+   reported for remembering). Keep the surface call thin.
+3. The drumpad through it (ruling 2): the chip (`drumpad_panel` layout,
+   hit, paint, the fit laws the other chips pass), the setting (every
+   site a per-machine setting travels: the field, the default, the read,
+   the write, the live re-apply; follow `midi_editor_floating`), the
+   remembered position, one body-drawing road shared by the canvas and
+   the window so the two cannot drift, the input moved with it, the
+   forwarded keys, the fullscreen and reader-mode fallback, the
+   close-when-gone check.
+4. The docs made true: the doc on `nothing_can_be_detached_any_more`
+   (still no menu row; one panel now has a window, by its own chip,
+   through the helper, and why that is not the 4.82 shape), the help card
+   if it lists the drumpad's controls, `docs/WORKSPACE-STATE.md` item 3,
+   whichever doc describes the drumpad, and one changelog entry under
+   Unreleased in the house voice.
+
+### What it has to prove
+
+In a bare `egui::Context` under `Caps::DESKTOP`, `show_viewport_immediate`
+runs embedded with the root's own input (see the note on
+`shell::surface`), so the window path is driven in tests with root events:
+one event a frame, with the helpers the drumpad and header-drag tests in
+`app.rs` already use. By these names, each with a revert check you
+actually ran (undo the line that makes it pass, see it fail, put it back)
+recorded in the test's note:
+
+- `the_win_chip_moves_the_open_drumpad_into_a_window_and_back` (the
+  setting flips, the drumpad stays open, the kit and selection untouched,
+  no undo moment made)
+- `a_pad_struck_in_its_window_strikes_once` (the main pass did not also
+  handle it)
+- `the_window_and_the_canvas_draw_the_same_panel` (one road: the shapes
+  painted for the same state at the same rect are the same)
+- `escape_in_the_window_peels_a_layer_before_it_closes` (pad menu up:
+  one Escape closes the menu and leaves the window; the next closes the
+  drumpad)
+- `keys_pressed_in_the_window_reach_the_desk_once` (Space, T, undo, redo
+  and save each do what they do from the main window, once; none of them
+  while a pad name is being typed)
+- `a_question_holds_the_window_and_a_press_on_it_raises_the_question`
+- `where_windows_are_not_allowed_the_pads_are_in_the_canvas_and_the_chip_is_gone`
+  (fullscreen, reader mode, `Caps::NONE`; and the round trip: into
+  fullscreen with the window up, a knob held, and out again)
+- `the_desk_does_not_stand_down_for_a_panel_in_another_window`
+- `the_window_goes_when_what_it_shows_goes`
+- `the_windows_place_is_remembered_and_not_echoed` (born at the
+  remembered place, clamped onto the screen; the builder position does
+  not change while it lives; the report offers a place to remember only
+  when the host lets the app size windows)
+- `an_open_window_left_alone_asks_for_no_frames`
+- `the_pads_open_where_they_were_last_put` (the setting survives a
+  settings round trip and a fresh app opens the drumpad in a window)
+
+If one of these cannot be asserted in an embedded context, say exactly
+why and pin the nearest thing that can (a pure function, or a source
+scan in the style of the scans already in `app.rs`), do not drop it.
+
+### Rules
+
+- **Only what the rulings name.** `tangent-ui` (`detached.rs`, `shell.rs`,
+  `lib.rs`, `app.rs`, `drumpad_panel.rs`, `settings.rs`, `dialogs.rs` for
+  visibility of the clamps, `keys.rs` and `menu.rs` for docs and the
+  help card), the docs, the changelog. Nothing in the engine, the binary,
+  the recorder or `scripts/`. Ruling 3 is not yours to build.
+- **Re-locate by symbol.** `app.rs` is 92,000 lines.
+- **The canvas panel must not change.** Every drumpad test that passes on
+  main passes unchanged, and with `drumpad_window` false a frame paints
+  what it painted before (the shot road `draw_drumpad_for_shot` included,
+  apart from the new chip).
+- **One gesture, one moment.** Moving between the canvas and the window
+  is not an edit and leaves no moment; a gesture let go by the move
+  commits exactly as it would at its release. The source scan
+  `every_hold_is_released_on_every_exit_of_its_own_function` will tell
+  you if you leave a hold open.
+- **Scan tests are part of the suite** (`ban_scan`, `copy_scan`, the
+  strip-reference scans, the help-card laws in `keys.rs`, the menu laws in
+  `menu.rs`, the firewall: `tangent-ui` may not depend on eframe or
+  winit). If one fails on your code, read what it guards; do not add an
+  exemption to get past it.
+- **No em dashes** in anything a person reads, and none in what you
+  write. Comments say why, in plain sentences.
+- **The test census.** A commit that lowers the crate's `#[test]` count
+  needs a body line for each test removed: `census(tangent-ui): <removed
+  test> -> <its replacement>`.
+- **The lint line is the gate's**: `cargo clippy -p tangent-ui
+  --all-targets -- -A clippy::all -D warnings`, clean. Also check the
+  other builds still compile, since `tangent-ui` is built without default
+  features elsewhere: `cargo check -p tangent-ui --no-default-features`.
+
+### Commands
+
+```
+cd ~/Library/Caches/tangent-lane-arrange
+export CARGO_TARGET_DIR=~/Library/Caches/tangent-arrange-target
+export PATH="$(dirname "$(rustup which cargo)"):$HOME/.cargo/bin:$PATH"
+cargo test -p tangent-ui --lib drumpad            # the pads' own tests
+cargo test -p tangent-ui --lib                    # the crate (about 2,150)
+cargo clippy -p tangent-ui --all-targets -- -A clippy::all -D warnings
+```
+
+Before every cargo command run `pgrep -x tangent`; if it prints a pid,
+the owner's audio app is open and cargo runs under `taskpolicy -c
+utility`, because full-priority builds drop audio in a live session.
+Never launch an application or any GUI binary, never open a real window
+(the tests' bare contexts open none), never touch the main checkout under
+Dropbox, `~/.config/tangent` or the owner's media. Your scratch folder is
+`~/Library/Caches/tangent-lane-arrange/.scratch/`.
+
+### Done means
+
+1. `cargo test -p tangent-ui --lib` passes whole, the twelve tests above
+   among them.
+2. The clippy line and the no-default-features check are clean.
+3. Commits on `ui/detached-windows`, each message starting `detached:`,
+   saying what it does. Not pushed, not merged.
+4. A report: what was built and where; the test result lines; each revert
+   check and what it showed; every place the build departs from a ruling
+   and why; anything in the rulings you think is wrong; what could not be
+   proven without a real window; and, in order, what a person should try
+   by hand first on macOS (moving the window by its strip, focus and
+   Space, Escape, the cross, fullscreen and back, a second display,
+   quitting with the window up).

@@ -107,7 +107,8 @@ crate-wide currency for "a media file being dragged".
 - **Choke reads as classic groups** (A–D), not RS5k's per-pad
   "which pads cut me" table.
 - **The panel's position is session state** (not saved), as is
-  `drumpad_open` and the MIDI chip.
+  `drumpad_open` and the MIDI chip. Its window's place is not: see "A window
+  of its own" below.
 - A kit swap silences all sixteen voices for one block (documented and
   tested); a replace-one-pad load therefore cuts a ringing crash. Nobody
   will notice while loading samples, but a per-pad swap would fix it.
@@ -126,3 +127,53 @@ itself is a desk strip now (`Strip::Drums`, settings v14, left of the
 click) — its fader, pan, mutes and inserts live on the desk, not here.
 The volume slider answers horizontal drag (it is horizontal); the
 inspector knobs read value-top/label-bottom like every dial in the app.
+
+## A window of its own
+
+The **WIN** chip on the strip (the row's last chip, so its being there or
+not moves no other) moves the open drumpad between the canvas, where it has
+always floated, and a borderless window of its own. The chip is lit while
+the pads are in their window, and the choice is remembered per machine
+(`Settings::drumpad_window`, written only once it is on), so the pads open
+where they were last put. Moving is not an edit: no undo moment, and the
+kit, page, selection and open menu stay as they were.
+
+- **The window is the panel.** No title bar: the strip is the bar (a press
+  on its empty run moves the window), the cross closes the drumpad, the
+  panel fills the window edge to edge. Its size is the size the panel would
+  have on the main window's display, at most 1160 points wide; not
+  resizable. Its place is read off the window and remembered
+  (`drumpad_window_x`/`_y`), written once the hand stops; it opens there
+  next time, brought back onto the screen if that place has gone, and
+  beside the main window the first time.
+- **An ordinary window.** It does not float over the main window, a tiling
+  window manager tiles it, and a question (a modal dialog) still comes in
+  front of it. While a question is up the pads go on being drawn and take
+  nothing; a press on them brings the question forward.
+- **Its keys.** Escape peels a layer (a typed field, the pad menu) and then
+  closes the drumpad. Space, T, undo, redo and save pressed in the window
+  do what they do in the main window, except while a pad's name or a knob's
+  number is being typed.
+- **Where a window is not allowed** (fullscreen, screen-reader mode, a host
+  without child windows) the chip is not there and the pads are in the
+  canvas, whatever the setting says. Going fullscreen with the window up
+  brings them into the canvas on that frame, and back out when fullscreen
+  ends; a gesture in flight is let go as closing the drumpad lets it go.
+- **One drumpad, one surface.** The surface is decided once a frame, before
+  either draws or reads input; every read of the pointer and the keyboard
+  is made on the surface the pads are drawn on, and nothing in the main
+  window stands down for pads that are in another window. Whatever closes
+  or re-points the canvas panel does the same to the window, because the
+  window is drawn from the same state every frame.
+- **Not carried, on purpose.** A file dragged from the main window's media
+  explorer (anything riding `DraggedMedia` from another window) does not
+  land on pads in their window: the release belongs to the window it
+  happened in. The window's own explorer pane and a drop from the Finder do
+  land. A take films the main window, so pads in their own window are not
+  in its picture.
+
+The machinery: `tangent-ui/src/detached.rs` (the helper every such window
+goes through), `TangentApp::show_drumpad_window` and
+`settle_drumpad_surface` in `app.rs`, and the one drawing road both
+surfaces share, `draw_drumpad_on`. The design and its rulings are
+`docs/design/detached-windows.md`.

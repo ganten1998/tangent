@@ -591,6 +591,16 @@ pub struct SurfaceSpec<'a> {
     /// the reveal, so the level and the focus are still asked for once the
     /// window is real, exactly as they are a pass later for everything else.
     pub born_visible: bool,
+    /// **Escape closes the surface**, on both paths. True for everything
+    /// that was here before this field, which is every menu, dialog and
+    /// window the app had.
+    ///
+    /// False hands the key to the body. A panel with layers of its own (a
+    /// typed field, a menu hanging off one of its parts) has to peel those
+    /// first and close last, and a surface that closed on the press would
+    /// take all of them down at once. The body still sees the key in its
+    /// own input; nothing here eats it.
+    pub escape_closes: bool,
 }
 
 impl Default for SurfaceSpec<'_> {
@@ -612,6 +622,7 @@ impl Default for SurfaceSpec<'_> {
             chrome: None,
             tier: SurfaceTier::Ordinary,
             born_visible: false,
+            escape_closes: true,
         }
     }
 }
@@ -795,7 +806,7 @@ pub fn surface(
                 });
                 report.focused = focused;
                 report.pointer_over = Some(pointer_over);
-                report.close |= close_req || esc;
+                report.close |= close_req || (esc && spec.escape_closes);
                 // **The LEVEL is asked for on the reveal, and it is not a focus
                 // matter.**
                 //
@@ -983,7 +994,7 @@ pub fn surface(
             // a surface is; see it, and `dialogs::pointer_over_dialog`.
             ui.allocate_rect(rect, egui::Sense::click_and_drag());
             ui.scope_builder(egui::UiBuilder::new().max_rect(rect), |ui| {
-                if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                if spec.escape_closes && ui.input(|i| i.key_pressed(egui::Key::Escape)) {
                     report.close = true;
                 }
                 // The body, into whatever rect is its own. SCROLL rather than
@@ -1286,6 +1297,65 @@ mod tests {
             },
         );
         assert!(report.close, "the body asked to close and was ignored");
+    }
+
+    /// **Escape closes a surface unless it says otherwise, on both paths.**
+    ///
+    /// The default is what every menu, dialog and window here has always
+    /// done, so it must not move. `escape_closes: false` is for a panel with
+    /// layers of its own: the surface stays up and the body still hears the
+    /// key, so it can peel a layer and close last. Driven on the inline path
+    /// (`Caps::NONE`) and on the window path (`Caps::DESKTOP`, which a bare
+    /// context runs embedded with the root's input).
+    ///
+    /// Revert-check performed: with the window path's close put back to
+    /// `close_req || esc`, the `Caps::DESKTOP` half failed ("Escape closed a
+    /// surface that hands it to its body").
+    #[test]
+    fn escape_closes_by_default_and_false_leaves_it_to_the_body() {
+        let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(600.0, 400.0));
+        let escape = || egui::Event::Key {
+            key: egui::Key::Escape,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        };
+        for caps in [Caps::NONE, Caps::DESKTOP] {
+            for closes in [true, false] {
+                let spec = SurfaceSpec {
+                    id: "test-escape",
+                    size: Vec2::new(200.0, 120.0),
+                    escape_closes: closes,
+                    ..Default::default()
+                };
+                let ctx = egui::Context::default();
+                let mut heard = false;
+                let mut report = SurfaceReport::default();
+                let _ = ctx.run(
+                    egui::RawInput {
+                        screen_rect: Some(screen),
+                        events: vec![escape()],
+                        ..Default::default()
+                    },
+                    |ctx| {
+                        report = surface(ctx, caps, &spec, &mut |ui, _close| {
+                            heard = ui.input(|i| i.key_pressed(egui::Key::Escape));
+                        });
+                    },
+                );
+                if closes {
+                    assert!(report.close, "Escape no longer closes by default (caps {caps:?})");
+                } else {
+                    assert!(
+                        !report.close,
+                        "Escape closed a surface that hands it to its body (caps {caps:?})"
+                    );
+                }
+                assert!(heard, "the body did not hear Escape (caps {caps:?}, closes {closes})");
+            }
+        }
+        assert!(SurfaceSpec::default().escape_closes, "the default stopped closing on Escape");
     }
 
 

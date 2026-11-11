@@ -46,11 +46,17 @@ These are preserved tasks, not promises that their implementations are complete.
    notes appear about 0.6 s behind the audio. Next is the render (two
    backends behind one interface, then a listening test), which wants the
    owner's ears.
-3. **Shared separate windows: not started.** Plugin windows, a separate
-   drumpad window and a MIDI editor pop-out over one helper Melody can use.
-   The agreed design is section 4.3 of the Melody handoff's
-   `DESIGN-INPUTS.md`. Windows were taken out in 4.82 for reasons that
-   design lists; this needs the owner at the machine, not a blind build.
+3. **Shared separate windows: the helper and the drumpad are built.**
+   `tangent-ui/src/detached.rs` is the one road from a panel to a window of
+   its own (`docs/design/detached-windows.md`, after section 4.3 of the
+   Melody handoff's `DESIGN-INPUTS.md`), and the drumpad is its first
+   client: a WIN chip on the drumpad's strip moves it between the canvas
+   and a borderless window, remembered per machine. It was built without a
+   window server (the tests drive it embedded) and wants the owner at the
+   machine: moving the window by its strip, focus and Space, Escape, the
+   cross, fullscreen and back, a second display, quitting with it up.
+   Still to come by the same road: the MIDI editor, Melody's editor, more
+   than one plugin face at a time, a resizable panel window.
 4. **Arrangement interactions: built.** A track is routed by dragging its
    routing control onto another track, in both views, and an audio clip may
    sit on any track that is not a bus

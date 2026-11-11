@@ -5535,7 +5535,7 @@ impl Placement {
     ///
     /// `None` survives for the case that really has nowhere to go: no parent
     /// AND no monitor, which is a host that has told us nothing at all.
-    fn position_for(self, size: Vec2) -> Option<Pos2> {
+    pub(crate) fn position_for(self, size: Vec2) -> Option<Pos2> {
         let parent = self.believable_parent();
         // The DISPLAY, not the size of one — see [`Self::screen`]. Every
         // clamp below is into this rather than into a box at the origin,
@@ -5591,7 +5591,7 @@ impl Placement {
     /// — a stale origin with a live size can look like that — so the box
     /// centres on it instead, and the dialog still lands beside the middle
     /// of the thing it belongs to.
-    fn screen(self) -> Option<Rect> {
+    pub(crate) fn screen(self) -> Option<Rect> {
         let m = self.monitor.filter(|m| m.x > 0.0 && m.y > 0.0)?;
         let base = Rect::from_min_size(Pos2::ZERO, m);
         let Some(parent) = self.believable_parent() else {
@@ -5692,7 +5692,7 @@ const DESK_REACH: f32 = 4.0;
 /// points — against a box that can sit anywhere on the desk. It answers
 /// exactly what that function answers when the box IS the origin's, which is
 /// the single-display desk and most of the world.
-fn clamp_into(pos: Pos2, size: Vec2, screen: Option<Rect>) -> Pos2 {
+pub(crate) fn clamp_into(pos: Pos2, size: Vec2, screen: Option<Rect>) -> Pos2 {
     let Some(s) = screen.filter(|s| s.width() > 0.0 && s.height() > 0.0) else {
         return pos;
     };

@@ -30,6 +30,9 @@ pub mod desk_format;
 /// Which way audio flows between the desk's strips, and the one question a
 /// route or send picker asks of it: would this close a loop.
 pub mod desk_topology;
+/// A panel in a window of its own: the one road between such a panel and
+/// `shell::surface`, and every rule that window keeps.
+pub mod detached;
 pub mod dialogs;
 pub mod face;
 pub mod faces;

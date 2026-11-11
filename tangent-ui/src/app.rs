@@ -114,6 +114,10 @@ const DETECT_TICK: Duration = Duration::from_millis(100);
 /// Long enough that a drag is one write, short enough that a kill -9 a second
 /// later still keeps the new position.
 const GEOMETRY_SAVE_DELAY: Duration = Duration::from_millis(700);
+
+/// **The drumpad's window**, by the name the detached helper knows it under
+/// (`detached::surface_id` makes the surface id from it).
+const DRUMPAD_WINDOW: &str = "drumpad";
 /// How long a keytoggle SELECTION click is guaranteed to sound.
 ///
 /// Selecting a note is a click, and a click is short — shorter than any
@@ -1155,10 +1159,31 @@ pub struct TangentApp {
     /// Session state, like the mixer: a popup that reopened itself every
     /// launch would be a surprise.
     drumpad_open: bool,
-    /// Where it drew last frame, for the input to hit against.
+    /// Where it drew last frame, for the input to hit against. The CANVAS
+    /// panel's alone: while the pads are in their own window this is `None`,
+    /// and nothing in the main window stands down for a rect that is in
+    /// another window (`drumpad_owns`).
     drumpad_rect: Option<Rect>,
     /// Where its strip drag left it. `None` centres it.
     drumpad_pos: Option<Pos2>,
+    /// **Whether the drumpad is in a window of its own THIS frame.** Decided
+    /// once a frame, before either surface draws or reads anything
+    /// (`settle_drumpad_surface`), so a press is only ever read on one
+    /// surface: the WIN chip's own press moves the pads on the NEXT frame.
+    drumpad_windowed: bool,
+    /// Whether a window is allowed this frame (`detached::allowed`). The WIN
+    /// chip is drawn only while it is.
+    drumpad_window_allowed: bool,
+    /// Which surface the drumpad stood on last frame: `Some(true)` its
+    /// window, `Some(false)` the canvas, `None` closed. A change while it
+    /// stays open lets go of the gesture in flight (`drumpad_lets_go`).
+    drumpad_was_windowed: Option<bool>,
+    /// Where the window's body drew last frame, in the window's own points.
+    /// Never written into `drumpad_rect`; see that field.
+    drumpad_window_rect: Option<Rect>,
+    /// **The window's own click pair**: `click_anchor`'s twin for its
+    /// pointer, which is not the main window's (`pair_click`).
+    drumpad_click_anchor: Option<(f64, Pos2)>,
     /// The kit document: paths and knobs, saved beside the arrangement.
     /// **One kit per track.** A drum instrument loads a full instance per
     /// channel, so the kits are per track and the panel edits ONE of them —
@@ -3579,6 +3604,35 @@ fn copy_kit_samples(
     }
 }
 
+/// **Whether this frame's click closes a pair** against `anchor`, which it
+/// moves: the reading behind `TangentApp::primary_paired` (see
+/// `decide_primary_pair` for why the app pairs clicks itself). Any window's:
+/// a pair is two clicks of ONE pointer, so the drumpad's own window keeps its
+/// own anchor rather than reading the main window's.
+fn pair_click(ctx: &egui::Context, anchor: &mut Option<(f64, Pos2)>) -> bool {
+    let (clicked, at, now) = ctx.input(|i| {
+        (
+            i.pointer.button_clicked(egui::PointerButton::Primary),
+            i.pointer.interact_pos(),
+            i.time,
+        )
+    });
+    let Some(at) = at.filter(|_| clicked) else {
+        return false;
+    };
+    let (delay, dist) = ctx.options(|o| {
+        (
+            o.input_options.max_double_click_delay,
+            o.input_options.max_click_dist,
+        )
+    });
+    let paired = anchor.is_some_and(|(t0, p0)| now - t0 < delay && p0.distance(at) < dist);
+    // A pair that landed is spent; anything else becomes the anchor the
+    // next click is measured against.
+    *anchor = (!paired).then_some((now, at));
+    paired
+}
+
 /// **The empty kit, to lend.** A track with no entry in `drumpad_kits` has
 /// this kit, and a reader that hands out a `&DrumpadDoc` lends this one
 /// rather than inserting an entry to borrow from.
@@ -4680,6 +4734,13 @@ impl TangentApp {
             drumpad_open: false,
             drumpad_rect: None,
             drumpad_pos: None,
+            drumpad_windowed: false,
+            // Before the first frame has asked about fullscreen, the host's
+            // own answer (a screen reader has already taken `child_windows`).
+            drumpad_window_allowed: caps.child_windows,
+            drumpad_was_windowed: None,
+            drumpad_window_rect: None,
+            drumpad_click_anchor: None,
             drumpad_kits: crate::drumpad::TrackKits::new(),
             drumpad_lane: None,
             drumpad_sel: 36,
@@ -8303,6 +8364,19 @@ impl TangentApp {
             // exactly the box `shell::surface` clamps an inline surface to.
             (Vec2::ZERO, Some(self.last_pane).filter(|p| p.x > 0.0 && p.y > 0.0))
         }
+    }
+
+    /// **The main window's rect, in the coordinates a surface is placed in**:
+    /// where the layout was actually drawn (`last_drawn`, centred in the
+    /// pane), translated onto the desktop when the surface is a window, and
+    /// `None` until the window's origin is known. What the dialogs centre on
+    /// and what a detached window opens beside; see `surface_frame`, and the
+    /// placement in `paint` for the two ways this was wrong before.
+    fn surface_parent(&self) -> Option<Rect> {
+        let (origin, _) = self.surface_frame();
+        (self.main_origin_known || !self.caps.child_windows)
+            .then(|| self.last_drawn.translate(origin))
+            .filter(|r: &Rect| r.is_positive())
     }
 
     fn open_global_menu_at(&mut self, ctx: &egui::Context, at: Pos2) {
@@ -15058,6 +15132,18 @@ fn matches_stock(d: &crate::arrangement::DeskSnap, shipped: &[(usize, &str)]) ->
         rows.retain(|(lane, param, v)| (v - self.auto_resting(*lane, *param)).abs() > 1.0e-6);
         for (lane, param, v) in rows {
             self.auto_set_control(lane, param, v);
+        }
+    }
+
+    /// **Ctrl/Cmd+S, wherever it was pressed**: the session is kept, and the
+    /// chord obeys the Project window's rule: a session nobody has saved is
+    /// asked where it should live rather than written into an Untitled
+    /// folder. See `DialogAction::ProjectSave`.
+    fn keep_session_by_chord(&mut self) {
+        if self.arrangement.named {
+            self.project_request = Some(crate::ports::ProjectRequest::Save);
+        } else {
+            self.ask_where_to_keep("");
         }
     }
 
@@ -23963,7 +24049,11 @@ fn matches_stock(d: &crate::arrangement::DeskSnap, shipped: &[(usize, &str)]) ->
     /// mid-gesture — the MIDI editor's exact rule, so the surfaces beneath
     /// stand down while the hand is on it.
     fn drumpad_owns(&self, pointer: Option<Pos2>) -> bool {
-        if !self.drumpad_open {
+        // **The canvas panel's question only.** Pads in a window of their
+        // own are another window with a pointer of its own: a pad held
+        // there is no reason for the desk under the canvas to stand down,
+        // and on the desktop the desk never sees that press at all.
+        if !self.drumpad_on_canvas() {
             return false;
         }
         if self.drumpad_grab.is_some()
@@ -23975,6 +24065,258 @@ fn matches_stock(d: &crate::arrangement::DeskSnap, shipped: &[(usize, &str)]) ->
         match (pointer, self.drumpad_rect) {
             (Some(p), Some(r)) => r.contains(p),
             _ => false,
+        }
+    }
+
+    /// The drumpad is open and drawn in the canvas this frame: the one
+    /// condition every main-window stand-down for it asks.
+    fn drumpad_on_canvas(&self) -> bool {
+        self.drumpad_open && !self.drumpad_windowed
+    }
+
+    /// **The WIN chip**: the open drumpad moves between the canvas and a
+    /// window of its own, on the next frame (`settle_drumpad_surface`).
+    /// Nothing else about it changes: the kit, the page, the selection and
+    /// the open menu stay as they are. Not an edit, so no moment; a choice
+    /// about this machine's screens, so written at once.
+    fn toggle_drumpad_window(&mut self) {
+        self.settings.drumpad_window = !self.settings.drumpad_window;
+        self.save_settings();
+    }
+
+    /// **Which surface the drumpad is on this frame**, decided once, from the
+    /// main window's pass, before either surface draws or reads input.
+    ///
+    /// The window only where `detached::allowed` says so, asked every frame:
+    /// fullscreen begins and ends with no event of ours, and the pads come
+    /// into the canvas on the frame it begins and go back out on the frame
+    /// it ends, the setting untouched throughout.
+    fn settle_drumpad_surface(&mut self, ctx: &egui::Context) {
+        self.drumpad_window_allowed = crate::detached::allowed(ctx, self.caps, self.reader_mode());
+        self.drumpad_windowed =
+            self.drumpad_open && self.settings.drumpad_window && self.drumpad_window_allowed;
+        let now = self.drumpad_open.then_some(self.drumpad_windowed);
+        if let (Some(was), Some(is)) = (self.drumpad_was_windowed, now) {
+            if was != is {
+                self.drumpad_lets_go();
+            }
+        }
+        self.drumpad_was_windowed = now;
+    }
+
+    /// **The drumpad changed surface with a hand on it**: the chip, or
+    /// fullscreen beginning or ending under a held knob. The release the
+    /// gesture is owed will arrive on the surface that saw the press, which
+    /// is no longer the one reading, so it is let go now, the way
+    /// `close_drumpad` lets it go, and the drumpad stays open: the pressed
+    /// pad's note-off, a turned knob's moment and its sidecar, a trim's
+    /// moment (as Escape lands it), and the carries and the hover dropped.
+    /// The pad menu and a field being typed are not gestures; they move with
+    /// the panel.
+    fn drumpad_lets_go(&mut self) {
+        if let Some(pad) = self.drumpad_down.take() {
+            self.request_recorder(recorder::RecorderRequest::PadHit {
+                pad: pad as u8,
+                on: false,
+            });
+        }
+        if self.drumpad_grab.take().is_some_and(|g| g.moved) {
+            self.drumpad_edited();
+        }
+        if self.pad_trim_drag.take().is_some() {
+            self.drumpad_edited();
+        }
+        self.drumpad_move = None;
+        self.pad_carry = None;
+        self.media_drag = None;
+        self.drumpad_hover = None;
+    }
+
+    /// The pads' flash fades once a frame, wherever they are drawn: the
+    /// engine's peaks arrive through `note_drumpad_peaks` as maxima, and
+    /// this is the decay that turns them into a strike you can see.
+    fn drumpad_fade_peaks(&mut self) {
+        for p in &mut self.drumpad_peaks {
+            *p = if *p > 0.02 { *p * 0.78 } else { 0.0 };
+        }
+    }
+
+    /// **The drumpad's whole picture at `r`, on either surface**: the
+    /// panel, its pad menu, and a carry's two outlines. The one road the
+    /// canvas and the window both draw by, so they cannot drift.
+    /// (`draw_drumpad_for_shot` is the photograph's own, and draws the bare
+    /// panel.)
+    fn draw_drumpad_on(&self, painter: &egui::Painter, r: Rect) {
+        #[cfg(test)]
+        let mark = painter
+            .ctx()
+            .graphics(|g| g.get(painter.layer_id()).map_or(0, |l| l.next_idx().0));
+        let view = self.drumpad_view();
+        crate::drumpad_panel::draw_dressed(painter, r, &view, self.drumpad_dress());
+        self.draw_pad_menu(painter, r);
+        // A pad mid-carry: the target lights under the hand. `from` is a
+        // KEY; the layout's rects are SLOTS; map through the page base, and
+        // a source dragged from another page simply draws no outline here.
+        if let Some((from, _, true)) = self.pad_carry {
+            let l = crate::drumpad_panel::Layout::new(r);
+            let base = crate::drumpad_panel::page_base(self.drumpad_page());
+            if let Some(src) = from.checked_sub(base).and_then(|slot| l.pads.get(slot)) {
+                painter.rect_stroke(
+                    *src,
+                    3.0,
+                    egui::Stroke::new(1.5_f32, egui::Color32::from_black_alpha(140)),
+                    egui::StrokeKind::Inside,
+                );
+            }
+            // The pointer of the surface being drawn on.
+            let at = painter.ctx().input(|i| i.pointer.interact_pos());
+            if let Some(to) = at
+                .and_then(|p| crate::drumpad_panel::pad_at(r, p))
+                .filter(|slot| self.drumpad_key_of(*slot).is_some_and(|k| k != from))
+            {
+                if let Some(dst) = l.pads.get(to) {
+                    painter.rect_stroke(
+                        *dst,
+                        3.0,
+                        egui::Stroke::new(2.0_f32, egui::Color32::from_rgb(0xC9, 0x8B, 0x3D)),
+                        egui::StrokeKind::Inside,
+                    );
+                }
+            }
+        }
+        // What this call painted, kept for the test that the canvas and the
+        // window draw one panel (`drumpad_painted`). Tests only.
+        #[cfg(test)]
+        {
+            let shapes: Vec<egui::epaint::ClippedShape> = painter.ctx().graphics(|g| {
+                g.get(painter.layer_id())
+                    .map(|l| l.all_entries().skip(mark).cloned().collect())
+                    .unwrap_or_default()
+            });
+            painter
+                .ctx()
+                .memory_mut(|m| m.data.insert_temp(egui::Id::new("drumpad-painted"), shapes));
+        }
+    }
+
+    /// **The size of the pads' window**: the panel's own, as `place` would
+    /// give it on the display the main window is on (so at most 1160 points
+    /// wide). The main window's pane stands in for a display nobody has
+    /// measured yet, and the smallest window the app allows for a pane not
+    /// laid out either.
+    fn drumpad_window_size(&self) -> Vec2 {
+        let positive = |v: &Vec2| v.x > 0.0 && v.y > 0.0;
+        let screen = self
+            .monitor_size
+            .filter(positive)
+            .or(Some(self.last_pane).filter(positive))
+            .unwrap_or(crate::settings::MIN_WINDOW);
+        crate::drumpad_panel::place(Rect::from_min_size(Pos2::ZERO, screen), None).size()
+    }
+
+    /// **The drumpad in a window of its own**, through `detached::show`.
+    ///
+    /// The window IS the panel: borderless, its strip the bar (a press on
+    /// the strip's empty run moves the window), its cross the drumpad's
+    /// cross. Inside the window's pass the panel is drawn by the one road
+    /// the canvas uses and reads the window's own input; the main window's
+    /// pass skips it (`drumpad_input`). While a question is up it goes on
+    /// drawing and takes nothing, and a press on it raises the question.
+    fn show_drumpad_window(&mut self, ctx: &egui::Context) {
+        let held = self.dialog.as_ref().is_some_and(Dialog::is_modal)
+            || self.stacked_dialog().is_some_and(Dialog::is_modal);
+        let spec = crate::detached::Spec {
+            id: DRUMPAD_WINDOW,
+            title: "Drumpad",
+            size: self.drumpad_window_size(),
+            remembered: self.settings.drumpad_window_pos(),
+            parent: self.surface_parent(),
+            monitor: self.surface_frame().1,
+            typing: self.drumpad_num.is_some() || self.pad_name_typing.is_some(),
+            held,
+        };
+        let report = crate::detached::show(ctx, self.caps, &spec, &mut |ui| {
+            let r = ui.max_rect();
+            let here = ui.ctx().clone();
+            self.drumpad_fade_peaks();
+            if r.is_positive() {
+                self.draw_drumpad_on(ui.painter(), r);
+            }
+            self.drumpad_window_rect = r.is_positive().then_some(r);
+            self.drumpad_end_unseen(&here);
+            if !held {
+                self.drumpad_window_input(&here, r);
+            }
+        });
+        self.drumpad_window_answers(ctx, report);
+    }
+
+    /// The pads' input in their window's own pass. The latched modifiers
+    /// and the click pair the shared body reads are the MAIN window's (set
+    /// at the top of `paint`); for the length of this pass they are the
+    /// window's, so an Alt or Shift press on a pad's bay means what it means
+    /// in the canvas and a double-click on a knob resets it.
+    fn drumpad_window_input(&mut self, ctx: &egui::Context, r: Rect) {
+        let paired = pair_click(ctx, &mut self.drumpad_click_anchor);
+        let (shift, alt) = ctx.input(|i| (i.modifiers.shift, i.modifiers.alt));
+        let latched = (self.primary_paired, self.shift_down, self.alt_down);
+        (self.primary_paired, self.shift_down, self.alt_down) = (paired, shift, alt);
+        self.drumpad_input_on(ctx, Some(r), true, true);
+        (self.primary_paired, self.shift_down, self.alt_down) = latched;
+    }
+
+    /// **A knob let go where the window's pass could not see it**: the
+    /// window's half of `end_desk_drags_let_go_unseen`, on the window's own
+    /// pointer. A question up mid-drag stops the window reading its input,
+    /// and the release would otherwise never end the drag; it ends as its
+    /// release would, one moment.
+    fn drumpad_end_unseen(&mut self, ctx: &egui::Context) {
+        if ctx.input(|i| !i.pointer.any_down() && !i.pointer.any_released()) {
+            if let Some(grab) = self.drumpad_grab {
+                self.drumpad_let_go(grab);
+            }
+        }
+    }
+
+    /// **What the pads' window said, acted on**, each down the road the main
+    /// window's own press takes: the cross of the OS closes the drumpad as
+    /// its own cross does; a press while a question holds the window raises
+    /// the question; Space and T as a plugin window's bar carries them;
+    /// undo, redo and save as `paint` reads them; and where the window
+    /// stands, remembered on the main window's own discipline, one write
+    /// once the hand stops (`save_settings_soon`).
+    fn drumpad_window_answers(&mut self, ctx: &egui::Context, report: crate::detached::Report) {
+        if report.raise {
+            self.raise_dialog = true;
+        }
+        if report.close {
+            self.close_drumpad();
+        }
+        let keys = report.keys;
+        if keys.transport {
+            self.apply_dialog_action(DialogAction::Transport);
+        }
+        if keys.cycle_theme {
+            // So there IS a next frame, and the window is not left a theme
+            // behind until something else moves.
+            self.cycle_theme();
+            ctx.request_repaint();
+        }
+        if keys.undo {
+            self.undo();
+        } else if keys.redo {
+            self.redo();
+        }
+        if keys.save {
+            self.keep_session_by_chord();
+        }
+        if let Some(p) = report.place {
+            let (x, y) = (p.x.round() as i64, p.y.round() as i64);
+            if self.settings.drumpad_window_x != Some(x) || self.settings.drumpad_window_y != Some(y) {
+                self.settings.drumpad_window_x = Some(x);
+                self.settings.drumpad_window_y = Some(y);
+                self.save_settings_soon();
+            }
         }
     }
 
@@ -24081,6 +24423,9 @@ fn matches_stock(d: &crate::arrangement::DeskSnap, shipped: &[(usize, &str)]) ->
             media_dir: self.media_dir.to_str().unwrap_or(""),
             media: &self.media_entries,
             media_scroll: self.media_scroll,
+            // The chip only where a window is allowed this frame; lit while
+            // the pads are, or are to be, in theirs.
+            window: self.drumpad_window_allowed.then_some(self.settings.drumpad_window),
         }
     }
 
@@ -24575,10 +24920,9 @@ fn matches_stock(d: &crate::arrangement::DeskSnap, shipped: &[(usize, &str)]) ->
         }
     }
 
-    /// All of the drumpad's input: drops from both worlds, pad strikes,
-    /// knob drags, the strip drag, and the ways out. Runs BEFORE the
-    /// editor's and the arrangement's frame of input, because the drumpad
-    /// floats over both.
+    /// The CANVAS panel's input: the main window's frame of it. Runs BEFORE
+    /// the editor's and the arrangement's frame of input, because the
+    /// drumpad floats over both.
     fn drumpad_input(&mut self, ctx: &egui::Context) {
         // A dialog too: inline (reader mode, fullscreen) dialogs draw in
         // this same context, and only `handle_main_interaction` checked:
@@ -24590,10 +24934,28 @@ fn matches_stock(d: &crate::arrangement::DeskSnap, shipped: &[(usize, &str)]) ->
         if !self.drumpad_open {
             return;
         }
+        // **The pads' window reads its own input**, inside its own pass
+        // (`drumpad_window_input`). This pass is the main window's, and
+        // reading it too would be one press on two surfaces.
+        if self.drumpad_windowed {
+            return;
+        }
+        // Not while a dialog holds the keys: inline that Esc is the
+        // dialog's.
+        let keys_free = !self.dialog_blocks_keys(ctx);
+        self.drumpad_input_on(ctx, self.drumpad_rect, keys_free, false);
+    }
+
+    /// **All of the drumpad's input, on whichever surface it is drawn on**:
+    /// drops from both worlds, pad strikes, knob drags, the strip, and the
+    /// ways out. One body for the canvas and the window, so the two cannot
+    /// drift; `ctx` reads the input of the surface it is called from, `rect`
+    /// is where the panel was drawn there, and `in_window` decides the one
+    /// thing the two cannot share, what a press on the strip moves.
+    fn drumpad_input_on(&mut self, ctx: &egui::Context, rect: Option<Rect>, keys_free: bool, in_window: bool) {
         // Esc peels ONE layer: the typed field, then the pad menu, then
-        // the panel itself. Not while a dialog holds the keys — inline that
-        // Esc is the dialog's.
-        if !self.dialog_blocks_keys(ctx) && ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+        // the panel itself.
+        if keys_free && ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
             if self.pad_name_typing.take().is_some() {
                 return;
             }
@@ -24611,7 +24973,7 @@ fn matches_stock(d: &crate::arrangement::DeskSnap, shipped: &[(usize, &str)]) ->
             self.close_drumpad();
             return;
         }
-        let Some(rect) = self.drumpad_rect else {
+        let Some(rect) = rect else {
             return;
         };
         let (pressed, pointer_down, released, pointer, shift) = ctx.input(|i| {
@@ -25201,7 +25563,12 @@ fn matches_stock(d: &crate::arrangement::DeskSnap, shipped: &[(usize, &str)]) ->
                 self.drumpad_edited();
             }
             Some(H::Clear) => self.drumpad_clear_selected(),
+            // The strip moves what the panel stands on: the panel inside
+            // the canvas, or the whole window, which the OS moves from the
+            // press (`detached::drag_window`).
+            Some(H::Strip) if in_window => crate::detached::drag_window(ctx),
             Some(H::Strip) => self.drumpad_move = Some(p - rect.min),
+            Some(H::Window) => self.toggle_drumpad_window(),
             None => {}
         }
     }
@@ -26086,7 +26453,8 @@ fn matches_stock(d: &crate::arrangement::DeskSnap, shipped: &[(usize, &str)]) ->
     /// and watched the MIXER under it add a track: a floating window that
     /// lets presses fall through it is not a window.
     fn drumpad_claims_pointer(&self, ctx: &egui::Context) -> bool {
-        self.drumpad_open
+        // The canvas panel's; see `drumpad_owns`.
+        self.drumpad_on_canvas()
             && ctx
                 .input(|i| i.pointer.interact_pos().or_else(|| i.pointer.hover_pos()))
                 .zip(self.drumpad_rect)
@@ -30452,7 +30820,7 @@ fn matches_stock(d: &crate::arrangement::DeskSnap, shipped: &[(usize, &str)]) ->
         // own check rather than the stand-down above, because a drop can
         // arrive with no interact position at all.
         let drop_pos = pointer.or_else(|| ctx.input(|i| i.pointer.hover_pos()));
-        let pad_claims = self.drumpad_open
+        let pad_claims = self.drumpad_on_canvas()
             && drop_pos
                 .zip(self.drumpad_rect)
                 .is_some_and(|(p, r)| r.contains(p));
@@ -32717,6 +33085,16 @@ fn matches_stock(d: &crate::arrangement::DeskSnap, shipped: &[(usize, &str)]) ->
     /// is not, which is also what the OS delivers, made explicit so the
     /// theme key can never cycle twice.
     fn dialog_blocks_keys(&self, ctx: &egui::Context) -> bool {
+        // **The pads' own window has the keys while the main window is not
+        // the focused one**, the non-modal arm below for a window that is
+        // not a dialog. On the desktop the OS already delivers nothing to an
+        // unfocused main window; said here so a context whose windows share
+        // one input (an embedded viewport) cannot hear one press twice, the
+        // window carrying it back (`detached::Report::keys`) and this window
+        // reading it.
+        if self.drumpad_windowed && !ctx.input(|i| i.focused) {
+            return true;
+        }
         // A question raised by the stacked window, for
         // `dialog_blocks_pointer`'s reason. Everything else about the stack
         // is already covered here: it only ever stands over an open
@@ -42192,30 +42570,7 @@ impl TangentApp {
             return;
         }
         self.click_pass = Some(pass);
-        self.primary_paired = false;
-        let (clicked, at, now) = ctx.input(|i| {
-            (
-                i.pointer.button_clicked(egui::PointerButton::Primary),
-                i.pointer.interact_pos(),
-                i.time,
-            )
-        });
-        let Some(at) = at.filter(|_| clicked) else {
-            return;
-        };
-        let (delay, dist) = ctx.options(|o| {
-            (
-                o.input_options.max_double_click_delay,
-                o.input_options.max_click_dist,
-            )
-        });
-        let paired = self
-            .click_anchor
-            .is_some_and(|(t0, p0)| now - t0 < delay && p0.distance(at) < dist);
-        // A pair that landed is spent; anything else becomes the anchor the
-        // next click is measured against.
-        self.click_anchor = (!paired).then_some((now, at));
-        self.primary_paired = paired;
+        self.primary_paired = pair_click(ctx, &mut self.click_anchor);
     }
 
     pub fn frame(&mut self, ctx: &egui::Context) {
@@ -42358,8 +42713,15 @@ impl TangentApp {
         if std::mem::take(&mut self.met_drag) {
             self.arr_save_edits();
         }
-        if let Some(grab) = self.drumpad_grab {
-            self.drumpad_let_go(grab);
+        // **The canvas panel's knob only.** A knob held in the pads' own
+        // window is held in another pointer stream: the main window sees no
+        // button down for the whole of that drag, and ending it here would
+        // let go of every knob the frame after it was grabbed. The window's
+        // pass sweeps its own (`drumpad_end_unseen`).
+        if !self.drumpad_windowed {
+            if let Some(grab) = self.drumpad_grab {
+                self.drumpad_let_go(grab);
+            }
         }
     }
 
@@ -44654,57 +45016,29 @@ impl TangentApp {
                 }
             }
         }
-        if self.drumpad_open {
-            // The flash fades HERE, where the frames are: the engine's
-            // peaks arrive through `note_drumpad_peaks` as maxima, and this
-            // is the decay that turns them into a strike you can see.
-            for p in &mut self.drumpad_peaks {
-                *p = if *p > 0.02 { *p * 0.78 } else { 0.0 };
-            }
+        // **Which surface the drumpad is on, decided once for the frame**,
+        // before either draws or reads: the canvas, as it always was, or a
+        // window of its own (the WIN chip), and the canvas again whenever a
+        // window is not allowed. See `settle_drumpad_surface`.
+        self.settle_drumpad_surface(&ctx);
+        if self.drumpad_open && !self.drumpad_windowed {
+            self.drumpad_fade_peaks();
             let r = crate::drumpad_panel::place(ui.max_rect(), self.drumpad_pos);
             if r.is_positive() {
-                let view = self.drumpad_view();
-                crate::drumpad_panel::draw_dressed(ui.painter(), r, &view, self.drumpad_dress());
-                self.draw_pad_menu(ui.painter(), r);
-                // A pad mid-carry: the target lights under the hand.
-                // `from` is a KEY; the layout's rects are SLOTS — map
-                // through the page base, and a source dragged from another
-                // page simply draws no outline here.
-                if let Some((from, _, true)) = self.pad_carry {
-                    let l = crate::drumpad_panel::Layout::new(r);
-                    let base = crate::drumpad_panel::page_base(self.drumpad_page());
-                    if let Some(src) =
-                        from.checked_sub(base).and_then(|slot| l.pads.get(slot))
-                    {
-                        ui.painter().rect_stroke(
-                            *src,
-                            3.0,
-                            egui::Stroke::new(1.5_f32, egui::Color32::from_black_alpha(140)),
-                            egui::StrokeKind::Inside,
-                        );
-                    }
-                    let at = ui.ctx().input(|i| i.pointer.interact_pos());
-                    if let Some(to) = at
-                        .and_then(|p| crate::drumpad_panel::pad_at(r, p))
-                        .filter(|slot| self.drumpad_key_of(*slot).is_some_and(|k| k != from))
-                    {
-                        if let Some(dst) = l.pads.get(to) {
-                            ui.painter().rect_stroke(
-                                *dst,
-                                3.0,
-                                egui::Stroke::new(
-                                    2.0_f32,
-                                    egui::Color32::from_rgb(0xC9, 0x8B, 0x3D),
-                                ),
-                                egui::StrokeKind::Inside,
-                            );
-                        }
-                    }
-                }
+                self.draw_drumpad_on(ui.painter(), r);
             }
             self.drumpad_rect = r.is_positive().then_some(r);
         } else {
             self.drumpad_rect = None;
+        }
+        // The window draws its panel and reads its input in its own pass,
+        // here where the canvas panel is drawn. Not drawing it is what puts
+        // it away, so it goes with whatever closed the drumpad, on the frame
+        // it closed.
+        if self.drumpad_open && self.drumpad_windowed {
+            self.show_drumpad_window(&ctx);
+        } else {
+            self.drumpad_window_rect = None;
         }
         if let Some(hr) = heart_rect_for_card {
             if ctx.pointer_latest_pos().is_some_and(|p| hr.contains(p)) {
@@ -45561,6 +45895,10 @@ impl TangentApp {
         if !self.dialog_blocks_keys(&ctx) && !self.text_entry_active() {
             // **Ctrl+Z / Ctrl+Shift+Z — one line of time**, whatever view
             // wrote the moment (Cmd works too, for the muscle that has it).
+            //
+            // A window of a panel's own carries these three back
+            // (`detached::desk_chords`, the same reading, pinned to this one
+            // by `the_window_reads_the_three_chords_as_paint_does`).
             let (undo_key, redo_key) = ctx.input(|i| {
                 let chord = i.modifiers.ctrl || i.modifiers.command;
                 (
@@ -45594,15 +45932,7 @@ impl TangentApp {
                     && !i.modifiers.alt
                     && i.key_pressed(egui::Key::S)
             }) {
-                // **And the chord obeys the Project window's rule**: a
-                // session nobody has saved is asked where it should live
-                // rather than written into an Untitled folder. See
-                // `DialogAction::ProjectSave`.
-                if self.arrangement.named {
-                    self.project_request = Some(crate::ports::ProjectRequest::Save);
-                } else {
-                    self.ask_where_to_keep("");
-                }
+                self.keep_session_by_chord();
             }
             // **Ctrl/Cmd+R — the ARRANGEMENT's record**, which is not the
             // take machine and deliberately does not care whether one is
@@ -45832,7 +46162,10 @@ impl TangentApp {
                 // its own input for modality - a hard lock a person ends by
                 // killing the process. Fullscreen draws dialogs in the
                 // canvas instead, the road reader mode already built.
-                if ctx.input(|i| i.viewport().fullscreen.unwrap_or(false)) {
+                //
+                // Asked through `detached::main_fills_the_screen`, the one
+                // question a window of a panel's own is refused by too.
+                if crate::detached::main_fills_the_screen(&ctx) {
                     caps.child_windows = false;
                 }
                 caps
@@ -45869,12 +46202,7 @@ impl TangentApp {
             // sent it several hundred points off and the inline shell then
             // clamped it into a corner. The welcome card was the visible
             // one, because it is the dialog somebody meets first.
-            parent: {
-                let (origin, _) = self.surface_frame();
-                (self.main_origin_known || !self.caps.child_windows)
-                    .then(|| self.last_drawn.translate(origin))
-                    .filter(|r: &Rect| r.is_positive())
-            },
+            parent: self.surface_parent(),
             monitor: self.surface_frame().1,
         };
         // **The orphan rule, before anything is refreshed or drawn.** See
@@ -82502,6 +82830,877 @@ mod tests {").expect("the tests module")];
         // And the window did not move for it.
         let (start2, len2) = app.arr_window_now();
         assert!((start2 - start1).abs() < 1.0e-9 && (len2 - len1).abs() < 1.0e-9);
+    }
+
+    // ── the drumpad in a window of its own ──────────────────────────────────
+    //
+    // `docs/design/detached-windows.md`. In a bare context under
+    // `Caps::DESKTOP` an immediate viewport runs EMBEDDED: the window's pass
+    // is handed the root's own input and its body the whole screen. So one
+    // event reaches both "windows" here, which no desktop does: each test
+    // below asserts the drumpad's own reads (which surface struck, which
+    // surface peeled), and says so where the shared input decides what can
+    // be asserted.
+
+    /// The drumpad open in its own window: the band up, a sample on C2 (the
+    /// pad a fresh open selects), the WIN setting on, and two frames run so
+    /// the window is born and revealed.
+    fn pads_in_their_window() -> (egui::Context, TangentApp) {
+        let (ctx, mut app) = headless_with_band(Caps::DESKTOP);
+        app.settings.drumpad_window = true;
+        app.open_drumpad();
+        app.drumpad_mut().expect("the panel stands on a row").pads[36].path = "media/kick.wav".to_owned();
+        let _ = run_frame(&ctx, &mut app);
+        let _ = run_frame(&ctx, &mut app);
+        assert!(app.drumpad_windowed, "fixture: the pads are not in their window");
+        assert!(crate::detached::up(&ctx, DRUMPAD_WINDOW), "fixture: the window was not drawn");
+        (ctx, app)
+    }
+
+    /// Where the window's body drew the panel last frame.
+    fn pads_window_rect(app: &TangentApp) -> Rect {
+        app.drumpad_window_rect.expect("the window drew no panel")
+    }
+
+    /// A pad's centre in a panel drawn at `rect`, by its KEY.
+    fn pad_centre(app: &TangentApp, rect: Rect, key: usize) -> Pos2 {
+        let base = crate::drumpad_panel::page_base(app.drumpad_page());
+        let slot = key.checked_sub(base).expect("the key is not on the page shown");
+        crate::drumpad_panel::Layout::new(rect).pads[slot].center()
+    }
+
+    /// Every pad strike the frames since the last call asked for, as
+    /// `(key, on)`. The other requests are drained and dropped.
+    fn pad_hits(app: &mut TangentApp) -> Vec<(u8, bool)> {
+        let mut out = Vec::new();
+        while let Some(req) = app.take_recorder_request() {
+            if let recorder::RecorderRequest::PadHit { pad, on } = req {
+                out.push((pad, on));
+            }
+        }
+        out
+    }
+
+    /// What `draw_drumpad_on` painted on its last call.
+    fn drumpad_painted(ctx: &egui::Context) -> Vec<egui::epaint::ClippedShape> {
+        ctx.memory(|m| m.data.get_temp::<Vec<egui::epaint::ClippedShape>>(egui::Id::new("drumpad-painted")))
+            .unwrap_or_default()
+    }
+
+    /// The words among those shapes.
+    fn painted_words(ctx: &egui::Context) -> Vec<String> {
+        drumpad_painted(ctx)
+            .iter()
+            .filter_map(|c| match &c.shape {
+                egui::Shape::Text(t) => Some(t.galley.text().to_owned()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// One frame of the 1300 by 900 screen, with the main window's focus,
+    /// its fullscreen flag and the held modifiers as given.
+    fn pads_frame(
+        ctx: &egui::Context,
+        app: &mut TangentApp,
+        events: Vec<egui::Event>,
+        focused: bool,
+        fullscreen: bool,
+        modifiers: egui::Modifiers,
+    ) {
+        let mut input = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1300.0, 900.0))),
+            focused,
+            modifiers,
+            events,
+            ..Default::default()
+        };
+        if let Some(vp) = input.viewports.get_mut(&egui::ViewportId::ROOT) {
+            vp.fullscreen = Some(fullscreen);
+            vp.focused = Some(focused);
+        }
+        let _ = ctx.run(input, |ctx| app.frame(ctx));
+    }
+
+    fn pads_key(key: egui::Key, modifiers: egui::Modifiers) -> egui::Event {
+        egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers }
+    }
+
+    /// **The WIN chip moves the open drumpad into a window and back**, and
+    /// nothing else: the setting flips and is written, the drumpad stays
+    /// open, the kit, the page and the selection are untouched, and neither
+    /// move is an undo moment. One press, one surface: the press is read on
+    /// the canvas, and the pads stand in the window from the next frame.
+    ///
+    /// Revert-check performed: with the `Hit::Window` arm of
+    /// `drumpad_input_on` made to do nothing, the first press left the
+    /// setting off and this failed ("the chip did not move the pads").
+    #[test]
+    fn the_win_chip_moves_the_open_drumpad_into_a_window_and_back() {
+        let (ctx, mut app) = headless_with_band(Caps::DESKTOP);
+        app.open_drumpad();
+        app.drumpad_mut().expect("the panel stands on a row").pads[36].path = "media/kick.wav".to_owned();
+        app.undo_commit();
+        let _ = run_frame(&ctx, &mut app);
+        let _ = run_frame(&ctx, &mut app);
+        let canvas = app.drumpad_rect.expect("the canvas panel did not lay out");
+        assert!(!crate::detached::up(&ctx, DRUMPAD_WINDOW), "a window stood before the chip was pressed");
+        let kit = app.drumpad().clone();
+        let (sel, page, before) = (app.drumpad_sel, app.settings.drumpad_page, app.hist_at);
+        let writes = app.settings_writes();
+        let chip = crate::drumpad_panel::Layout::new(canvas).win.center();
+        assert_eq!(app.drumpad_view().window, Some(false), "the chip is not there, unlit, on the desktop");
+        assert_eq!(
+            crate::drumpad_panel::hit_test(canvas, &app.drumpad_view(), chip),
+            Some(crate::drumpad_panel::Hit::Window)
+        );
+        press(&ctx, &mut app, chip);
+        assert!(app.settings.drumpad_window, "the chip did not move the pads");
+        assert!(app.settings_writes() > writes, "the choice was not written down");
+        assert!(!app.drumpad_windowed, "the press that pressed the chip was read on two surfaces");
+        release(&ctx, &mut app, chip);
+        let _ = run_frame(&ctx, &mut app);
+        assert!(app.drumpad_open, "the move closed the drumpad");
+        assert!(app.drumpad_windowed && crate::detached::up(&ctx, DRUMPAD_WINDOW), "the pads did not go into a window");
+        assert_eq!(app.drumpad_rect, None, "the canvas still holds a panel: one drumpad on two surfaces");
+        assert_eq!(app.drumpad_view().window, Some(true), "the chip is not lit in the window");
+        // And back, from the window's own chip.
+        let win = pads_window_rect(&app);
+        let chip = crate::drumpad_panel::Layout::new(win).win.center();
+        press(&ctx, &mut app, chip);
+        assert!(!app.settings.drumpad_window, "the window's chip did not bring the pads back");
+        release(&ctx, &mut app, chip);
+        let _ = run_frame(&ctx, &mut app);
+        let _ = run_frame(&ctx, &mut app);
+        assert!(app.drumpad_open && !app.drumpad_windowed, "the pads did not come back to the canvas");
+        assert!(app.drumpad_rect.is_some(), "the canvas did not draw the pads that came back");
+        assert!(!crate::detached::up(&ctx, DRUMPAD_WINDOW), "the window outlived the move back");
+        assert!(*app.drumpad() == kit, "a move between surfaces changed the kit");
+        assert_eq!((app.drumpad_sel, app.settings.drumpad_page), (sel, page), "a move changed the selection or the page");
+        assert_eq!(app.hist_at, before, "a move between surfaces left {} undo moments", app.hist_at - before);
+    }
+
+    /// **A pad struck in its window strikes once**: the window's pass reads
+    /// the press, and the main window's pass does not read it as well.
+    ///
+    /// Revert-check performed: with the main pass's `drumpad_windowed`
+    /// return taken out of `drumpad_input` and the window's body writing
+    /// its rect into `drumpad_rect` (the shared field a first draft reaches
+    /// for), the press struck twice, `[(36, true), (36, true)]`.
+    #[test]
+    fn a_pad_struck_in_its_window_strikes_once() {
+        let (ctx, mut app) = pads_in_their_window();
+        let at = pad_centre(&app, pads_window_rect(&app), 36);
+        let _ = pad_hits(&mut app);
+        press(&ctx, &mut app, at);
+        assert_eq!(pad_hits(&mut app), vec![(36, true)], "the press did not strike the pad exactly once");
+        release(&ctx, &mut app, at);
+        assert_eq!(pad_hits(&mut app), vec![(36, false)], "the release did not let the pad go exactly once");
+    }
+
+    /// **A press on the strip moves what the panel stands on**: in its own
+    /// window the window, which the OS moves from the press (`StartDrag`),
+    /// and on the canvas the panel inside the canvas, as it always did. The
+    /// window is the panel, borderless, so its strip is the only bar it has;
+    /// and a press there that started the canvas move instead would leave
+    /// the window where it was and carry the canvas panel's place off with
+    /// the hand, to be found wrong the next time the pads came back.
+    ///
+    /// Whether the OS then moves a borderless window is the desktop's to
+    /// show. What is pinned here is which of the two a press asks for.
+    ///
+    /// Revert-check performed: with the `Hit::Strip if in_window` arm of
+    /// `drumpad_input_on` taken out, the window's press fell through to the
+    /// canvas arm and this failed ("a press on the window's strip did not
+    /// ask the window to move").
+    #[test]
+    fn a_press_on_the_strip_moves_the_window_and_on_the_canvas_the_panel() {
+        // One frame holding a press at `pos`; whether any window was asked
+        // to start a drag by it.
+        let press_asks_drag = |ctx: &egui::Context, app: &mut TangentApp, pos: Pos2| -> bool {
+            let out = ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1300.0, 900.0))),
+                    events: vec![
+                        egui::Event::PointerMoved(pos),
+                        egui::Event::PointerButton {
+                            pos,
+                            button: egui::PointerButton::Primary,
+                            pressed: true,
+                            modifiers: egui::Modifiers::NONE,
+                        },
+                    ],
+                    ..Default::default()
+                },
+                |ctx| app.frame(ctx),
+            );
+            out.viewport_output
+                .values()
+                .any(|v| v.commands.iter().any(|c| matches!(c, ViewportCommand::StartDrag)))
+        };
+        // A point on the strip's empty run of a panel drawn at `rect`.
+        let on_strip = |app: &TangentApp, rect: Rect| -> Pos2 {
+            let strip = crate::drumpad_panel::Layout::new(rect).strip;
+            (0..200)
+                .map(|i| Pos2::new(strip.left() + strip.width() * (i as f32 + 0.5) / 200.0, strip.center().y))
+                .find(|p| {
+                    crate::drumpad_panel::hit_test(rect, &app.drumpad_view(), *p) == Some(crate::drumpad_panel::Hit::Strip)
+                })
+                .expect("fixture: the strip has no empty run")
+        };
+
+        // In its window: the window is asked to move, and the canvas
+        // panel's place is not touched.
+        let (ctx, mut app) = pads_in_their_window();
+        let at = on_strip(&app, pads_window_rect(&app));
+        let place = app.drumpad_pos;
+        assert!(press_asks_drag(&ctx, &mut app, at), "a press on the window's strip did not ask the window to move");
+        assert!(app.drumpad_move.is_none(), "the window's strip started the canvas panel's move");
+        release(&ctx, &mut app, at);
+        assert_eq!(app.drumpad_pos, place, "a press on the window's strip moved the canvas panel's place");
+        assert!(app.drumpad_open && app.drumpad_windowed, "the press on the strip took the pads out of their window");
+
+        // On the canvas: the panel's own move, and no window asked to.
+        let (ctx, mut app) = headless_with_band(Caps::DESKTOP);
+        app.open_drumpad();
+        let _ = run_frame(&ctx, &mut app);
+        let _ = run_frame(&ctx, &mut app);
+        let canvas = app.drumpad_rect.expect("the canvas panel did not lay out");
+        let at = on_strip(&app, canvas);
+        assert!(!press_asks_drag(&ctx, &mut app, at), "a press on the canvas panel's strip asked a window to move");
+        assert!(app.drumpad_move.is_some(), "the canvas panel's strip no longer starts its move");
+        release(&ctx, &mut app, at);
+    }
+
+    /// **The window and the canvas draw the same panel**: one road. Two apps
+    /// in one state (a kit on three pads, the pad menu up with its name
+    /// being typed, a carry in flight), one with the pads in the canvas at
+    /// the top-left of a 1300 by 500 screen and one in their window, whose
+    /// body is a screen exactly that panel's size: every shape the one road
+    /// paints is the same, but for the WIN chip, which is lit in the window
+    /// and not on the canvas. The clip is not compared: the canvas lets the
+    /// panel's outer hairline over the desk, the window has nothing beyond
+    /// its edge. And the road is the only one: `draw_dressed` is called from
+    /// it and from the photograph's own, and nowhere else.
+    ///
+    /// Revert-check performed: with the window's body drawing
+    /// `drumpad_panel::draw_dressed` itself instead of `draw_drumpad_on`, the
+    /// window painted no pad menu and this failed; with it drawing by the one
+    /// road and by a `draw_dressed` of its own beside it, which no comparison
+    /// of the one road's shapes can see, the scan failed instead.
+    #[test]
+    fn the_window_and_the_canvas_draw_the_same_panel() {
+        let dress = |app: &mut TangentApp| {
+            for (key, name) in [(36, "kick"), (37, "snare"), (38, "hat")] {
+                app.drumpad_mut().expect("the panel stands on a row").pads[key].path = format!("media/{name}.wav");
+                app.drumpad_status[key] = crate::ports::PadStatus {
+                    loaded: true,
+                    missing: false,
+                    wave: (0..24).map(|b| 1.0 - b as f32 / 24.0).collect(),
+                };
+            }
+            app.drumpad_sel = 36;
+            app.pad_menu = Some(36);
+            app.pad_name_typing = Some("Kick 2".to_owned());
+            app.pad_carry = Some((37, Pos2::ZERO, true));
+            app.drumpad_peaks = [0.0; recorder::DRUM_PADS];
+            app.media_dir = std::path::PathBuf::from("/samples");
+            app.media_entries = vec![
+                crate::drumpad_panel::MediaEntry { name: "hats".to_owned(), dir: true },
+                crate::drumpad_panel::MediaEntry { name: "clap.wav".to_owned(), dir: false },
+            ];
+        };
+        let run = |ctx: &egui::Context, app: &mut TangentApp, screen: Vec2, at: Pos2| {
+            for _ in 0..2 {
+                let _ = ctx.run(
+                    egui::RawInput {
+                        screen_rect: Some(Rect::from_min_size(Pos2::ZERO, screen)),
+                        events: vec![egui::Event::PointerMoved(at)],
+                        ..Default::default()
+                    },
+                    |ctx| app.frame(ctx),
+                );
+            }
+        };
+        // The canvas: at the top-left, where `place` gives 1040 by 460.
+        let (ca, mut canvas) = headless_with_band(Caps::DESKTOP);
+        canvas.open_drumpad();
+        dress(&mut canvas);
+        canvas.drumpad_pos = Some(Pos2::ZERO);
+        let panel = Rect::from_min_size(Pos2::ZERO, Vec2::new(1040.0, 460.0));
+        let at = pad_centre(&canvas, panel, 38);
+        run(&ca, &mut canvas, Vec2::new(1300.0, 500.0), at);
+        assert_eq!(canvas.drumpad_rect, Some(panel), "fixture: the canvas panel is not where the window's body will be");
+        let on_canvas = drumpad_painted(&ca);
+        // The window, its body the same rect.
+        let (cb, mut window) = headless_with_band(Caps::DESKTOP);
+        window.settings.drumpad_window = true;
+        window.open_drumpad();
+        dress(&mut window);
+        run(&cb, &mut window, panel.size(), at);
+        assert!(window.drumpad_windowed, "fixture: the pads are not in their window");
+        assert_eq!(window.drumpad_window_rect, Some(panel), "fixture: the window's body is not the canvas panel's rect");
+        let in_window = drumpad_painted(&cb);
+        assert!(!on_canvas.is_empty(), "the canvas painted nothing");
+        assert!(painted_words(&cb).iter().any(|w| w == "Kick 2_"), "the window painted no pad menu");
+        // Everything but the WIN chip, shape for shape. A word is compared
+        // by what it says, where, in which face, size and colour: its glyphs'
+        // places in the font atlas are each context's own, and the two apps
+        // filled their atlases in different orders.
+        let chip = crate::drumpad_panel::Layout::new(panel).win.expand(1.0);
+        let off_chip = |shapes: &[egui::epaint::ClippedShape]| -> Vec<String> {
+            shapes
+                .iter()
+                .filter(|c| !chip.contains_rect(c.shape.visual_bounding_rect()))
+                .map(|c| match &c.shape {
+                    egui::Shape::Text(t) => format!(
+                        "text {:?} {:?} {:?} {:?} {:?}",
+                        t.pos,
+                        t.galley.text(),
+                        t.galley.job.sections.iter().map(|s| (&s.format.font_id, s.format.color)).collect::<Vec<_>>(),
+                        t.galley.rect,
+                        t.fallback_color,
+                    ),
+                    other => format!("{other:?}"),
+                })
+                .collect()
+        };
+        let (a, b) = (off_chip(&on_canvas), off_chip(&in_window));
+        assert_eq!(a.len(), b.len(), "the two surfaces painted {} and {} shapes", a.len(), b.len());
+        for (n, (x, y)) in a.iter().zip(&b).enumerate() {
+            assert_eq!(x, y, "shape {n} differs between the canvas and the window");
+        }
+        // The chip: unlit on the canvas, lit (a fill) in the window.
+        let fills = |shapes: &[egui::epaint::ClippedShape]| {
+            shapes
+                .iter()
+                .filter(|c| chip.contains_rect(c.shape.visual_bounding_rect()))
+                .filter(|c| matches!(&c.shape, egui::Shape::Rect(r) if r.fill != egui::Color32::TRANSPARENT))
+                .count()
+        };
+        assert_eq!(fills(&on_canvas), 0, "WIN is lit on the canvas");
+        assert_eq!(fills(&in_window), 1, "WIN is not lit in the window");
+        // One road, and only one.
+        let src = include_str!("app.rs");
+        let body = &src[..src.find("\nmod tests {").expect("the tests module")];
+        assert_eq!(body.matches("crate::drumpad_panel::draw_dressed(").count(), 2, "the drumpad is painted by a road beside the one");
+        assert_eq!(body.matches("self.draw_drumpad_on(").count(), 2, "a surface draws the drumpad its own way");
+        assert_eq!(body.matches("self.draw_pad_menu(").count(), 1, "the pad menu is drawn outside the one road");
+    }
+
+    /// **Escape in the window peels a layer before it closes**: with the pad
+    /// menu up, one Escape puts the menu away and leaves the drumpad open in
+    /// its window; the next closes the drumpad, and the window goes with it.
+    /// The window does not close on Escape itself (`escape_closes: false`),
+    /// and the canvas pass, which also hears the key in a shared input,
+    /// does not peel a second layer.
+    ///
+    /// Revert-check performed: with the main pass's `drumpad_windowed` return
+    /// taken out of `drumpad_input`, one Escape peeled the menu in the window
+    /// and closed the drumpad in the canvas pass ("one Escape closed the
+    /// drumpad under its menu").
+    #[test]
+    fn escape_in_the_window_peels_a_layer_before_it_closes() {
+        let (ctx, mut app) = pads_in_their_window();
+        app.drumpad_sel = 36;
+        app.pad_menu = Some(36);
+        let _ = run_frame(&ctx, &mut app);
+        key_with(&ctx, &mut app, egui::Key::Escape, egui::Modifiers::NONE);
+        assert!(app.pad_menu.is_none(), "one Escape left the pad menu up");
+        assert!(app.drumpad_open, "one Escape closed the drumpad under its menu");
+        let _ = run_frame(&ctx, &mut app);
+        assert!(app.drumpad_windowed && crate::detached::up(&ctx, DRUMPAD_WINDOW), "the window went with the menu");
+        key_with(&ctx, &mut app, egui::Key::Escape, egui::Modifiers::NONE);
+        assert!(!app.drumpad_open, "the second Escape left the drumpad open");
+        let _ = run_frame(&ctx, &mut app);
+        let _ = run_frame(&ctx, &mut app);
+        assert!(!crate::detached::up(&ctx, DRUMPAD_WINDOW), "the window outlived the drumpad it showed");
+    }
+
+    /// **Keys pressed in the window reach the desk once.** Space plays (the
+    /// mixer is up, where Space is the transport), T moves to the next
+    /// theme, the undo and redo chords step one moment each, and the save
+    /// chord keeps the session, each by the road the main window's own press
+    /// takes; and none of them while a pad's name is being typed, where they
+    /// are the letters of the name.
+    ///
+    /// "Once" in a shared input: the main window is not the focused one
+    /// here (`RawInput::focused` off), which is the state it is in on the
+    /// desktop while the pads' window has the keys, and the window's pass
+    /// reads the same events. Without the window carrying them, nothing
+    /// would happen; with the main window also reading them, everything
+    /// would happen twice.
+    ///
+    /// Revert-check performed: with the `drumpad_windowed && !focused` arm
+    /// taken out of `dialog_blocks_keys`, Space in the window queued two
+    /// Plays; with the window's undo left unanswered in
+    /// `drumpad_window_answers`, the undo chord did nothing.
+    #[test]
+    fn keys_pressed_in_the_window_reach_the_desk_once() {
+        use egui::{Key, Modifiers};
+        let (ctx, mut app) = pads_in_their_window();
+        app.mixer_open = true;
+        let _ = run_frame(&ctx, &mut app);
+        let _ = pad_hits(&mut app);
+        let press_key = |ctx: &egui::Context, app: &mut TangentApp, key: Key, mods: Modifiers, text: Option<&str>| {
+            let mut events = vec![pads_key(key, mods)];
+            if let Some(t) = text {
+                events.push(egui::Event::Text(t.to_owned()));
+            }
+            pads_frame(ctx, app, events, false, false, mods);
+        };
+        let plays = |app: &mut TangentApp| {
+            let mut n = 0;
+            while let Some(req) = app.take_recorder_request() {
+                if matches!(req, recorder::RecorderRequest::Play) {
+                    n += 1;
+                }
+            }
+            n
+        };
+        // Space: one Play.
+        press_key(&ctx, &mut app, Key::Space, Modifiers::NONE, None);
+        assert_eq!(plays(&mut app), 1, "Space in the window did not play exactly once");
+        // T: the next theme, one step.
+        let next = {
+            let mut all = crate::theme::factory();
+            all.extend(crate::theme::user_themes());
+            let at = all.iter().position(|t| t.name == app.settings.theme_name).map_or(0, |i| (i + 1) % all.len());
+            all[at].name.clone()
+        };
+        press_key(&ctx, &mut app, Key::T, Modifiers::NONE, None);
+        assert_eq!(app.settings.theme_name, next, "T in the window did not move one theme on");
+        // Undo and redo: one moment each.
+        app.drumpad_mut().expect("the panel stands on a row").pads[36].params.gain = 0.5;
+        app.undo_commit();
+        let at = app.hist_at;
+        press_key(&ctx, &mut app, Key::Z, Modifiers::COMMAND, None);
+        assert_eq!(app.hist_at, at - 1, "the undo chord in the window did not step back one moment");
+        press_key(&ctx, &mut app, Key::Z, Modifiers { shift: true, ..Modifiers::COMMAND }, None);
+        assert_eq!(app.hist_at, at, "the redo chord in the window did not step forward one moment");
+        // Save: the session is kept (a named one is written by the host).
+        app.arrangement.named = true;
+        let _ = app.take_project_request();
+        press_key(&ctx, &mut app, Key::S, Modifiers::COMMAND, None);
+        assert!(
+            matches!(app.take_project_request(), Some(crate::ports::ProjectRequest::Save)),
+            "the save chord in the window kept nothing"
+        );
+        // A pad's name being typed: the keys are its letters, and nothing else.
+        app.pad_menu = Some(36);
+        app.pad_name_typing = Some(String::new());
+        let _ = run_frame(&ctx, &mut app);
+        let _ = plays(&mut app);
+        let (theme, at) = (app.settings.theme_name.clone(), app.hist_at);
+        press_key(&ctx, &mut app, Key::Space, Modifiers::NONE, Some(" "));
+        press_key(&ctx, &mut app, Key::T, Modifiers::NONE, Some("t"));
+        press_key(&ctx, &mut app, Key::Z, Modifiers::COMMAND, None);
+        press_key(&ctx, &mut app, Key::S, Modifiers::COMMAND, None);
+        assert_eq!(plays(&mut app), 0, "Space typed into a pad's name played");
+        assert_eq!(app.settings.theme_name, theme, "a t typed into a pad's name changed the theme");
+        assert_eq!(app.hist_at, at, "the undo chord under a typed name stepped the history");
+        assert_eq!(app.take_project_request(), None, "the save chord under a typed name kept the session");
+        assert_eq!(app.pad_name_typing.as_deref(), Some(" t"), "the name did not take the letters");
+    }
+
+    /// **The window reads the three chords exactly as `paint` does.** The
+    /// main window keeps its own spelling of undo, redo and save (the help
+    /// card's law reads `paint` for them), and the window carries them back
+    /// through `detached::desk_chords`; every key and modifier pair is put to
+    /// both, and they answer alike.
+    ///
+    /// Revert-check performed: with `!i.modifiers.alt` dropped from the save
+    /// chord in `detached::desk_chords`, Cmd+Alt+S and Ctrl+Alt+S were a save
+    /// to the window and not to the main window, and this failed.
+    #[test]
+    fn the_window_reads_the_three_chords_as_paint_does() {
+        use egui::{Key, Modifiers};
+        let all = [
+            Modifiers::NONE,
+            Modifiers::CTRL,
+            Modifiers::COMMAND,
+            Modifiers::SHIFT,
+            Modifiers::ALT,
+            Modifiers { shift: true, ..Modifiers::CTRL },
+            Modifiers { shift: true, ..Modifiers::COMMAND },
+            Modifiers { alt: true, ..Modifiers::CTRL },
+            Modifiers { alt: true, ..Modifiers::COMMAND },
+            Modifiers { alt: true, shift: true, ..Modifiers::COMMAND },
+        ];
+        for key in [Key::Z, Key::S] {
+            for mods in all {
+                // The main window, with a moment to undo and one to redo.
+                let (ctx, mut app) = headless_with_band(Caps::DESKTOP);
+                app.arrangement.named = true;
+                for gain in [0.5, 0.25] {
+                    app.settings.drums_gain = gain;
+                    app.undo_commit();
+                }
+                app.undo();
+                let at = app.hist_at;
+                let _ = app.take_project_request();
+                key_with(&ctx, &mut app, key, mods);
+                let main = crate::detached::Chords {
+                    undo: app.hist_at + 1 == at,
+                    redo: app.hist_at == at + 1,
+                    save: matches!(app.take_project_request(), Some(crate::ports::ProjectRequest::Save)),
+                };
+                // The window's reading of the same frame.
+                let bare = egui::Context::default();
+                let mut window = crate::detached::Chords::default();
+                let _ = bare.run(
+                    egui::RawInput { modifiers: mods, events: vec![pads_key(key, mods)], ..Default::default() },
+                    |ctx| window = ctx.input(crate::detached::desk_chords),
+                );
+                assert_eq!(window, main, "{key:?} with {mods:?}: the window and the main window disagree");
+            }
+        }
+    }
+
+    /// **A question holds the window, and a press on it raises the
+    /// question.** With a modal dialog up the pads go on being drawn in
+    /// their window and a press on a pad strikes nothing.
+    ///
+    /// The raise: in a shared input the main window reads the same press and
+    /// raises the question itself, so a raise seen on the frame proves
+    /// nothing about the window. The window's half is pinned at its two
+    /// links instead: the helper reports a press on a held window
+    /// (`detached::tests::the_helper_opens_an_ordinary_window_of_its_own`),
+    /// and the app turns that report into the raise, driven here.
+    ///
+    /// Revert-check performed: with `held` handed to the helper as false
+    /// and the body's input run regardless, the press struck the pad under
+    /// the question; with `report.raise` left unanswered in
+    /// `drumpad_window_answers`, the raise assertion failed.
+    #[test]
+    fn a_question_holds_the_window_and_a_press_on_it_raises_the_question() {
+        let (ctx, mut app) = pads_in_their_window();
+        let at = pad_centre(&app, pads_window_rect(&app), 36);
+        app.dialog = Some(Dialog::About { supporter: false });
+        let _ = run_frame(&ctx, &mut app);
+        let _ = run_frame(&ctx, &mut app);
+        let _ = pad_hits(&mut app);
+        press(&ctx, &mut app, at);
+        assert!(pad_hits(&mut app).is_empty(), "a pad struck in a window held by a question");
+        assert!(app.drumpad_down.is_none(), "a held window took a press");
+        assert!(crate::detached::up(&ctx, DRUMPAD_WINDOW), "the question put the window away");
+        assert!(!drumpad_painted(&ctx).is_empty(), "the held window stopped drawing its panel");
+        release(&ctx, &mut app, at);
+        app.raise_dialog = false;
+        app.drumpad_window_answers(&ctx, crate::detached::Report { raise: true, ..Default::default() });
+        assert!(app.raise_dialog, "a press on the held window did not raise the question");
+        // And with the question gone the window takes presses again.
+        app.dialog = None;
+        let _ = run_frame(&ctx, &mut app);
+        press(&ctx, &mut app, at);
+        assert_eq!(pad_hits(&mut app), vec![(36, true)], "the window stayed deaf after the question went");
+        release(&ctx, &mut app, at);
+    }
+
+    /// **Where windows are not allowed the pads are in the canvas, and the
+    /// chip is gone**: in fullscreen, in reader mode (asked of the setting
+    /// itself, with the host's child windows left on) and under
+    /// `Caps::NONE`, with the setting on throughout. And the round trip:
+    /// into fullscreen with the window up and a knob held, the knob is let
+    /// go as its release would (one moment), the drumpad stays open in the
+    /// canvas, and out of fullscreen the pads go back to their window.
+    ///
+    /// Revert-check performed: with `!fullscreen` dropped from
+    /// `detached::allowed_when`, the fullscreen frame kept the pads in their
+    /// window and this failed ("fullscreen: the pads stayed in a window").
+    #[test]
+    fn where_windows_are_not_allowed_the_pads_are_in_the_canvas_and_the_chip_is_gone() {
+        let in_the_canvas = |ctx: &egui::Context, app: &TangentApp, why: &str| {
+            assert!(app.drumpad_open, "{why}: the drumpad closed");
+            assert!(!app.drumpad_windowed, "{why}: the pads stayed in a window");
+            assert!(!crate::detached::up(ctx, DRUMPAD_WINDOW), "{why}: a window stood");
+            let rect = app.drumpad_rect.unwrap_or_else(|| panic!("{why}: the canvas drew no panel"));
+            assert_eq!(app.drumpad_view().window, None, "{why}: the chip is there");
+            let chip = crate::drumpad_panel::Layout::new(rect).win.center();
+            assert_eq!(
+                crate::drumpad_panel::hit_test(rect, &app.drumpad_view(), chip),
+                Some(crate::drumpad_panel::Hit::Strip),
+                "{why}: the absent chip answered a press"
+            );
+            assert!(!painted_words(ctx).iter().any(|w| w == "WIN"), "{why}: the chip was painted");
+            assert!(app.settings.drumpad_window, "{why}: the setting was changed");
+        };
+        // Fullscreen.
+        let (ctx, mut app) = pads_in_their_window();
+        pads_frame(&ctx, &mut app, Vec::new(), true, true, egui::Modifiers::NONE);
+        pads_frame(&ctx, &mut app, Vec::new(), true, true, egui::Modifiers::NONE);
+        in_the_canvas(&ctx, &app, "fullscreen");
+        // Reader mode, the setting itself: the host's child windows on.
+        let (ctx, mut app) = pads_in_their_window();
+        app.settings.screen_reader_mode = true;
+        assert!(app.caps.child_windows, "fixture: the host's windows went off");
+        let _ = run_frame(&ctx, &mut app);
+        let _ = run_frame(&ctx, &mut app);
+        in_the_canvas(&ctx, &app, "reader mode");
+        // A host with no child windows.
+        let (ctx, mut app) = headless_with_band(Caps::NONE);
+        app.settings.drumpad_window = true;
+        app.open_drumpad();
+        let _ = run_frame(&ctx, &mut app);
+        let _ = run_frame(&ctx, &mut app);
+        in_the_canvas(&ctx, &app, "Caps::NONE");
+        // The round trip, a knob held.
+        let (ctx, mut app) = pads_in_their_window();
+        app.undo_commit();
+        let before = app.hist_at;
+        let knob = crate::drumpad_panel::Layout::new(pads_window_rect(&app)).knob_of(crate::drumpad_panel::Param::Gain);
+        let at = Pos2::new(knob.center().x, knob.top() + knob.height() * 0.8);
+        press(&ctx, &mut app, at);
+        move_to(&ctx, &mut app, at - Vec2::new(40.0, 0.0));
+        assert!(app.drumpad_grab.is_some_and(|g| g.moved), "fixture: the knob was not turned in the window");
+        let held = vec![egui::Event::PointerMoved(at - Vec2::new(44.0, 0.0))];
+        pads_frame(&ctx, &mut app, held, true, true, egui::Modifiers::NONE);
+        assert!(app.drumpad_grab.is_none(), "fullscreen left the window's knob held");
+        assert_eq!(app.hist_at, before + 1, "the knob fullscreen let go of left {} moments", app.hist_at - before);
+        assert!(app.drumpad_open && !app.drumpad_windowed, "fullscreen did not bring the pads into the canvas");
+        let up = vec![egui::Event::PointerButton {
+            pos: at,
+            button: egui::PointerButton::Primary,
+            pressed: false,
+            modifiers: egui::Modifiers::NONE,
+        }];
+        pads_frame(&ctx, &mut app, up, true, true, egui::Modifiers::NONE);
+        assert_eq!(app.hist_at, before + 1, "the release in the canvas pushed another moment");
+        pads_frame(&ctx, &mut app, Vec::new(), true, false, egui::Modifiers::NONE);
+        pads_frame(&ctx, &mut app, Vec::new(), true, false, egui::Modifiers::NONE);
+        assert!(app.drumpad_open && app.drumpad_windowed, "out of fullscreen the pads did not go back to their window");
+        assert!(crate::detached::up(&ctx, DRUMPAD_WINDOW), "out of fullscreen no window stood");
+    }
+
+    /// **The desk does not stand down for a panel in another window.** A pad
+    /// held in the window is no reason for the main window to refuse its own
+    /// pointer: `drumpad_owns` and `drumpad_claims_pointer` answer for the
+    /// canvas panel alone, and a press that lands on a pad in the window and
+    /// on a piano key in the main window (one point, in a shared input)
+    /// strikes the pad AND sounds the key.
+    ///
+    /// Revert-check performed: with the `drumpad_on_canvas` guard in
+    /// `drumpad_owns` put back to `drumpad_open`, the pad held in the window
+    /// made the main window stand down and the piano key was never held.
+    #[test]
+    fn the_desk_does_not_stand_down_for_a_panel_in_another_window() {
+        let (ctx, mut app) = pads_in_their_window();
+        app.settings.keytoggle_enabled = false;
+        let _ = run_frame(&ctx, &mut app);
+        // The piano strip, as the keytoggle test finds it.
+        let r = app.last_drawn;
+        let bands = band_sizes(&app.settings);
+        assert!(bands.piano_h > 0.0, "fixture: no piano on screen");
+        let piano_top = r.min.y + bands.recorder_h + bands.theory_h + bands.chord_h;
+        let piano = Rect::from_min_size(Pos2::new(r.min.x, piano_top), Vec2::new(r.width(), bands.piano_h));
+        // A pad of the window's page lying over it.
+        let win = pads_window_rect(&app);
+        let base = crate::drumpad_panel::page_base(app.drumpad_page());
+        let (slot, over) = crate::drumpad_panel::Layout::new(win)
+            .pads
+            .iter()
+            .enumerate()
+            .map(|(slot, p)| (slot, p.intersect(piano)))
+            .find(|(_, x)| x.is_positive() && x.width() > 8.0 && x.height() > 8.0)
+            .expect("fixture: no pad of the window lies over the piano");
+        let key = base + slot;
+        app.drumpad_mut().expect("the panel stands on a row").pads[key].path = "media/tom.wav".to_owned();
+        let at = Pos2::new(over.center().x, over.top() + over.height() * 0.85);
+        let local = at - piano.min;
+        assert!(
+            piano::hit_test(local.x, local.y, piano.width(), piano.height()).is_some(),
+            "fixture: the point is on no piano key"
+        );
+        while app.take_recorder_request().is_some() {}
+        app.clicked.clear();
+        press(&ctx, &mut app, at);
+        let struck = std::iter::from_fn(|| app.take_recorder_request())
+            .any(|req| matches!(req, recorder::RecorderRequest::PadHit { pad, on: true } if usize::from(pad) == key));
+        assert!(struck, "fixture: the window did not strike its pad");
+        // The key is held on the press frame; its sound is reconciled from
+        // that on the next (`reconcile_sound`).
+        assert!(!app.clicked.is_empty(), "the main window stood down for a pad held in another window");
+        assert!(app.drumpad_down.is_some(), "fixture: the pad is not held");
+        assert!(!app.drumpad_owns(Some(at)), "drumpad_owns answered for the window");
+        assert!(!app.drumpad_owns(Some(win.center())), "drumpad_owns answered for the window's rect");
+        assert!(!app.drumpad_claims_pointer(&ctx), "drumpad_claims_pointer answered for the window");
+        release(&ctx, &mut app, at);
+    }
+
+    /// **The window goes when what it shows goes**, checked each frame: put
+    /// away from the main window (the drumpad's key), it is not drawn on the
+    /// next frame; and with its track removed it shows what the canvas panel
+    /// shows then, no kit, and the kit again with the undo that brings the
+    /// track back.
+    ///
+    /// Revert-check performed: with the window shown whenever the setting is
+    /// on and a window allowed (rather than only while the drumpad is open
+    /// in it), the frame after the key closed the drumpad still drew it ("the
+    /// window drew the drumpad after it closed").
+    #[test]
+    fn the_window_goes_when_what_it_shows_goes() {
+        // Its track removed, and brought back.
+        let root = project_scratch("detached-window-gone");
+        let (ctx, mut app) = headless_with_band(Caps::DESKTOP);
+        app.bootstrap_project(&root.join("Projects"));
+        for n in 2..=5 {
+            assert!(app.add_bare_track(n), "fixture: row {n} took no track");
+        }
+        app.kit_at_mut(5).pads[38].path = "media/snare.wav".into();
+        app.settings.drumpad_window = true;
+        app.set_drumpad_lane(5);
+        app.open_drumpad();
+        app.drumpad_edited();
+        let _ = run_frame(&ctx, &mut app);
+        let _ = run_frame(&ctx, &mut app);
+        assert!(crate::detached::up(&ctx, DRUMPAD_WINDOW), "fixture: no window");
+        assert!(painted_words(&ctx).iter().any(|w| w == "snare"), "fixture: the window does not show the kit");
+        app.remove_channel(5);
+        let _ = run_frame(&ctx, &mut app);
+        assert!(app.drumpad_open && crate::detached::up(&ctx, DRUMPAD_WINDOW), "the window went where the canvas panel stays");
+        assert!(!painted_words(&ctx).iter().any(|w| w == "snare"), "the window showed a removed track's kit");
+        app.undo();
+        let _ = run_frame(&ctx, &mut app);
+        assert!(painted_words(&ctx).iter().any(|w| w == "snare"), "the window did not show the kit that came back");
+        let _ = std::fs::remove_dir_all(&root);
+        // Put away from the main window.
+        let (ctx, mut app) = pads_in_their_window();
+        app.apply_key_action(&ctx, keys::KeyAction::ToggleDrumpad);
+        assert!(!app.drumpad_open, "fixture: the key left the drumpad open");
+        let _ = run_frame(&ctx, &mut app);
+        assert_eq!(app.drumpad_window_rect, None, "the window drew the drumpad after it closed");
+        assert_eq!(app.drumpad_rect, None, "the closed drumpad landed in the canvas");
+        let _ = run_frame(&ctx, &mut app);
+        assert!(!crate::detached::up(&ctx, DRUMPAD_WINDOW), "the window outlived the drumpad");
+    }
+
+    /// **The window's place is remembered, and not echoed.** Born at the
+    /// remembered place, clamped onto the screen the main window is on;
+    /// the position handed to the builder (what `detached::held` keeps) does
+    /// not change while the window lives, however far it is moved or
+    /// whatever is remembered meanwhile; where it stands is written down on
+    /// the main window's own discipline (debounced, not a write a frame);
+    /// and a host that does not let the app size windows remembers nothing.
+    ///
+    /// The window's own rect, in a shared input, is the root's: the frames
+    /// below report it through the root viewport's `outer_rect`, which is
+    /// what the window's pass reads.
+    ///
+    /// Revert-check performed: with the helper handing the builder the
+    /// remembered place every frame (`hold` re-asking `born`), the held
+    /// position followed the move and this failed ("the window's builder
+    /// position moved while it lived").
+    #[test]
+    fn the_windows_place_is_remembered_and_not_echoed() {
+        let monitor = Vec2::new(1440.0, 900.0);
+        let frame = |ctx: &egui::Context, app: &mut TangentApp, outer: Rect| {
+            let mut input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1300.0, 900.0))),
+                ..Default::default()
+            };
+            if let Some(vp) = input.viewports.get_mut(&egui::ViewportId::ROOT) {
+                vp.monitor_size = Some(monitor);
+                vp.inner_rect = Some(outer);
+                vp.outer_rect = Some(outer);
+            }
+            let _ = ctx.run(input, |ctx| app.frame(ctx));
+        };
+        let main = Rect::from_min_size(Pos2::new(40.0, 0.0), Vec2::new(1300.0, 900.0));
+        let (ctx, mut app) = headless_with_band(Caps::DESKTOP);
+        frame(&ctx, &mut app, main);
+        app.settings.drumpad_window = true;
+        app.settings.drumpad_window_x = Some(9000);
+        app.settings.drumpad_window_y = Some(-4000);
+        app.open_drumpad();
+        frame(&ctx, &mut app, main);
+        let born = crate::detached::held(&ctx, DRUMPAD_WINDOW).expect("the window was not born");
+        let pos = born.pos.expect("the window was born unplaced");
+        assert!(
+            Rect::from_min_size(Pos2::ZERO, monitor).contains_rect(Rect::from_min_size(pos, born.size)),
+            "remembered off the screen, the window was born at {pos:?}, size {:?}",
+            born.size
+        );
+        assert!(born.size.x <= 1160.0 + 0.5, "the window is wider than the panel can be: {:?}", born.size);
+        // Moved by the hand: the place is taken down, debounced, and never
+        // handed back.
+        let writes = app.settings_writes();
+        for x in [300.0_f32, 320.0, 360.0] {
+            frame(&ctx, &mut app, Rect::from_min_size(Pos2::new(x, 200.0), born.size));
+            let now = crate::detached::held(&ctx, DRUMPAD_WINDOW).expect("the window went");
+            assert_eq!(now.pos, born.pos, "the window's builder position moved while it lived");
+            assert_eq!(now.size, born.size, "the window was resized while it lived");
+        }
+        assert_eq!((app.settings.drumpad_window_x, app.settings.drumpad_window_y), (Some(360), Some(200)), "where the window stands was not taken down");
+        assert_eq!(app.settings_writes(), writes, "the move wrote the settings file on a frame of it");
+        assert!(app.settings_save_at.get().is_some(), "the place is owed no write at all");
+        // A host that does not size windows remembers nothing.
+        app.caps.window_sizing = false;
+        frame(&ctx, &mut app, Rect::from_min_size(Pos2::new(700.0, 500.0), born.size));
+        assert_eq!((app.settings.drumpad_window_x, app.settings.drumpad_window_y), (Some(360), Some(200)), "a host that does not size windows had a place remembered");
+    }
+
+    /// **An open window left alone asks for no frames.** After the startup
+    /// deadlines, a desk with the pads open in their window rests exactly as
+    /// it rests without them: the window's birth asks for the reveal pass,
+    /// and after that nothing.
+    ///
+    /// Revert-check performed: with the helper asking
+    /// `ctx.request_repaint()` from inside the window's pass, the desk never
+    /// settled and this failed.
+    #[test]
+    fn an_open_window_left_alone_asks_for_no_frames() {
+        let (ctx, mut app) = quiet_desktop(true);
+        if app.license.cheated() {
+            // The cheat marker animates the heart whatever the setting says.
+            return;
+        }
+        let asked = settle(&ctx, &mut app);
+        assert!(asked >= Duration::from_secs(1), "fixture: the desk never rested ({asked:?}): {}", causes(&ctx));
+        app.settings.drumpad_window = true;
+        app.open_drumpad();
+        let birth = frame_asks(&ctx, &mut app);
+        assert!(crate::detached::up(&ctx, DRUMPAD_WINDOW), "fixture: no window");
+        assert!(birth < Duration::from_secs(1), "the newborn window asked for no reveal pass");
+        let asked = settle(&ctx, &mut app);
+        assert!(
+            asked >= Duration::from_secs(1),
+            "the pads left open in their window still ask for a frame in {asked:?}; asked by {}",
+            causes(&ctx)
+        );
+        assert!(crate::detached::up(&ctx, DRUMPAD_WINDOW), "the window went while it rested");
+    }
+
+    /// **The pads open where they were last put**: the choice and the place
+    /// survive a settings round trip (and a file from a machine that never
+    /// pressed the chip carries neither key), and a fresh app opens the
+    /// drumpad in its window.
+    ///
+    /// Revert-check performed: with the `drumpad_window` read taken out of
+    /// `Settings::from_map`, the round trip came back off and this failed.
+    #[test]
+    fn the_pads_open_where_they_were_last_put() {
+        let mut s = Settings::default();
+        let untouched = s.to_json();
+        assert!(!untouched.contains("drumpad_window"), "a file whose chip was never pressed carries the keys");
+        s.drumpad_window = true;
+        s.drumpad_window_x = Some(240);
+        s.drumpad_window_y = Some(-30);
+        let back = Settings::from_json(&s.to_json());
+        assert!(back.drumpad_window, "the choice did not survive the file");
+        assert_eq!(back.drumpad_window_pos(), Some(Pos2::new(240.0, -30.0)), "the place did not survive the file");
+        // A fresh app on that file.
+        let mut back = back;
+        back.show_welcome = false;
+        back.show_recorder = true;
+        let (ctx, mut app) = headless_with(Caps::DESKTOP, back);
+        app.dialog = None;
+        let _ = run_frame(&ctx, &mut app);
+        app.open_drumpad();
+        let _ = run_frame(&ctx, &mut app);
+        let _ = run_frame(&ctx, &mut app);
+        assert!(app.drumpad_windowed, "a fresh app opened the pads in the canvas");
+        assert!(crate::detached::up(&ctx, DRUMPAD_WINDOW), "a fresh app drew no window");
+        assert_eq!(app.drumpad_rect, None, "a fresh app drew the pads in the canvas too");
     }
 }
 

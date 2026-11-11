@@ -178,6 +178,11 @@ pub struct DrumpadView<'a> {
     pub def_lit: bool,
     /// A knob value being TYPED: which knob, and the digits so far.
     pub typing: Option<(Param, &'a str)>,
+    /// The WIN chip: `None` where a window of its own is not allowed (the
+    /// chip is not there at all, because an inert control is worse than an
+    /// absent one), else whether the pads are in their window, which lights
+    /// it.
+    pub window: Option<bool>,
 }
 
 /// What a press on the drumpad means.
@@ -216,6 +221,9 @@ pub enum Hit {
     LoadKit,
     /// The title strip's empty run: pick the panel up and move it.
     Strip,
+    /// **WIN**: move the open pads between the canvas and a window of their
+    /// own. Only while [`DrumpadView::window`] says the chip is there.
+    Window,
 }
 
 /// The inspector's draggable values.
@@ -254,6 +262,9 @@ pub struct Layout {
     /// The two kit-preset chips, left of DEF. See [`Hit::SaveKit`].
     pub save_kit: Rect,
     pub load_kit: Rect,
+    /// The WIN chip, left of LOAD: the last cell of the row, so its being
+    /// there or not moves no other chip. See [`Hit::Window`].
+    pub win: Rect,
     pub grid: Rect,
     pub pads: [Rect; DRUM_PAGE],
     /// The bank band's cells, one per page, top page first.
@@ -283,6 +294,7 @@ impl Layout {
             def: Rect::NOTHING,
             save_kit: Rect::NOTHING,
             load_kit: Rect::NOTHING,
+            win: Rect::NOTHING,
             grid: Rect::NOTHING,
             pads: [Rect::NOTHING; DRUM_PAGE],
             banks: [Rect::NOTHING; DRUM_PAGES],
@@ -323,6 +335,13 @@ impl Layout {
         // project it was built in.
         let save_kit = cell(side * 2.2);
         let load_kit = cell(side * 2.2);
+        // **The window chip, at the row's end.** A state, like MIDI and DEF,
+        // and it would read best beside them; but every cell right of it
+        // would then walk left by one, and a panel with the chip absent (no
+        // windows in fullscreen or for a screen reader) would stand its
+        // chips somewhere else from one frame to the next. Last in the row,
+        // it is there or it is not and nothing else moves.
+        let win = cell(side * 2.2);
 
         // **The panel is twice the machine now**: pads and inspector on
         // the LEFT half, the media explorer on the right — browse, then
@@ -415,6 +434,7 @@ impl Layout {
             def,
             save_kit,
             load_kit,
+            win,
             grid,
             pads,
             banks,
@@ -661,6 +681,11 @@ fn draw_with(painter: &Painter, rect: Rect, view: &DrumpadView<'_>, face: Color3
     // light because they say what is true; these two do a thing and are done.
     chip(painter, l.save_kit, "SAVE", false, ink, face);
     chip(painter, l.load_kit, "LOAD", false, ink, face);
+    // WIN lights while the pads are in their own window, as MIDI and DEF
+    // light for what is true; absent where a window is not allowed.
+    if let Some(lit) = view.window {
+        chip(painter, l.win, "WIN", lit, ink, face);
+    }
     if l.close.is_positive() {
         let c = l.close.center();
         let a = l.close.width() * 0.28;
@@ -1022,6 +1047,11 @@ pub fn hit_test(rect: Rect, view: &DrumpadView<'_>, pos: Pos2) -> Option<Hit> {
             return Some(hit);
         }
     }
+    // Only while the chip is there: where it is not, its cell is the
+    // strip's empty run, and a press there moves the panel as it always did.
+    if view.window.is_some() && l.win.is_positive() && l.win.contains(pos) {
+        return Some(Hit::Window);
+    }
     if l.strip.contains(pos) {
         return Some(Hit::Strip);
     }
@@ -1352,6 +1382,7 @@ mod tests {
                 ]
             }),
             media_scroll: 0,
+            window: Some(false),
         }
     }
 
@@ -1576,5 +1607,61 @@ mod tests {
         assert!(!is_audio_file("notes.txt"));
         assert!(!is_audio_file("wav"), "an extensionless file is not audio");
         assert_eq!(MEDIA_EXTS.len(), 11);
+    }
+
+    /// **Every chip on the strip fits, WIN among them, and WIN moves no
+    /// other.** At every width the panel is placed at (`place` gives 600 to
+    /// 1160), each chip lies inside the strip, overlaps no other chip and
+    /// not the title, and writes its word at a readable size. WIN is the
+    /// row's last cell, so its being there or not cannot move the others;
+    /// where it is not there its cell is the strip's empty run and a press
+    /// moves the panel, as it always did.
+    ///
+    /// Revert-check performed: with the `view.window.is_some()` gate taken
+    /// out of `hit_test`, the absent chip still answered `Hit::Window` and
+    /// this failed.
+    #[test]
+    fn every_strip_chip_fits_and_win_moves_no_other() {
+        for w in [600.0_f32, 720.0, 880.0, 1040.0, 1160.0] {
+            let r = Rect::from_min_size(Pos2::new(10.0, 10.0), Vec2::new(w, w * 0.45));
+            let l = Layout::new(r);
+            // The title's run by the panel's own arithmetic (`fit_text`'s
+            // advance), at the size `draw_with` writes it.
+            let title_right = l.strip.left() + 8.0 + "DRUMPAD".len() as f32 * ADV * STRIP_H * 0.45;
+            let chips = [
+                (l.close, ""),
+                (l.midi, "MIDI"),
+                (l.def, "DEF"),
+                (l.save_kit, "SAVE"),
+                (l.load_kit, "LOAD"),
+                (l.win, "WIN"),
+            ];
+            for (i, (a, word)) in chips.iter().enumerate() {
+                assert!(a.is_positive(), "{word:?} has no cell at width {w}");
+                assert!(l.strip.contains_rect(*a), "{word:?} leaves the strip at width {w}");
+                assert!(a.left() > title_right, "{word:?} runs into the title at width {w}");
+                if !word.is_empty() {
+                    let size = fit_text(a.shrink2(Vec2::new(3.0, 0.0)), word, a.height() * 0.55);
+                    assert!(size >= 8.0, "{word:?} is written at {size} at width {w}");
+                }
+                for (b, other) in chips.iter().skip(i + 1) {
+                    assert!(a.intersect(*b).area() < 1.0e-3, "{word:?} and {other:?} overlap at width {w}");
+                }
+            }
+            for (other, word) in &chips[..5] {
+                assert!(l.win.right() < other.left(), "WIN is not the row's last cell ({word:?})");
+            }
+        }
+        let l = Layout::new(rect());
+        let mut v = view();
+        assert_eq!(hit_test(rect(), &v, l.win.center()), Some(Hit::Window));
+        v.window = Some(true);
+        assert_eq!(hit_test(rect(), &v, l.win.center()), Some(Hit::Window));
+        v.window = None;
+        assert_eq!(
+            hit_test(rect(), &v, l.win.center()),
+            Some(Hit::Strip),
+            "the absent WIN chip still answers"
+        );
     }
 }
