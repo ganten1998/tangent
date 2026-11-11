@@ -461,6 +461,12 @@ struct Recorder {
     out_block_wobble: bool,
     /// Dropouts already reported, so only the new ones are announced.
     xruns_seen: u64,
+    /// The render's own count of blocks past their deadline
+    /// (`RtLoad::over`), as it stood when dropouts were last reported: the
+    /// difference is what the render did while the new ones happened. A new
+    /// engine counts from nothing, and the reader chases it down as it does
+    /// `xruns_seen`.
+    over_seen: u64,
     /// What the monitor ring's rest has already said in the log: the frames
     /// it had let go of, and whether its ring had been left its block
     /// (`Engine::monitor_rested`). A new engine counts from nothing.
@@ -3950,6 +3956,41 @@ fn asio_fallback_toast(err: &str, stand_in: &str) -> String {
     }
 }
 
+/// **What the render itself did while the backend counted dropouts**, for
+/// the end of the `audio dropouts:` line.
+///
+/// A dropout is counted by the backend and says nothing about who made it.
+/// The engine times every block against the time that block had
+/// (`RtLoad`), so it can say the one thing that divides the causes: either
+/// blocks of ours ran long since the last report, and the render is where
+/// to look, or none did, and the gap was made around the render - the
+/// callback called late, the device restarting, another program holding
+/// the machine. Every audio open at a 64-frame buffer was logging a few
+/// dropouts in its first second with nothing to say which it was.
+///
+/// `over_new` is the blocks past their deadline since dropouts were last
+/// reported; the worst block is the worst since the stream opened, because
+/// that is the one figure no reader clears.
+#[cfg(feature = "recorder")]
+fn dropouts_of_the_render(over_new: u64, worst_ns: u64, deadline_ns: u64) -> String {
+    if deadline_ns == 0 {
+        return "the render has not timed a block yet".to_owned();
+    }
+    let worst = format!(
+        "its worst block since the stream opened took {} us of the {} us a block has",
+        worst_ns / 1000,
+        deadline_ns / 1000
+    );
+    match over_new {
+        0 => format!(
+            "the render kept every block inside its time since the last report ({worst}), \
+             so no block of ours running long made this"
+        ),
+        1 => format!("the render ran 1 block past its time since the last report ({worst})"),
+        n => format!("the render ran {n} blocks past their time since the last report ({worst})"),
+    }
+}
+
 /// **Whether the hardware the engine is waiting for is back**, as a pure
 /// rule over what the platform default host can see.
 ///
@@ -5513,15 +5554,28 @@ impl DesktopApp {
             if xruns < self.recorder.xruns_seen {
                 self.recorder.xruns_seen = xruns;
             }
+            // **And what the render did meanwhile**, so the line says whose
+            // dropouts these were (`dropouts_of_the_render`). A new engine's
+            // count starts over, and is chased down as the dropouts' is.
+            let load = engine.rt_load();
+            if load.over < self.recorder.over_seen {
+                self.recorder.over_seen = load.over;
+            }
             if xruns > self.recorder.xruns_seen {
                 log::warn!(
                     "audio dropouts: {} since this stream opened (+{} just now) - \
                      the backend recovered each one, and each is a gap in what \
-                     was heard and recorded",
+                     was heard and recorded; {}",
                     xruns,
                     xruns - self.recorder.xruns_seen,
+                    dropouts_of_the_render(
+                        load.over - self.recorder.over_seen,
+                        load.high_ns,
+                        load.deadline_ns,
+                    ),
                 );
                 self.recorder.xruns_seen = xruns;
+                self.recorder.over_seen = load.over;
             }
             // **The monitor ring's rest, in the log as it happens**
             // (`instrument::MonitorRest`). The frames are latency the live
@@ -21803,6 +21857,7 @@ impl DesktopApp {
                 overload: crate::outpath::OverloadWatch::default(),
                 rate_poll: RatePoll::start(),
                 xruns_seen: 0,
+                over_seen: 0,
                 rested_seen: (0, false),
                 residue_seen: 0,
                 graph_dropouts: tangent_record::audio::GraphDropouts::start(),
@@ -35478,6 +35533,35 @@ mod tests {").expect("the tests module")];
         assert!(send.fault().is_none(), "{:?}", send.fault());
         drop(send);
         tangent_record::audio::set_system(None);
+    }
+
+    /// **A dropout's line says what the render did while it happened**: how
+    /// many of its own blocks ran past their time since the last report, or
+    /// that none did, and the worst block against what a block has. That is
+    /// the one fact that tells a dropout the render made from one made
+    /// around it, and it is read off a log long after the session. A stream
+    /// that has not timed a block says so and claims nothing. Revert check:
+    /// with the `0` arm folded into the `n` arm the second assertion fails
+    /// ("ran 0 blocks past").
+    #[test]
+    fn a_dropouts_line_says_what_the_render_did() {
+        let ours = dropouts_of_the_render(3, 2_100_000, 1_451_000);
+        assert!(ours.contains("3 blocks past their time"), "{ours}");
+        assert!(ours.contains("2100 us of the 1451 us"), "{ours}");
+        let not_ours = dropouts_of_the_render(0, 186_000, 1_451_000);
+        assert!(not_ours.contains("kept every block inside its time"), "{not_ours}");
+        assert!(not_ours.contains("186 us of the 1451 us"), "{not_ours}");
+        assert!(dropouts_of_the_render(1, 1_500_000, 1_451_000).contains("1 block past its time"));
+        let unborn = dropouts_of_the_render(0, 0, 0);
+        assert!(unborn.contains("not timed a block"), "{unborn}");
+        assert!(!unborn.contains("kept every block"), "a stream with no blocks claimed a clean render: {unborn}");
+        for said in [ours, not_ours, unborn] {
+            assert!(!said.contains('\u{2014}'), "{said}");
+        }
+        // And the line is where it is used: the dropout report, once.
+        let whole = include_str!("desktop.rs");
+        let src = &whole[..whole.find("mod tests {").expect("this module")];
+        assert_eq!(src.matches("dropouts_of_the_render(").count(), 2, "the helper and its one caller");
     }
 
     /// **The overload watch is armed where an engine is BORN, not where one
