@@ -435,7 +435,7 @@ fn perf() {
             let lfo = (r as f32 * 0.001).sin();
             let t0 = std::time::Instant::now();
             for v in vs.iter_mut() {
-                v.pre(&vp, &taps, &ctx, lfo);
+                v.pre(&vp, &taps, &ctx, lfo, 0.0);
             }
             let t1 = std::time::Instant::now();
             for j in 0..4 {

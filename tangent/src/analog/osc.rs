@@ -335,6 +335,14 @@ impl Osc {
         }
     }
 
+    /// Where the phase stands, in cycles: how the instrument's tests read
+    /// the pitch a frame at a time, as the advance from one frame to the
+    /// next.
+    #[cfg(test)]
+    pub(super) fn phase(&self) -> f32 {
+        self.phase
+    }
+
     /// Whether the phase wrapped on the last [`Osc::tick`], and how many
     /// samples before that sample it did: what a slave reads.
     #[inline]
