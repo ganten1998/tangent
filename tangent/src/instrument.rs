@@ -4504,6 +4504,13 @@ struct RtLoadCells {
     /// How long the block had, nanoseconds: the frames the device granted
     /// over the rate. Written with the rest so a reader needs neither.
     deadline_ns: AtomicU64,
+    /// Blocks whose render took longer than the block had. Counted against
+    /// each block's OWN deadline, as it is rendered, because the histogram
+    /// cannot say it afterwards: its buckets are an eighth of an octave
+    /// wide and the deadline moves when the device's buffer does. This is
+    /// what tells a dropout the render made from one it did not: the host
+    /// reads it beside the backend's count (`audio dropouts:` in the log).
+    over: AtomicU64,
     /// A histogram of block times. See [`rt_bucket`] for the shape: one
     /// nanosecond to four seconds at an eighth of an octave.
     hist: [AtomicU32; RT_HIST_BUCKETS],
@@ -4520,6 +4527,7 @@ impl Default for RtLoadCells {
             sum_ns: AtomicU64::default(),
             blocks: AtomicU64::default(),
             deadline_ns: AtomicU64::default(),
+            over: AtomicU64::default(),
             hist: std::array::from_fn(|_| AtomicU32::default()),
         }
     }
@@ -4594,6 +4602,9 @@ pub struct RtLoad {
     pub p99_ns: u64,
     pub blocks: u64,
     pub deadline_ns: u64,
+    /// Blocks since the stream opened whose render took longer than the
+    /// block had. Nothing clears it.
+    pub over: u64,
 }
 
 impl RtLoad {
@@ -4620,6 +4631,10 @@ impl RtLoadCells {
         self.sum_ns.fetch_add(ns, Ordering::Relaxed);
         self.blocks.fetch_add(1, Ordering::Relaxed);
         self.deadline_ns.store(deadline_ns, Ordering::Relaxed);
+        // A block with no deadline (no rate yet) cannot be over one.
+        if deadline_ns > 0 && ns > deadline_ns {
+            self.over.fetch_add(1, Ordering::Relaxed);
+        }
         if let Some(cell) = self.hist.get(rt_bucket(ns)) {
             cell.fetch_add(1, Ordering::Relaxed);
         }
@@ -4651,6 +4666,7 @@ impl RtLoadCells {
             p99_ns: p99,
             blocks,
             deadline_ns: self.deadline_ns.load(Ordering::Relaxed),
+            over: self.over.load(Ordering::Relaxed),
         }
     }
 }
@@ -7991,6 +8007,35 @@ mod engine_parts {
         let again = e.rt_load();
         assert_eq!(again.peak_ns, 0, "a second read still saw the first one's peak");
         assert_eq!(again.high_ns, m.high_ns, "reading the meter moved the high-water mark");
+        // Sixty-four blocks of an empty desk are nowhere near 2.6 ms each.
+        assert_eq!(m.over, 0, "a block of an empty desk was counted past its deadline");
+    }
+
+    /// **A block that took longer than it had is counted, against its own
+    /// deadline, and a block inside it is not.** The count is what lets the
+    /// host say of a dropout whether the render made it (`audio dropouts:`
+    /// in the log). Each block is judged by the deadline it was handed, so a
+    /// buffer that changes size mid-stream does not re-judge the blocks
+    /// before it; a block with no deadline at all is never over one; and no
+    /// read clears the count. Revert check: with the comparison in `note`
+    /// taken out the first assertion reads 0.
+    #[test]
+    fn a_block_past_its_deadline_is_counted_and_one_inside_it_is_not() {
+        let cells = RtLoadCells::default();
+        cells.note(900, 1_000);
+        cells.note(1_000, 1_000);
+        cells.note(1_001, 1_000);
+        cells.note(5_000, 1_000);
+        assert_eq!(cells.read().over, 2, "two of four blocks ran past a 1,000 ns deadline");
+        // A longer buffer: what was over the old deadline is inside this one.
+        cells.note(1_500, 4_000);
+        assert_eq!(cells.read().over, 2, "a block inside a longer deadline was counted");
+        // No rate yet, no deadline: nothing to be over.
+        cells.note(9_000_000, 0);
+        let m = cells.read();
+        assert_eq!(m.over, 2, "a block with no deadline was counted past one");
+        assert_eq!(cells.read().over, 2, "reading the meter cleared the count");
+        assert_eq!(m.blocks, 6);
     }
 
     /// **A zero-nanosecond block does not panic**, which it would if the
@@ -65276,6 +65321,127 @@ mod tape_motor {
                 db(withheld_bare, heard),
                 db(withheld_elsewhere, heard),
             );
+        }
+    }
+
+    /// **What the first blocks of a newborn engine cost, against the blocks
+    /// after them.** A measurement for the dropouts every audio open logs in
+    /// its first second at a 64-frame buffer (`docs/WORKSPACE-STATE.md`).
+    ///
+    /// The owner's desk again: a microphone armed and heard on a track in a
+    /// folder, the denoiser on the folder's rack. A fresh engine for each
+    /// trial, then 64-frame blocks, each timed alone. Printed: the first
+    /// blocks by index (the least of the trials, so another program's burst
+    /// cannot pass for ours), the worst of the first second, and the middle
+    /// and worst of the blocks after it. A callback at this size has 1.33 ms
+    /// at 48 kHz; a first block past that is a dropout this engine makes,
+    /// and first blocks like the rest say the open's dropouts are not the
+    /// render's.
+    #[test]
+    #[ignore = "a measurement of the first blocks' cost, not an assertion"]
+    fn what_the_first_blocks_of_a_newborn_engine_cost() {
+        use crate::desk_plan::{InLane, LaneFlags};
+        use crate::engine_bridge::{InputRow, InputStream, LaneAt, PickTable};
+        use tangent_record::audio::{ChannelPick, Picks};
+        use tangent_ui::desk_id::TrackId;
+        const FOLDER: usize = 4;
+        const BLOCK: usize = 64;
+        const BLOCKS: usize = 1_500;
+        const TRIALS: usize = 12;
+        let trial = |rack: bool| -> Vec<u64> {
+            let mut e = Engine::offline(RATE, Timebase::new()).expect("an offline engine needs no device");
+            e.settle_offline();
+            let lanes: Vec<InLane> = (0..LEGACY_LANES)
+                .map(|s| InLane {
+                    slot: Slot(s as u32),
+                    gen: e.lane_gen(Slot(s as u32)).expect("a lane at every slot"),
+                    flags: if s == TRACK { LaneFlags::ARMED | LaneFlags::MIDI_OFF } else { LaneFlags::MIDI_OFF },
+                    parent: (s == TRACK).then_some(Slot(FOLDER as u32)),
+                    punch: None,
+                    midi: tangent_ui::recorder::MidiRoute::EVERYTHING,
+                    pick: None,
+                })
+                .collect();
+            e.publish_plan(&PlanInputs { lanes, ..PlanInputs::default() }).expect("the plan goes");
+            e.settle_offline();
+            if rack {
+                e.load_insert(FOLDER, 0, Some(Path::new(crate::builtin_fx::DENOISE_PATH)), None)
+                    .expect("the denoiser loads")
+                    .expect("and is seated");
+            }
+            let rows: Vec<InputRow> = (0..LEGACY_LANES)
+                .map(|i| InputRow {
+                    id: TrackId(i as u32),
+                    audio: i == TRACK,
+                    spec: (i == TRACK).then_some(ChannelPick::Mono(0)),
+                    armed: i == TRACK,
+                })
+                .collect();
+            let stream = InputStream { device_channels: Some(1), picks: Picks::EVERYTHING };
+            let mut table = PickTable::default();
+            table.bind(&rows, &stream);
+            e.set_monitor_on(true);
+            let (mut tx, rx) = RingBuffer::<f32>::new(RATE as usize);
+            e.set_monitor(Some((rx, 1, vec![1u8].into_boxed_slice(), BLOCK as u32, Picks::EVERYTHING)));
+            let lane_of = |id: TrackId| {
+                let slot = Slot(id.0);
+                e.lane_gen(slot).map(|gen| LaneAt { slot, gen })
+            };
+            let monitor_table = table.monitor(lane_of);
+            e.set_monitor_inputs(&monitor_table, &Picks::EVERYTHING);
+            let mut t = Transport::new();
+            let mut out = vec![0.0f32; BLOCK * 2];
+            let mut fed = 0usize;
+            (0..BLOCKS)
+                .map(|_| {
+                    for _ in 0..BLOCK {
+                        let v = (std::f64::consts::TAU * 330.0 * fed as f64 / f64::from(RATE)).sin() * 0.1;
+                        let _ = tx.push(v as f32);
+                        fed += 1;
+                    }
+                    t.push(Some(&e));
+                    let at = Instant::now();
+                    e.render_offline(&mut out);
+                    at.elapsed().as_nanos() as u64
+                })
+                .collect()
+        };
+        let us = |ns: u64| ns as f64 / 1_000.0;
+        // One second of blocks at this size, the stretch the log's dropouts
+        // fall in.
+        let first_second = RATE as usize / BLOCK;
+        for rack in [false, true] {
+            let trials: Vec<Vec<u64>> = (0..TRIALS).map(|_| trial(rack)).collect();
+            let least_at = |k: usize| trials.iter().map(|t| t[k]).min().unwrap_or(0);
+            let mut rest: Vec<u64> = (first_second..BLOCKS).map(least_at).collect();
+            rest.sort_unstable();
+            let worst_early = (0..first_second).map(|k| (least_at(k), k)).max().unwrap_or((0, 0));
+            println!(
+                "{}: block 0 {:8.1} us, 1 {:7.1}, 2 {:7.1}, 3 {:7.1}, 4 {:7.1}, 8 {:7.1}, 16 {:7.1}; \
+                 worst of the first second {:8.1} us (block {}); after it: middle {:6.1} us, worst {:6.1} us; \
+                 the budget at this size is {:.0} us",
+                if rack { "denoiser on the folder" } else { "no rack              " },
+                us(least_at(0)),
+                us(least_at(1)),
+                us(least_at(2)),
+                us(least_at(3)),
+                us(least_at(4)),
+                us(least_at(8)),
+                us(least_at(16)),
+                us(worst_early.0),
+                worst_early.1,
+                us(rest[rest.len() / 2]),
+                us(rest[rest.len() - 1]),
+                BLOCK as f64 / f64::from(RATE) * 1.0e6,
+            );
+            // The blocks of the first second that cost more than four of the
+            // usual, by index: where a newborn engine pays for being new.
+            let usual = rest[rest.len() / 2].max(1);
+            let dear: Vec<String> = (0..first_second)
+                .filter(|&k| least_at(k) > usual * 4)
+                .map(|k| format!("{k}:{:.0}", us(least_at(k))))
+                .collect();
+            println!("    blocks of the first second past four times the usual (index:us): {}", if dear.is_empty() { "none".to_owned() } else { dear.join(" ") });
         }
     }
 

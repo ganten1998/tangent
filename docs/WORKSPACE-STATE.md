@@ -72,8 +72,16 @@ Found since and not done:
 - A mixer carry (reorder or routing) is not dropped if the pointer has left
   the window when the mixer first sees the button up after a release it
   missed.
-- Each audio open at a 64-frame buffer logs a few dropouts in its first
-  second.
+- A launch at a 64-frame buffer logs a few dropouts in its first seconds:
+  five of the seven launches at that size in the log, against two of some
+  forty-five opens at 256. They are not a new engine's first blocks running
+  long. Measured offline on the owner's kind of desk (an armed input in a
+  folder, the denoiser on the folder's rack), the first block costs 186 us
+  and the ones after it 13, in a block that has 1,333
+  (`what_the_first_blocks_of_a_newborn_engine_cost`, ignored, in
+  `instrument.rs`). What does make them is not known. Every `audio
+  dropouts:` line in the log now ends with what the render did meanwhile,
+  so the next launch that logs one says whether a block of ours ran long.
 - The fix to the vendored cpal's macOS host (`tangent-record/vendor/
   README.md`, the seventh change) needs nothing sent upstream: cpal's
   `master` already reads that way. It goes when the vendored version does.
