@@ -2762,6 +2762,50 @@ mod tests {
         assert!(moved.is_empty(), "the glide's arrival moved the instrument at rest:\n{}", moved.join("\n"));
     }
 
+    /// **A wheel that is not a number is a wheel at rest.** The glide
+    /// carries the wheel from one chunk to the next, so a NaN taken as it
+    /// came would stand in every voice's pitch for good: the instrument
+    /// would put out nothing but NaN until it was built again, and an
+    /// infinity clamped to the wheel's end would be a full bend nobody
+    /// played. Told NaN or an infinity either way, on a silent frame and
+    /// twice under a held chord, the render is the render with centre told
+    /// on those frames, bit for bit, and every sample of it is a number.
+    ///
+    /// On the clean voicing, where centre told changes nothing
+    /// (`a_wheel_at_rest_is_the_analog_it_was`), so a difference here is
+    /// the wheel's and not a chunk cut where the wander steps.
+    ///
+    /// Revert check performed: with `Event::Bend` clamped and never asked
+    /// whether it is finite, this failed on NaN ("told NaN, 59736 samples
+    /// are not numbers, the first at frame 132").
+    #[test]
+    fn a_wheel_that_is_not_a_number_is_a_wheel_at_rest() {
+        let phrase = vec![
+            (100usize, Ev::On(48, 100)),
+            (100, Ev::On(60, 90)),
+            (9_000, Ev::Off(48)),
+            (20_000, Ev::Off(60)),
+        ];
+        const FRAMES: usize = 30_000;
+        let told = |x: f32| {
+            let mut s = phrase.clone();
+            for f in [0usize, 4_000, 12_345] {
+                s.push((f, Ev::Bend(x)));
+            }
+            script(CLEAN, &s, FRAMES)
+        };
+        let centre = told(0.0);
+        assert!(peak(&centre) > 0.01, "silence proves nothing");
+        for (name, x) in [("NaN", f32::NAN), ("an infinity up", f32::INFINITY), ("an infinity down", f32::NEG_INFINITY)] {
+            let got = told(x);
+            let lost = got.iter().filter(|s| !s.is_finite()).count();
+            let first = got.iter().position(|s| !s.is_finite()).map_or(0, |i| i / 2);
+            assert_eq!(lost, 0, "told {name}, {lost} samples are not numbers, the first at frame {first}");
+            let moved = got.iter().zip(&centre).position(|(a, b)| a.to_bits() != b.to_bits());
+            assert_eq!(moved.map(|i| i / 2), None, "told {name}, the render left the one with centre told at this frame");
+        }
+    }
+
     /// **A wheel swept across its travel is a glide that lands, not a
     /// staircase.** The wheel at the bottom before the key goes down, then
     /// to the top over 200 ms as a keyboard that sends seven bits sends it:
