@@ -659,6 +659,7 @@ mod tests {
             len: 48_000 * 4,
             notes: Arc::new((0..16).map(|i| ClipNote { at: i * 6_000, dur: 4_000, key, vel: 100 }).collect()),
             pedal: Arc::new(Vec::new()),
+            bend: Default::default(),
         };
         e.set_midi_clips(vec![notes(LANE, SAMPLER_ROOT_KEY), notes(KIT, tangent_ui::recorder::DRUM_PAD_BASE)]);
         e.set_offline_fanout(true);

@@ -1280,6 +1280,151 @@ pub fn lane_pedal_in_song_time<'a>(clips: impl IntoIterator<Item = &'a ArrClip>)
     out
 }
 
+/// **The twin of [`clip_pedal_in_song_time`] for the wheel**, written to the
+/// same rules so that whoever knows one knows the other: the loop spelled
+/// out once, here, for playback (`desktop::midi_clip_bend`), glue and the
+/// MIDI export alike.
+///
+/// **Every pass states the wheel it begins at**: the last value at or before
+/// that point of the source, centre if there is none, so a loop whose wheel
+/// is left up in its first pass opens its second up, and a clip trimmed at
+/// its start opens at the value the trim cut into. A restatement equal to
+/// the value already standing is dropped, as the pedal's is. One rule more
+/// than the pedal's: a movement on the loop's very first instant is played
+/// at the start of every pass (see the note on `opens` below).
+///
+/// **And the clip's end recentres**: nothing at or past `start_s + len_s` is
+/// written, and a wheel still off centre there comes back to 0 at that
+/// instant, as the pedal lifts there. A consumer that joins a lane's clips
+/// joins them through [`lane_bend_in_song_time`].
+pub fn clip_bend_in_song_time(clip: &ArrClip) -> Vec<ArrBend> {
+    if clip.bend.is_empty() {
+        return Vec::new();
+    }
+    let passes: usize = if clip.loop_s > 1.0e-6 {
+        (((clip.len_s + clip.offset_s.max(0.0)) / clip.loop_s).ceil() as usize)
+            .clamp(1, 4_096)
+    } else {
+        1
+    };
+    let mut out: Vec<ArrBend> = Vec::new();
+    // Where the wheel stands as the walk goes, so a restatement that
+    // changes nothing can be dropped.
+    let mut standing: i16 = 0;
+    for pass in 0..passes {
+        let shift = clip.loop_s * pass as f64;
+        let pass_start = shift.max(0.0);
+        // The value this pass OPENS at: what the pedal's reading carries
+        // across the seam, the last movement at or before this point of the
+        // source, unless the loop's own material moves the wheel on its
+        // first instant. The pedal's reading misses that one on every pass
+        // after the first (the movement lies behind the carried point, and
+        // the walk below skips the pass's own start as already stated), so
+        // a take begun with the wheel off centre, looped, would open only
+        // its first pass bent. The wheel plays it on every pass.
+        let carried = clip
+            .bend
+            .iter()
+            .filter(|e| e.at_s - clip.offset_s <= pass_start + 1.0e-9)
+            .next_back()
+            .map(|e| e.value);
+        let on_the_seam = (pass > 0)
+            .then(|| clip.bend.iter().filter(|e| (e.at_s - clip.offset_s).abs() <= 1.0e-9).next_back())
+            .flatten()
+            .map(|e| e.value);
+        let opens = on_the_seam.or(carried).unwrap_or(0);
+        if opens != standing && pass_start < clip.len_s - 1.0e-9 {
+            standing = opens;
+            out.push(ArrBend { at_s: clip.start_s + pass_start, value: opens });
+        }
+        for e in &clip.bend {
+            let at = e.at_s - clip.offset_s + shift;
+            // Strictly after the pass's own start: one exactly there is the
+            // opening value, already stated above.
+            if at <= pass_start + 1.0e-9 {
+                continue;
+            }
+            // At or past the clip's end, looped or not: the engine reads a
+            // clip's wheel only inside it.
+            if at >= clip.len_s - 1.0e-9 {
+                continue;
+            }
+            if e.value == standing {
+                continue;
+            }
+            standing = e.value;
+            out.push(ArrBend { at_s: clip.start_s + at, value: e.value });
+        }
+    }
+    if clip.len_s.is_finite() && clip.len_s > 0.0 && standing != 0 {
+        out.push(ArrBend { at_s: clip.start_s + clip.len_s, value: 0 });
+    }
+    out.sort_by(|a, b| a.at_s.total_cmp(&b.at_s));
+    out
+}
+
+/// **A lane's wheel, its clips joined the way playback joins them**: at
+/// every instant the clip that STARTED LAST among those the instant falls
+/// inside speaks, ties going to the higher id, from where its own wheel
+/// stands there (centre for a clip that holds none); outside every clip the
+/// wheel is at centre.
+///
+/// The one place the wheel parts from the pedal, whose clips join by the
+/// highest level (`lane_pedal_in_song_time`): a wheel has no highest. It is
+/// the engine's rule (`Renderer::clip_bend_level`, which reads each clip's
+/// schedule from [`clip_bend_in_song_time`]), written down as the instants
+/// the value moves, for glue and the MIDI export. Where the clips do not
+/// overlap it gives what each clip gives alone, its return to centre at its
+/// end included.
+///
+/// `clips` is the caller's one lane, in any order. Empty when none of them
+/// holds a wheel, so a lane nobody bent costs nothing and writes nothing.
+pub fn lane_bend_in_song_time<'a>(clips: impl IntoIterator<Item = &'a ArrClip>) -> Vec<ArrBend> {
+    let clips: Vec<&ArrClip> = clips.into_iter().collect();
+    if clips.iter().all(|c| c.bend.is_empty()) {
+        return Vec::new();
+    }
+    let lists: Vec<(f64, f64, u64, Vec<ArrBend>)> = clips
+        .iter()
+        .map(|c| (c.start_s, c.start_s + c.len_s, c.id, clip_bend_in_song_time(c)))
+        .collect();
+    // The instants the value can move at: every movement and each clip's two
+    // ends, one instant within the schedule's own tolerance, as the pedal's.
+    let mut times: Vec<f64> = lists
+        .iter()
+        .flat_map(|(start, end, _, list)| [*start, *end].into_iter().chain(list.iter().map(|e| e.at_s)))
+        .filter(|t| t.is_finite())
+        .collect();
+    times.sort_by(f64::total_cmp);
+    times.dedup_by(|later, kept| (*later - *kept).abs() <= 1.0e-9);
+    // Where each clip's own schedule stands, read in one pass over each.
+    let mut read = vec![0_usize; lists.len()];
+    let mut held = vec![0_i16; lists.len()];
+    let mut standing: i16 = 0;
+    let mut out: Vec<ArrBend> = Vec::new();
+    for t in times {
+        // The clip that speaks: started last among those `t` falls inside.
+        let mut speaker: Option<(f64, u64, i16)> = None;
+        for (i, (start, end, id, list)) in lists.iter().enumerate() {
+            while let Some(e) = list.get(read[i]).filter(|e| e.at_s <= t + 1.0e-9) {
+                held[i] = e.value;
+                read[i] += 1;
+            }
+            // Read only inside the clip, as the engine reads it: from its
+            // start, and not at its end, where its own return lands.
+            if t >= start - 1.0e-9 && t < end - 1.0e-9 && speaker.is_none_or(|(s, sid, _)| (*start, *id) > (s, sid)) {
+                speaker = Some((*start, *id, held[i]));
+            }
+        }
+        let value = speaker.map_or(0, |(_, _, v)| v);
+        if value != standing {
+            standing = value;
+            out.push(ArrBend { at_s: t, value });
+        }
+    }
+    out
+}
+
 /// The DESK a session carries — what makes a project a SESSION rather
 /// than a clip list: which tracks there are and what they are, what stands
 /// in their bays, their names, colours, faders and sends, and the
@@ -6212,6 +6357,118 @@ mod tests {
             edges(&[later, short]),
             vec![(0.25, 64, 127), (1.0, 64, 0), (2.25, 64, 127), (3.0, 64, 0)]
         );
+    }
+
+    /// **Every pass of a loop states the wheel it begins at**: the last
+    /// value at or before that point of the source, centre if there is none,
+    /// and nothing restated where the wheel already stands. A loop whose
+    /// wheel goes up in its first pass and stays there opens every pass up
+    /// (one movement, and the return at the clip's end); one that comes
+    /// back down inside each pass is sent up again at each; a clip trimmed
+    /// at its start opens at the value the trim cut into. And a loop whose
+    /// material moves the wheel on its first instant (a take begun with the
+    /// wheel off centre) plays that movement at the start of every pass,
+    /// where the pedal's reading carries the value the last pass left.
+    ///
+    /// Revert check, run: the pass's opening statement taken out failed the
+    /// loop that moves on its first instant, `left: [(10.9, 2000), (12.0,
+    /// 0)]`; and the pedal's reading alone (`carried` for
+    /// `on_the_seam.or(carried)`), as first written, failed it with `left:
+    /// [(10.0, -1000), (10.9, 2000), (12.0, 0)]`, its second pass opening at
+    /// the 2000 the first had left.
+    #[test]
+    fn every_pass_of_a_loop_states_the_wheel_it_begins_at() {
+        let b = |at_s: f64, value: i16| ArrBend { at_s, value };
+        let at = |clip: &ArrClip| -> Vec<(f64, i16)> { clip_bend_in_song_time(clip).iter().map(|e| (e.at_s, e.value)).collect() };
+        let held = ArrClip { kind: ClipKind::Midi, bend: vec![b(0.5, 4_096)], start_s: 10.0, len_s: 3.0, loop_s: 1.0, ..Default::default() };
+        assert_eq!(at(&held), vec![(10.5, 4_096), (13.0, 0)], "the wheel was restated on a pass that already stood there");
+        let mut back = held.clone();
+        back.bend.push(b(0.75, 0));
+        assert_eq!(
+            at(&back),
+            vec![(10.5, 4_096), (10.75, 0), (11.5, 4_096), (11.75, 0), (12.5, 4_096), (12.75, 0)],
+            "a pass that comes back to centre did not go up again on the next"
+        );
+        // A pass that OPENS bent, because the wheel was left up past the
+        // loop's length in the source: the next pass opens where it was left.
+        let past = ArrClip { kind: ClipKind::Midi, bend: vec![b(0.0, -1_000), b(0.9, 2_000)], start_s: 10.0, len_s: 2.0, loop_s: 1.0, ..Default::default() };
+        assert_eq!(at(&past), vec![(10.0, -1_000), (10.9, 2_000), (11.0, -1_000), (11.9, 2_000), (12.0, 0)]);
+        // Trimmed at its start, into a bend: it opens at the value the trim
+        // cut into.
+        let trimmed = ArrClip { kind: ClipKind::Midi, bend: vec![b(0.5, 3_000), b(1.5, 0)], start_s: 10.0, offset_s: 0.75, len_s: 2.0, ..Default::default() };
+        assert_eq!(at(&trimmed), vec![(10.0, 3_000), (10.75, 0)]);
+    }
+
+    /// **A clip's end recentres the wheel**, as it lifts the pedal: a wheel
+    /// still off centre where the clip ends comes back to 0 on that instant,
+    /// looped or not, and a movement a right trim hides is never written.
+    /// A wheel already home at the end states nothing more.
+    ///
+    /// Revert check, run: the return at the end taken out of
+    /// `clip_bend_in_song_time` failed "a loop held its wheel up past its
+    /// end", `left: [(10.5, 4096)]`.
+    #[test]
+    fn a_clips_end_recentres_the_wheel() {
+        let b = |at_s: f64, value: i16| ArrBend { at_s, value };
+        let at = |clip: &ArrClip| -> Vec<(f64, i16)> { clip_bend_in_song_time(clip).iter().map(|e| (e.at_s, e.value)).collect() };
+        let looped = ArrClip { kind: ClipKind::Midi, bend: vec![b(0.5, 4_096)], start_s: 10.0, len_s: 3.0, loop_s: 1.0, ..Default::default() };
+        assert_eq!(at(&looped), vec![(10.5, 4_096), (13.0, 0)], "a loop held its wheel up past its end");
+        // Trimmed on the right to 2 s: the return at 2.5 and the throw at
+        // 2.75 are hidden, so it comes back at the clip's end instead.
+        let trimmed = ArrClip { kind: ClipKind::Midi, bend: vec![b(0.5, -6_000), b(2.5, 0), b(2.75, 8_191)], start_s: 10.0, len_s: 2.0, ..Default::default() };
+        assert_eq!(at(&trimmed), vec![(10.5, -6_000), (12.0, 0)], "the movements a right trim hides were written instead of a return at the end");
+        let home = ArrClip { bend: vec![b(0.5, -6_000), b(1.5, 0)], ..trimmed.clone() };
+        assert_eq!(at(&home), vec![(10.5, -6_000), (11.5, 0)]);
+        // And a lane of one clip, as glue and the export read it, the same.
+        assert_eq!(lane_bend_in_song_time([&looped]), clip_bend_in_song_time(&looped));
+    }
+
+    /// **Where clips overlap on a lane, the one that started last speaks**,
+    /// ties to the higher id, for as long as it lasts; when it ends, the
+    /// clip under it speaks again from where its own wheel stands. A clip
+    /// that holds no wheel speaks centre. Apart, each clip gives what it
+    /// gives alone, its return at its end included, and the clips' order in
+    /// the list moves nothing. The engine's rule
+    /// (`Renderer::clip_bend_level`); its own takes hold it there
+    /// (`clip_wheel::overlapping_clips_play_as_they_glue`).
+    ///
+    /// Revert check, run: the speaker chosen as the clip that started first
+    /// (the comparison turned round) failed "the later clip did not speak
+    /// where the two overlap", `left: [(0.25, 2048), (2.0, 1000), (3.0,
+    /// 0)]`.
+    #[test]
+    fn where_clips_overlap_the_one_that_started_last_speaks() {
+        let b = |at_s: f64, value: i16| ArrBend { at_s, value };
+        let clip = |start_s: f64, len_s: f64, bend: Vec<ArrBend>, id: u64| ArrClip { kind: ClipKind::Midi, start_s, len_s, bend, id, ..Default::default() };
+        let at = |clips: &[ArrClip]| -> Vec<(f64, i16)> { lane_bend_in_song_time(clips).iter().map(|e| (e.at_s, e.value)).collect() };
+        // The first throws the wheel up a quarter from 0.25 to its end; the
+        // second, over its second half, holds -2048 from its own start and
+        // moves to 1000 at 1.5.
+        let first = clip(0.0, 2.0, vec![b(0.25, 2_048)], 1);
+        let over = clip(1.0, 2.0, vec![b(0.0, -2_048), b(0.5, 1_000)], 2);
+        assert_eq!(
+            at(&[over.clone(), first.clone()]),
+            vec![(0.25, 2_048), (1.0, -2_048), (1.5, 1_000), (3.0, 0)],
+            "the later clip did not speak where the two overlap"
+        );
+        // A short clip inside a long bent one speaks while it lasts, then
+        // the long one again from where its own wheel stands.
+        let long = clip(0.0, 4.0, vec![b(0.0, 3_000), b(2.5, 5_000)], 1);
+        let inside = clip(1.0, 2.0, vec![b(0.5, -500)], 2);
+        assert_eq!(at(&[inside, long.clone()]), vec![(0.0, 3_000), (1.0, 0), (1.5, -500), (3.0, 5_000), (4.0, 0)]);
+        // One that holds no wheel speaks centre over the bent one.
+        let plain = clip(1.0, 1.0, Vec::new(), 2);
+        assert_eq!(at(&[long.clone(), plain]), vec![(0.0, 3_000), (1.0, 0), (2.0, 3_000), (2.5, 5_000), (4.0, 0)]);
+        // Two that start together: the higher id speaks.
+        let low = clip(0.0, 2.0, vec![b(0.0, 1_111)], 3);
+        let high = clip(0.0, 1.0, vec![b(0.0, -2_222)], 4);
+        assert_eq!(at(&[high.clone(), low.clone()]), vec![(0.0, -2_222), (1.0, 1_111), (2.0, 0)]);
+        assert_eq!(at(&[low, high]), vec![(0.0, -2_222), (1.0, 1_111), (2.0, 0)]);
+        // Apart: each as it is alone.
+        let later = clip(2.5, 1.0, vec![b(0.25, 700)], 5);
+        assert_eq!(at(&[later, first]), vec![(0.25, 2_048), (2.0, 0), (2.75, 700), (3.5, 0)]);
+        // And a lane nobody bent writes nothing at all.
+        assert!(lane_bend_in_song_time([&clip(0.0, 1.0, Vec::new(), 1)]).is_empty());
     }
 
     /// Garbage is an empty document, never a panic and never a half-read.

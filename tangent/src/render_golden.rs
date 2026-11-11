@@ -149,6 +149,7 @@ fn notes(strip: usize, keys: &[(u64, u64, u8)]) -> PlacedMidi {
                 .collect(),
         ),
         pedal: Arc::new(Vec::new()),
+        bend: Default::default(),
     }
 }
 

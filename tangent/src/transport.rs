@@ -551,6 +551,7 @@ mod tests {
             e.set_grain_ms(-1.0);
             e.set_midi_clips(vec![PlacedMidi {
                 pedal: Arc::new(Vec::new()),
+                bend: Default::default(),
                 strip: LANE,
                 start: 0,
                 len: 4 * u64::from(rate),

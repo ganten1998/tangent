@@ -4485,6 +4485,30 @@ fn midi_clip_pedal(
 }
 
 #[cfg(feature = "recorder")]
+/// **A MIDI clip's wheel, with its loop spelled out**, in clip-relative
+/// frames, and the clip's id the engine breaks an overlap's tie by.
+///
+/// [`midi_clip_pedal`]'s twin for the same two customers, playback and the
+/// offline bounce, and it writes no expansion of its own either: that is
+/// [`tangent_ui::arrangement::clip_bend_in_song_time`], which glue and the
+/// MIDI export share, and which states the value each pass opens at and the
+/// return to centre at the clip's end (on `len`, which the walk never reads:
+/// past its end a clip speaks no more). The id is carried for every clip,
+/// bent or not, because one that holds no wheel still speaks centre over a
+/// clip that started before it.
+fn midi_clip_bend(clip: &tangent_ui::arrangement::ArrClip, rate: f64) -> crate::instrument::ClipBends {
+    let frames = |s: f64| frames_at(rate, s);
+    let mut edges: Vec<crate::instrument::ClipBend> = tangent_ui::arrangement::clip_bend_in_song_time(clip)
+        .into_iter()
+        .map(|e| crate::instrument::ClipBend { at: frames((e.at_s - clip.start_s).max(0.0)), value: e.value })
+        .collect();
+    // `clip_bend_level` binary-searches this; stable, so two movements that
+    // round onto one frame keep their order and the later one stands.
+    edges.sort_by_key(|e| e.at);
+    crate::instrument::ClipBends { id: clip.id, edges }
+}
+
+#[cfg(feature = "recorder")]
 /// **An audio clip's passes, with its loop spelled out**, one `Placed` each.
 ///
 /// The twin of [`midi_clip_notes`], and it exists for the same reason: two
@@ -4685,6 +4709,7 @@ pub(crate) fn export_clip_placement(
                     len: frames(clip.len_s),
                     notes: Arc::new(notes),
                     pedal: Arc::new(midi_clip_pedal(clip, f64::from(rate))),
+                    bend: Arc::new(midi_clip_bend(clip, f64::from(rate))),
                 });
             }
             continue;
@@ -14186,6 +14211,9 @@ impl DesktopApp {
                         // performance and a swap that carried only half of
                         // it is the bug this whole change is about.
                         pedal: Arc::new(midi_clip_pedal(clip, f64::from(rate))),
+                        // And the wheel, by the same rule and from the same
+                        // clip: half a performance is the bug this is about.
+                        bend: Arc::new(midi_clip_bend(clip, f64::from(rate))),
                     });
                 }
                 continue;
@@ -28632,6 +28660,7 @@ mod tests {
         e.set_master_gain(1.0);
         e.set_midi_clips(vec![PlacedMidi {
             pedal: Arc::new(Vec::new()),
+            bend: Default::default(),
             strip: LANE,
             start: 0,
             len: 88_200,
@@ -28751,6 +28780,7 @@ mod tests {
         mirror.set_master_gain(1.0);
         mirror.set_midi_clips(vec![PlacedMidi {
             pedal: Arc::new(Vec::new()),
+            bend: Default::default(),
             strip: LANE,
             start: 0,
             len: u64::from(RATE) * 2,
@@ -29005,6 +29035,7 @@ mod tests {
             e.set_master_gain(1.0);
             e.set_midi_clips(vec![PlacedMidi {
                 pedal: Arc::new(Vec::new()),
+                bend: Default::default(),
                 strip: LANE,
                 start: 0,
                 len: u64::from(RATE) * 2,
@@ -40920,8 +40951,8 @@ mod arr_pedal {
     /// standing at it.
     ///
     /// Revert check, run: the `0xE0` arm in `ArrRecLane::note_event` taken
-    /// out failed the first assert, the list holding only the press's
-    /// `ArrBend { at_s: 0.0, value: -1500 }`.
+    /// out failed "the take's wheel", `left: [(0.0, -1500)]`, the press's
+    /// restatement and nothing played after it.
     #[test]
     fn a_wheel_played_while_recording_is_in_the_clip() {
         let live = -1500;
