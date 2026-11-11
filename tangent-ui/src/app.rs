@@ -19740,12 +19740,21 @@ fn matches_stock(d: &crate::arrangement::DeskSnap, shipped: &[(usize, &str)]) ->
                 .into_iter()
                 .map(|e| crate::arrangement::ArrPedal { at_s: e.at_s - start, ..e })
                 .collect();
+        // **And the wheel, joined as playback joins it**
+        // (`lane_bend_in_song_time`): where two overlap the one that started
+        // last speaks, which is the one rule the wheel does not share with
+        // the pedal. Its return to centre at the glued span's end lands on
+        // the new clip's end, where the clip recentres it anyway.
+        let bend: Vec<crate::arrangement::ArrBend> = crate::arrangement::lane_bend_in_song_time(&picked)
+            .into_iter()
+            .map(|e| crate::arrangement::ArrBend { at_s: e.at_s - start, ..e })
+            .collect();
 
         let doomed: Vec<u64> = picked.iter().map(|c| c.id).collect();
         self.arrangement.clips.retain(|c| !doomed.contains(&c.id));
         self.arrangement.add_clip(crate::arrangement::ArrClip {
             pedal,
-            bend: Vec::new(),
+            bend,
             kind: crate::arrangement::ClipKind::Midi,
             notes,
             lane,
@@ -21654,6 +21663,24 @@ fn matches_stock(d: &crate::arrangement::DeskSnap, shipped: &[(usize, &str)]) ->
             if !repeats {
                 c.pedal.retain(|e| e.at_s < cut);
             }
+            // **The wheel divides at the same blade, the tail inheriting the
+            // value it was cut at**, the pedal's rule above and for its
+            // reason: a wheel thrown up in the head and brought back in the
+            // tail would leave the tail a return with no throw. A repeating
+            // clip's tail takes the whole list, its loop restating the value
+            // at every pass (`clip_bend_in_song_time`).
+            let mut tail_bend: Vec<crate::arrangement::ArrBend> = Vec::new();
+            if repeats {
+                tail_bend = c.bend.clone();
+            } else {
+                let at_cut = c.bend.iter().filter(|e| e.at_s < cut).next_back().map_or(0, |e| e.value);
+                if at_cut != 0 {
+                    tail_bend.push(crate::arrangement::ArrBend { at_s: cut, value: at_cut });
+                }
+                tail_bend.extend(c.bend.iter().filter(|e| e.at_s >= cut).copied());
+                tail_bend.sort_by(|a, b| a.at_s.total_cmp(&b.at_s));
+                c.bend.retain(|e| e.at_s < cut);
+            }
             // **The tail is the same take, cut: a clone with only what the
             // blade changes written over it.** Everything else an audio clip
             // carries belongs to the whole take - the quantize (warp map and
@@ -21670,6 +21697,7 @@ fn matches_stock(d: &crate::arrangement::DeskSnap, shipped: &[(usize, &str)]) ->
             let mut tail = c.clone();
             tail.id = 0;
             tail.pedal = tail_pedal;
+            tail.bend = tail_bend;
             tail.notes = tail_notes;
             tail.start_s = t;
             tail.offset_s = c.offset_s + head;
@@ -36032,6 +36060,10 @@ fn matches_stock(d: &crate::arrangement::DeskSnap, shipped: &[(usize, &str)]) ->
                 for e in &mut c.pedal {
                     e.at_s *= r;
                 }
+                // The wheel's movements are on the same axis as the pedal's.
+                for e in &mut c.bend {
+                    e.at_s *= r;
+                }
             }
         }
         self.clips_dirty = true;
@@ -36092,6 +36124,9 @@ fn matches_stock(d: &crate::arrangement::DeskSnap, shipped: &[(usize, &str)]) ->
                 n.dur_s = (n0.dur_s * k).max(0.01);
             }
             for (e, e0) in c.pedal.iter_mut().zip(o.pedal.iter()) {
+                e.at_s = e0.at_s * k;
+            }
+            for (e, e0) in c.bend.iter_mut().zip(o.bend.iter()) {
                 e.at_s = e0.at_s * k;
             }
             // **Audio carries the ratio; MIDI does not need to.**
@@ -54889,6 +54924,188 @@ mod tests {
             tail.pedal
         );
         assert!((tail.offset_s - 4.0).abs() < 1e-9, "the restatement is not at the tail's zero");
+    }
+
+    /// **A split, a trim and a glue carry the wheel**, as they carry the
+    /// pedal. The split divides it at the blade in source time, the tail
+    /// opening at the value it was cut under; a left trim into a bend opens
+    /// the clip at the value the trim cut into, and a right trim recentres
+    /// it at the new end (both in source time, so nothing in the list
+    /// moves); and a glue of two overlapping clips holds, at every instant,
+    /// what playback holds there: the clip that started last speaking.
+    ///
+    /// Revert check, run: the split's restatement at the blade taken out
+    /// failed "the tail did not open at the value it was cut under", `left:
+    /// [ArrBend { at_s: 5.5, value: 0 }]`; and glue's joined wheel dropped
+    /// (the new clip given none) failed "the glued clip's wheel at 0.5 s",
+    /// 0 where 2048 was held.
+    #[test]
+    fn a_split_a_trim_and_a_glue_carry_the_wheel() {
+        use crate::arrangement::{clip_bend_in_song_time, ArrBend, ArrClip, ArrNote, ClipKind};
+        let b = |at_s: f64, value: i16| ArrBend { at_s, value };
+        let note = ArrNote { at_s: 2.0, dur_s: 0.5, key: 60, vel: 100, muted: false };
+        // The split: source 2..6 shown from 10, the wheel up at source 2.5
+        // and home at 5.5, cut at song 12 (source 4).
+        let (_ctx, mut app) = headless_with(Caps::DESKTOP, Settings::default());
+        app.arrangement.clips.push(ArrClip {
+            kind: ClipKind::Midi,
+            notes: vec![note.clone()],
+            bend: vec![b(2.5, 4_096), b(5.5, 0)],
+            start_s: 10.0,
+            offset_s: 2.0,
+            len_s: 4.0,
+            id: 7,
+            ..Default::default()
+        });
+        app.recorder.position_s = 12.0;
+        app.arr_selected = Some(7);
+        app.arr_split_at_playhead();
+        assert_eq!(app.arrangement.clips.len(), 2, "the split did not make a tail");
+        let head = app.arrangement.clips.iter().find(|c| c.id == 7).unwrap().clone();
+        let tail = app.arrangement.clips.iter().find(|c| c.id != 7).unwrap().clone();
+        assert_eq!(head.bend, vec![b(2.5, 4_096)], "the head kept more than its half");
+        assert_eq!(tail.bend, vec![b(4.0, 4_096), b(5.5, 0)], "the tail did not open at the value it was cut under");
+        // The trims: up at 0.5 and home at 1.5, from song 10, no snap.
+        let (_ctx, mut app) = headless_with(Caps::DESKTOP, Settings::default());
+        app.settings.arr_snap = false;
+        app.arrangement.clips.push(ArrClip {
+            kind: ClipKind::Midi,
+            notes: vec![ArrNote { at_s: 0.0, dur_s: 4.0, key: 60, vel: 100, muted: false }],
+            bend: vec![b(0.5, 3_000), b(1.5, 0)],
+            start_s: 10.0,
+            len_s: 4.0,
+            id: 8,
+            ..Default::default()
+        });
+        app.arr_trim_left(8, 11.0);
+        let c = app.arrangement.clips[0].clone();
+        assert_eq!(c.bend, vec![b(0.5, 3_000), b(1.5, 0)], "a trim moved the list");
+        let at = |c: &ArrClip| -> Vec<(f64, i16)> { clip_bend_in_song_time(c).iter().map(|e| (e.at_s, e.value)).collect() };
+        assert_eq!(at(&c), vec![(11.0, 3_000), (11.5, 0)], "the trimmed clip did not open at the value the trim cut into");
+        app.arr_trim_right(8, 11.25);
+        assert_eq!(at(&app.arrangement.clips[0]), vec![(11.0, 3_000), (11.25, 0)], "the right trim did not recentre at the new end");
+        // The glue: up a quarter at 0.25 for the first clip's whole two
+        // seconds; the second, from 1.0, down from its own start.
+        let (_ctx, mut app) = headless(Caps::DESKTOP);
+        let n0 = ArrNote { at_s: 0.0, dur_s: 0.25, key: 60, vel: 100, muted: false };
+        app.arrangement.clips.push(ArrClip { id: 1, lane: 3, kind: ClipKind::Midi, start_s: 0.0, len_s: 2.0, notes: vec![n0.clone()], bend: vec![b(0.25, 2_048)], ..Default::default() });
+        app.arrangement.clips.push(ArrClip { id: 2, lane: 3, kind: ClipKind::Midi, start_s: 1.0, len_s: 2.0, notes: vec![n0], bend: vec![b(0.0, -4_096)], ..Default::default() });
+        app.arr_multi = vec![1, 2];
+        app.arr_glue_selection();
+        assert_eq!(app.arrangement.clips.len(), 1, "the two were not welded");
+        let glued = app.arrangement.clips[0].clone();
+        let edges = clip_bend_in_song_time(&glued);
+        let wheel = |t: f64| {
+            if t < glued.start_s || t >= glued.start_s + glued.len_s {
+                return 0;
+            }
+            edges.iter().filter(|e| e.at_s <= t + 1.0e-9).last().map_or(0, |e| e.value)
+        };
+        for (t, want) in [(0.1, 0), (0.5, 2_048), (1.5, -4_096), (2.5, -4_096), (3.5, 0)] {
+            assert_eq!(wheel(t), want, "the glued clip's wheel at {t} s: {edges:?}");
+        }
+    }
+
+    /// **The wheel rides a stretch, a tempo change, a loop and a copy**, as
+    /// the pedal does: an arrange-stretch to twice the length moves every
+    /// movement to twice its time, a tempo halved does the same, a loop
+    /// ticked on leaves the list as it was and repeats it in the playing,
+    /// and a copied clip arrives with its wheel.
+    ///
+    /// Revert check, run: the stretch's scaling of the wheel taken out
+    /// failed "the stretch left the wheel where it was", the movements at
+    /// 0.5 and 1.0 against 1.0 and 2.0; and the tempo change's, in a second
+    /// build, "the tempo change left the wheel where it was", the same.
+    #[test]
+    fn the_wheel_rides_a_stretch_a_tempo_change_a_loop_and_a_copy() {
+        use crate::arrangement::{clip_bend_in_song_time, ArrBend, ArrClip, ArrNote, ClipKind};
+        let b = |at_s: f64, value: i16| ArrBend { at_s, value };
+        let part = || ArrClip {
+            kind: ClipKind::Midi,
+            notes: vec![ArrNote { at_s: 0.0, dur_s: 1.0, key: 60, vel: 100, muted: false }],
+            bend: vec![b(0.5, 1_000), b(1.0, -1_000)],
+            start_s: 4.0,
+            len_s: 2.0,
+            id: 5,
+            ..Default::default()
+        };
+        // Stretched from its right edge, around its start, to twice.
+        let (_ctx, mut app) = headless_with(Caps::DESKTOP, Settings::default());
+        app.settings.arr_snap = false;
+        app.arrangement.clips.push(part());
+        app.arr_stretch_orig = vec![part()];
+        app.arr_stretch(5, false, 4.0, 8.0);
+        assert_eq!(app.arrangement.clips[0].bend, vec![b(1.0, 1_000), b(2.0, -1_000)], "the stretch left the wheel where it was");
+        // The tempo halved.
+        let (_ctx, mut app) = headless_with(Caps::DESKTOP, Settings::default());
+        app.arrangement.clips.push(part());
+        app.retime_arrangement(120.0, 60.0);
+        assert_eq!(app.arrangement.clips[0].bend, vec![b(1.0, 1_000), b(2.0, -1_000)], "the tempo change left the wheel where it was");
+        // A loop of one second ticked on: the list is the list, and each
+        // pass opens where the last left it, then moves as the first did.
+        let (_ctx, mut app) = headless_with(Caps::DESKTOP, Settings::default());
+        let mut once = part();
+        once.loop_s = 0.0;
+        app.arrangement.clips.push(once);
+        app.arr_toggle_loop(5);
+        let c = app.arrangement.clips[0].clone();
+        assert!(c.loop_s > 0.0, "the loop did not tick on");
+        assert_eq!(c.bend, part().bend, "ticking the loop moved the list");
+        assert!(clip_bend_in_song_time(&c).iter().all(|e| e.at_s >= c.start_s && e.at_s <= c.start_s + c.len_s));
+        // A copy, pasted.
+        let (_ctx, mut app) = headless_with(Caps::DESKTOP, Settings::default());
+        app.arrangement.clips.push(part());
+        app.arr_selected = Some(5);
+        app.arr_copy();
+        app.arr_paste();
+        assert_eq!(app.arrangement.clips.len(), 2, "nothing was pasted");
+        assert!(app.arrangement.clips.iter().all(|c| c.bend == part().bend), "the copy arrived without its wheel");
+    }
+
+    /// **Quantize, a transpose and notes copied between clips leave the
+    /// wheel where it was**, as they leave the pedal: they are edits of
+    /// notes, and a wheel belongs to no note. A note copied into another
+    /// clip does not bring its clip's wheel with it.
+    ///
+    /// Nothing in those roads touches the list, so the check is a plant:
+    /// the paste made to add a wheel to the clip it lands in failed "copied
+    /// notes brought their clip's wheel".
+    #[test]
+    fn quantize_a_transpose_and_copied_notes_leave_the_wheel_alone() {
+        use crate::arrangement::{ArrBend, ArrClip, ArrNote, ClipKind};
+        let (_ctx, mut app) = headless_with(Caps::DESKTOP, Settings::default());
+        let notes = vec![
+            ArrNote { at_s: 0.03, dur_s: 0.2, key: 60, vel: 100, muted: false },
+            ArrNote { at_s: 0.51, dur_s: 0.2, key: 62, vel: 100, muted: false },
+        ];
+        let bend = vec![ArrBend { at_s: 0.07, value: 2_000 }, ArrBend { at_s: 0.6, value: 0 }];
+        app.arrangement.clips.push(ArrClip { kind: ClipKind::Midi, notes, bend: bend.clone(), lane: 1, len_s: 4.0, id: 3, ..Default::default() });
+        app.arrangement.clips.push(ArrClip { kind: ClipKind::Midi, lane: 2, len_s: 4.0, id: 4, ..Default::default() });
+        app.open_midi_editor(3);
+        app.me_select_all();
+        app.settings.midi_grid_exp = -4;
+        app.apply_dialog_action(DialogAction::ApplyQuantize {
+            grid_exp: -4,
+            triplet: false,
+            swing_pct: 50.0,
+            strength_pct: 100.0,
+            window_ms: 0.0,
+            sensitivity: 0.5,
+            fit: String::new(),
+        });
+        let c = app.arrangement.clips.iter().find(|c| c.id == 3).unwrap().clone();
+        assert!((c.notes[0].at_s - 0.0).abs() < 1e-9, "the quantize did not run: {:?}", c.notes);
+        assert_eq!(c.bend, bend, "the quantize moved the wheel");
+        app.me_nudge(0.0, 1);
+        let c = app.arrangement.clips.iter().find(|c| c.id == 3).unwrap().clone();
+        assert_eq!(c.notes[0].key, 61, "the transpose did not run");
+        assert_eq!(c.bend, bend, "the transpose moved the wheel");
+        app.me_copy();
+        app.open_midi_editor(4);
+        app.me_paste();
+        let other = app.arrangement.clips.iter().find(|c| c.id == 4).unwrap().clone();
+        assert!(!other.notes.is_empty(), "nothing was pasted");
+        assert!(other.bend.is_empty(), "copied notes brought their clip's wheel");
     }
 
     /// **Splitting a MIDI clip keeps every note, where it was.**
