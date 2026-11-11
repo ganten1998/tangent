@@ -82992,6 +82992,80 @@ mod tests {").expect("the tests module")];
         assert_eq!(pad_hits(&mut app), vec![(36, false)], "the release did not let the pad go exactly once");
     }
 
+    /// **A press on the strip moves what the panel stands on**: in its own
+    /// window the window, which the OS moves from the press (`StartDrag`),
+    /// and on the canvas the panel inside the canvas, as it always did. The
+    /// window is the panel, borderless, so its strip is the only bar it has;
+    /// and a press there that started the canvas move instead would leave
+    /// the window where it was and carry the canvas panel's place off with
+    /// the hand, to be found wrong the next time the pads came back.
+    ///
+    /// Whether the OS then moves a borderless window is the desktop's to
+    /// show. What is pinned here is which of the two a press asks for.
+    ///
+    /// Revert-check performed: with the `Hit::Strip if in_window` arm of
+    /// `drumpad_input_on` taken out, the window's press fell through to the
+    /// canvas arm and this failed ("a press on the window's strip did not
+    /// ask the window to move").
+    #[test]
+    fn a_press_on_the_strip_moves_the_window_and_on_the_canvas_the_panel() {
+        // One frame holding a press at `pos`; whether any window was asked
+        // to start a drag by it.
+        let press_asks_drag = |ctx: &egui::Context, app: &mut TangentApp, pos: Pos2| -> bool {
+            let out = ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1300.0, 900.0))),
+                    events: vec![
+                        egui::Event::PointerMoved(pos),
+                        egui::Event::PointerButton {
+                            pos,
+                            button: egui::PointerButton::Primary,
+                            pressed: true,
+                            modifiers: egui::Modifiers::NONE,
+                        },
+                    ],
+                    ..Default::default()
+                },
+                |ctx| app.frame(ctx),
+            );
+            out.viewport_output
+                .values()
+                .any(|v| v.commands.iter().any(|c| matches!(c, ViewportCommand::StartDrag)))
+        };
+        // A point on the strip's empty run of a panel drawn at `rect`.
+        let on_strip = |app: &TangentApp, rect: Rect| -> Pos2 {
+            let strip = crate::drumpad_panel::Layout::new(rect).strip;
+            (0..200)
+                .map(|i| Pos2::new(strip.left() + strip.width() * (i as f32 + 0.5) / 200.0, strip.center().y))
+                .find(|p| {
+                    crate::drumpad_panel::hit_test(rect, &app.drumpad_view(), *p) == Some(crate::drumpad_panel::Hit::Strip)
+                })
+                .expect("fixture: the strip has no empty run")
+        };
+
+        // In its window: the window is asked to move, and the canvas
+        // panel's place is not touched.
+        let (ctx, mut app) = pads_in_their_window();
+        let at = on_strip(&app, pads_window_rect(&app));
+        let place = app.drumpad_pos;
+        assert!(press_asks_drag(&ctx, &mut app, at), "a press on the window's strip did not ask the window to move");
+        assert!(app.drumpad_move.is_none(), "the window's strip started the canvas panel's move");
+        release(&ctx, &mut app, at);
+        assert_eq!(app.drumpad_pos, place, "a press on the window's strip moved the canvas panel's place");
+        assert!(app.drumpad_open && app.drumpad_windowed, "the press on the strip took the pads out of their window");
+
+        // On the canvas: the panel's own move, and no window asked to.
+        let (ctx, mut app) = headless_with_band(Caps::DESKTOP);
+        app.open_drumpad();
+        let _ = run_frame(&ctx, &mut app);
+        let _ = run_frame(&ctx, &mut app);
+        let canvas = app.drumpad_rect.expect("the canvas panel did not lay out");
+        let at = on_strip(&app, canvas);
+        assert!(!press_asks_drag(&ctx, &mut app, at), "a press on the canvas panel's strip asked a window to move");
+        assert!(app.drumpad_move.is_some(), "the canvas panel's strip no longer starts its move");
+        release(&ctx, &mut app, at);
+    }
+
     /// **The window and the canvas draw the same panel**: one road. Two apps
     /// in one state (a kit on three pads, the pad menu up with its name
     /// being typed, a carry in flight), one with the pads in the canvas at
