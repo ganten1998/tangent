@@ -2305,6 +2305,10 @@ enum ClipMenuAction {
     ToggleLoop,
     CycleStretch,
     ResetStretch,
+    /// Take the pitch wheel off the acting set's MIDI clips: the one way to
+    /// remove a wheel recorded by accident while the editor draws none.
+    /// Offered only where a clip of the set holds one.
+    ClearPitchBend,
     /// Write the acting set's MIDI clips out, one `.mid` per track.
     ExportMidi,
 }
@@ -19467,6 +19471,24 @@ fn matches_stock(d: &crate::arrangement::DeskSnap, shipped: &[(usize, &str)]) ->
         self.arr_save_edits();
     }
 
+    /// **Take the pitch wheel off the acting set's MIDI clips**, one undo
+    /// moment for the whole set. The editor draws no wheel in this build, so
+    /// this is how a wheel recorded by accident stops being a wheel for
+    /// ever; the pedal, the notes and everything else stay as they were.
+    fn arr_clear_pitch_bend(&mut self, id: u64) {
+        let touched = self.arr_acting_on(id);
+        let mut cleared = false;
+        for c in &mut self.arrangement.clips {
+            if touched.contains(&c.id) && c.kind == crate::arrangement::ClipKind::Midi && !c.bend.is_empty() {
+                c.bend.clear();
+                cleared = true;
+            }
+        }
+        if cleared {
+            self.arr_save_edits();
+        }
+    }
+
     /// Put a clip back to its own speed.
     fn arr_reset_stretch(&mut self, id: u64) {
         let touched = self.arr_acting_on(id);
@@ -20545,10 +20567,19 @@ fn matches_stock(d: &crate::arrangement::DeskSnap, shipped: &[(usize, &str)]) ->
                 false,
             ));
         }
+        // **The wheel's one way off**, there only where a MIDI clip of the
+        // acting set holds one (the set, the rule every row here follows),
+        // above Export so that row stays last.
+        let acting_set = self.arr_acting_on(id);
+        if self.arrangement.clips.iter().any(|c| {
+            c.kind == crate::arrangement::ClipKind::Midi && !c.bend.is_empty() && acting_set.contains(&c.id)
+        }) {
+            out.push(("Clear Pitch Bend".to_owned(), ClipMenuAction::ClearPitchBend, false));
+        }
         // The SET, the rule every row in this menu follows: a marquee over
         // eight takes and a menu on one of them means all eight.
         if self.caps.native_file_dialogs {
-            let acting = self.arr_acting_on(id);
+            let acting = acting_set;
             let mut lanes: Vec<usize> = self
                 .arrangement
                 .clips
@@ -28143,6 +28174,9 @@ fn matches_stock(d: &crate::arrangement::DeskSnap, shipped: &[(usize, &str)]) ->
                     // so dragging back is a second stretch and not an undo.
                     Some(ClipMenuAction::ResetStretch) => {
                         self.arr_reset_stretch(id);
+                    }
+                    Some(ClipMenuAction::ClearPitchBend) => {
+                        self.arr_clear_pitch_bend(id);
                     }
                     // **The whole acting set**, not the clip the menu is on:
                     // a marquee over three clips on two tracks exports two
@@ -64366,6 +64400,74 @@ mod tests {
             })
             .count()
     }
+
+    /// **Clear Pitch Bend is one moment, and is offered only where there is
+    /// one.** The row is on a MIDI clip that holds a wheel, above Export so
+    /// that row stays last, and on nothing else: not on a MIDI clip with no
+    /// wheel, not on audio. Its own rectangle hit-tests to it. Pressed on a
+    /// member of a set, it clears every wheel in the set in ONE undo moment,
+    /// touches no note and no pedal, and leaves the row gone; one step back
+    /// gives every wheel back, and one forward takes them again. The clip
+    /// menu has no budget test of its own; its longest row, "Export MIDI (2
+    /// tracks)", is longer than this one.
+    ///
+    /// Revert check, run: the row offered on every MIDI clip of the set
+    /// failed "offered on a MIDI clip with no wheel"; and the edit made to
+    /// commit a moment per clip it cleared failed "clearing the set was not
+    /// one moment", two where one was wanted.
+    #[test]
+    fn clear_pitch_bend_is_one_moment_and_is_offered_only_where_there_is_one() {
+        use crate::arrangement::{ArrBend, ArrClip, ArrNote, ArrPedal, ClipKind};
+        use ClipMenuAction as A;
+        let (_ctx, mut app) = headless(Caps::DESKTOP);
+        app.settings.arr_snap = false;
+        let note = ArrNote { at_s: 0.0, dur_s: 0.25, key: 60, vel: 100, muted: false };
+        let bend = vec![ArrBend { at_s: 0.1, value: 3_000 }, ArrBend { at_s: 0.4, value: 0 }];
+        let pedal = vec![ArrPedal { at_s: 0.0, cc: 64, value: 127 }];
+        let midi = |id: u64, bend: Vec<ArrBend>| ArrClip {
+            id,
+            lane: id as usize,
+            kind: ClipKind::Midi,
+            len_s: 1.0,
+            notes: vec![note.clone()],
+            pedal: pedal.clone(),
+            bend,
+            ..Default::default()
+        };
+        app.arrangement.clips.push(midi(1, bend.clone()));
+        app.arrangement.clips.push(midi(2, Vec::new()));
+        app.arrangement.clips.push(ArrClip { id: 3, lane: 3, kind: ClipKind::Audio, path: "media/a.wav".into(), len_s: 1.0, ..Default::default() });
+        app.arrangement.clips.push(midi(4, bend.clone()));
+        app.arr_save_edits();
+        app.commit_view_change();
+        let rows = |app: &TangentApp, id: u64| -> Vec<ClipMenuAction> { app.clip_menu_rows_for(id).into_iter().map(|(_, a, _)| a).collect() };
+        assert_eq!(rows(&app, 1), vec![A::Delete, A::Copy, A::ToggleLoop, A::ClearPitchBend, A::ExportMidi], "where the row stands");
+        assert!(!rows(&app, 2).contains(&A::ClearPitchBend), "offered on a MIDI clip with no wheel");
+        assert!(!rows(&app, 3).contains(&A::ClearPitchBend), "offered on audio");
+        let label = app.clip_menu_rows_for(1).into_iter().find(|(_, a, _)| *a == A::ClearPitchBend).map(|(l, _, _)| l);
+        assert_eq!(label.as_deref(), Some("Clear Pitch Bend"));
+        let at = Pos2::new(120.0, 300.0);
+        let rects = TangentApp::clip_menu_rows(at, 5);
+        assert_eq!(app.clip_menu_hit(1, at, Some(rects[3].center())), Some(A::ClearPitchBend), "its rectangle hit-tests to another row");
+        // Pressed on a member of a set of three, two of which hold a wheel.
+        app.arr_multi = vec![1, 2, 4];
+        let before = app.hist_at;
+        app.arr_clear_pitch_bend(1);
+        assert_eq!(app.hist_at, before + 1, "clearing the set was not one moment");
+        for c in &app.arrangement.clips {
+            assert!(c.bend.is_empty(), "clip {} kept its wheel", c.id);
+            if c.kind == ClipKind::Midi {
+                assert_eq!((c.notes.len(), &c.pedal), (1, &pedal), "clip {} lost more than its wheel", c.id);
+            }
+        }
+        assert!(!rows(&app, 1).contains(&A::ClearPitchBend), "the row stayed with nothing to clear");
+        app.undo();
+        let wheels = |app: &TangentApp| -> Vec<(u64, usize)> { app.arrangement.clips.iter().map(|c| (c.id, c.bend.len())).collect() };
+        assert_eq!(wheels(&app), vec![(1, 2), (2, 0), (3, 0), (4, 2)], "one step back did not give every wheel back");
+        app.redo();
+        assert_eq!(wheels(&app), vec![(1, 0), (2, 0), (3, 0), (4, 0)], "one step forward did not take them again");
+    }
+
 
     /// **The clip menu's Loop row shows the state and flips it, and turning a
     /// loop off leaves the clip's length alone.**
