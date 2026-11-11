@@ -66,8 +66,15 @@ These are preserved tasks, not promises that their implementations are complete.
    equivalent history. Preserve them until their changes are reconciled.
 6. **Pitch bend on the built-in DX7: done.** Two semitones either way, the
    range the Analog and the sampler ship with, gliding. Left open by it:
-   fixed-frequency operators bend with the rest (an emulation question),
-   and MIDI clips carry no pitch bend for any instrument.
+   fixed-frequency operators bend with the rest (an emulation question).
+7. **The pitch wheel in a MIDI clip: built** on `feat/midi-clip-bend`
+   (`docs/design/midi-clip-bend.md`, rulings 1 to 6). A clip holds the wheel
+   as its own list (`ArrClip::bend`), recorded with the notes, played and
+   exported as the pedal is, carried by the clip edits, cleared from the
+   clip menu, and kept in and out of `.mid`. Not in it: drawing the curve,
+   a bend range on the clip, per-note bend, any other controller. Seen on
+   the way and left: the pedal's loop restatement drops an edge on a loop's
+   very first instant on every pass after the first (the wheel does not).
 
 Found since and not done:
 

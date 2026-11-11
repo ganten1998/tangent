@@ -683,6 +683,25 @@ whatever its kind, and plays it through that track's instrument.
   all release the damper by one rule with no special case for any of them.
   The rack is handed that lane's own control list rather than the live one,
   which is what gives a VST3 instrument a door the clip's pedal can reach.
+- **Nor is the pitch wheel** (`docs/design/midi-clip-bend.md`). A MIDI clip
+  holds it as a list of its own, `ArrClip::bend` of `ArrBend { at_s, value }`
+  (the wheel's fourteen bits less centre, -8192 to 8191, in the notes'
+  source seconds), saved under the clip's `bend` key and written only when
+  the list is not empty, so a session with no wheel is the file it was. It
+  goes everywhere the pedal goes: recorded with the notes (a wheel off
+  centre at the press stated at the take's zero), expanded per pass by
+  `clip_bend_in_song_time`, read by the engine as a VALUE where the playhead
+  stands (`clip_bend_level`), stated in the lane's controls by `cue_bend`
+  where the DX7 takes its cues and the rack is handed them, carried by
+  split, glue, stretch and a tempo change, and read from and written to
+  `.mid`. Three rules are its own. Where clips overlap on a lane the one
+  that started last speaks (ties to the higher id), since a wheel has no
+  highest to join by (`lane_bend_in_song_time` for glue and the export).
+  The live wheel and the clip's add, clamped; while the clips' part is
+  centre the live messages go through untouched, which keeps a lane with no
+  wheel in its clips the bits it was. And a movement on a loop's very first
+  instant plays at the start of every pass. The editor draws no wheel; the
+  clip menu's Clear Pitch Bend takes it off, one undo moment.
 - **Post-phase-4 batch SHIPPED (4.47.0)**, all owner-directed:
   - **Snap holds the playhead too**: clicking a lane or the ruler with the
     magnet on lands the locate exactly on the grid line.
