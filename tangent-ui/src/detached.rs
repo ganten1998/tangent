@@ -159,9 +159,15 @@ pub fn surface_id(id: &str) -> String {
 }
 
 /// **The three chords every desk has that belong to no one surface**:
-/// undo, redo and keep the session. The one reading of them, shared by the
-/// main window's `paint` and by every detached window, so a chord cannot
-/// mean one thing in one window and another in the next.
+/// undo, redo and keep the session, read exactly as the main window's
+/// `paint` reads them, so a chord cannot mean one thing in one window and
+/// another in the next.
+///
+/// `paint` keeps its own spelling of them rather than calling this: the
+/// help card's law (`keys::tests::every_key_row_names_a_key_the_view_handles`)
+/// reads `paint` for the `Key::Z` it lists, and cannot follow a call. The
+/// two are held to one answer by driving both
+/// (`app::tests::the_window_reads_the_three_chords_as_paint_does`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Chords {
     pub undo: bool,
