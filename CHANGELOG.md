@@ -91,13 +91,16 @@ Versions 1.x are the original Python/Qt app; 2.x is the Rust rewrite.
   key struck with the wheel already up still starts at the bent pitch
   rather than sliding up to it, and with the wheel at rest both sound
   exactly as they did.
-- **A mixer strip you were dragging no longer lands somewhere you did not
-  let it go.** If a message or a window came up while you were carrying a
-  strip to a new place on the mixer and you let go while it was showing,
-  the strip stayed in your hand, and the first moment after it closed it
-  moved the track to wherever the pointer happened to be. A drag let go
-  like that is now dropped and the order stays as it was, as the routing
-  button's drag already did.
+- **A strip or an insert you were dragging no longer lands somewhere you
+  did not let it go.** If a message or a window came up while you were
+  carrying a strip to a new place on the mixer, or an insert to another
+  track on the mixer or in the arrangement, and you let go while it was
+  showing, the drag stayed in your hand. The first moment after the message
+  closed, the strip moved, or the insert was copied, to wherever the
+  pointer happened to be; and if the pointer was outside the window then,
+  or the insert was in the arrangement, the drag waited and landed wherever
+  you next let go of a click. A drag let go like that is now dropped and
+  nothing changes, as the routing button's drag already did.
 
 ### Changed
 

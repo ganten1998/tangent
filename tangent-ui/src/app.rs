@@ -42330,7 +42330,8 @@ impl TangentApp {
     /// frame with no button down and no release: the lanes' and the
     /// editor's rule (see `arrangement_input`), for the four drags that live
     /// outside them - the mixer's fader, an effect panel's row, the
-    /// metronome panel's tempo and a drum pad's knob.
+    /// metronome panel's tempo and a drum pad's knob - and for two carries,
+    /// the mixer's strip and an insert bay.
     ///
     /// Each reads its release behind a gate - a dialog raised mid-drag, a
     /// menu, a band popup, the input menu - and a release that arrived
@@ -42357,6 +42358,23 @@ impl TangentApp {
         if let Some(grab) = self.drumpad_grab {
             self.drumpad_let_go(grab);
         }
+        // **And the carries that needed the pointer to see they were let
+        // go**: a strip on its way to another place on the mixer
+        // (`mixer_reorder`), and an insert on its way to another bay on the
+        // mixer or the timeline's header (`bay_carry`). The strip's pass
+        // drops a carry whose release it missed only when it has a position
+        // to read, so a hand that had left the window kept the carry until
+        // it came back, and a new press then took it on to that press's
+        // release. The bay's passes never dropped one at all: the mixer's
+        // landed it on the first frame it could read the pointer with the
+        // button up, wherever the hand was by then, and the header's on the
+        // next release anywhere. Dropped here, wherever the pointer is, and
+        // neither has anything to commit: a carry changes nothing until it
+        // lands. The routing button's carry
+        // (`mixer_route`) is not here because its pass already drops it on
+        // any frame with the button up, position or none.
+        self.mixer_reorder = None;
+        self.bay_carry = None;
     }
 
     /// **A view switch ends the drags on the surfaces it takes away**, each
@@ -68438,6 +68456,218 @@ mod tests {
             assert_eq!(order(&app), before, "{surface}: a release it never saw moved a track");
             assert!(!carrying(&app, mixer), "{surface}: the carry outlived a release it never saw");
         }
+    }
+
+    /// **A carry whose release went by unseen is dropped wherever the
+    /// pointer is.** A release some overlay swallowed is not guessed at
+    /// (`a_mixer_reorder_lands_only_on_a_release_it_saw`): the carry is
+    /// dropped. But the mixer's strip carry reads the pointer to do it, so
+    /// if the hand had left the window by the first frame with the button
+    /// up, the carry stood until it came back, and when it came back under
+    /// a new press the old carry rode that press and landed on its release.
+    /// The insert bay carry is the same field on both surfaces and was
+    /// dropped by neither: on the mixer it landed on the first frame that
+    /// could read the pointer with the button up, wherever the hand was by
+    /// then, and in the arrangement's header on the next release anywhere.
+    ///
+    /// Six carries, each armed, carried halfway and let go under a
+    /// question, then the question gone, two ways. The hand leaves the
+    /// window, a frame passes with no button and nowhere to be, and it comes
+    /// back with a new press on a spot that arms nothing and lets go over
+    /// track 4; or it stays in the window and moves over track 4 with no
+    /// button for two frames, then the same press and let-go. Either way
+    /// nothing lands: no track moves, no route is made, no insert is asked
+    /// to move, and no carry is left. The mixer's strip reorder
+    /// (`mixer_reorder`), its routing drag (`mixer_route`) and its insert
+    /// bay carry (`bay_carry`); the arrangement's lane reorder and routing
+    /// drag (`ArrDrag`) and its header's insert bay carry (the same
+    /// `bay_carry`). Each is first let go over track 4 in plain sight, so a
+    /// landing there is something this can see.
+    ///
+    /// Revert checks performed: on the code as it was (neither carry in
+    /// `end_desk_drags_let_go_unseen`) this failed on the strip reorder
+    /// with the pointer out of the window, track 3 landing in track 4's
+    /// place on the new press's release, and on both insert bay carries
+    /// both ways, each asking for the insert to be copied; the routing drag
+    /// and the arrangement's two lane drags passed, so of the two carries
+    /// the note named only the strip reorder stood with the pointer gone.
+    /// With only the strip carry's line taken out it failed on that one
+    /// case alone; with only the bay carry's line taken out, on the four
+    /// bay cases alone; both put back, it passes.
+    #[test]
+    fn a_mixer_carry_let_go_unseen_is_dropped_wherever_the_pointer_is() {
+        // Where each carry is grabbed, and where it is let go: over track 4.
+        type Spots = fn(&TangentApp) -> (Pos2, Pos2);
+        let cases: Vec<(&str, bool, Spots)> = vec![
+            ("the mixer's strip reorder", true, |app| {
+                let s = |n| mixer_strip_of(app, n);
+                (s(3).name.center(), strip_body(s(4).panel))
+            }),
+            ("the mixer's routing drag", true, |app| {
+                let s = |n| mixer_strip_of(app, n);
+                (s(1).routing.center(), strip_body(s(4).panel))
+            }),
+            ("the mixer's insert bay carry", true, |app| {
+                let s = |n| mixer_strip_of(app, n);
+                (s(0).inserts[1].center(), strip_body(s(4).panel))
+            }),
+            ("the arrangement's lane reorder", false, |app| {
+                let h = |n| header_row_of(app, n);
+                (h(3).name.center(), h(4).panel.center())
+            }),
+            ("the arrangement's routing drag", false, |app| {
+                let h = |n| header_row_of(app, n);
+                (h(1).routing.center(), h(4).panel.center())
+            }),
+            ("the arrangement's insert bay carry", false, |app| {
+                let h = |n| header_row_of(app, n);
+                (h(0).bays[1].center(), h(4).panel.center())
+            }),
+        ];
+        // A desk of five tracks with a compressor in track 0's second
+        // insert, the mixer showing or the arrangement.
+        let desk = |mixer: bool| {
+            let (ctx, mut app) = headless_with_band(Caps::DESKTOP);
+            app.mixer_open = mixer;
+            app.arrangement_open = !mixer;
+            for n in 0..5 {
+                app.add_bare_track(n);
+            }
+            app.set_insert(0, 1, Some("/x/Comp.vst3"));
+            pointer_frame(&ctx, &mut app, Vec::new());
+            while app.take_recorder_request().is_some() {}
+            (ctx, app)
+        };
+        // What a landing changes: the order, the routes, and an insert asked
+        // to move to another bay.
+        let state = |app: &mut TangentApp| {
+            let order: Vec<_> = (0..5).map(|n| app.row_node(n)).collect();
+            let routes: Vec<_> = app.settings.routes.0.iter().map(|r| (r.from, r.target)).collect();
+            let mut moved = false;
+            while let Some(req) = app.take_recorder_request() {
+                moved |= matches!(
+                    req,
+                    recorder::RecorderRequest::CopyInsert { .. } | recorder::RecorderRequest::SwapInserts { .. }
+                );
+            }
+            (order, routes, moved)
+        };
+        let carrying = |app: &TangentApp| {
+            app.mixer_reorder.is_some()
+                || app.mixer_route.is_some()
+                || app.bay_carry.is_some()
+                || matches!(app.arr_drag, Some(ArrDrag::ReorderLane { .. } | ArrDrag::RouteLane { .. }))
+        };
+        let mut failed = Vec::new();
+        for (name, mixer, spots) in cases {
+            // Let go over track 4 in plain sight: the carry lands there.
+            let (ctx, mut app) = desk(mixer);
+            let (grab, onto) = spots(&app);
+            let before = state(&mut app);
+            press(&ctx, &mut app, grab);
+            assert!(carrying(&app), "{name}: the press did not arm a carry");
+            move_to(&ctx, &mut app, grab + (onto - grab) * 0.5);
+            move_to(&ctx, &mut app, onto);
+            release(&ctx, &mut app, onto);
+            pointer_frame(&ctx, &mut app, Vec::new());
+            assert_ne!(state(&mut app), before, "{name}: fixture: let go over track 4 in plain sight, it landed nothing");
+
+            for away in [true, false] {
+                let (ctx, mut app) = desk(mixer);
+                let (grab, onto) = spots(&app);
+                let back = inert_spot(&app, mixer);
+                // The fixture's own press and let-go there, with no carry:
+                // nothing.
+                let before = state(&mut app);
+                press(&ctx, &mut app, back);
+                assert!(!carrying(&app), "{name}: fixture: the spot the hand comes back to armed a carry");
+                move_to(&ctx, &mut app, onto);
+                release(&ctx, &mut app, onto);
+                pointer_frame(&ctx, &mut app, Vec::new());
+                assert_eq!(state(&mut app), before, "{name}: fixture: a press there let go over track 4 changed something");
+
+                press(&ctx, &mut app, grab);
+                move_to(&ctx, &mut app, grab + (onto - grab) * 0.5);
+                app.dialog = Some(Dialog::About { supporter: false });
+                release(&ctx, &mut app, grab + (onto - grab) * 0.5);
+                assert!(carrying(&app), "{name}: fixture: the question did not swallow the release");
+                let how = if away {
+                    pointer_frame(&ctx, &mut app, vec![egui::Event::PointerGone]);
+                    app.dialog = None;
+                    pointer_frame(&ctx, &mut app, Vec::new());
+                    pointer_frame(&ctx, &mut app, Vec::new());
+                    assert!(ctx.pointer_interact_pos().is_none(), "{name}: fixture: the pointer never left the window");
+                    "with the pointer out of the window"
+                } else {
+                    app.dialog = None;
+                    move_to(&ctx, &mut app, onto);
+                    pointer_frame(&ctx, &mut app, Vec::new());
+                    "with the pointer in the window"
+                };
+                press(&ctx, &mut app, back);
+                move_to(&ctx, &mut app, onto);
+                release(&ctx, &mut app, onto);
+                pointer_frame(&ctx, &mut app, Vec::new());
+                let after = state(&mut app);
+                if after != before {
+                    failed.push(format!("{name}, {how}: it landed ({before:?} -> {after:?})"));
+                } else if carrying(&app) {
+                    failed.push(format!("{name}, {how}: the carry outlived a release it never saw"));
+                }
+            }
+        }
+        assert!(failed.is_empty(), "a carry let go unseen was not dropped:\n{}", failed.join("\n"));
+    }
+
+    /// The mixer's layout of track `n`'s strip, as last drawn.
+    fn mixer_strip_of(app: &TangentApp, n: usize) -> crate::mixer_panel::StripStrip {
+        let rect = app.mixer_rect.expect("the mixer drew nowhere");
+        let view = app.mixer_view();
+        crate::mixer_panel::Layout::new(rect, &view).strips[recorder::Column::Track(n)]
+    }
+
+    /// The arrangement's header row `n`, as last drawn.
+    fn header_row_of(app: &TangentApp, n: usize) -> crate::arrangement_panel::HeaderRow {
+        let rect = app.arrangement_rect.expect("the arrangement drew nowhere");
+        arr_layout(app, rect).header_rows[n]
+    }
+
+    /// A strip's body: left of its folder-drop quarter, level with its
+    /// middle, where a carried strip reorders.
+    fn strip_body(panel: Rect) -> Pos2 {
+        Pos2::new(panel.left() + panel.width() * 0.3, panel.center().y)
+    }
+
+    /// **A spot a press arms nothing on**: on the mixer, a point of the
+    /// desk no control answers and no track's strip covers (bare strip
+    /// paint is the strip carry's other handle); on the timeline, an empty
+    /// stretch of track 2's lane.
+    fn inert_spot(app: &TangentApp, mixer: bool) -> Pos2 {
+        if !mixer {
+            let rect = app.arrangement_rect.expect("the arrangement drew nowhere");
+            let l = arr_layout(app, rect);
+            return Pos2::new(l.lanes_area.right() - 40.0, l.header_rows[2].panel.center().y);
+        }
+        let rect = app.mixer_rect.expect("the mixer drew nowhere");
+        let view = app.mixer_view();
+        for j in 0..90 {
+            for i in 0..130 {
+                let p = Pos2::new(
+                    rect.left() + rect.width() * (i as f32 + 0.5) / 130.0,
+                    rect.top() + rect.height() * (j as f32 + 0.5) / 90.0,
+                );
+                let track = crate::mixer_panel::strip_at(rect, &view, p)
+                    .and_then(recorder::Column::strip)
+                    .is_some_and(|s| matches!(s, recorder::Strip::Channel(n) if app.channel_used(n)));
+                if !track
+                    && crate::mixer_panel::hit_test(rect, &view, p).is_none()
+                    && crate::mixer_panel::scrollbar_grab(rect, &view, p).is_none()
+                {
+                    return p;
+                }
+            }
+        }
+        panic!("no spot on the desk is free of controls and tracks");
     }
 
     /// **A group of clips moved onto a MIDI track all go** (design note
