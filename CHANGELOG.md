@@ -11,6 +11,19 @@ Versions 1.x are the original Python/Qt app; 2.x is the Rust rewrite.
 
 ### Added
 
+- **The drumpad can have a window of its own.** Press WIN on the drumpad's
+  strip and the open drumpad moves out of the main window into a window of
+  its own, which you can put anywhere, on another display included; press
+  it again and it comes back. Tangent remembers which you chose and where
+  the window was, so the drumpad opens there next time. The window is the
+  drumpad itself, with no title bar: drag it by its strip, close it with
+  its cross. Space, T, undo, redo and save work from it as they do from the
+  main window, and Escape closes the pad menu first and then the drumpad.
+  In fullscreen and in screen-reader mode the drumpad stays in the main
+  window and the chip is not shown. A file dragged from the main window's
+  explorer cannot be dropped onto pads in their own window; the window's
+  own explorer and the Finder can, and a take does not film the window.
+
 - **A track is routed by dragging its routing button onto another track.**
   In the arrangement, press a track's routing button, drag, and let go over
   another track's row, on its header or out on its lane; in the mixer, drag
