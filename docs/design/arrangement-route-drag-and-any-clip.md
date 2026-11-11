@@ -87,19 +87,41 @@ the track's kind.
 backlog asks for any clip on any track, the engine already plays it, and
 Melody's design counts on MIDI tracks holding audio clips.
 
-### 4. NOT in this build: whether a MIDI clip on an audio track sounds
+### 4. Built 2026-11-11: a MIDI clip on an audio track sounds
 
 Found while mapping, and the owner's to rule. A MIDI clip may sit on an
 audio-kind track; the 4.62 note says "an audio channel just doesn't sound
-them". Today that is true live and false in an export: the built-in DX7 and
-Keys are only run live on MIDI-kind rows (`engine_bridge`'s `midi_ok`,
-`instrument_lanes` and the Keys patch loop), exports skip that rule, and a
-hosted instrument or a drum kit has no kind check at all. So the same
-session can sound one way played and another exported.
+them". On 2026-11-10 that was true live and false in an export: the
+built-in DX7 and Keys were only run live on MIDI-kind rows
+(`engine_bridge`'s `midi_ok`, `instrument_lanes` and the Keys patch loop),
+exports skipped that rule, and a hosted instrument or a drum kit had no
+kind check at all. So the same session could sound one way played and
+another exported.
 
-Recommended, not built: clips sound wherever an instrument is, live as in
-an export, and the track's kind governs only its live input. It reverses
-one sentence of the 4.62 note, which is why it waits for the owner.
+**Ruled by the owner and built on 2026-11-11, as recommended: a clip sounds
+wherever an instrument is, played as exported, and a track's kind governs
+only its live input.** It reverses that one sentence of the 4.62 note. How:
+
+- The bridge's three kind gates are gone (`Bridge::instrument_lanes`, the
+  `BUILTIN` and `KEYS` flags in `plan_inputs`, the Keys patch loop in
+  `store_levels`): the live engine ships, flags and dials the DX7 and Keys
+  on any row that holds them, as the export always did. Nothing about a
+  MIDI-kind row changed.
+- The keyboard still does not play an audio track, armed or not: rule 1 of
+  `recorder::live_midi_off` stands for device input.
+- The MIDI editor's audition (rule 3) opens the lane the editor is on
+  whatever its kind and closes every other row as before. On a lane that is
+  not a MIDI channel the lane hears the app's own notes and no device's
+  (`recorder::live_midi_route`, `MidiRoute::APP_ONLY`), because the open
+  flag cannot tell a keyboard's note from the editor's.
+- The tests: `a_midi_clip_on_an_audio_track_sounds_played_as_it_does_exported`
+  (the live render of such a desk is the export's to the bit, stem and
+  master, for the DX7 and for Keys),
+  `the_keyboard_does_not_play_an_audio_track_that_holds_an_instrument` and
+  `an_audition_in_an_editor_on_an_audio_track_sounds_through_its_instrument`
+  in `engine_bridge`, and
+  `an_editor_on_an_audio_track_auditions_through_its_instrument` beside
+  `live_midi_off` in `tangent-ui/src/recorder.rs`.
 
 ## The brief
 
@@ -152,7 +174,8 @@ pass, see it fail, put it back, and say so in the test's note.
 - **Only what the rulings name.** `tangent-ui` (app.rs, routing.rs,
   arrangement_panel.rs, mixer_panel.rs, dialogs.rs if the window needs a
   line), the docs, the changelog. Nothing in the engine, the binary, the
-  recorder or `scripts/`. Ruling 4 is not yours to build.
+  recorder or `scripts/`. Ruling 4 is not yours to build. (It was ruled
+  and built on its own afterwards, on 2026-11-11: see ruling 4.)
 - **Re-locate by symbol.** `app.rs` is 91,000 lines and line numbers in any
   note are stale by the time you read them.
 - **One gesture, one moment.** The drag commits at release and nowhere

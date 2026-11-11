@@ -167,6 +167,12 @@ keyboard is played, an armed AUDIO channel monitors its input. Unarmed
 channels play back their clips and nothing else. "Ready to play" and
 "ready to record" are one light — the R switch.
 
+A channel's MIDI clips play through whatever instrument it holds, whatever
+its kind, played exactly as exported (since 2026-11-11). The kind governs
+only the live input: the keyboard never plays an audio channel, armed or
+not. The MIDI editor's audition opens the one track the editor is on,
+whatever its kind, and plays it through that track's instrument.
+
 ## Proposed (draft's own calls — veto anything)
 
 - **Dropping audio on an EMPTY lane makes that channel AUDIO** and lands
@@ -1039,12 +1045,15 @@ channels play back their clips and nothing else. "Ready to play" and
   notch; right-click steps coarser; wheels — fragile on the Linux
   box — still work). Defaults: 1/4 grid in both views, DARK arrange
   and editor (theory stays light), band colour 97,55,58 from last
-  time. MIDI clips go ANYWHERE — draw, drop, drag, paste — an audio
-  channel just doesn't sound them. (Audio clips go anywhere but a bus
-  too since 2026-11-10, ruling 3 of
-  `docs/design/arrangement-route-drag-and-any-clip.md`. Whether a MIDI
-  clip on an audio channel sounds is open there, ruling 4, for the
-  owner: today the answer can differ between playing and exporting.)
+  time. MIDI clips go ANYWHERE (draw, drop, drag, paste); this release
+  said an audio channel just doesn't sound them, which was only ever
+  true played: an export sounded them. (Reversed 2026-11-11, ruling 4
+  of `docs/design/arrangement-route-drag-and-any-clip.md`: a MIDI clip
+  on an audio channel sounds through whatever instrument the track
+  holds, played exactly as exported, and the track's kind decides only
+  what it hears live, so the keyboard still does not play an audio
+  channel. Audio clips go anywhere but a bus too since 2026-11-10,
+  ruling 3 there.)
   Arrange dials reset on
   double-click like the desk's; paste lands on the SELECTED channel;
   Shift+1 works (the chord arrives as `!`, a key egui names); the

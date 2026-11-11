@@ -39386,9 +39386,10 @@ mod tests {
     /// `mix_channels` and `fold_folders` — and neither of them is on the
     /// live-input path. An armed audio channel's own rack, and therefore its
     /// amp, runs in `mix_monitor`, which called no pedals at all; and the
-    /// lane pass could not stand in for it, because an audio channel is
-    /// permanently unarmed there (`live_midi_off` clears bits for MIDI lanes
-    /// only) and a lane with no clip on it takes the `continue` long before
+    /// lane pass could not stand in for it, because an armed audio channel
+    /// does not listen there (`live_midi_off` clears bits for armed MIDI
+    /// lanes, and for an audio lane only while the MIDI editor is open on one
+    /// of its clips) and a lane with no clip on it takes the `continue` long before
     /// the board. So the amp sounded, the seven racks really were loaded,
     /// their knobs really did reach the engine, and the chain simply never
     /// ran on the signal he was playing. The giveaway that confirmed it: the
