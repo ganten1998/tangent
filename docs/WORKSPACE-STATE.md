@@ -1,6 +1,6 @@
 # Tangent workspace and next steps
 
-Updated 2026-11-10. The 2026-10-27 consolidation is the history below this
+Updated 2026-11-11. The 2026-10-27 consolidation is the history below this
 section; the backlog it preserved is restated here with what has happened
 to each item since.
 
@@ -15,10 +15,16 @@ to each item since.
   together). Everything they held is merged except the branch named under
   "Held back" below; remove them when that is settled.
 - The suite is compiled at opt-level 1 and `scripts/check.sh` runs its
-  thirteen legs side by side: about four minutes at full priority. While
-  Tangent itself is open, run cargo and the gate under `taskpolicy -c
-  utility`: full-priority builds drop audio in a live session at a 64-frame
-  buffer, and at utility priority none were logged.
+  thirteen legs side by side: about four minutes at full priority and
+  twenty-three at utility. While Tangent itself is open, run cargo and the
+  gate under `taskpolicy -c utility`: full-priority builds drop audio in a
+  live session at a 64-frame buffer. The clamp has not been shown to be
+  enough. On 2026-11-11 a session logged four dropouts in seventy minutes
+  with clamped builds running throughout, about the rate the sessions of
+  the two days before logged, and whether builds ran during those is not on
+  record. A helper that checks for the app must really prefix the command:
+  one that tested inside a subshell ran a third of a lane's builds at full
+  priority that day.
 
 ## Held back, on purpose
 
@@ -30,6 +36,15 @@ to each item since.
   only reports the condition (`monitor: the speakers are playing an armed
   input against itself` in `tangent.log`). Merge it when that watch is
   over.
+
+  Seen on the owner's desk on 2026-11-11: both launches that day logged the
+  condition within four seconds of opening (132 frames, 3.0 ms), the first
+  for 31 seconds and the second from 21:28:31Z with no end logged in the
+  two hours after. The report is of the desk's state, not of sound: it is on
+  whenever an armed live input is more than half kept out of the room under
+  a folder chain that delays. The reason the line prints ("its strip is
+  muted or soloed out") is what it falls back to whenever monitoring is on
+  and no rack is still loading, and the line does not name the input.
 
 ## Short backlog
 
@@ -71,16 +86,45 @@ These are preserved tasks, not promises that their implementations are complete.
    performance, screenshot and scrub branches include rewritten or partially
    equivalent history. Preserve them until their changes are reconciled.
 6. **Pitch bend on the built-in DX7: done.** Two semitones either way, the
-   range the Analog and the sampler ship with, gliding. Left open by it:
-   fixed-frequency operators bend with the rest (an emulation question),
-   and MIDI clips carry no pitch bend for any instrument.
+   range the Analog and the sampler ship with, gliding; and since
+   2026-11-11 the Analog's and the sampler's wheels glide by the same five
+   milliseconds. Left open by it: fixed-frequency operators bend with the
+   rest (an emulation question), and MIDI clips carry no pitch bend for any
+   instrument.
 
 Found since and not done:
 
-- The Analog's and the sampler's wheels step where the DX7's now glides.
-- A mixer carry (reorder or routing) is not dropped if the pointer has left
-  the window when the mixer first sees the button up after a release it
-  missed.
+- With the MIDI editor open on a clip that sits on an audio track, the
+  hardware keyboard plays nothing: the editor's lane takes the app's own
+  notes and no device's (`recorder::live_midi_route`), where on a MIDI track
+  the keyboard plays the editor's track. Built that way from the ruling
+  that the keyboard does not reach an audio track; the owner has not been
+  asked about this case. Two lines in `plan_inputs` if it should audition.
+- A drum pad's carry (`pad_carry`) has the shape the mixer's strip and
+  insert carries had until 2026-11-11: it lands on any frame with the
+  button up without asking whether it saw the release. Read off the code,
+  not measured.
+- In the drumpad's own window, a pad's name or a knob's number left open
+  stays open when the main window is clicked, and holds the main window's
+  shortcuts while it does. On the canvas any press commits it.
+- `close_drumpad` drops a trim drag in flight without its undo moment.
+- Turning reader mode off sets `caps.child_windows` whatever the host
+  allowed.
+- The Analog does not render the same under every call length off its
+  32-frame grid (measured on `ae288785`, before the wheel's glide). At the
+  shipped Osc Drift the wander steps once per chunk, and 1, 7 and 333-frame
+  calls differ by -20 to -32 dB; in mono a voice that falls silent inside a
+  span ticks on to the span's end, and 1 and 7-frame calls differ by
+  +5.2 dB re peak from the first note after a silence. So an Analog line
+  played and the same line exported need not be the same samples.
+- `desktop.rs::muted_out_of_the_take` counts an audio channel as live only
+  by its input, so a muted audio track that holds an instrument and clips
+  is not named as a loss during a take.
+- The three built-in wheels differ at the edges: the DX7 freezes its glide
+  through a silence and sends the wheel home on all-notes-off, the Analog
+  and the sampler land at once after a silence and do not send it home.
+  Each keeps its own copy of the 5 ms constant and no test holds them
+  equal.
 - A launch at a 64-frame buffer logs a few dropouts in its first seconds:
   five of the seven launches at that size in the log, against two of some
   forty-five opens at 256. They are not a new engine's first blocks running
