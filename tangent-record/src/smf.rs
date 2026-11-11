@@ -249,6 +249,10 @@ impl MidiTake {
         // the round-trip test below depends on it.
         let mut cc: BTreeMap<(u8, u8), u8> = BTreeMap::new();
         let mut program: BTreeMap<u8, u8> = BTreeMap::new();
+        // And the pitch wheel, per channel, as its two data bytes: a wheel
+        // already off centre when Record is pressed bends the take's first
+        // notes, and a file that does not say so plays them straight.
+        let mut wheel: BTreeMap<u8, (u8, u8)> = BTreeMap::new();
         for e in self.events.iter().filter(|e| e.t < t0) {
             let (Some(ch), Some(kind)) = (e.channel(), e.kind()) else {
                 continue;
@@ -264,6 +268,11 @@ impl MidiTake {
                 0xC0 => {
                     if let Some(&p) = e.bytes.get(1) {
                         program.insert(ch, p);
+                    }
+                }
+                0xE0 => {
+                    if let (Some(&lsb), Some(&msb)) = (e.bytes.get(1), e.bytes.get(2)) {
+                        wheel.insert(ch, (lsb & 0x7F, msb & 0x7F));
                     }
                 }
                 _ => {}
@@ -294,6 +303,22 @@ impl MidiTake {
                     message: MidiMessage::Controller {
                         controller: u7::new(*n),
                         value: u7::new(*v),
+                    },
+                },
+            ));
+        }
+        // A wheel at rest is not restated: centre is what a reader assumes,
+        // and a take nobody bent keeps the file it always had.
+        for (ch, (lsb, msb)) in &wheel {
+            if (*lsb, *msb) == (0, 0x40) {
+                continue;
+            }
+            absolute.push((
+                0,
+                TrackEventKind::Midi {
+                    channel: u4::new(*ch),
+                    message: MidiMessage::PitchBend {
+                        bend: PitchBend(midly::num::u14::new(u16::from(*msb) << 7 | u16::from(*lsb))),
                     },
                 },
             ));
@@ -709,6 +734,33 @@ mod tests {
         assert!(
             at_zero.iter().any(|(_, k)| k.contains("Controller")),
             "no pedal-down to explain the pedal-up: {at_zero:?}"
+        );
+    }
+
+    /// **A wheel already off centre at `T0` is restated at tick 0**, rule 8
+    /// for the pitch wheel, and a wheel at rest there is not: centre is what
+    /// a reader assumes, so a take nobody bent keeps the bytes it had.
+    ///
+    /// Revert check, run: the `0xE0` arm of the snapshot taken out failed
+    /// "no wheel at tick 0 to explain the return to centre".
+    #[test]
+    fn a_wheel_off_centre_at_t0_is_restated_at_tick_zero() {
+        let mut take = MidiTake::new();
+        take.push(Captured::new(-SEC, [0xE0, 0x00, 0x60]));
+        take.push(Captured::new(2 * SEC, [0xE0, 0x00, 0x40]));
+        let smf = take.build(&timeline(4), 120.0);
+        let at_zero: Vec<_> = ticks(&smf).into_iter().filter(|(t, _)| *t == 0).collect();
+        assert!(
+            at_zero.iter().any(|(_, k)| k.contains("PitchBend") && k.contains("12288")),
+            "no wheel at tick 0 to explain the return to centre: {at_zero:?}"
+        );
+        let mut rest = MidiTake::new();
+        rest.push(Captured::new(-SEC, [0xE0, 0x00, 0x60]));
+        rest.push(Captured::new(-SEC / 2, [0xE0, 0x00, 0x40]));
+        let smf = rest.build(&timeline(4), 120.0);
+        assert!(
+            !ticks(&smf).iter().any(|(_, k)| k.contains("PitchBend")),
+            "a wheel at rest at T0 was restated"
         );
     }
 

@@ -10737,7 +10737,8 @@ impl TangentApp {
                 // **What the pedal foot did, kept with what the hands did.**
                 // Empty on audio, and on a part played without one.
                 pedal: r.pedal,
-                bend: Vec::new(),
+                // And what the wheel did, kept the same way.
+                bend: r.bend,
                 kind,
                 notes: r.notes,
                 lane,
@@ -48274,6 +48275,7 @@ mod tests {
         let rec = |lane: usize, len_s: f64, path: Option<&str>, notes: Vec<crate::arrangement::ArrNote>| {
             crate::arrangement::RecordedClip {
                 pedal: Vec::new(),
+                bend: Vec::new(),
                 lane,
                 start_s: 4.0,
                 len_s,
@@ -52907,6 +52909,7 @@ mod tests {
         });
         app.add_recorded_clips(vec![crate::arrangement::RecordedClip {
             pedal: Vec::new(),
+            bend: Vec::new(),
             lane: 0,
             start_s: 3.0,
             len_s: 4.0, // covers 3..7
@@ -52974,6 +52977,7 @@ mod tests {
         });
         app.add_recorded_clips(vec![crate::arrangement::RecordedClip {
             pedal: Vec::new(),
+            bend: Vec::new(),
             lane: 0,
             start_s: 2.0,
             len_s: 6.0, // covers 2..8, no notes played
@@ -53034,6 +53038,7 @@ mod tests {
 
         app.add_recorded_clips(vec![crate::arrangement::RecordedClip {
             pedal: Vec::new(),
+            bend: Vec::new(),
             lane: 1,
             start_s: 5.0,
             len_s: 22.0, // covers 5..27
@@ -53067,6 +53072,7 @@ mod tests {
         // leaves its two sides, the far one's trim paid into offset.
         app.add_recorded_clips(vec![crate::arrangement::RecordedClip {
             pedal: Vec::new(),
+            bend: Vec::new(),
             lane: 1,
             start_s: 30.0,
             len_s: 2.0,
@@ -78319,6 +78325,7 @@ mod tests {").expect("the tests module")];
         app.set_channel_kind(0, Some(recorder::ChannelKind::Midi));
         app.add_recorded_clips(vec![crate::arrangement::RecordedClip {
             pedal: Vec::new(),
+            bend: Vec::new(),
             lane: 0,
             start_s: 0.0,
             len_s: 2.0,
@@ -86530,6 +86537,7 @@ mod folder_tests {
         a.bootstrap_project(&root.join("Projects"));
         a.add_recorded_clips(vec![RecordedClip {
             pedal: Vec::new(),
+            bend: Vec::new(),
             lane: 0,
             start_s: 0.0,
             len_s: 2.0,
@@ -86577,6 +86585,7 @@ mod folder_tests {
         // and nothing else — so a name is all this needs to be.
         a.add_recorded_clips(vec![RecordedClip {
             pedal: Vec::new(),
+            bend: Vec::new(),
             lane: 1,
             start_s: 0.0,
             len_s: 4.0,

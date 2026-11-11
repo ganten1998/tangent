@@ -523,6 +523,12 @@ struct Recorder {
     /// begins by restating whatever this says. Indexed by
     /// `ArrRec::pedal_slot`.
     pedal_live: [u8; 3],
+    /// **Where the pitch wheel stands RIGHT NOW**, its travel from centre,
+    /// kept beside `pedal_live` by the same tap and for the same reason: a
+    /// wheel already off centre at the press opens the take bent, and a
+    /// clip that holds only what moved after T0 would open straight and
+    /// then jump (`wheel_at_press`).
+    bend_live: i16,
     /// **The always-on MIDI tap's last second**, three-byte messages with
     /// their stamps: what a record begun on a count's go was played since
     /// the go, before the frame that saw the go made the record. The tap
@@ -1261,6 +1267,12 @@ struct ArrRecLane {
     /// 127 once; a half-pedalling one sweeps, and every step of the sweep is
     /// a real change and is kept. Indexed by `ArrRec::pedal_slot`.
     pedal_at: [u8; 3],
+    /// **Wheel movements, clip-relative seconds**, in arrival order, as the
+    /// pedal's: every message the lane's instrument was sent, none thinned.
+    bend: Vec<tangent_ui::arrangement::ArrBend>,
+    /// Where the wheel STANDS, so a restatement of the value it already has
+    /// is not written down twice, the pedal's rule.
+    bend_at: i16,
     /// Keys currently down: when they landed, and how hard.
     open: std::collections::HashMap<u8, (f64, u8)>,
 }
@@ -1381,6 +1393,23 @@ impl ArrRec {
         bridge.release_picks(&picks);
     }
 
+    /// **The wheel's travel from centre in a pitch-bend message's two data
+    /// bytes**, LSB first: -8192..=8191, the unit `ArrBend` keeps.
+    const fn wheel_value(lsb: u8, msb: u8) -> i16 {
+        ((((msb & 0x7F) as i16) << 7) | (lsb & 0x7F) as i16) - 8192
+    }
+
+    /// **What the wheel was already doing at T0**, stated at the take's own
+    /// zero: nothing when it rests, one movement when it does not. The
+    /// pedal's restatement at the press, for the wheel.
+    fn wheel_at_press(live: i16) -> Vec<tangent_ui::arrangement::ArrBend> {
+        if live == 0 {
+            Vec::new()
+        } else {
+            vec![tangent_ui::arrangement::ArrBend { at_s: 0.0, value: live }]
+        }
+    }
+
     /// Which of the three `pedal_at` slots a controller number owns.
     const fn pedal_slot(cc: u8) -> Option<usize> {
         match cc {
@@ -1480,6 +1509,18 @@ impl ArrRecLane {
                     cc,
                     value,
                 });
+            }
+            // **The wheel, every message of it**, on the pedal's clock: a
+            // seven-bit keyboard's sweep is a few hundred small movements and
+            // each is a pitch somebody heard. Only a restatement of where it
+            // already stands is not one, the pedal's rule above.
+            0xE0 => {
+                let value = ArrRec::wheel_value(data1, data2);
+                if self.bend_at == value {
+                    return;
+                }
+                self.bend_at = value;
+                self.bend.push(tangent_ui::arrangement::ArrBend { at_s: rel, value });
             }
             _ => {}
         }
@@ -6683,6 +6724,7 @@ impl DesktopApp {
         // a mutable borrow of `self.recorder`, and three bytes copied twice a
         // frame is cheaper than restructuring the drain around it.
         let mut pedal_live = self.recorder.pedal_live;
+        let mut bend_live = self.recorder.bend_live;
         let recent = &mut self.recorder.recent_midi;
         self.recorder.session.pump_midi(|src, t, bytes| {
             // The last second of it, for a record begun on a count's go.
@@ -6697,6 +6739,10 @@ impl DesktopApp {
                         pedal_live[slot] = data2 & 0x7F;
                     }
                 }
+                // And where the wheel stands, for the same next press.
+                if status & 0xF0 == 0xE0 {
+                    bend_live = ArrRec::wheel_value(data1, data2);
+                }
             }
             // The arrangement's own collection: raw note edges, stamped
             // against the record's T0, on the clock the engine hears.
@@ -6705,6 +6751,7 @@ impl DesktopApp {
             }
         });
         self.recorder.pedal_live = pedal_live;
+        self.recorder.bend_live = bend_live;
         if let Some(newest) = self.recorder.recent_midi.back().map(|e| e.1) {
             while self.recorder.recent_midi.front().is_some_and(|e| e.1 < newest - RECENT_MIDI_NS) {
                 self.recorder.recent_midi.pop_front();
@@ -11093,6 +11140,9 @@ impl DesktopApp {
         // the live path pushes into the engine, so a note that sounded on
         // this track is a note recorded on it.
         let routes = self.app.midi_routes();
+        // And the wheel, by the same rule (`wheel_at_press`).
+        let bend_at = self.recorder.bend_live;
+        let bend = ArrRec::wheel_at_press(bend_at);
         let mut rec = ArrRec {
             start_s,
             start_ns,
@@ -11109,6 +11159,8 @@ impl DesktopApp {
                     notes: Vec::new(),
                     pedal: pedal.clone(),
                     pedal_at,
+                    bend: bend.clone(),
+                    bend_at,
                     open: std::collections::HashMap::new(),
                 })
                 .collect(),
@@ -11167,7 +11219,7 @@ impl DesktopApp {
         // each lane heard its own keyboards. Every time moved first by what
         // the span moves it (`MidiSpan::shift`).
         for l in &mut rec.midi {
-            span.shift(&mut l.notes, &mut l.pedal, &mut l.open);
+            span.shift(&mut l.notes, &mut l.pedal, &mut l.bend, &mut l.open);
             for (key, (at, vel)) in l.open.drain() {
                 l.notes.push(tangent_ui::arrangement::ArrNote {
                     at_s: at,
@@ -11212,6 +11264,10 @@ impl DesktopApp {
                     // extended to fit a pedal, for the same reason the take's
                     // `.mid` is not.
                     pedal: l.pedal.clone(),
+                    // Nor a closing return to centre, for the same reason:
+                    // the clip's end recentres the wheel, as it lifts the
+                    // pedal.
+                    bend: l.bend.clone(),
                 });
             }
         }
@@ -11300,6 +11356,7 @@ impl DesktopApp {
                         path: Some(format!("media/{name}")),
                         notes: Vec::new(),
                         pedal: Vec::new(),
+                        bend: Vec::new(),
                     }),
                     (Ok(()), None) => {
                         self.app.notify(
@@ -19391,14 +19448,16 @@ fn midi_take_span(t: MidiTake) -> MidiSpan {
 
 #[cfg(feature = "recorder")]
 impl MidiSpan {
-    /// **A lane's notes, pedal and keys still down, moved by `shift`**: a
-    /// note that would end before the song's start goes, one that would
-    /// begin before it begins on it and keeps its end, and a pedal move or a
-    /// key down before it is made on it. Nothing moves when nothing does.
+    /// **A lane's notes, pedal, wheel and keys still down, moved by
+    /// `shift`**: a note that would end before the song's start goes, one
+    /// that would begin before it begins on it and keeps its end, and a
+    /// pedal or wheel move or a key down before it is made on it. Nothing
+    /// moves when nothing does.
     fn shift(
         &self,
         notes: &mut Vec<tangent_ui::arrangement::ArrNote>,
         pedal: &mut [tangent_ui::arrangement::ArrPedal],
+        bend: &mut [tangent_ui::arrangement::ArrBend],
         open: &mut std::collections::HashMap<u8, (f64, u8)>,
     ) {
         if self.shift == 0.0 {
@@ -19415,6 +19474,9 @@ impl MidiSpan {
         });
         for p in pedal {
             p.at_s = (p.at_s + self.shift).max(0.0);
+        }
+        for b in bend {
+            b.at_s = (b.at_s + self.shift).max(0.0);
         }
         for (at, _) in open.values_mut() {
             *at = (*at + self.shift).max(0.0);
@@ -21797,6 +21859,7 @@ impl DesktopApp {
                 input_names: Vec::new(),
                 arr_rec: None,
             pedal_live: [0; 3],
+            bend_live: 0,
                 recent_midi: std::collections::VecDeque::new(),
                 count_tee: None,
                 bounce: None,
@@ -40612,6 +40675,8 @@ mod arr_pedal {
                 notes: Vec::new(),
                 pedal,
                 pedal_at,
+                bend: Vec::new(),
+                bend_at: 0,
                 open: std::collections::HashMap::new(),
             }],
             audio: Vec::new(),
@@ -40731,6 +40796,8 @@ mod arr_pedal {
                     notes: Vec::new(),
                     pedal: Vec::new(),
                     pedal_at: [0; 3],
+                    bend: Vec::new(),
+                    bend_at: 0,
                     open: std::collections::HashMap::new(),
                 },
                 ArrRecLane {
@@ -40742,6 +40809,8 @@ mod arr_pedal {
                     notes: Vec::new(),
                     pedal: Vec::new(),
                     pedal_at: [0; 3],
+                    bend: Vec::new(),
+                    bend_at: 0,
                     open: std::collections::HashMap::new(),
                 },
             ],
@@ -40794,6 +40863,8 @@ mod arr_pedal {
                 notes: Vec::new(),
                 pedal: Vec::new(),
                 pedal_at: [0; 3],
+                bend: Vec::new(),
+                bend_at: 0,
                 open: std::collections::HashMap::new(),
             }],
             audio: Vec::new(),
@@ -40838,6 +40909,53 @@ mod arr_pedal {
         assert_eq!(only(&r).pedal[0].value, 127, "the take opened with the pedal up");
         assert_eq!(only(&r).pedal[1].value, 0);
     }
+
+    /// **A wheel played while recording is in the clip**, every movement on
+    /// the pedal's clock, a wheel already off centre at the press stated at
+    /// the take's zero, and one left off centre at the stop left as the
+    /// player left it (the clip's end is what recentres it).
+    ///
+    /// Constructed as `start_arr_record` constructs it: the restatement from
+    /// `wheel_at_press` over the level the always-on tap kept, and `bend_at`
+    /// standing at it.
+    ///
+    /// Revert check, run: the `0xE0` arm in `ArrRecLane::note_event` taken
+    /// out failed the first assert, the list holding only the press's
+    /// `ArrBend { at_s: 0.0, value: -1500 }`.
+    #[test]
+    fn a_wheel_played_while_recording_is_in_the_clip() {
+        let live = -1500;
+        let mut r = rec();
+        r.midi[0].bend = ArrRec::wheel_at_press(live);
+        r.midi[0].bend_at = live;
+        r.note_event(0, SEC / 4, &[0x90, 60, 100]);
+        // A restatement of where it stands is not a movement.
+        r.note_event(0, SEC / 4, &[0xE0, 0x24, 0x34]);
+        // A sweep up to the top, kept whole, then back through centre and
+        // down to the bottom, and left there.
+        r.note_event(0, SEC / 2, &[0xE0, 0x00, 0x50]);
+        r.note_event(0, SEC / 2 + SEC / 100, &[0xE0, 0x00, 0x60]);
+        r.note_event(0, SEC / 2 + SEC / 50, &[0xE0, 0x7F, 0x7F]);
+        r.note_event(0, SEC, &[0xE0, 0x00, 0x40]);
+        r.note_event(0, 3 * SEC / 2, &[0x80, 60, 0]);
+        r.note_event(0, 2 * SEC, &[0xE0, 0x00, 0x00]);
+        // Another player's wheel is not this track's, as their pedal is not.
+        let mut narrow = rec();
+        narrow.midi[0].route = tangent_ui::recorder::MidiRoute { src: 1 << 1, chan: u32::MAX };
+        narrow.note_event(0, SEC, &[0xE0, 0x00, 0x60]);
+        let got: Vec<(f64, i16)> = only(&r).bend.iter().map(|b| (b.at_s, b.value)).collect();
+        assert_eq!(
+            got,
+            vec![(0.0, -1500), (0.5, 2048), (0.51, 4096), (0.52, 8191), (1.0, 0), (2.0, -8192)],
+            "the take's wheel"
+        );
+        assert!(narrow.midi[0].bend.is_empty(), "another keyboard's wheel was written into this take");
+        // A wheel at rest at the press states nothing.
+        assert!(ArrRec::wheel_at_press(0).is_empty());
+        // And the note is a note: the wheel never touched its length.
+        assert_eq!(only(&r).notes.len(), 1);
+        assert!((only(&r).notes[0].dur_s - 1.25).abs() < 1e-9);
+    }
 }
 
 // ───────────────────────────────────────────────────────────────────────────
@@ -40847,7 +40965,7 @@ mod arr_pedal {
 #[cfg(all(test, feature = "recorder"))]
 mod arr_place {
     use super::*;
-    use tangent_ui::arrangement::{ArrNote, ArrPedal};
+    use tangent_ui::arrangement::{ArrBend, ArrNote, ArrPedal};
 
     const RATE: f64 = 48_000.0;
 
@@ -40882,6 +41000,8 @@ mod arr_place {
                 notes: Vec::new(),
                 pedal: Vec::new(),
                 pedal_at: [0; 3],
+                bend: Vec::new(),
+                bend_at: 0,
                 open: std::collections::HashMap::new(),
             }],
             audio: Vec::new(),
@@ -40935,9 +41055,10 @@ mod arr_place {
         assert!(near(span.len_s, 3.0 - 0.025), "the clip lasts {}", span.len_s);
         let mut notes = vec![note(0.045, 0.1, 60), note(0.545, 0.1, 61), note(0.0, 0.02, 62), note(0.03, 0.05, 63)];
         let mut pedal = vec![ArrPedal { at_s: 0.0, cc: 64, value: 127 }, ArrPedal { at_s: 0.3, cc: 64, value: 0 }];
+        let mut bend = vec![ArrBend { at_s: 0.0, value: 2048 }, ArrBend { at_s: 0.3, value: 0 }];
         let mut open = std::collections::HashMap::new();
         open.insert(64u8, (0.1, 90u8));
-        span.shift(&mut notes, &mut pedal, &mut open);
+        span.shift(&mut notes, &mut pedal, &mut bend, &mut open);
         let at: Vec<(u8, f64, f64)> = notes.iter().map(|n| (n.key, n.at_s, n.dur_s)).collect();
         assert_eq!(at.len(), 3, "a note that ended before the song's start was kept: {at:?}");
         assert!(near(at[0].1, 0.0) && near(at[0].2, 0.1), "the key played to 0:00: {at:?}");
@@ -40945,13 +41066,14 @@ mod arr_place {
         assert_eq!(at[2].0, 63, "{at:?}");
         assert!(near(at[2].1, 0.0) && near(at[2].2, 0.035), "the note across the start: {at:?}");
         assert!(near(pedal[0].at_s, 0.0) && near(pedal[1].at_s, 0.255), "the pedal: {pedal:?}");
+        assert!(near(bend[0].at_s, 0.0) && near(bend[1].at_s, 0.255), "the wheel moved apart from the pedal: {bend:?}");
         assert!(near(open[&64].0, 0.055), "the key still down: {open:?}");
         let pressed = MidiTake { start_s: 2.0, end_s: 5.0, start_ns: 0, end_ns: Some(0), anchor: None, hold: 0, rate: RATE };
         assert_eq!(midi_take_span(pressed), MidiSpan { start_s: 2.0, len_s: 3.0, shift: 0.0 }, "a desk that holds nothing moved");
         let held = midi_take_span(MidiTake { hold: 1_200, ..pressed });
         assert!(near(held.start_s, 1.975) && near(held.len_s, 3.0) && held.shift == 0.0, "no anchor: {held:?}");
         let mut kept = vec![note(0.5, 0.1, 60)];
-        held.shift(&mut kept, &mut [], &mut std::collections::HashMap::new());
+        held.shift(&mut kept, &mut [], &mut [], &mut std::collections::HashMap::new());
         assert!(near(kept[0].at_s, 0.5), "a span that moves nothing moved a note");
     }
 }

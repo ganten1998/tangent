@@ -573,6 +573,9 @@ pub struct RecordedClip {
     /// Clip-relative pedal movements; empty on audio, and on a take played
     /// with no pedal under it.
     pub pedal: Vec<ArrPedal>,
+    /// Clip-relative wheel movements, kept as the pedal's are; empty on
+    /// audio, and on a take nobody bent.
+    pub bend: Vec<ArrBend>,
 }
 
 /// What a clip's position is measured against.
