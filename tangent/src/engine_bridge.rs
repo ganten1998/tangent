@@ -823,8 +823,10 @@ struct Leaving {
 
 /// **How a sync builds the plan.** The live engine hears the session's arm
 /// and live MIDI and the record's punches; an offline engine hears nothing
-/// live, plays its built-in instruments on any lane, and may neutralise one
-/// row (a freeze) or solo some (the probe).
+/// live, and may neutralise one row (a freeze) or solo some (the probe).
+/// Both play the built-in instruments on any lane, whatever its kind: they
+/// differed in that until the owner ruled that a clip sounds wherever an
+/// instrument is, played as exported.
 #[derive(Clone, Copy)]
 enum Shape<'a> {
     Live,
@@ -1361,8 +1363,10 @@ impl Bridge {
         // **The instruments' instances, by slot.** A DX7 or keyboard lane
         // gets its instance shipped whole the frame it becomes one; frozen
         // lanes keep theirs (the host keeps them, so thawing is instant), and
-        // their strip flags in the plan stand them down instead.
-        let live_rule = matches!(shape, Shape::Live);
+        // their strip flags in the plan stand them down instead. **On any
+        // row, whatever its kind**, live as in an export: a track's kind is
+        // what it takes in, and a MIDI clip on an audio track sounds through
+        // the instrument the track holds (the owner's ruling, 2026-11-11).
         // **And where each enters its chain**, restated every frame: a
         // level, so a bay moved, emptied or refilled is followed without a
         // diff to keep. Zero (the head) for a track holding neither.
@@ -1376,8 +1380,8 @@ impl Bridge {
                 );
             }
         }
-        let dx7: Vec<Slot> = self.instrument_lanes(app, tangent_ui::dialogs::BUILTIN_PATH, live_rule);
-        let keys: Vec<Slot> = self.instrument_lanes(app, tangent_ui::dialogs::KEYS_PATH, live_rule);
+        let dx7: Vec<Slot> = self.instrument_lanes(app, tangent_ui::dialogs::BUILTIN_PATH);
+        let keys: Vec<Slot> = self.instrument_lanes(app, tangent_ui::dialogs::KEYS_PATH);
         for slot in e.sync_instruments(&dx7, &keys) {
             if let Some(row) = self.row_of_slot(slot) {
                 synced.made_dx7.push((row, slot));
@@ -1537,15 +1541,13 @@ impl Bridge {
         drummed
     }
 
-    /// The lanes whose row holds `sentinel` in any bay: on the live
-    /// engine only MIDI rows (the live rule), on an offline one any row (the
-    /// export's) - the two have always differed in this, and both are kept.
-    fn instrument_lanes(&self, app: &TangentApp, sentinel: &str, live_rule: bool) -> Vec<Slot> {
-        self.lanes_holding(app, sentinel)
-            .into_iter()
-            .filter(|(row, _)| !live_rule || app.channel_kind(*row) == Some(ChannelKind::Midi))
-            .map(|(_, at)| at.slot)
-            .collect()
+    /// The lanes whose row holds `sentinel` in any bay, whatever the row's
+    /// kind, on the live engine and an offline one alike. The live engine
+    /// used to take MIDI rows alone while an export took any row, so a MIDI
+    /// clip on an audio track was silent played and audible exported; the
+    /// owner ruled that it sounds both ways.
+    fn instrument_lanes(&self, app: &TangentApp, sentinel: &str) -> Vec<Slot> {
+        self.lanes_holding(app, sentinel).into_iter().map(|(_, at)| at.slot).collect()
     }
 
     /// **Publish `inputs` if they decide anything new**, else carry only the
@@ -1596,9 +1598,10 @@ impl Bridge {
         // tested there. A frozen lane listens to nothing: its rack rests and
         // its file plays, so a note into it would sound through nothing
         // anyway. An export and a freeze hear no live input of any kind.
+        let editor = app.midi_editor_lane();
         let deaf: Vec<bool> = if hears {
             let kinds: Vec<_> = (0..n).map(|r| app.channel_kind(r)).collect();
-            tangent_ui::recorder::live_midi_off(&kinds, &armed, app.midi_editor_lane())
+            tangent_ui::recorder::live_midi_off(&kinds, &armed, editor)
         } else {
             vec![true; n]
         };
@@ -1623,17 +1626,19 @@ impl Bridge {
             // **Every instrument the track holds, wherever its bay**: a DX7,
             // a keyboard and a kit on one track all play from the same notes
             // (`instrument::Layer`). This read the FIRST bay alone, so a
-            // second instrument after it was silence.
+            // second instrument after it was silence. **Whatever the row's
+            // kind**, live as in an export: the kind governs what the track
+            // hears live (`MIDI_OFF`, the route below), never whether its
+            // clips sound through the instrument it holds.
             let holds = |sentinel: &str| track_holds(app, *id, sentinel).is_some();
             let is_frozen = frozen.contains(&row);
-            let midi_ok = !live_rule || app.channel_kind(row) == Some(ChannelKind::Midi);
             let flags = F::default()
                 .with(F::ARMED, armed.get(row).copied().unwrap_or(false))
                 .with(F::MIDI_OFF, deaf.get(row).copied().unwrap_or(true) || is_frozen)
                 .with(F::FROZEN, is_frozen)
                 .with(F::DRUM, holds(tangent_ui::dialogs::DRUMPAD_PATH))
-                .with(F::BUILTIN, midi_ok && holds(tangent_ui::dialogs::BUILTIN_PATH) && !is_frozen)
-                .with(F::KEYS, midi_ok && holds(tangent_ui::dialogs::KEYS_PATH) && !is_frozen)
+                .with(F::BUILTIN, holds(tangent_ui::dialogs::BUILTIN_PATH) && !is_frozen)
+                .with(F::KEYS, holds(tangent_ui::dialogs::KEYS_PATH) && !is_frozen)
                 .with(F::MUTED, muted(row))
                 .with(F::SOLOED, soloed(row))
                 .with(F::LEFT_OUT, subset.is_some_and(|out| out.tracks.contains(id)))
@@ -1655,8 +1660,15 @@ impl Bridge {
                 flags,
                 parent,
                 punch: if live_rule { self.punches.get(row).copied().flatten() } else { None },
+                // The open editor's lane, when it is not a MIDI channel,
+                // hears the app's own notes and no device's: see
+                // `recorder::live_midi_route`.
                 midi: if live_rule {
-                    routes_midi.get(row).copied().unwrap_or(MidiRoute::EVERYTHING)
+                    tangent_ui::recorder::live_midi_route(
+                        routes_midi.get(row).copied().unwrap_or(MidiRoute::EVERYTHING),
+                        app.channel_kind(row),
+                        editor == Some(row),
+                    )
                 } else {
                     MidiRoute::EVERYTHING
                 },
@@ -1799,12 +1811,9 @@ impl Bridge {
         e.set_special_sends(send(StripRef::Drums), send(StripRef::Click));
         // **Every keyboard lane's own state, every frame.** A patch is a flag
         // the engine compares per block, and three atomic stores per lane
-        // per frame is what every fader already costs.
-        let live_rule = matches!(shape, Shape::Live);
+        // per frame is what every fader already costs. On any row, whatever
+        // its kind, as `instrument_lanes` ships the instances.
         for (row, at) in self.lanes_holding(app, tangent_ui::dialogs::KEYS_PATH) {
-            if live_rule && app.channel_kind(row) != Some(ChannelKind::Midi) {
-                continue;
-            }
             e.set_keys_patch(at.slot, keys_patch_of(app.keys_patch_of(row)));
             e.set_keys_params(at.slot, &app.keys_params_of(row));
         }
@@ -5051,6 +5060,290 @@ mod tests {
             }
         }
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    // ── a MIDI clip on an audio track ──────────────────────────────────────
+
+    /// **An audio-kind track holding `unit` in its first bay and a MIDI clip
+    /// on it**, at unity and centre so its stem is the whole of its sound and
+    /// neither engine has a fader to slew, on a DX7 patch and a Keys patch
+    /// that are not the defaults, so an engine that missed either plays
+    /// another sound; then `edit`. The desk the 4.62 notes said would not
+    /// sound ("an audio channel just doesn't sound them"), which an export
+    /// sounded all along.
+    fn instrument_on_an_audio_track(unit: &str, tag: &str, edit: impl FnOnce(&mut Settings)) -> (PathBuf, TangentApp) {
+        let mut s = blank();
+        kind(&mut s, &[0], ChannelKind::Audio);
+        bay(&mut s, 0, 0, unit);
+        (s.rows[0].gain, s.rows[0].pan) = (1.0, 0.0);
+        s.rows[0].dx7.patch = 3;
+        s.rows[0].keys.patch = 2;
+        edit(&mut s);
+        let mut doc = Arrangement::default();
+        doc.add_clip(midi(0, &[(0.0, 60), (0.4, 64), (0.8, 67)]));
+        let c = Corpus { name: "audio-track-instrument", settings: s, doc, live: vec![], kits: vec![], freeze: vec![] };
+        let dir = scratch(tag);
+        let app = open(&c, &dir);
+        (dir, app)
+    }
+
+    /// **The live engine for `app`, as the host drives it**: the bridge's
+    /// sync, a factory voice for every DX7 lane it shipped an instance to
+    /// (what the desktop's cartridge cache answers, without the disk), and
+    /// the document's clips placed as the export places them.
+    fn live_with_clips(app: &TangentApp) -> (Engine, Bridge) {
+        let mut e = Engine::offline(RATE, Timebase::new()).expect("a live engine");
+        let mut b = Bridge::new();
+        let synced = b.sync(app, &mut e);
+        for (row, slot) in synced.made_dx7 {
+            e.set_builtin_voice(slot, factory_voice(app, row));
+        }
+        let doc_path = app.clip_doc().expect("the clips' document");
+        let (placed, midi, unread) = export_clip_placement(app.arrangement(), &app.frozen_lanes(), RATE, |rel| {
+            Arrangement::resolve(&doc_path, rel)
+        });
+        assert!(unread.is_empty(), "the live engine could not read {unread:?}");
+        e.set_clips_slotted(b.slot_clips(placed));
+        e.set_midi_slotted(b.slot_midi(midi));
+        e.settle_offline();
+        (e, b)
+    }
+
+    /// **The export's engine for `app`**, furnished from the live one, each
+    /// DX7 row handed the voice the live one was handed.
+    fn export_with(app: &TangentApp, live: (&Engine, &Bridge)) -> Built {
+        let mut ctx = Furnish {
+            live: Some(live),
+            dx7: (0..app.desk_extent())
+                .filter(|r| app.row_holds(*r, tangent_ui::dialogs::BUILTIN_PATH))
+                .map(|r| (r, factory_voice(app, r)))
+                .collect(),
+            ..Furnish::default()
+        };
+        let spec = ExportSpec { rate: RATE, ..Default::default() };
+        let built = full_build_with(app, RATE, Timebase::new(), BuildFor::Export(spec), &mut ctx).expect("an export engine");
+        assert!(ctx.refused.is_empty(), "the export refused {:?}", ctx.refused);
+        assert!(ctx.unread.is_empty(), "the export could not read {:?}", ctx.unread);
+        built
+    }
+
+    /// **What lane `slot` and the master play from the song's head**, for
+    /// `frames`, on an engine whose stem tap is armed for that lane alone:
+    /// the lane's wet stem and the master, each interleaved stereo.
+    fn roll_lane(e: &mut Engine, slot: Slot, frames: usize) -> (Vec<f32>, Vec<f32>) {
+        arm_stem_tap(e, true, &[slot], false);
+        e.set_transport(1, 0);
+        e.set_rolling(true);
+        let mut block = vec![0.0f32; 1024 * 2];
+        let (mut stem, mut master, mut scratch) = (Vec::new(), Vec::new(), Vec::new());
+        let mut done = 0;
+        while done < frames {
+            let n = 1024.min(frames - done);
+            let out = &mut block[..n * 2];
+            out.fill(0.0);
+            e.render_offline(out);
+            master.extend_from_slice(out);
+            scratch.clear();
+            e.drain_stems(&mut scratch);
+            let wide = e.stem_frame_width().max(2);
+            let col = e.stem_column(slot).expect("the tap was armed for the lane");
+            for f in 0..scratch.len() / wide {
+                stem.push(scratch[f * wide + col * 2]);
+                stem.push(scratch[f * wide + col * 2 + 1]);
+            }
+            done += n;
+        }
+        (stem, master)
+    }
+
+    /// The first frame two interleaved stereo renders differ at, to the bit,
+    /// or `None`; renders of different lengths differ where the shorter ends.
+    fn first_difference(a: &[f32], b: &[f32]) -> Option<usize> {
+        a.iter()
+            .zip(b)
+            .position(|(x, y)| x.to_bits() != y.to_bits())
+            .or((a.len() != b.len()).then_some(a.len().min(b.len())))
+            .map(|i| i / 2)
+    }
+
+    fn peak(v: &[f32]) -> f32 {
+        v.iter().fold(0.0f32, |m, s| m.max(s.abs()))
+    }
+
+    /// **A MIDI clip on an audio track sounds, played, as it does exported**
+    /// (the owner's ruling, which reverses one sentence of the 4.62 notes: a
+    /// clip sounds wherever an instrument is, played as exported, and a
+    /// track's kind governs only its live input). For the DX7 and for Keys,
+    /// each in the first bay of an audio-kind track with a MIDI clip on it:
+    /// the live engine plays the clip through the instrument, the export
+    /// does, and the two are the same samples, the lane's own stem and the
+    /// master both. The bridge used to leave the built-in instruments off
+    /// every row that was not a MIDI channel on the live engine alone, so
+    /// the clip was silent played and audible exported.
+    ///
+    /// Revert checks, performed: on the bridge as it was, the DX7's live
+    /// stem peaked at 0 against the export's 0.13 (0.16 on patch 3), and
+    /// Keys' at 0 against 0.30; with only the Keys patch loop's kind gate
+    /// put back, Keys sounds live but on another patch, and the stems part
+    /// at frame 0.
+    #[test]
+    fn a_midi_clip_on_an_audio_track_sounds_played_as_it_does_exported() {
+        let frames = RATE as usize * 3 / 2;
+        for (unit, tag) in [(tangent_ui::dialogs::BUILTIN_PATH, "any-clip-dx7"), (tangent_ui::dialogs::KEYS_PATH, "any-clip-keys")] {
+            let (dir, app) = instrument_on_an_audio_track(unit, tag, |_| {});
+            assert_eq!(app.channel_kind(0), Some(ChannelKind::Audio), "fixture: {unit}'s track is not an audio track");
+            let (mut live, b) = live_with_clips(&app);
+            let Built { engine: mut x, bridge: xb } = export_with(&app, (&live, &b));
+            let (live_stem, live_master) = roll_lane(&mut live, b.lane(0).expect("row 0's lane").slot, frames);
+            let (x_stem, x_master) = roll_lane(&mut x, xb.lane(0).expect("row 0's lane").slot, frames);
+            assert!(peak(&x_stem) > 0.01, "{unit}: the export of a MIDI clip on an audio track is silent ({})", peak(&x_stem));
+            assert!(
+                peak(&live_stem) > 0.01,
+                "{unit}: a MIDI clip on an audio track is silent played ({}) and audible exported ({})",
+                peak(&live_stem),
+                peak(&x_stem)
+            );
+            assert_eq!(first_difference(&live_stem, &x_stem), None, "{unit}: the clip played is not the clip exported");
+            assert_eq!(first_difference(&live_master, &x_master), None, "{unit}: the master played is not the master exported");
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
+
+    /// **What each of `slots` and the master make over `blocks` buffers**
+    /// from where the engine stands, every lane's meter cleared first and
+    /// all read off the one render: each lane's peak, then the master's.
+    fn hear<const N: usize>(e: &mut Engine, slots: [Slot; N], blocks: usize) -> ([f32; N], f32) {
+        for s in slots {
+            let _ = e.lane_reading(s);
+        }
+        let mut out = vec![0.0f32; 512 * 2];
+        let mut master = 0.0f32;
+        for _ in 0..blocks {
+            out.fill(0.0);
+            e.render_offline(&mut out);
+            master = master.max(peak(&out));
+        }
+        let lanes = slots.map(|s| {
+            let ([l, r], _) = e.lane_reading(s);
+            l.max(r)
+        });
+        (lanes, master)
+    }
+
+    /// A note from a DEVICE (source slot 0, the first keyboard plugged in),
+    /// into the hardware ring the midir callback fills.
+    fn device_note(hw: &mut rtrb::Producer<crate::instrument::MidiEvent>, on: bool, key: u8) {
+        let (status, vel) = if on { (0x90, 100) } else { (0x80, 0) };
+        let ev = crate::instrument::MidiEvent { stamp: 0, src: 0, status, data1: key, data2: vel };
+        assert!(hw.push(ev).is_ok(), "the hardware ring is full");
+    }
+
+    /// **The keyboard does not play an audio track that holds an
+    /// instrument**, armed or not, with no editor open. The owner's ruling
+    /// moved where a clip sounds, not what a track hears: rule 1 of
+    /// `recorder::live_midi_off` still keeps a device's notes off a track
+    /// that is not a MIDI channel. For the DX7 and for Keys in an audio
+    /// track's first bay, a device's note into a stopped desk leaves the
+    /// track and the master silent, and the same track then plays its clip,
+    /// so the silence is the keyboard's gate and not a missing instrument.
+    /// The control: the same track made a MIDI channel and armed plays the
+    /// same note through the same rig.
+    ///
+    /// Revert checks, performed: with rule 1 dropped from `live_midi_off`
+    /// (an armed row of any kind hears the keyboard), the armed audio
+    /// track's DX7 played the device's note at 0.16; on the bridge as it
+    /// was, the clip control failed (the instrument was not live at all).
+    #[test]
+    fn the_keyboard_does_not_play_an_audio_track_that_holds_an_instrument() {
+        for (i, unit) in [tangent_ui::dialogs::BUILTIN_PATH, tangent_ui::dialogs::KEYS_PATH].into_iter().enumerate() {
+            for (midi_kind, armed) in [(false, false), (false, true), (true, true)] {
+                let tag = format!("keyboard-{i}-{midi_kind}-{armed}");
+                let (dir, app) = instrument_on_an_audio_track(unit, &tag, |s| {
+                    if midi_kind {
+                        kind(s, &[0], ChannelKind::Midi);
+                    }
+                    s.rows[0].arm = armed;
+                });
+                assert_eq!((app.is_armed(0), app.midi_editor_lane()), (armed, None), "fixture: {unit}'s desk");
+                let (mut e, b) = live_with_clips(&app);
+                let slot = b.lane(0).expect("row 0's lane").slot;
+                let mut hw = e.take_hw_midi().expect("the hardware ring");
+                device_note(&mut hw, true, 60);
+                let ([lane], master) = hear(&mut e, [slot], 24);
+                if midi_kind {
+                    assert!(lane > 0.01, "fixture: {unit} on an armed MIDI track did not play the keyboard ({lane})");
+                } else {
+                    assert_eq!((lane, master), (0.0, 0.0), "{unit}: the keyboard played an audio track (armed: {armed})");
+                    device_note(&mut hw, false, 60);
+                    e.set_transport(1, 0);
+                    e.set_rolling(true);
+                    let ([lane], _) = hear(&mut e, [slot], 24);
+                    assert!(lane > 0.01, "{unit}: the audio track's instrument is not live, so its silence proved nothing ({lane})");
+                }
+                let _ = std::fs::remove_dir_all(&dir);
+            }
+        }
+    }
+
+    /// **An audition in an editor open on an audio track sounds through that
+    /// track's instrument, and through no other** (the engine's half of
+    /// `recorder::tests::an_editor_on_an_audio_track_auditions_through_its_instrument`).
+    /// For the DX7 and for Keys in an audio track's first bay, beside an
+    /// armed MIDI track holding a DX7, with the editor open on the audio
+    /// track's clip: a device's note sounds nowhere (rule 1 keeps the
+    /// keyboard off the audio track, rule 3 shuts the armed one), and the
+    /// app's own note, what the editor's audition sends (`Engine::send_midi`,
+    /// as the desktop's `RecorderRequest::Audition` does), sounds on the
+    /// audio track and not on the armed one. With no editor open the same
+    /// audition reaches the armed MIDI track and not the audio one, as it
+    /// always has.
+    ///
+    /// Revert checks, performed: with rule 3 answering to rule 1 again, and
+    /// separately on the bridge as it was, the audition peaked at 0 on the
+    /// audio track; with the editor's audio lane given back its compiled
+    /// route (`live_midi_route` passing it through), the device's note
+    /// played the audio track's DX7 at 0.16.
+    #[test]
+    fn an_audition_in_an_editor_on_an_audio_track_sounds_through_its_instrument() {
+        use tangent_ui::recorder::AUDITION_VELOCITY;
+        for (i, unit) in [tangent_ui::dialogs::BUILTIN_PATH, tangent_ui::dialogs::KEYS_PATH].into_iter().enumerate() {
+            let beside = |s: &mut Settings| {
+                kind(s, &[1], ChannelKind::Midi);
+                bay(s, 1, 0, tangent_ui::dialogs::BUILTIN_PATH);
+                (s.rows[1].gain, s.rows[1].pan, s.rows[1].arm) = (1.0, 0.0, true);
+            };
+            let (dir, mut app) = instrument_on_an_audio_track(unit, &format!("audition-{i}"), beside);
+            let id = app.arrangement().clips.iter().find(|c| c.lane == 0).map(|c| c.id).expect("the audio track's clip");
+            app.open_midi_editor_for_test(id);
+            assert_eq!(app.midi_editor_lane(), Some(0), "fixture: the editor did not open on the audio track's clip");
+            let (mut e, b) = live_with_clips(&app);
+            let (audio, armed) = (b.lane(0).expect("row 0's lane").slot, b.lane(1).expect("row 1's lane").slot);
+            let mut hw = e.take_hw_midi().expect("the hardware ring");
+            device_note(&mut hw, true, 60);
+            let ([on_audio, on_armed], master) = hear(&mut e, [audio, armed], 24);
+            assert_eq!(
+                (on_audio, on_armed, master),
+                (0.0, 0.0, 0.0),
+                "{unit}: a device's note sounded with the editor on the audio track"
+            );
+            device_note(&mut hw, false, 60);
+            e.send_midi(0, &[0x90, 64, AUDITION_VELOCITY]);
+            let ([on_audio, on_armed], _) = hear(&mut e, [audio, armed], 24);
+            assert!(on_audio > 0.01, "{unit}: the editor's audition did not sound through the audio track's instrument ({on_audio})");
+            assert_eq!(on_armed, 0.0, "{unit}: the editor's audition reached the armed MIDI track too");
+            let _ = std::fs::remove_dir_all(&dir);
+
+            // No editor: the armed MIDI track hears the audition, the audio
+            // track does not.
+            let (dir, app) = instrument_on_an_audio_track(unit, &format!("audition-closed-{i}"), beside);
+            let (mut e, b) = live_with_clips(&app);
+            let (audio, armed) = (b.lane(0).expect("row 0's lane").slot, b.lane(1).expect("row 1's lane").slot);
+            e.send_midi(0, &[0x90, 64, AUDITION_VELOCITY]);
+            let ([on_audio, on_armed], _) = hear(&mut e, [audio, armed], 24);
+            assert_eq!(on_audio, 0.0, "{unit}: an audition with no editor open sounded on the audio track");
+            assert!(on_armed > 0.01, "{unit}: an audition with no editor open did not reach the armed MIDI track ({on_armed})");
+            let _ = std::fs::remove_dir_all(&dir);
+        }
     }
 
     /// **A realtime pass lands the block that plays its span's head, not the

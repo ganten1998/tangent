@@ -89,6 +89,16 @@ Versions 1.x are the original Python/Qt app; 2.x is the Rust rewrite.
   moved the track to wherever the pointer happened to be. A drag let go
   like that is now dropped and the order stays as it was, as the routing
   button's drag already did.
+- **A MIDI clip on an audio track plays through that track's instrument.**
+  With the built-in DX7 or Tangent Keys on an audio track, a MIDI clip on
+  that track was silent while the song played and audible in an export, so
+  an export could hold a part you had never heard. It now sounds while you
+  play exactly as it does in the export. The keyboard still does not play
+  an audio track, armed or not: a track's kind still decides what it hears
+  live. Opening such a clip in the MIDI editor used to silence the editor's
+  auditions on every track; they now sound through that track's
+  instrument. Plugin instruments and drum kits on an audio track already
+  played their clips, and still do.
 
 ### Changed
 

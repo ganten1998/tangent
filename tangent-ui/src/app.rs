@@ -21368,8 +21368,10 @@ fn matches_stock(d: &crate::arrangement::DeskSnap, shipped: &[(usize, &str)]) ->
 
     /// PASTE at the playhead, snapped — and on the SELECTED track when one
     /// is: the earliest copied clip lands on it and the rest keep their
-    /// relative lanes, the desk growing for any that land past its end. Anywhere goes — a MIDI clip on an audio
-    /// channel simply does not sound, which is the neat kind of nothing.
+    /// relative lanes, the desk growing for any that land past its end.
+    /// Anywhere goes: a MIDI clip on an audio channel sounds through whatever
+    /// instrument that track holds, played as exported, and through nothing
+    /// when it holds none.
     fn arr_paste(&mut self) {
         // Moves a fact the desk index reads; see `desk_index_dirty`.
         self.desk_index_dirty();
@@ -29388,9 +29390,11 @@ fn matches_stock(d: &crate::arrangement::DeskSnap, shipped: &[(usize, &str)]) ->
                     // reading for a modifier held during a drag.
                     Some(A::Lane(lane, t)) => {
                         if ctx.input(|i| i.modifiers.command) {
-                            // ANY lane takes a MIDI item now — on an audio
-                            // channel it simply does not sound, which is
-                            // the neat kind of nothing, the owner's word.
+                            // ANY lane takes a MIDI item now. On an audio
+                            // channel it sounds through the instrument the
+                            // track holds, played as exported (the owner's
+                            // ruling of 2026-11-11, which retired "the neat
+                            // kind of nothing").
                             let anchor = self.arr_snap_t(t);
                             if !self.frozen_refuses(lane) {
                                 self.arr_pending = Some((lane, anchor, anchor));
@@ -59457,8 +59461,10 @@ mod tests {
         // ...onto the DX7's MIDI channel it also goes...
         app.arr_move(id, 8.0, 0.0, Some(0));
         assert_eq!(app.arrangement().clips[0].lane, 0);
-        // ...and an AUDIO channel takes it too now — it simply will not
-        // sound there, the owner's rule.
+        // ...and an AUDIO channel takes it too, and it sounds there through
+        // whatever instrument the track holds, played as exported (the
+        // owner's ruling of 2026-11-11; the engine's half is the host's
+        // `a_midi_clip_on_an_audio_track_sounds_played_as_it_does_exported`).
         app.set_channel_input_spec(3, "in:0");
         app.arr_move(id, 8.0, 0.0, Some(3));
         assert_eq!(
@@ -90103,6 +90109,15 @@ impl TangentApp {
         if let Some(owner) = self.auto_owner(lane.into()) {
             self.arr_auto_modes.insert(owner, mode);
         }
+    }
+
+    /// **A door for the host's tests onto the MIDI editor**, for the same
+    /// reason: the bridge reads `midi_editor_lane` every frame to decide which
+    /// lane hears live notes, and the editor otherwise opens only on a double
+    /// click in a drawn arrangement, which a host test has no frame to make.
+    #[doc(hidden)]
+    pub fn open_midi_editor_for_test(&mut self, id: u64) {
+        self.open_midi_editor(id);
     }
 }
 

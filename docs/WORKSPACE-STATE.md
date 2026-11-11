@@ -55,9 +55,12 @@ These are preserved tasks, not promises that their implementations are complete.
    routing control onto another track, in both views, and an audio clip may
    sit on any track that is not a bus
    (`docs/design/arrangement-route-drag-and-any-clip.md`). The gesture was
-   a ruling made without the owner; the note gives the alternative. Open
-   from the same work: a MIDI clip on an audio track is silent when played
-   and audible when exported, which is a fault whichever way it is ruled.
+   a ruling made without the owner; the note gives the alternative. Found
+   in the same work and done since (2026-11-11): a MIDI clip on an audio
+   track was silent when played and audible when exported. The owner ruled
+   that a clip sounds wherever an instrument is, played as exported, and a
+   track's kind governs only its live input; the live render of such a desk
+   is now its export to the bit (ruling 4 of the note says how).
 5. **Reconcile older branch history when relevant.** Unchanged: old Keys,
    performance, screenshot and scrub branches include rewritten or partially
    equivalent history. Preserve them until their changes are reconciled.
