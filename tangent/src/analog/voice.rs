@@ -150,9 +150,9 @@ pub struct VoiceParams {
     /// The Drift and Osc Drift knobs, 0..1.
     pub drift: f32,
     pub osc_drift: f32,
-    /// Master tune, semitones, plus the bend, semitones.
+    /// Master tune, semitones. The pitch wheel is not here: it glides
+    /// frame by frame, so the frame hands it to each sample (`pre_mix`).
     pub tune: f32,
-    pub bend: f32,
     /// The wheel and Depth, already multiplied, 0..1, and the pressure
     /// amount likewise.
     pub wheel_amt: f32,
@@ -368,6 +368,13 @@ impl Voice {
         self.vacate();
     }
 
+    /// Oscillator `i`'s phase, in cycles, for the instrument's tests: the
+    /// advance from one frame to the next is the pitch it played there.
+    #[cfg(test)]
+    pub(super) fn osc_phase(&self, i: usize) -> f32 {
+        self.osc[i].phase()
+    }
+
     /// Once per chunk: the coefficients that do not move within it.
     pub fn prepare(&mut self, p: &VoiceParams, rate: f32) {
         let drift = p.drift * 2.0; // the brief's numbers at the midpoint
@@ -446,8 +453,10 @@ impl Voice {
     /// `pre_mix`: contours, glide, the modulation bus, the oscillators,
     /// the mixer and the cutoff — everything before the upsample, which
     /// the frame's pair bank does in lanes, or [`Voice::pre`] does here.
+    /// `bend` is the pitch wheel for this sample, in semitones, already
+    /// glided by the frame.
     #[inline]
-    pub fn pre_mix(&mut self, p: &VoiceParams, ctx: &TickCtx, lfo_raw: f32) -> f32 {
+    pub fn pre_mix(&mut self, p: &VoiceParams, ctx: &TickCtx, lfo_raw: f32, bend: f32) -> f32 {
         let fe = self.f_env.tick(&self.f_coeffs);
         self.ae = self.a_env.tick(&self.a_coeffs);
         if self.lfo_fade < 1.0 {
@@ -470,7 +479,7 @@ impl Voice {
 
         // Oscillator frequencies: one exp2 for everything the voice
         // shares, the per-oscillator multipliers from `prepare`.
-        let semis = self.pitch + p.tune + p.bend + pitch_mod;
+        let semis = self.pitch + p.tune + bend + pitch_mod;
         let common = 440.0 * ((semis - 69.0) / 12.0).exp2();
         let pw_mod = lfo_raw * p.pwm * PWM_SWING;
         let inc2 = common * self.osc_mult[1] * ctx.inv_rate;
@@ -498,8 +507,8 @@ impl Voice {
 
     /// `pre_mix` and then the voice's own upsample: the scalar road.
     #[inline]
-    pub fn pre(&mut self, p: &VoiceParams, taps: &Taps, ctx: &TickCtx, lfo_raw: f32) {
-        let mix = self.pre_mix(p, ctx, lfo_raw);
+    pub fn pre(&mut self, p: &VoiceParams, taps: &Taps, ctx: &TickCtx, lfo_raw: f32, bend: f32) {
+        let mix = self.pre_mix(p, ctx, lfo_raw, bend);
         self.up4 = self.os.up(taps, mix);
     }
 
@@ -567,10 +576,11 @@ impl Voice {
         self.post_with(y)
     }
 
-    /// One sample, the three phases in a row: the bench's road.
+    /// One sample, the three phases in a row: the bench's road, which
+    /// plays one voice with the wheel at rest.
     #[inline]
     pub fn tick(&mut self, p: &VoiceParams, taps: &Taps, ctx: &TickCtx, lfo_raw: f32) -> (f32, f32) {
-        self.pre(p, taps, ctx, lfo_raw);
+        self.pre(p, taps, ctx, lfo_raw, 0.0);
         for j in 0..4 {
             self.substep(p, ctx, j);
         }

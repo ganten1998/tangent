@@ -82,6 +82,15 @@ Versions 1.x are the original Python/Qt app; 2.x is the Rust rewrite.
   pitch rather than another patch. A sweep of the wheel glides instead of
   stepping, even from a keyboard that sends the wheel coarsely. With the
   wheel at rest the DX7 sounds exactly as it did.
+- **The Analog's and the sampler's pitch wheels glide.** Both took each
+  message of the wheel as a jump to the next pitch, so a slow bend from a
+  keyboard that sends the wheel coarsely was heard as a staircase of steps.
+  They now glide through the messages over five milliseconds, as the DX7's
+  wheel does: quick enough that a bend or a vibrato on the wheel keeps its
+  shape, and every built-in instrument on a layered track bends alike. A
+  key struck with the wheel already up still starts at the bent pitch
+  rather than sliding up to it, and with the wheel at rest both sound
+  exactly as they did.
 - **A mixer strip you were dragging no longer lands somewhere you did not
   let it go.** If a message or a window came up while you were carrying a
   strip to a new place on the mixer and you let go while it was showing,

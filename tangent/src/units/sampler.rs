@@ -87,6 +87,24 @@ pub const PORTA_SECS: f32 = 2.0;
 /// step is a whole semitone so every position is a real interval.
 pub const BEND_MAX_SEMIS: i32 = 24;
 
+/// **The pitch wheel's glide: the one-pole time constant, in seconds.**
+///
+/// A wheel arrives as a stream of messages a millisecond or more apart,
+/// each a small step, and a keyboard that sends seven bits steps by a
+/// hundred and twenty-seventh of the travel. Taken as they come, a sweep is
+/// a staircase of pitches. Five milliseconds is long against the gap
+/// between messages, so the steps fuse into one glide, and short against
+/// anything a hand does with a wheel. It is the built-in DX7's constant and
+/// the Analog's, so a wheel moved over a layered track glides every
+/// built-in voice on it alike; restated here so this module stands alone.
+pub const BEND_GLIDE_SECS: f32 = 0.005;
+
+/// **Where the wheel's glide lands**: within this many semitones of the
+/// wheel (a hundredth of a cent) it is the wheel, exactly. A one-pole only
+/// ever approaches, and a wheel back at centre has to be centre to the bit,
+/// so the kernel at rest is the kernel it was.
+pub const BEND_LANDS: f32 = 1.0e-4;
+
 /// What the three Sample Mode positions are called, in step order. The face
 /// prints these and `builtin_fx::choices` hands them out; one list, so the
 /// panel and the sound cannot disagree about what position 2 means.
@@ -347,6 +365,16 @@ pub struct Sampler {
     last_semis: Option<f32>,
     /// The wheel's position, −1..1 of the Bend Range dial.
     bend: f32,
+    /// **Where the wheel's glide has reached, in semitones**: the bend
+    /// every voice plays, following `bend` times the range through a
+    /// one-pole (`BEND_GLIDE_SECS`) a frame at a time, and exactly zero for
+    /// as long as the wheel has never left centre.
+    bend_at: f32,
+    /// The glide's one-pole step per frame.
+    bend_coef: f32,
+    /// **Anything sounding after the last frame rendered.** While nothing
+    /// was, the wheel is taken at once rather than glided (`render`).
+    sounded: bool,
     /// The sustain pedal.
     pedal: bool,
 }
@@ -370,6 +398,9 @@ impl Sampler {
             next_age: 1,
             last_semis: None,
             bend: 0.0,
+            bend_at: 0.0,
+            bend_coef: 1.0 - (-1.0 / (BEND_GLIDE_SECS * rate)).exp(),
+            sounded: false,
             pedal: false,
         }
     }
@@ -401,6 +432,8 @@ impl Sampler {
         }
         self.last_semis = None;
         self.bend = 0.0;
+        self.bend_at = 0.0;
+        self.sounded = false;
         self.pedal = false;
     }
 
@@ -649,7 +682,22 @@ impl Sampler {
                     d = self.derive(sample, file_frames);
                 }
             }
-            self.frame(out, f, channels, sample, &d);
+            // **The wheel, glided a frame at a time**, so a stream of small
+            // messages is one glide rather than a staircase of pitches, and
+            // the same frames render the same however the calls fall: the
+            // glide moves by frames and by nothing else. **Taken at once
+            // after a silence**: when nothing sounded on the frame before,
+            // there is nothing to hear a step, and a key struck with the
+            // wheel already up, on an earlier frame or its own and
+            // whichever was told first, has to start bent rather than scoop
+            // up to it. The shared ratio is worked out again only on the
+            // frames the glide moves, one `exp2` for every voice.
+            let at = if self.sounded { glide_step(self.bend_at, d.bend_to, self.bend_coef) } else { d.bend_to };
+            if at != self.bend_at {
+                self.bend_at = at;
+                d.global = d.ratio(at);
+            }
+            self.sounded = self.frame(out, f, channels, sample, &d);
         }
         // Events past the last frame of a block — which a zero-length block
         // makes all of them — are applied rather than dropped. A note-on lost
@@ -692,6 +740,9 @@ impl Sampler {
                     *v = Voice::default();
                 }
                 self.pedal = false;
+                // Nothing sounds from here, so a wheel told after the panic
+                // on this same frame is taken at once, as after a silence.
+                self.sounded = false;
             }
             Event::Param { id, value, .. } => self.set_param(id, value),
         }
@@ -713,13 +764,13 @@ impl Sampler {
         } else {
             0.0
         };
-        // The block-constant half of the pitch: the dials and the wheel, plus
-        // the correction for a file decoded at some other rate. Transpose is
+        // The block-constant half of the pitch: the dials, plus the
+        // correction for a file decoded at some other rate. Transpose is
         // rounded because the brief calls it whole semitones — a knob that
-        // reads "+7" and plays +6.91 is a knob that is lying.
+        // reads "+7" and plays +6.91 is a knob that is lying. The wheel joins
+        // them as it glides (`Derived::ratio`).
         let semis = bipolar(self.params[P_TRANSPOSE as usize], TRANSPOSE_SEMIS).round()
-            + bipolar(self.params[P_FINE as usize], FINE_CENTS) / 100.0
-            + self.bend * self.bend_semis();
+            + bipolar(self.params[P_FINE as usize], FINE_CENTS) / 100.0;
         let rate_fix = match sample {
             Some(s) if s.rate > 0.0 => f64::from(s.rate) / f64::from(sr),
             _ => 1.0,
@@ -727,13 +778,16 @@ impl Sampler {
         let sustain = self.params[P_SUSTAIN as usize].clamp(0.0, 1.0);
         let attack = secs(self.params[P_ATTACK as usize], ATTACK_SECS);
         let decay = secs(self.params[P_DECAY as usize], DECAY_SECS);
-        Derived {
+        let mut d = Derived {
             start,
             end,
             region,
             looping,
             xfade,
-            global: f64::from(semis_ratio(semis)) * rate_fix,
+            semis,
+            rate_fix,
+            bend_to: self.bend * self.bend_semis(),
+            global: 1.0,
             vol: self.params[P_VOL as usize].clamp(0.0, 1.0) * VOL_MAX,
             sustain,
             a_step: if attack > 0.0 { 1.0 / (attack * sr) } else { 1.0 },
@@ -743,10 +797,14 @@ impl Sampler {
                 1.0
             },
             release_frames: secs(self.params[P_RELEASE as usize], RELEASE_SECS) * sr,
-        }
+        };
+        d.global = d.ratio(self.bend_at);
+        d
     }
 
-    /// One frame, every voice.
+    /// One frame, every voice. Answers whether any voice is still sounding
+    /// after it; with no file to read, nothing is heard and the answer is
+    /// no.
     fn frame(
         &mut self,
         out: &mut [f32],
@@ -754,15 +812,16 @@ impl Sampler {
         channels: usize,
         sample: Option<SampleRef<'_>>,
         d: &Derived,
-    ) {
+    ) -> bool {
         let Some(sample) = sample else {
-            return;
+            return false;
         };
         let file_frames = sample.frames();
         if file_frames == 0 || sample.channels == 0 {
-            return;
+            return false;
         }
         let (mut l, mut r) = (0.0f32, 0.0f32);
+        let mut live = false;
         for v in self.voices.iter_mut() {
             if !v.sounding() {
                 continue;
@@ -858,6 +917,7 @@ impl Sampler {
                     v.pos = d.start;
                 }
             }
+            live = true;
         }
 
         let base = f * channels;
@@ -869,6 +929,7 @@ impl Sampler {
                 *dst = r;
             }
         }
+        live
     }
 }
 
@@ -882,14 +943,47 @@ struct Derived {
     region: f64,
     looping: bool,
     xfade: f64,
-    /// The pitch every voice shares: transpose, fine, bend and the file's own
-    /// rate against the render rate.
+    /// Transpose and Fine, in semitones: the shared pitch before the wheel.
+    semis: f32,
+    /// The file's own rate against the render rate.
+    rate_fix: f64,
+    /// Where the wheel puts the pitch, in semitones: its travel times the
+    /// Bend dial. What the glide heads for.
+    bend_to: f32,
+    /// The pitch every voice shares: transpose, fine, the wheel as far as
+    /// its glide has reached, and the file's rate (`Derived::ratio`).
     global: f64,
     vol: f32,
     sustain: f32,
     a_step: f32,
     d_step: f32,
     release_frames: f32,
+}
+
+impl Derived {
+    /// The ratio every voice shares with the wheel's glide at `bend`
+    /// semitones. Spelled once, so a block that starts mid-glide works out
+    /// the same ratio the frame before it did.
+    #[inline]
+    fn ratio(&self, bend: f32) -> f64 {
+        f64::from(semis_ratio(self.semis + bend)) * self.rate_fix
+    }
+}
+
+/// **One frame of the wheel's glide** from `at` toward `to`, by the
+/// one-pole step `coef`, landing on `to` exactly once within `BEND_LANDS`
+/// or once a step no longer moves the float.
+#[inline]
+fn glide_step(at: f32, to: f32, coef: f32) -> f32 {
+    if at == to {
+        return at;
+    }
+    let next = at + coef * (to - at);
+    if next == at || (to - next).abs() <= BEND_LANDS {
+        to
+    } else {
+        next
+    }
 }
 
 /// Put a voice into its release from wherever its envelope actually stands.
@@ -1491,5 +1585,519 @@ mod tests {
         assert_eq!(s.active(), 2, "the pedal did not hold the lifted key");
         let _ = render(&mut s, 64, &[Event::Sustain { at: 0, down: false }], &data);
         assert_eq!(s.active(), 1, "lifting the pedal took the key that is still down");
+    }
+
+    // ── the pitch wheel ─────────────────────────────────────────────────────
+
+    /// A wheel's 14-bit message as `Event::Bend` carries it: the arithmetic
+    /// `SamplerUnit::process_voice` reads a `Control::PITCH_BEND` by.
+    fn wheel(value: u16) -> f32 {
+        (f32::from(value.min(16383)) - 8192.0) / 8192.0
+    }
+
+    /// The Bend dial at `semis` semitones.
+    fn bend_range(s: &mut Sampler, semis: usize) {
+        s.set_param(P_BEND, step_norm(semis, BEND_MAX_SEMIS + 1));
+    }
+
+    /// A render's fingerprint: FNV-1a over the samples' bits.
+    fn fnv(x: &[f32]) -> u64 {
+        let mut h = 0xcbf2_9ce4_8422_2325_u64;
+        for s in x {
+            for b in s.to_bits().to_le_bytes() {
+                h ^= u64::from(b);
+                h = h.wrapping_mul(0x0000_0100_0000_01b3);
+            }
+        }
+        h
+    }
+
+    /// **A file that minds where it is read**: three partials in each
+    /// channel, a different three in each, so a read between two frames is
+    /// a different sample at every playback ratio and a ratio a hair off is
+    /// a different render.
+    fn tones(frames: usize) -> Vec<f32> {
+        let tau = std::f64::consts::TAU;
+        let mut v = vec![0.0f32; frames * 2];
+        for i in 0..frames {
+            let t = i as f64 / f64::from(SR);
+            v[i * 2] = (0.5 * (tau * 220.0 * t).sin() + 0.3 * (tau * 663.0 * t).sin() + 0.1 * (tau * 1_771.0 * t).sin()) as f32;
+            v[i * 2 + 1] = (0.5 * (tau * 330.0 * t).sin() + 0.2 * (tau * 991.0 * t).sin() + 0.1 * (tau * 2_417.0 * t).sin()) as f32;
+        }
+        v
+    }
+
+    /// One event of a script, moved to `at` frames into its call.
+    fn rebased(e: Event, at: usize) -> Event {
+        match e {
+            Event::NoteOn { key, vel, .. } => Event::NoteOn { at, key, vel },
+            Event::NoteOff { key, .. } => Event::NoteOff { at, key },
+            Event::Bend { amount, .. } => Event::Bend { at, amount },
+            Event::Sustain { down, .. } => Event::Sustain { at, down },
+            Event::AllNotesOff { .. } => Event::AllNotesOff { at },
+            Event::Param { id, value, .. } => Event::Param { at, id, value },
+        }
+    }
+
+    /// **Stereo render of a script through `s`, the calls cut at every
+    /// frame of `cuts`**, each event handed to the call its frame falls in
+    /// at its offset there (a script's own `at` is ignored); no cuts is the
+    /// whole performance in one call. With `empty`, a call of no frames
+    /// goes at every cut as well, carrying the events on that frame. The
+    /// file is `data` at `rate`, rooted on middle C. Answers too whether
+    /// nothing sounded at every frame of `asleep`, each of which is a cut,
+    /// so a script whose silences end nothing cannot pass for one that
+    /// tries a silence.
+    #[allow(clippy::too_many_arguments)]
+    fn cut_render(
+        s: &mut Sampler,
+        events: &[(usize, Event)],
+        frames: usize,
+        cuts: &[usize],
+        empty: bool,
+        asleep: &[usize],
+        data: &[f32],
+        rate: f32,
+    ) -> (Vec<f32>, bool) {
+        let file = SampleRef { data, channels: 2, rate, root_key: 60 };
+        let mut evs = events.to_vec();
+        evs.sort_by_key(|e| e.0);
+        let mut edges: Vec<usize> =
+            cuts.iter().chain(asleep).copied().filter(|&f| f > 0 && f < frames).collect();
+        edges.push(frames);
+        edges.sort_unstable();
+        edges.dedup();
+        let mut out = vec![0.0f32; frames * 2];
+        let (mut from, mut next, mut slept) = (0usize, 0usize, true);
+        for to in edges {
+            if asleep.contains(&from) {
+                slept &= s.active() == 0;
+            }
+            if empty {
+                let mut call = Vec::new();
+                while next < evs.len() && evs[next].0 <= from {
+                    call.push(rebased(evs[next].1, 0));
+                    next += 1;
+                }
+                s.render(&mut out[from * 2..from * 2], 0, 2, &call, Some(file));
+            }
+            let mut call = Vec::new();
+            while next < evs.len() && evs[next].0 < to {
+                call.push(rebased(evs[next].1, evs[next].0 - from));
+                next += 1;
+            }
+            s.render(&mut out[from * 2..to * 2], to - from, 2, &call, Some(file));
+            from = to;
+        }
+        (out, slept)
+    }
+
+    /// **The calls a host might make**: fixed lengths from frame 0, as a
+    /// device buffer, the look-ahead's grain or an export's chunk falls,
+    /// and two runs of random lengths from 1 to 700 frames, the second with
+    /// a call of no frames at every cut.
+    fn host_cuts(frames: usize, seed: u32) -> Vec<(String, Vec<usize>, bool)> {
+        let mut out: Vec<(String, Vec<usize>, bool)> = [1usize, 7, 64, 128, 333, 512]
+            .into_iter()
+            .map(|k| (format!("{k}-frame calls"), (k..frames).step_by(k).collect(), false))
+            .collect();
+        let mut x = seed | 1;
+        for empty in [false, true] {
+            let (mut at, mut cuts) = (0, Vec::new());
+            loop {
+                x ^= x << 13;
+                x ^= x >> 17;
+                x ^= x << 5;
+                at += 1 + (x % 700) as usize;
+                if at >= frames {
+                    break;
+                }
+                cuts.push(at);
+            }
+            let how = if empty { "random cuts and empty calls" } else { "random cuts" };
+            out.push((how.to_owned(), cuts, empty));
+        }
+        out
+    }
+
+    /// **The pitch a frame at a time**: `s` rendered one frame a call over
+    /// `data`, each event told on its frame, and how far the read head of
+    /// the voice sounding `key` moved on each frame, which is the playback
+    /// ratio it played there; `None` on a frame no voice sounds it. The
+    /// head moves by the ratio every frame, so a frame is the finest step
+    /// the pitch can take. Answers too whether anything sounded after each
+    /// frame.
+    fn ratios(s: &mut Sampler, events: &[(usize, Event)], frames: usize, key: u8, data: &[f32]) -> (Vec<Option<f64>>, Vec<bool>) {
+        let mut evs = events.to_vec();
+        evs.sort_by_key(|e| e.0);
+        let mut next = 0;
+        let mut frame = [0.0f32; 2];
+        let (mut ratio, mut heard) = (Vec::with_capacity(frames), Vec::with_capacity(frames));
+        for f in 0..frames {
+            let mut call = Vec::new();
+            while next < evs.len() && evs[next].0 <= f {
+                call.push(rebased(evs[next].1, 0));
+                next += 1;
+            }
+            let before: Vec<f64> = s.voices.iter().map(|v| v.pos).collect();
+            s.render(&mut frame, 1, 2, &call, Some(sample(data)));
+            let slot = s.voices.iter().position(|v| v.sounding() && v.key == key);
+            ratio.push(slot.map(|i| s.voices[i].pos - before[i]));
+            heard.push(s.active() > 0);
+        }
+        (ratio, heard)
+    }
+
+    /// The mean of a run of ratios, every one of which has to be there.
+    fn mean_ratio(r: &[Option<f64>]) -> f64 {
+        r.iter().map(|a| a.expect("the key sounds")).sum::<f64>() / r.len() as f64
+    }
+
+    /// **The wheel at rest is the sampler it was, to the bit.** A chord,
+    /// the pedal under its release, a silence and one more key, in
+    /// 128-frame calls, on four settings: the shipped dials; Transpose and
+    /// Fine off centre with the file at 44.1 kHz, so the shared ratio the
+    /// wheel joins is no round number; portamento with a crossfaded loop;
+    /// and fixed mode. With no wheel ever told and with the wheel told
+    /// centre before the first key, on a strike, under the pedal, under the
+    /// chord, on a release, in the silence and on the last key, the two
+    /// renders are one, and their hash is the one the kernel rendered
+    /// before its wheel glided, taken from the code at ae288785 with this
+    /// same test. Bits, because the rest state is a promise to every export
+    /// and every render golden made before the glide arrived.
+    ///
+    /// Revert check performed: the shared ratio worked out in f64,
+    /// `(semis / 12.0).exp2()` in `Derived::ratio` for the f32
+    /// `semis_ratio`, failed both scripts ("with no wheel,
+    /// 7360121102478144279 where it was 15861334735726270238"); put back,
+    /// it passes.
+    #[test]
+    fn a_wheel_at_rest_is_the_sampler_it_was() {
+        let at = |key: u8| Event::NoteOn { at: 0, key, vel: 0.8 };
+        let phrase = vec![
+            (100usize, at(48)),
+            (100, at(60)),
+            (160, at(64)),
+            (220, at(67)),
+            (5_000, Event::Sustain { at: 0, down: true }),
+            (9_000, off(48)),
+            (12_000, off(60)),
+            (14_000, Event::Sustain { at: 0, down: false }),
+            (20_000, off(64)),
+            (24_000, off(67)),
+            (48_000, at(72)),
+            (60_000, off(72)),
+        ];
+        let mut centred = phrase.clone();
+        for f in [0, 160, 5_000, 12_345, 24_000, 36_000, 48_000] {
+            centred.push((f, Event::Bend { at: 0, amount: wheel(8192) }));
+        }
+        const FRAMES: usize = 84_000;
+        let data = tones(96_000);
+        let settings: [(&str, fn(&mut Sampler), f32); 4] = [
+            ("the shipped dials", |_| {}, SR),
+            (
+                "transpose and fine off centre, the file at 44.1 kHz",
+                |s| {
+                    s.set_param(P_TRANSPOSE, bipolar_norm(-5.0, TRANSPOSE_SEMIS));
+                    s.set_param(P_FINE, bipolar_norm(37.0, FINE_CENTS));
+                },
+                44_100.0,
+            ),
+            (
+                "portamento and a crossfaded loop",
+                |s| {
+                    s.set_param(P_PORTA, secs_norm(0.08, PORTA_SECS));
+                    s.set_param(P_LOOP, 1.0);
+                    s.set_param(P_START, 0.1);
+                    s.set_param(P_END, 0.3);
+                    s.set_param(P_XFADE, secs_norm(0.02, XFADE_MS / 1000.0));
+                },
+                SR,
+            ),
+            ("fixed mode", |s| s.set_param(P_MODE, step_norm(MODE_FIXED, 3)), SR),
+        ];
+        let calls: Vec<usize> = (128..FRAMES).step_by(128).collect();
+        let (mut never, mut centre) = (Vec::new(), Vec::new());
+        let mut moved = Vec::new();
+        for (name, set, rate) in settings {
+            let mut a = Sampler::new(SR);
+            set(&mut a);
+            let (x, _) = cut_render(&mut a, &phrase, FRAMES, &calls, false, &[], &data, rate);
+            let mut b = Sampler::new(SR);
+            set(&mut b);
+            let (y, _) = cut_render(&mut b, &centred, FRAMES, &calls, false, &[], &data, rate);
+            assert!(peak(&x) > 0.01, "{name}: silence proves nothing");
+            if let Some(first) = x.iter().zip(&y).position(|(p, q)| p.to_bits() != q.to_bits()) {
+                moved.push(format!("{name}: a wheel told centre moved the render from frame {}", first / 2));
+            }
+            never.extend(x);
+            centre.extend(y);
+        }
+        const BEFORE: u64 = 15_861_334_735_726_270_238;
+        // The hash is aarch64 macOS floats, as every hash pin here is; the
+        // bit-for-bit comparison above holds everywhere.
+        if cfg!(all(target_arch = "aarch64", target_os = "macos")) {
+            let (n, c) = (fnv(&never), fnv(&centre));
+            if n != BEFORE {
+                moved.push(format!("with no wheel, {n} where it was {BEFORE}"));
+            }
+            if c != BEFORE {
+                moved.push(format!("with the wheel told centre, {c} where it was {BEFORE}"));
+            }
+        }
+        assert!(moved.is_empty(), "the glide's arrival moved the kernel at rest:\n{}", moved.join("\n"));
+    }
+
+    /// **A wheel swept across its travel is a glide that lands, not a
+    /// staircase.** The wheel at the bottom before the key goes down, then
+    /// to the top over 200 ms as a keyboard that sends seven bits sends it:
+    /// 128 positions spread over the whole 14-bit travel, 75 frames apart.
+    /// The pitch is read off the read head frame by frame, the finest step
+    /// it can take (`ratios`), at the shipped range of two semitones and at
+    /// twelve:
+    ///
+    /// * in no one frame does it move by more than twice what the sweep
+    ///   moves it per frame on average. Taken as they come, each message is
+    ///   a whole step in one frame, a hundred and twenty-seventh of the
+    ///   travel (3.1 cents at two semitones);
+    /// * 50 ms after the last message it is the range's interval, within a
+    ///   cent, and before the first it was the interval below.
+    ///
+    /// Revert checks performed: the wheel taken at once, no glide (what
+    /// the code at ae288785 measured too), failed at 75.59 times the
+    /// sweep's mean at both ranges, a whole message (3.15 and 18.9 cents)
+    /// in one frame; the glide ten times slower failed on landing, 35.8
+    /// and 215 cents short; both put back, it passes at 1.18 and 1.17
+    /// times, landing 0.02 and 0.15 cents under the interval, which is the
+    /// wheel's own arithmetic: the top of a 14-bit wheel is 8191/8192 of
+    /// its travel.
+    #[test]
+    fn the_samplers_wheel_glides_and_lands() {
+        let start = (0.1 * SR) as usize;
+        let len = (0.2 * SR) as usize;
+        let end = start + len + (0.05 * SR) as usize;
+        // Long enough that the head never reaches the end of it, an octave
+        // up for the whole of the run.
+        let data = tones(48_000);
+        let key = Event::NoteOn { at: 0, key: 60, vel: 1.0 };
+        let mut report = Vec::new();
+        let mut failed = Vec::new();
+        for semis in [2usize, 12] {
+            let mut s = flat();
+            bend_range(&mut s, semis);
+            let (plain, _) = ratios(&mut s, &[(0, key)], end, 60, &data);
+            let rest = mean_ratio(&plain[start..end]);
+            let mut sweep = vec![(0usize, Event::Bend { at: 0, amount: wheel(0) }), (0, key)];
+            for k in 0..128usize {
+                sweep.push((start + k * len / 128, Event::Bend { at: 0, amount: wheel((k * 16383 / 127) as u16) }));
+            }
+            let mut s = flat();
+            bend_range(&mut s, semis);
+            let (ratio, _) = ratios(&mut s, &sweep, end, 60, &data);
+            let cents: Vec<f64> =
+                ratio.iter().map(|r| 1200.0 * (r.expect("the key sounds") / rest).log2()).collect();
+            let travel = (cents[end - 1] - cents[start - 1]) / len as f64;
+            let jump = (start..end).fold(0.0_f64, |m, f| m.max((cents[f] - cents[f - 1]).abs()));
+            let top = 100.0 * semis as f64;
+            let landed = cents[end - 1] - top;
+            let below = cents[start - 1] + top;
+            report.push(format!(
+                "{semis} semitones: largest one-frame pitch move {:.2}x the sweep's mean ({jump:.4} cents against \
+                 {travel:.4}), {below:+.4} cents from the bottom before it, {landed:+.4} cents from the top after it",
+                jump / travel
+            ));
+            if jump > travel * 2.0 || landed.abs() > 1.0 || below.abs() > 1.0 {
+                failed.push(report.last().cloned().unwrap_or_default());
+            }
+        }
+        eprintln!("{}", report.join("\n"));
+        assert!(failed.is_empty(), "the sweep is a staircase, or did not land:\n{}", failed.join("\n"));
+    }
+
+    /// **A key struck with the wheel up starts bent**, not scooping up to
+    /// it: a wheel moved while nothing sounds is taken at once, since there
+    /// is nothing to hear a step. Four ways in: the wheel up half a
+    /// millisecond before the key; on the key's own frame told after the
+    /// key, the order the seat tells a note and a control on one frame
+    /// (`SamplerUnit`); on the key's own frame told before it; and half a
+    /// millisecond before a key in the silence after an earlier note has
+    /// run through its release. Each key's first five milliseconds, frame
+    /// by frame, are within half a cent of the range's two semitones up.
+    ///
+    /// Revert checks performed: the wheel always glided, never taken at
+    /// once, failed all four, 179.5 to 199.2 cents under +200, and took
+    /// `transpose_and_bend_land_on_the_ratio_they_name` down with it (its
+    /// key and its bend share frame 0); silence judged by what sounds once
+    /// the frame's events are told, rather than on the frame before,
+    /// failed the two on the key's own frame by 199.2 cents, and that test
+    /// with them, and passed the other two; both put back, it passes
+    /// within 0.03 cents (the 14-bit wheel's top again).
+    #[test]
+    fn a_key_struck_with_the_wheel_up_starts_bent() {
+        let ms = |m: f32| (m * 0.001 * SR) as usize;
+        let up = Event::Bend { at: 0, amount: wheel(16383) };
+        let key = Event::NoteOn { at: 0, key: 72, vel: 1.0 };
+        let strike = ms(100.0);
+        let again = ms(800.0);
+        // Half a millisecond ahead of the key: too close for a glide to
+        // have landed, so only taking the wheel at once passes.
+        let ahead = 24;
+        let cases: Vec<(&str, Vec<(usize, Event)>, usize, usize)> = vec![
+            ("the wheel up just before the key", vec![(strike - ahead, up), (strike, key)], strike - ahead, strike),
+            ("the wheel up on the key's frame, told after it", vec![(strike, key), (strike, up)], strike, strike),
+            ("the wheel up on the key's frame, told before it", vec![(strike, up), (strike, key)], strike, strike),
+            (
+                "the wheel up after a note has run through its release",
+                vec![(0, on(60)), (ms(50.0), off(60)), (again - ahead, up), (again, key)],
+                again - ahead,
+                again,
+            ),
+        ];
+        let data = tones(96_000);
+        // The shipped dials, so the earlier note has a release to run out.
+        let (plain, _) = ratios(&mut Sampler::new(SR), &[(0, key)], ms(50.0), 72, &data);
+        let rest = mean_ratio(&plain);
+        let mut failed = Vec::new();
+        for (name, events, moved, struck) in cases {
+            let (ratio, heard) = ratios(&mut Sampler::new(SR), &events, struck + ms(5.0), 72, &data);
+            assert!(!heard[moved - 1], "{name}: something was still sounding when the wheel moved");
+            let worst = ratio[struck..]
+                .iter()
+                .map(|r| (1200.0 * (r.expect("the key sounds") / rest).log2() - 200.0).abs())
+                .fold(0.0_f64, f64::max);
+            eprintln!("{name}: the first 5 ms within {worst:.4} cents of +200");
+            if worst > 0.5 {
+                failed.push(format!("{name}: {worst:.3} cents off +200 in the first 5 ms"));
+            }
+        }
+        assert!(failed.is_empty(), "a key struck with the wheel up scooped:\n{}", failed.join("\n"));
+    }
+
+    /// **A bend renders the same called whole or cut anywhere.** The glide
+    /// moves frame by frame inside the render, so where the calls fall must
+    /// not reach it: not inside a sweep, not when the wheel is told on a
+    /// key's frame either side of the key, not when it is told in a silence
+    /// (where it is taken at once), and not when the last voice ends
+    /// mid-glide and the next key comes after a silence with nothing told
+    /// between.
+    ///
+    /// Three phrases after silences with the wheel swept, parked, told in
+    /// the silences and on three strikes, on the shipped dials and with
+    /// portamento over a crossfaded loop; and a key let go with no release
+    /// as an octave's glide begins, gone long before it lands, then a
+    /// second key after a silence. Whole, at 1, 7, 64, 128, 333 and
+    /// 512-frame calls and two runs of random cuts, one with empty calls
+    /// that carry the events on their frame: the same to the bit. And the
+    /// wheel is heard: every render differs from the script without it.
+    ///
+    /// Revert check performed: whether anything sounds worked out once at
+    /// the end of each call instead of each frame failed every script at
+    /// every cut, from its first message (frames 2001 to 3051, up to +3.6
+    /// dB re peak), the whole render having taken every message at once;
+    /// put back, it passes.
+    #[test]
+    fn a_bend_renders_the_same_called_whole_or_cut_anywhere() {
+        let bend = |v: u16| Event::Bend { at: 0, amount: wheel(v) };
+        let pedal = |down: bool| Event::Sustain { at: 0, down };
+        let phrases = vec![
+            (101usize, on(60)),
+            (307, pedal(true)),
+            (1_733, on(67)),
+            (2_903, on(72)),
+            (9_001, off(60)),
+            (14_011, pedal(false)),
+            (15_503, off(67)),
+            (16_127, off(72)),
+            (61_007, on(64)),
+            (61_559, on(71)),
+            (69_443, off(64)),
+            (71_001, off(71)),
+            (117_013, on(76)),
+            (124_999, off(76)),
+        ];
+        let wakes = [61_007, 117_013];
+        let frames = 160_000;
+        let mut bent = Vec::new();
+        // Up from centre across the first chord, then down past it.
+        for k in 0..100 {
+            bent.push((3_000 + k * 50, bend(8192 + (k as u16) * 81)));
+        }
+        for k in 0..40 {
+            bent.push((10_000 + k * 50, bend(16_291 - (k as u16) * 300)));
+        }
+        // As the first phrase's last key comes up, a glide into its
+        // release; then once in the silence, taken at once.
+        bent.push((16_127, bend(0)));
+        bent.push((40_000, bend(12_000)));
+        // On the second phrase's first strike, told before the key; on its
+        // second, told after it; and under it.
+        bent.push((61_007, bend(4_000)));
+        bent.extend(phrases.iter().copied());
+        bent.push((61_559, bend(9_999)));
+        bent.push((65_432, bend(2_222)));
+        // As its last key comes up, and nothing in the silence after.
+        bent.push((71_001, bend(16_383)));
+        // On the third phrase's strike, told after the key, as the seat
+        // tells a note and a control on one frame; then home under it.
+        bent.push((117_013, bend(6_000)));
+        bent.push((120_000, bend(8192)));
+        bent.sort_by_key(|e| e.0);
+
+        let again = 30_000;
+        let let_go = vec![
+            (0usize, on(69)),
+            (2_000, bend(16_383)),
+            (10_000, off(69)),
+            (10_000, bend(0)),
+            (again, on(72)),
+            (again + 8_000, off(72)),
+        ];
+        let unbend = |s: &[(usize, Event)]| -> Vec<(usize, Event)> {
+            s.iter().copied().filter(|e| !matches!(e.1, Event::Bend { .. })).collect()
+        };
+        let data = tones(96_000);
+        let shipped: fn() -> Sampler = || Sampler::new(SR);
+        let glided: fn() -> Sampler = || {
+            let mut s = Sampler::new(SR);
+            s.set_param(P_PORTA, secs_norm(0.08, PORTA_SECS));
+            s.set_param(P_LOOP, 1.0);
+            s.set_param(P_START, 0.1);
+            s.set_param(P_END, 0.3);
+            s.set_param(P_XFADE, secs_norm(0.02, XFADE_MS / 1000.0));
+            s
+        };
+        let gone: fn() -> Sampler = || {
+            let mut s = flat();
+            bend_range(&mut s, 12);
+            s
+        };
+        let cases: Vec<(&str, fn() -> Sampler, &[(usize, Event)], usize, Vec<usize>)> = vec![
+            ("three phrases, the shipped dials", shipped, &bent, frames, wakes.to_vec()),
+            ("three phrases, portamento over a loop", glided, &bent, frames, wakes.to_vec()),
+            ("a key let go mid-glide", gone, &let_go, 50_000, vec![again]),
+        ];
+        let mut moved = Vec::new();
+        for (i, (name, make, script, frames, wakes)) in cases.into_iter().enumerate() {
+            let (whole, slept) = cut_render(&mut make(), script, frames, &[], false, &wakes, &data, SR);
+            assert!(slept, "{name}: still sounding when a phrase began, so no silence was tried");
+            let (plain, _) = cut_render(&mut make(), &unbend(script), frames, &[], false, &[], &data, SR);
+            assert!(
+                whole.iter().zip(&plain).any(|(a, b)| a.to_bits() != b.to_bits()),
+                "{name}: the wheel changed nothing, so nothing was tried"
+            );
+            let peak = peak(&whole);
+            for (how, cuts, empty) in host_cuts(frames, 0x5bd1_e995 ^ i as u32) {
+                let (got, _) = cut_render(&mut make(), script, frames, &cuts, empty, &[], &data, SR);
+                let first = whole.iter().zip(&got).position(|(a, b)| a.to_bits() != b.to_bits());
+                if let Some(first) = first {
+                    let worst = whole.iter().zip(&got).fold(0.0_f32, |m, (a, b)| m.max((a - b).abs()));
+                    let db = 20.0 * (worst / peak).log10();
+                    moved.push(format!("{name}, {how}: from frame {}, {db:.1} dB re peak", first / 2));
+                }
+            }
+        }
+        let moved = moved.join("\n");
+        assert!(moved.is_empty(), "a bend renders differently by where its calls fall:\n{moved}");
     }
 }

@@ -257,6 +257,23 @@ pub const OUT_DC_HZ: f32 = 10.0;
 /// seconds. Long enough to hide a stepper's steps, short enough that a
 /// filter sweep drawn as automation lands where it was drawn.
 pub const SMOOTH_SECS: f32 = 0.008;
+/// **The pitch wheel's glide: the one-pole time constant, in seconds.**
+///
+/// A wheel arrives as a stream of messages a millisecond or more apart,
+/// each a small step, and a keyboard that sends seven bits steps by a
+/// hundred and twenty-seventh of the travel. Taken as they come, a sweep is
+/// a staircase of pitches. Five milliseconds is long against the gap
+/// between messages, so the steps fuse into one glide, and short against
+/// anything a hand does with a wheel. It is the built-in DX7's constant
+/// (`dx7::synth`), so a wheel moved over a layered track glides every
+/// built-in voice on it alike; this module keeps its own copy because it
+/// stands alone with its bench.
+pub const BEND_GLIDE_SECS: f32 = 0.005;
+/// **Where the wheel's glide lands**: within this many semitones of the
+/// wheel (a hundredth of a cent) it is the wheel, exactly. A one-pole only
+/// ever approaches, and a wheel back at centre has to be centre to the
+/// bit, so the instrument at rest is the instrument it was.
+pub const BEND_LANDS: f32 = 1.0e-4;
 
 /// Where poly voices sit across the field before the Spread dial scales
 /// them: the first voice centred, then out alternately by growing steps,
@@ -459,7 +476,22 @@ pub struct Analog {
     /// The ARP switch as the last chunk found it, to notice it MOVING.
     arp_was: ArpMode,
     sustain: bool,
+    /// The pitch wheel as last told, -1..1 of the Bend Range dial.
     bend: f32,
+    /// **Where the wheel's glide has reached, in semitones**: the bend
+    /// every voice plays, following `bend` times the range through a
+    /// one-pole (`BEND_GLIDE_SECS`) a frame at a time, and exactly zero
+    /// for as long as the wheel has never left centre.
+    bend_at: f32,
+    /// The glide's one-pole step per frame.
+    bend_coef: f32,
+    /// The glide for the chunk being rendered, frame by frame: what each
+    /// voice's pitch reads, as the LFO's buffer is.
+    bend_buf: [f32; CHUNK],
+    /// **Anything sounding at the end of the last chunk**: a voice's
+    /// contour still moving or a stolen voice still fading. While nothing
+    /// was, the wheel is taken at once rather than glided (`render_chunk`).
+    sounded: bool,
     wheel: f32,
     pressure: f32,
     age: u32,
@@ -504,6 +536,10 @@ impl Analog {
             arp_was: ArpMode::Off,
             sustain: false,
             bend: 0.0,
+            bend_at: 0.0,
+            bend_coef: 1.0 - (-1.0 / (BEND_GLIDE_SECS * rate)).exp(),
+            bend_buf: [0.0; CHUNK],
+            sounded: false,
             wheel: 0.0,
             pressure: 0.0,
             age: 0,
@@ -589,6 +625,10 @@ impl Analog {
         self.arp.clear();
         self.ensemble.clear();
         self.sustain = false;
+        // Nothing sounds now, so the wheel's glide is where the wheel is,
+        // as it would be after any silence.
+        self.sounded = false;
+        self.bend_at = self.bend_target();
         self.out_x1 = [0.0; 2];
         self.out_dc = [0.0; 2];
     }
@@ -1008,13 +1048,23 @@ impl Analog {
         match e {
             Event::NoteOn { key, vel, .. } => self.note_on(key, vel),
             Event::NoteOff { key, .. } => self.note_off(key),
-            Event::Bend { amount, .. } => self.bend = amount.clamp(-1.0, 1.0),
+            // A wheel that is not a number is a wheel at rest, as the
+            // sampler and the DX7 read one: now that the glide carries the
+            // wheel from one chunk to the next, a NaN kept here would stay
+            // in every voice's pitch for good.
+            Event::Bend { amount, .. } => self.bend = if amount.is_finite() { amount.clamp(-1.0, 1.0) } else { 0.0 },
             Event::Wheel { value, .. } => self.wheel = value.clamp(0.0, 1.0),
             Event::Pressure { value, .. } => self.pressure = value.clamp(0.0, 1.0),
             Event::Sustain { down, .. } => self.set_sustain(down),
             Event::Param { id, value, .. } => self.set_param(id, value),
             Event::AllNotesOff { .. } => self.all_notes_off(),
         }
+    }
+
+    /// Where the wheel puts the pitch, in semitones: its travel times the
+    /// Bend Range dial. What the glide (`bend_at`) heads for.
+    fn bend_target(&self) -> f32 {
+        self.bend * step_index(self.vals[P_BEND_RANGE], 13) as f32
     }
 
     /// The per-chunk view of the dials.
@@ -1029,7 +1079,6 @@ impl Analog {
         };
         let delay = s[P_LFO_DELAY] * LFO_DELAY_SECS;
         let lfo_fade_inc = if delay < 0.001 { 1.0 } else { 1.0 / (delay * self.rate) };
-        let bend_semis = self.bend * step_index(self.vals[P_BEND_RANGE], 13) as f32;
         let spread = match self.voice_mode() {
             VoiceMode::Poly => s[P_SPREAD],
             _ => s[P_UNISON_SPREAD],
@@ -1070,7 +1119,6 @@ impl Analog {
             drift: s[P_DRIFT],
             osc_drift: s[P_OSC_DRIFT],
             tune: (s[P_TUNE] - 0.5) * 2.0 * TUNE_CENTS / 100.0,
-            bend: bend_semis,
             // Square-law depth: the vibrato range sits in the lower half.
             wheel_amt: self.wheel * s[P_MOD_DEPTH] * s[P_MOD_DEPTH],
             pressure_amt: self.pressure * s[P_PRESSURE],
@@ -1153,6 +1201,22 @@ impl Analog {
         for v in self.lfo_buf.iter_mut().take(len) {
             *v = self.lfo.tick(lfo_wave, lfo_inc);
         }
+        // **The wheel for the chunk, glided a frame at a time**, so a
+        // stream of small messages is one glide rather than a staircase of
+        // pitches. Every message cuts the chunk (`render`), so where the
+        // wheel is holds still across this one and the glide is a function
+        // of frames alone, whoever cut the calls. **Taken at once after a
+        // silence**: when nothing was sounding at the end of the last
+        // chunk there is nothing to hear a step, and a key struck with the
+        // wheel already up, on an earlier frame or its own and whichever
+        // was told first, has to start bent rather than scoop up to it.
+        let to = self.bend_target();
+        let mut glided = if self.sounded { self.bend_at } else { to };
+        for b in self.bend_buf.iter_mut().take(len) {
+            glided = glide_step(glided, to, self.bend_coef);
+            *b = glided;
+        }
+        self.bend_at = glided;
 
         // Render between the arpeggiator's events, applying each where it
         // falls; the arp's own list is in order.
@@ -1198,6 +1262,7 @@ impl Analog {
             self.render_span(&vp, pos, until - pos);
             pos = until;
         }
+        self.sounded = self.voices.iter().any(Voice::active) || self.corpses.iter().any(|c| c.left > 0);
 
         // The ensemble, then the output stage: volume, a gentle
         // asymmetric saturation, the DC it makes taken back out.
@@ -1275,6 +1340,7 @@ impl Analog {
         let mode = vp.sem_mode;
         for i in 0..len {
             let lfo = self.lfo_buf[from + i];
+            let bend = self.bend_buf[from + i];
             if self.laned {
                 // Everything before the upsample per voice, then the
                 // mixes into their lanes and up through the bank's pair.
@@ -1283,7 +1349,7 @@ impl Analog {
                 for &v in live {
                     let (g, l) = split(self.voice_lane[usize::from(v)]);
                     let voice = &mut self.voices[usize::from(v)];
-                    mix[g][l] = voice.pre_mix(vp, &ctx, lfo);
+                    mix[g][l] = voice.pre_mix(vp, &ctx, lfo, bend);
                     let (cut, k, damp) = voice.filter_settings();
                     self.bank.cut[g].set(l, cut);
                     self.bank.k[g][l] = k;
@@ -1293,7 +1359,7 @@ impl Analog {
                 for &c in dead {
                     let (g, l) = split(self.corpse_lane[usize::from(c)]);
                     let voice = &mut self.corpses[usize::from(c)].voice;
-                    mix[g][l] = voice.pre_mix(vp, &ctx, lfo);
+                    mix[g][l] = voice.pre_mix(vp, &ctx, lfo, bend);
                     let (cut, k, damp) = voice.filter_settings();
                     self.bank.cut[g].set(l, cut);
                     self.bank.k[g][l] = k;
@@ -1401,10 +1467,10 @@ impl Analog {
             }
             // The scalar road: each voice through its own pair and filter.
             for &v in live {
-                self.voices[usize::from(v)].pre(vp, taps, &ctx, lfo);
+                self.voices[usize::from(v)].pre(vp, taps, &ctx, lfo, bend);
             }
             for &c in dead {
-                self.corpses[usize::from(c)].voice.pre(vp, taps, &ctx, lfo);
+                self.corpses[usize::from(c)].voice.pre(vp, taps, &ctx, lfo, bend);
             }
             for j in 0..4 {
                 for &v in live {
@@ -1480,6 +1546,22 @@ impl Analog {
     }
 }
 
+/// **One frame of the wheel's glide** from `at` toward `to`, by the
+/// one-pole step `coef`, landing on `to` exactly once within `BEND_LANDS`
+/// or once a step no longer moves the float.
+#[inline]
+fn glide_step(at: f32, to: f32, coef: f32) -> f32 {
+    if at == to {
+        return at;
+    }
+    let next = at + coef * (to - at);
+    if next == at || (to - next).abs() <= BEND_LANDS {
+        to
+    } else {
+        next
+    }
+}
+
 /// Where voice `i` of a stack of `n` sits: detune in cents at the
 /// Detune dial's top (scaled by the dial in `prepare`), and its place in
 /// the field before the Spread dial. Symmetric about the centre, the
@@ -1506,6 +1588,8 @@ mod tests {
         Off(u8),
         Pedal(bool),
         Param(u32, f32),
+        /// The pitch wheel, -1..1, as `Event::Bend` carries it.
+        Bend(f32),
     }
 
     /// Render a script through a fresh instrument: `(frame, event)`,
@@ -1529,6 +1613,7 @@ mod tests {
                     Ev::Off(k) => Event::NoteOff { at: off, key: k },
                     Ev::Pedal(d) => Event::Sustain { at: off, down: d },
                     Ev::Param(id, v) => Event::Param { at: off, id, value: v },
+                    Ev::Bend(x) => Event::Bend { at: off, amount: x },
                 });
                 next += 1;
             }
@@ -1658,6 +1743,7 @@ mod tests {
                             Ev::Off(k) => Event::NoteOff { at: off, key: k },
                             Ev::Pedal(d) => Event::Sustain { at: off, down: d },
                             Ev::Param(id, v) => Event::Param { at: off, id, value: v },
+                            Ev::Bend(x) => Event::Bend { at: off, amount: x },
                         });
                         next += 1;
                     }
@@ -2429,5 +2515,517 @@ mod tests {
             }
         }
         assert!((6..=9).contains(&onsets), "{onsets} onsets in a second at 1/16, 120 bpm");
+    }
+
+    // ── the pitch wheel ─────────────────────────────────────────────────
+
+    /// One event of a script as the instrument is handed it, `at` frames
+    /// into its call.
+    fn told(e: Ev, at: usize) -> Event {
+        match e {
+            Ev::On(k, v) => Event::NoteOn { at, key: k, vel: f32::from(v) / 127.0 },
+            Ev::Off(k) => Event::NoteOff { at, key: k },
+            Ev::Pedal(d) => Event::Sustain { at, down: d },
+            Ev::Param(id, v) => Event::Param { at, id, value: v },
+            Ev::Bend(x) => Event::Bend { at, amount: x },
+        }
+    }
+
+    /// A wheel's 14-bit message as `Event::Bend` carries it: the arithmetic
+    /// `AnalogUnit::process_voice` reads a `Control::PITCH_BEND` by.
+    fn wheel(value: u16) -> f32 {
+        (f32::from(value.min(16383)) - 8192.0) / 8192.0
+    }
+
+    /// The Bend Range dial at `semis` semitones.
+    fn bend_range(semis: usize) -> (u32, f32) {
+        (P_BEND_RANGE as u32, semis as f32 / 12.0)
+    }
+
+    /// A render's fingerprint: FNV-1a over the samples' bits.
+    fn fnv(x: &[f32]) -> u64 {
+        let mut h = 0xcbf2_9ce4_8422_2325_u64;
+        for s in x {
+            for b in s.to_bits().to_le_bytes() {
+                h ^= u64::from(b);
+                h = h.wrapping_mul(0x0000_0100_0000_01b3);
+            }
+        }
+        h
+    }
+
+    /// Anything sounding: a voice's contour still moving, or a stolen
+    /// voice still fading.
+    fn sounding(synth: &Analog) -> bool {
+        synth.voices.iter().any(Voice::active) || synth.corpses.iter().any(|c| c.left > 0)
+    }
+
+    /// **Stereo render of a script, the calls cut at every frame of
+    /// `cuts`**, each event handed to the call its frame falls in at its
+    /// offset there; no cuts is the whole performance in one call. With
+    /// `empty`, a call of no frames goes at every cut as well. `laned`
+    /// picks the filters' road. Answers too whether the instrument was
+    /// quiet at every frame of `asleep`, each of which is a cut, so a
+    /// script whose silences end nothing cannot pass for one that tries a
+    /// silence.
+    fn cut_render(
+        laned: bool,
+        setup: &[(u32, f32)],
+        events: &[(usize, Ev)],
+        frames: usize,
+        cuts: &[usize],
+        empty: bool,
+        asleep: &[usize],
+    ) -> (Vec<f32>, bool) {
+        let mut synth = Analog::new(SR);
+        synth.set_laned(laned);
+        synth.set_all(setup);
+        let mut evs = events.to_vec();
+        evs.sort_by_key(|e| e.0);
+        let mut edges: Vec<usize> =
+            cuts.iter().chain(asleep).copied().filter(|&f| f > 0 && f < frames).collect();
+        edges.push(frames);
+        edges.sort_unstable();
+        edges.dedup();
+        let mut out = vec![0.0_f32; frames * 2];
+        let (mut from, mut next, mut slept) = (0usize, 0usize, true);
+        for to in edges {
+            if asleep.contains(&from) {
+                slept &= !sounding(&synth);
+            }
+            if empty {
+                synth.render(&mut out[from * 2..from * 2], 0, 2, &[], Transport::default());
+            }
+            let mut call = Vec::new();
+            while next < evs.len() && evs[next].0 < to {
+                call.push(told(evs[next].1, evs[next].0 - from));
+                next += 1;
+            }
+            synth.render(&mut out[from * 2..to * 2], to - from, 2, &call, Transport::default());
+            from = to;
+        }
+        (out, slept)
+    }
+
+    /// **The calls a host might make**: fixed lengths from frame 0, as a
+    /// device buffer, the look-ahead's grain or an export's chunk falls,
+    /// and two runs of random lengths from 1 to 700 frames, the second with
+    /// a call of no frames at every cut.
+    fn host_cuts(frames: usize, seed: u32) -> Vec<(String, Vec<usize>, bool)> {
+        let mut out: Vec<(String, Vec<usize>, bool)> = [1usize, 7, 32, 64, 128, 333, 512]
+            .into_iter()
+            .map(|k| (format!("{k}-frame calls"), (k..frames).step_by(k).collect(), false))
+            .collect();
+        let mut x = seed | 1;
+        for empty in [false, true] {
+            let (mut at, mut cuts) = (0, Vec::new());
+            loop {
+                x ^= x << 13;
+                x ^= x >> 17;
+                x ^= x << 5;
+                at += 1 + (x % 700) as usize;
+                if at >= frames {
+                    break;
+                }
+                cuts.push(at);
+            }
+            let how = if empty { "random cuts and empty calls" } else { "random cuts" };
+            out.push((how.to_owned(), cuts, empty));
+        }
+        out
+    }
+
+    /// **The pitch a frame at a time**: the instrument rendered one frame
+    /// a call, each event told on its frame, and how far oscillator one of
+    /// the voice sounding `key` advanced on each frame, in cycles; `None`
+    /// on a frame no voice sounds it. The oscillators work out their
+    /// frequency every sample, so a frame is the finest step the pitch can
+    /// take. Answers too whether anything was sounding after each frame.
+    fn advances(setup: &[(u32, f32)], events: &[(usize, Ev)], frames: usize, key: u8) -> (Vec<Option<f64>>, Vec<bool>) {
+        let mut synth = Analog::new(SR);
+        synth.set_all(setup);
+        let mut evs = events.to_vec();
+        evs.sort_by_key(|e| e.0);
+        let mut next = 0;
+        let mut frame = [0.0_f32; 2];
+        let (mut adv, mut heard) = (Vec::with_capacity(frames), Vec::with_capacity(frames));
+        for f in 0..frames {
+            let mut call = Vec::new();
+            while next < evs.len() && evs[next].0 <= f {
+                call.push(told(evs[next].1, 0));
+                next += 1;
+            }
+            let before: Vec<f32> = synth.voices.iter().map(|v| v.osc_phase(0)).collect();
+            synth.render(&mut frame, 1, 2, &call, Transport::default());
+            let slot = synth.voices.iter().position(|v| v.active() && v.key == key);
+            adv.push(slot.map(|i| {
+                let a = f64::from(synth.voices[i].osc_phase(0)) - f64::from(before[i]);
+                if a < 0.0 { a + 1.0 } else { a }
+            }));
+            heard.push(sounding(&synth));
+        }
+        (adv, heard)
+    }
+
+    /// The mean of a run of advances, every one of which has to be there.
+    fn mean_advance(adv: &[Option<f64>]) -> f64 {
+        adv.iter().map(|a| a.expect("the key sounds")).sum::<f64>() / adv.len() as f64
+    }
+
+    /// **The wheel at rest is the Analog it was, to the bit.** A chord,
+    /// the pedal under its release, a silence and one more key, rendered
+    /// in the callback's 128-frame blocks on the clean voicing, the shipped
+    /// defaults and every factory sound (mono, unison and poly, glide, the
+    /// arpeggiator and the ensemble among them), with no wheel ever told
+    /// and with the wheel told centre before the first key, on a strike,
+    /// under the pedal, off the 32-frame grid under the chord, on a
+    /// release, in the silence and on the last key. Every hash is the one
+    /// the instrument rendered for that script before its wheel glided,
+    /// taken from the code at ae288785 with this same test. Bits, because
+    /// the rest state is a promise to every export and every render golden
+    /// made before the glide arrived.
+    ///
+    /// **Centre is not silent on the shipped Osc Drift, and was not
+    /// before.** Any event cuts the chunk it lands in and the wander steps
+    /// once per chunk, so the centre told at 12,345 moved the defaults and
+    /// the factory sounds from frame 12,406 at ae288785 too: each script is
+    /// pinned to its own hash. With Osc Drift off (the clean voicing) the
+    /// two scripts are also held to each other, bit for bit.
+    ///
+    /// Revert check performed: the pitch's division by twelve in
+    /// `Voice::pre_mix` written as a multiplication by its reciprocal, a
+    /// one-ulp change on the line the wheel joins, failed on the factory
+    /// sounds, both scripts ("with no wheel, 17198788227662144903 where it
+    /// was 11912837716491361385"; the clean voicing and the defaults play
+    /// keys where the two spellings round alike, and came out the same);
+    /// put back, it passes.
+    #[test]
+    fn a_wheel_at_rest_is_the_analog_it_was() {
+        let phrase = vec![
+            (100usize, Ev::On(48, 100)),
+            (100, Ev::On(60, 90)),
+            (160, Ev::On(64, 110)),
+            (220, Ev::On(67, 80)),
+            (5_000, Ev::Pedal(true)),
+            (9_000, Ev::Off(48)),
+            (12_000, Ev::Off(60)),
+            (14_000, Ev::Pedal(false)),
+            (20_000, Ev::Off(64)),
+            (24_000, Ev::Off(67)),
+            (48_000, Ev::On(72, 100)),
+            (60_000, Ev::Off(72)),
+        ];
+        let mut centred = phrase.clone();
+        for f in [0, 160, 5_000, 12_345, 24_000, 36_000, 48_000] {
+            centred.push((f, Ev::Bend(wheel(8192))));
+        }
+        const FRAMES: usize = 84_000;
+        // Each set: its voicings, the hash with no wheel and the hash with
+        // centre told, and whether those two renders are one.
+        let sets: Vec<(&str, Vec<Vec<(u32, f32)>>, u64, u64, bool)> = vec![
+            ("the clean voicing", vec![CLEAN.to_vec()], 787_369_572_408_644_277, 787_369_572_408_644_277, true),
+            ("the shipped defaults", vec![Vec::new()], 14_250_307_722_208_609_389, 18_030_756_686_642_344_875, false),
+            (
+                "the twenty-four factory sounds",
+                presets::FACTORY.iter().map(presets::Factory::by_id).collect(),
+                11_912_837_716_491_361_385,
+                11_993_354_864_516_132_364,
+                false,
+            ),
+        ];
+        let mut moved = Vec::new();
+        for (set, setups, never_was, centre_was, one) in sets {
+            let (mut never, mut centre) = (Vec::new(), Vec::new());
+            for s in &setups {
+                never.extend(script(s, &phrase, FRAMES));
+                centre.extend(script(s, &centred, FRAMES));
+            }
+            assert!(peak(&never) > 0.01, "{set}: silence proves nothing");
+            if one {
+                let first = never.iter().zip(&centre).position(|(a, b)| a.to_bits() != b.to_bits());
+                if let Some(first) = first {
+                    moved.push(format!("{set}: a wheel told centre moved the render from frame {}", first / 2));
+                }
+            }
+            // The hashes are aarch64 macOS floats, as every hash pin here
+            // is; the bit-for-bit comparison above holds everywhere.
+            if cfg!(all(target_arch = "aarch64", target_os = "macos")) {
+                let (n, c) = (fnv(&never), fnv(&centre));
+                if n != never_was {
+                    moved.push(format!("{set}: with no wheel, {n} where it was {never_was}"));
+                }
+                if c != centre_was {
+                    moved.push(format!("{set}: with the wheel told centre, {c} where it was {centre_was}"));
+                }
+            }
+        }
+        assert!(moved.is_empty(), "the glide's arrival moved the instrument at rest:\n{}", moved.join("\n"));
+    }
+
+    /// **A wheel swept across its travel is a glide that lands, not a
+    /// staircase.** The wheel at the bottom before the key goes down, then
+    /// to the top over 200 ms as a keyboard that sends seven bits sends it:
+    /// 128 positions spread over the whole 14-bit travel, 75 frames apart.
+    /// The pitch is read off oscillator one's advance frame by frame, the
+    /// finest step it can take (`advances`), at the shipped range of two
+    /// semitones and at twelve:
+    ///
+    /// * in no one frame does it move by more than twice what the sweep
+    ///   moves it per frame on average. Taken as they come, each message is
+    ///   a whole step in one frame, a hundred and twenty-seventh of the
+    ///   travel (3.1 cents at two semitones);
+    /// * 50 ms after the last message it is the range's interval, within a
+    ///   cent, and before the first it was the interval below.
+    ///
+    /// Revert checks performed: the wheel taken at once, no glide (what
+    /// the code at ae288785 measured too), failed at 75.65 times the
+    /// sweep's mean at two semitones and 75.60 at twelve, a whole message
+    /// (3.15 and 18.9 cents) in one frame; the glide ten times slower
+    /// failed on landing, 35.8 and 215 cents short; both put back, it
+    /// passes at 1.24 and 1.18 times, landing 0.02 and 0.15 cents under
+    /// the interval, which is the wheel's own arithmetic: the top of a
+    /// 14-bit wheel is 8191/8192 of its travel.
+    #[test]
+    fn the_analogs_wheel_glides_and_lands() {
+        // C7 on the 8' range, so a frame's advance is long against the
+        // phase's own float step and the pitch reads clean to a few
+        // thousandths of a cent per frame.
+        const KEY: u8 = 96;
+        let start = secs(0.1);
+        let len = ms(200.0);
+        let end = start + len + ms(50.0);
+        let mut report = Vec::new();
+        let mut failed = Vec::new();
+        for semis in [2usize, 12] {
+            let mut setup = CLEAN.to_vec();
+            setup.push(bend_range(semis));
+            let (plain, _) = advances(&setup, &[(0, Ev::On(KEY, 100))], end, KEY);
+            let rest = mean_advance(&plain[start..end]);
+            let mut sweep = vec![(0usize, Ev::Bend(wheel(0))), (0, Ev::On(KEY, 100))];
+            for k in 0..128usize {
+                sweep.push((start + k * len / 128, Ev::Bend(wheel((k * 16383 / 127) as u16))));
+            }
+            let (adv, _) = advances(&setup, &sweep, end, KEY);
+            let cents: Vec<f64> =
+                adv.iter().map(|a| 1200.0 * (a.expect("the key sounds") / rest).log2()).collect();
+            let travel = (cents[end - 1] - cents[start - 1]) / len as f64;
+            let jump = (start..end).fold(0.0_f64, |m, f| m.max((cents[f] - cents[f - 1]).abs()));
+            let top = 100.0 * semis as f64;
+            let landed = cents[end - 1] - top;
+            let below = cents[start - 1] + top;
+            report.push(format!(
+                "{semis} semitones: largest one-frame pitch move {:.2}x the sweep's mean ({jump:.4} cents against \
+                 {travel:.4}), {below:+.4} cents from the bottom before it, {landed:+.4} cents from the top after it",
+                jump / travel
+            ));
+            if jump > travel * 2.0 || landed.abs() > 1.0 || below.abs() > 1.0 {
+                failed.push(report.last().cloned().unwrap_or_default());
+            }
+        }
+        eprintln!("{}", report.join("\n"));
+        assert!(failed.is_empty(), "the sweep is a staircase, or did not land:\n{}", failed.join("\n"));
+    }
+
+    /// **A key struck with the wheel up starts bent**, not scooping up to
+    /// it: a wheel moved while nothing sounds is taken at once, since there
+    /// is nothing to hear a step. Four ways in: the wheel up half a
+    /// millisecond before the key; on the key's own frame told after the
+    /// key, the order the seat tells a note and a control on one frame
+    /// (`AnalogUnit`); on the key's own frame told before it; and half a
+    /// millisecond before a key in the silence after an earlier note has
+    /// rung out. Each key's first five milliseconds, frame by frame, are
+    /// within half a cent of the range's two semitones up.
+    ///
+    /// Revert checks performed: the wheel always glided, never taken at
+    /// once, failed all four, 180.2 to 199.2 cents under +200; silence
+    /// judged by what sounds once the frame's events are told, rather than
+    /// at the end of the chunk before, failed the two on the key's own
+    /// frame by 199.2 cents and passed the other two; both put back, it
+    /// passes within 0.03 cents (the 14-bit wheel's top again).
+    #[test]
+    fn a_key_struck_with_the_wheel_up_starts_bent() {
+        const KEY: u8 = 96;
+        let up = Ev::Bend(wheel(16383));
+        let strike = secs(0.1);
+        let again = secs(1.5);
+        // Half a millisecond ahead of the key: too close for a glide to
+        // have landed, so only taking the wheel at once passes.
+        let ahead = 24;
+        let cases: Vec<(&str, Vec<(usize, Ev)>, usize, usize)> = vec![
+            ("the wheel up just before the key", vec![(strike - ahead, up), (strike, Ev::On(KEY, 100))], strike - ahead, strike),
+            (
+                "the wheel up on the key's frame, told after it",
+                vec![(strike, Ev::On(KEY, 100)), (strike, up)],
+                strike,
+                strike,
+            ),
+            (
+                "the wheel up on the key's frame, told before it",
+                vec![(strike, up), (strike, Ev::On(KEY, 100))],
+                strike,
+                strike,
+            ),
+            (
+                "the wheel up after a note has rung out",
+                vec![(0, Ev::On(60, 100)), (ms(50.0), Ev::Off(60)), (again - ahead, up), (again, Ev::On(KEY, 100))],
+                again - ahead,
+                again,
+            ),
+        ];
+        let (plain, _) = advances(CLEAN, &[(0, Ev::On(KEY, 100))], ms(50.0), KEY);
+        let rest = mean_advance(&plain);
+        let mut failed = Vec::new();
+        for (name, events, moved, struck) in cases {
+            let (adv, heard) = advances(CLEAN, &events, struck + ms(5.0), KEY);
+            assert!(!heard[moved - 1], "{name}: something was still sounding when the wheel moved");
+            let worst = adv[struck..]
+                .iter()
+                .map(|a| (1200.0 * (a.expect("the key sounds") / rest).log2() - 200.0).abs())
+                .fold(0.0_f64, f64::max);
+            eprintln!("{name}: the first 5 ms within {worst:.4} cents of +200");
+            if worst > 0.5 {
+                failed.push(format!("{name}: {worst:.3} cents off +200 in the first 5 ms"));
+            }
+        }
+        assert!(failed.is_empty(), "a key struck with the wheel up scooped:\n{}", failed.join("\n"));
+    }
+
+    /// **A bend renders the same called whole or cut anywhere.** The glide
+    /// moves frame by frame inside the render, so where the calls fall must
+    /// not reach it: not inside a sweep, not when the wheel is told on a
+    /// key's frame either side of the key, not when it is told in a silence
+    /// (where it is taken at once), and not when the last voice dies
+    /// mid-glide and the next key comes after a silence with nothing told
+    /// between.
+    ///
+    /// Two scripts. Three phrases after silences with the wheel swept,
+    /// parked, told in the silences and on three strikes (before the key,
+    /// and after it as the seat tells a note and a control on one frame);
+    /// and a fast release let go as an octave's glide begins, dead long
+    /// before it lands, then a second key after a silence. Whole, at 1, 7,
+    /// 32, 64, 128, 333 and 512-frame calls and two runs of random cuts,
+    /// one with empty calls: the same to the bit. The filters' scalar road
+    /// renders each the same as the laned one, and the wheel is heard:
+    /// every render differs from the script without it.
+    ///
+    /// **Off its 32-frame grid the Analog is not exact, wheel or no wheel,
+    /// and that is the instrument's.** Measured before the glide existed:
+    /// the oscillators' slow wander steps once per chunk
+    /// (`Voice::wander_step`) and a call that ends inside a chunk cuts it,
+    /// so at the shipped Osc Drift 1, 7 and 333-frame calls differed from
+    /// the first strike, -20 to -32 dB re peak; and a voice that falls
+    /// silent inside a span ticks on to the span's end (`render_span`), so
+    /// a voice used again after a silence starts from a phase that depends
+    /// on where the call ended: a mono line at 1 and 7-frame calls
+    /// differed from its first strike after a silence, +5.2 dB re peak.
+    /// So the phrases are held to any cut with Osc Drift off on the poly
+    /// side, where no voice is used twice, and with the shipped defaults
+    /// and as a mono line gliding to calls on the grid: 32, 64, 128 and
+    /// 512 frames, the ones a device, the look-ahead and an export make.
+    ///
+    /// Revert check performed: whether anything sounds worked out once at
+    /// the end of each call instead of each chunk failed every script at
+    /// every cut, from its first message (frames 2037 to 3108, up to +4.8
+    /// dB re peak), the whole render having taken every message at once;
+    /// put back, it passes.
+    #[test]
+    fn a_bend_renders_the_same_called_whole_or_cut_anywhere() {
+        let phrases = vec![
+            (101usize, Ev::On(60, 100)),
+            (307, Ev::Pedal(true)),
+            (1_733, Ev::On(67, 90)),
+            (2_903, Ev::On(72, 110)),
+            (9_001, Ev::Off(60)),
+            (14_011, Ev::Pedal(false)),
+            (15_503, Ev::Off(67)),
+            (16_127, Ev::Off(72)),
+            (61_007, Ev::On(64, 100)),
+            (61_559, Ev::On(71, 100)),
+            (69_443, Ev::Off(64)),
+            (71_001, Ev::Off(71)),
+            (117_013, Ev::On(76, 100)),
+            (124_999, Ev::Off(76)),
+        ];
+        let wakes = [61_007, 117_013];
+        let frames = 160_000;
+        let mut bent = Vec::new();
+        // Up from centre across the first chord, then down past it.
+        for k in 0..100 {
+            bent.push((3_000 + k * 50, Ev::Bend(wheel(8192 + (k as u16) * 81))));
+        }
+        for k in 0..40 {
+            bent.push((10_000 + k * 50, Ev::Bend(wheel(16_291 - (k as u16) * 300))));
+        }
+        // As the first phrase's last key comes up, a glide into its
+        // release; then once in the silence, taken at once.
+        bent.push((16_127, Ev::Bend(wheel(0))));
+        bent.push((40_000, Ev::Bend(wheel(12_000))));
+        // On the second phrase's first strike, told before the key; on its
+        // second, told after it; and under it.
+        bent.push((61_007, Ev::Bend(wheel(4_000))));
+        bent.extend(phrases.iter().copied());
+        bent.push((61_559, Ev::Bend(wheel(9_999))));
+        bent.push((65_432, Ev::Bend(wheel(2_222))));
+        // As its last key comes up, and nothing in the silence after.
+        bent.push((71_001, Ev::Bend(wheel(16_383))));
+        // On the third phrase's strike, told after the key, as the seat
+        // tells a note and a control on one frame; then home under it.
+        bent.push((117_013, Ev::Bend(wheel(6_000))));
+        bent.push((120_000, Ev::Bend(wheel(8192))));
+        bent.sort_by_key(|e| e.0);
+
+        let no_wander = vec![(P_OSC_DRIFT as u32, 0.0)];
+        let line = vec![(P_VOICE_MODE as u32, 0.0), (P_GLIDE as u32, 0.3)];
+        let mut fast = CLEAN.to_vec();
+        fast.push((P_A_RELEASE as u32, 0.0));
+        fast.push(bend_range(12));
+        let again = 30_000;
+        let let_go = vec![
+            (0usize, Ev::On(69, 100)),
+            (2_000, Ev::Bend(wheel(16_383))),
+            (10_000, Ev::Off(69)),
+            (10_000, Ev::Bend(wheel(0))),
+            (again, Ev::On(72, 100)),
+            (again + 8_000, Ev::Off(72)),
+        ];
+        let unbend = |s: &[(usize, Ev)]| -> Vec<(usize, Ev)> {
+            s.iter().copied().filter(|e| !matches!(e.1, Ev::Bend(_))).collect()
+        };
+        let all = host_cuts(frames, 0x5bd1_e995);
+        let grid: Vec<(String, Vec<usize>, bool)> =
+            all.iter().filter(|(how, ..)| ["32-", "64-", "128-", "512-"].iter().any(|g| how.starts_with(g))).cloned().collect();
+        let cases: Vec<(&str, Vec<(u32, f32)>, &[(usize, Ev)], usize, Vec<usize>, Vec<(String, Vec<usize>, bool)>)> = vec![
+            ("three phrases, Osc Drift off", no_wander, &bent, frames, wakes.to_vec(), all),
+            ("a fast release let go mid-glide", fast, &let_go, 50_000, vec![again], host_cuts(50_000, 0x1b87_3593)),
+            ("three phrases, the shipped defaults, on the grid", Vec::new(), &bent, frames, wakes.to_vec(), grid.clone()),
+            ("a mono line gliding, on the grid", line, &bent, frames, wakes.to_vec(), grid),
+        ];
+        let mut moved = Vec::new();
+        for (name, setup, script, frames, wakes, cuts) in cases {
+            let (whole, slept) = cut_render(true, &setup, script, frames, &[], false, &wakes);
+            assert!(slept, "{name}: still sounding when a phrase began, so no silence was tried");
+            let (plain, _) = cut_render(true, &setup, &unbend(script), frames, &[], false, &[]);
+            assert!(
+                whole.iter().zip(&plain).any(|(a, b)| a.to_bits() != b.to_bits()),
+                "{name}: the wheel changed nothing, so nothing was tried"
+            );
+            let peak = whole.iter().fold(0.0_f32, |m, s| m.max(s.abs()));
+            let (scalar, _) = cut_render(false, &setup, script, frames, &[], false, &[]);
+            let roads = whole.iter().zip(&scalar).position(|(a, b)| a.to_bits() != b.to_bits());
+            if let Some(first) = roads {
+                moved.push(format!("{name}: the scalar road differs from the laned from frame {}", first / 2));
+            }
+            for (how, cuts, empty) in cuts {
+                let (got, _) = cut_render(true, &setup, script, frames, &cuts, empty, &[]);
+                let first = whole.iter().zip(&got).position(|(a, b)| a.to_bits() != b.to_bits());
+                if let Some(first) = first {
+                    let worst = whole.iter().zip(&got).fold(0.0_f32, |m, (a, b)| m.max((a - b).abs()));
+                    let db = 20.0 * (worst / peak).log10();
+                    moved.push(format!("{name}, {how}: from frame {}, {db:.1} dB re peak", first / 2));
+                }
+            }
+        }
+        let moved = moved.join("\n");
+        assert!(moved.is_empty(), "a bend renders differently by where its calls fall:\n{moved}");
     }
 }
