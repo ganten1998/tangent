@@ -68093,11 +68093,21 @@ mod clip_wheel_pin {
     /// and every pinned take before this (`strikes::the_analog_the_sampler_
     /// and_the_kit_render_what_they_did` among them) passes unchanged too.
     ///
+    /// **The Analog's listening take is pinned a commit later than the
+    /// rest.** The Analog's wheel began to glide on main while this was
+    /// being built (`analog::BEND_GLIDE_SECS`), and a swept live wheel under
+    /// a live key is the one take here that hears it: e0c7dddc739eb8c5 on
+    /// the commit this branch began on, e6c30c50e85eb871 with the glide.
+    /// The second is the pin, computed from these lines (less the empty
+    /// wheel) on main as it stood with the glide and before a clip could
+    /// hold a wheel (7d46975f), where the other seven came out as they are
+    /// below.
+    ///
     /// Revert check, run: today's road made to state a centre at the head of
     /// every listening span failed both listening takes: "Dx7, listening
     /// 256, the live wheel swept under a live key: 82c5f1eadcbbab65 (was
     /// 26eb7d027608c601)" and the Analog's c9be11898c549054 (was
-    /// e0c7dddc739eb8c5).
+    /// e0c7dddc739eb8c5, before the glide).
     #[test]
     #[cfg_attr(
         not(all(target_arch = "aarch64", target_os = "macos")),
@@ -68112,7 +68122,7 @@ mod clip_wheel_pin {
             ("Analog, export", "5da9cf242af06334"),
             ("Analog, playback 256 AUTO from 15,100", "b25a5b4f8d5c9a74"),
             ("Analog, playback 64 off from 1,100", "4c6ed46478059297"),
-            ("Analog, listening 256, the live wheel swept under a live key", "e0c7dddc739eb8c5"),
+            ("Analog, listening 256, the live wheel swept under a live key", "e6c30c50e85eb871"),
         ];
         let got = takes();
         assert_eq!(got.len(), want.len());
