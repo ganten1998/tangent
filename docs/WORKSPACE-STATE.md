@@ -6,14 +6,17 @@ to each item since.
 
 ## Working baseline
 
-- Main is 5.3.1-dev. The installed application is a notarized build of main
-  (2026-11-10); nothing on main since 5.3.0 has been released or pushed.
-- One normal checkout: this repository. Two lane checkouts are still on
-  disk under `~/Library/Caches/` (`tangent-lane-arrange`,
-  `tangent-lane-melody-m1`), each with a build directory beside it
-  (`tangent-arrange-target`, `tangent-melody-m1-target`, about 12 GB
-  together). Everything they held is merged except the branch named under
-  "Held back" below; remove them when that is settled.
+- Main is 5.3.1-dev and is pushed to `origin` (2026-11-11). Nothing on it
+  since 5.3.0 has been released, and the GitHub mirror only receives
+  releases. The newest build is a notarized universal build of main made on
+  2026-11-11 (`dist/`), holding everything this page calls built. It
+  installs when Tangent is next closed, so compare the date of the binary
+  in `/Applications/Tangent.app` with the one in `dist/` before assuming
+  which is running.
+- One normal checkout: this repository, and no lane checkouts. The lanes of
+  2026-11-11 are merged and their checkouts and build directories removed;
+  the branch named under "Held back" below is a ref only, and wants main
+  merged into it again before it is taken.
 - The suite is compiled at opt-level 1 and `scripts/check.sh` runs its
   thirteen legs side by side: about four minutes at full priority and
   twenty-three at utility. While Tangent itself is open, run cargo and the
