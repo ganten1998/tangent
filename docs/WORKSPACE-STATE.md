@@ -9,10 +9,9 @@ to each item since.
 - Main is 5.3.1-dev and is pushed to `origin` (2026-11-11). Nothing on it
   since 5.3.0 has been released, and the GitHub mirror only receives
   releases. The newest build is a notarized universal build of main made on
-  2026-11-11 (`dist/`), holding everything this page calls built. It
-  installs when Tangent is next closed, so compare the date of the binary
-  in `/Applications/Tangent.app` with the one in `dist/` before assuming
-  which is running.
+  2026-11-11 (`dist/`), holding everything this page calls built. It was
+  installed to `/Applications` on 2026-11-12, when the session that had
+  been open since the afternoon before was closed.
 - One normal checkout: this repository, and no lane checkouts. The lanes of
   2026-11-11 are merged and their checkouts and build directories removed;
   the branch named under "Held back" below is a ref only, and wants main
@@ -25,7 +24,10 @@ to each item since.
   enough. On 2026-11-11 a session logged four dropouts in seventy minutes
   with clamped builds running throughout, about the rate the sessions of
   the two days before logged, and whether builds ran during those is not on
-  record. A helper that checks for the app must really prefix the command:
+  record. The same session logged three more in ten minutes the next
+  morning with no build running at all, so builds are not the whole of it
+  (see the dropout item under "Found since"). A helper that checks for the
+  app must really prefix the command:
   one that tested inside a subshell ran a third of a lane's builds at full
   priority that day.
 
@@ -42,8 +44,9 @@ to each item since.
 
   Seen on the owner's desk on 2026-11-11: both launches that day logged the
   condition within four seconds of opening (132 frames, 3.0 ms), the first
-  for 31 seconds and the second from 21:28:31Z with no end logged in the
-  two hours after. The report is of the desk's state, not of sound: it is on
+  for 31 seconds and the second from 21:28:31Z until 12:22:09Z the next
+  morning, close to fifteen hours. The report is of the desk's state, not
+  of sound: it is on
   whenever an armed live input is more than half kept out of the room under
   a folder chain that delays. The reason the line prints ("its strip is
   muted or soloed out") is what it falls back to whenever monitoring is on
@@ -161,6 +164,13 @@ Found since and not done:
   `instrument.rs`). What does make them is not known. Every `audio
   dropouts:` line in the log now ends with what the render did meanwhile,
   so the next launch that logs one says whether a block of ours ran long.
+  A lead, not followed: of the eight dropout lines the session of
+  2026-11-11 logged in sixteen hours, four fall within a minute of another
+  program's playback on the interface stopping (the system's power log
+  keeps `coreaudiod`'s sleep assertions per device, `pmset -g log`), where
+  an instant of that session taken at random does so 3.4% of the time.
+  Three of the eight came in ten minutes with no build running and other
+  programs starting and stopping sound.
 - The fix to the vendored cpal's macOS host (`tangent-record/vendor/
   README.md`, the seventh change) needs nothing sent upstream: cpal's
   `master` already reads that way. It goes when the vendored version does.
