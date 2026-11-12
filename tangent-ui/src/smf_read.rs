@@ -7,7 +7,7 @@
 //! file dragged out of a DAW or a download actually uses. SMPTE division
 //! is refused honestly rather than mis-timed.
 
-use crate::arrangement::{ArrNote, ArrPedal};
+use crate::arrangement::{ArrBend, ArrNote, ArrPedal};
 
 /// What a `.mid` file becomes: clip-relative notes and the span they
 /// cover, in the seconds everything else in the document speaks.
@@ -17,6 +17,10 @@ pub struct MidiImport {
     /// most piano parts lean on it; dropping it on the way in made an
     /// imported part play drier than the file it came from.
     pub pedal: Vec<ArrPedal>,
+    /// The pitch wheel, sorted, by the pedal's rule: every track and every
+    /// channel, merged onto the one line a clip has. A bent line brought in
+    /// straight would be the pedal's old fault again.
+    pub bend: Vec<ArrBend>,
     pub len_s: f64,
 }
 
@@ -62,6 +66,8 @@ enum Ev {
     Off { key: u8 },
     /// One of the three pedals, at its raw value — half-pedalling included.
     Pedal { cc: u8, value: u8 },
+    /// The pitch wheel's travel from centre, -8192..=8191.
+    Bend(i16),
     Tempo(u32),
 }
 
@@ -124,9 +130,9 @@ pub fn read(bytes: &[u8]) -> Option<MidiImport> {
                     let _vel = c.u8()?;
                     evs.push((at, Ev::Off { key: first & 0x7F }));
                 }
-                // Two-byte channel messages. Aftertouch and pitch bend have
-                // nowhere to land in a clip; a control change might be a
-                // pedal, which does.
+                // Two-byte channel messages. Aftertouch has nowhere to land
+                // in a clip; a control change might be a pedal, and the pitch
+                // wheel has a list of its own, both of which do.
                 0xB0 => {
                     let value = c.u8()? & 0x7F;
                     let cc = first & 0x7F;
@@ -134,7 +140,13 @@ pub fn read(bytes: &[u8]) -> Option<MidiImport> {
                         evs.push((at, Ev::Pedal { cc, value }));
                     }
                 }
-                0xA0 | 0xE0 => {
+                // The wheel's fourteen bits, LSB first, less its centre.
+                0xE0 => {
+                    let msb = c.u8()? & 0x7F;
+                    let value = ((i16::from(msb) << 7) | i16::from(first & 0x7F)) - 8192;
+                    evs.push((at, Ev::Bend(value)));
+                }
+                0xA0 => {
                     let _ = c.u8()?;
                 }
                 // One data byte, already taken as `first`.
@@ -180,6 +192,9 @@ pub fn read(bytes: &[u8]) -> Option<MidiImport> {
             // it — the order a sampler hears decides whether the first
             // attack is damped.
             Ev::Pedal { .. } => 2,
+            // The wheel beside it, for the same reason: a bend written on
+            // the beat is the pitch the note on that beat starts at.
+            Ev::Bend(_) => 2,
             Ev::On { .. } => 3,
         })
     });
@@ -187,6 +202,7 @@ pub fn read(bytes: &[u8]) -> Option<MidiImport> {
     // Ticks to seconds by walking the tempo segments once.
     let mut notes: Vec<ArrNote> = Vec::new();
     let mut pedal: Vec<ArrPedal> = Vec::new();
+    let mut bend: Vec<ArrBend> = Vec::new();
     let mut open: Vec<(u8, u8, f64)> = Vec::new(); // key, vel, start_s
     let mut us_per_qn: f64 = 500_000.0;
     let (mut tick0, mut s0) = (0u64, 0.0f64);
@@ -201,6 +217,7 @@ pub fn read(bytes: &[u8]) -> Option<MidiImport> {
             }
             Ev::On { key, vel } => open.push((key, vel, s)),
             Ev::Pedal { cc, value } => pedal.push(ArrPedal { at_s: s, cc, value }),
+            Ev::Bend(value) => bend.push(ArrBend { at_s: s, value }),
             Ev::Off { key } => {
                 if let Some(i) = open.iter().position(|(k, ..)| *k == key) {
                     let (_, vel, from) = open.swap_remove(i);
@@ -227,7 +244,8 @@ pub fn read(bytes: &[u8]) -> Option<MidiImport> {
     }
     notes.sort_by(|a, b| a.at_s.total_cmp(&b.at_s));
     pedal.sort_by(|a, b| a.at_s.total_cmp(&b.at_s));
-    Some(MidiImport { notes, pedal, len_s })
+    bend.sort_by(|a, b| a.at_s.total_cmp(&b.at_s));
+    Some(MidiImport { notes, pedal, bend, len_s })
 }
 
 #[cfg(test)]
@@ -288,5 +306,41 @@ mod tests {
         let mut smpte = ok.clone();
         smpte[12] = 0xE7; // division high byte with bit 15 set
         assert!(read(&smpte).is_none(), "SMPTE timing was guessed at");
+    }
+
+    /// **The wheel is read from every track and every channel**, by the
+    /// pedal's rule, LSB first and less its centre, running status and all:
+    /// a two-track file, its first track bending on channel 1, its second
+    /// on channel 5 with running status, merged onto the one line a clip
+    /// has, in time order.
+    ///
+    /// Revert check, run: the reader made to drop what it parsed failed
+    /// with `left: []` against the four movements.
+    #[test]
+    fn the_wheel_is_read_from_every_track_and_channel() {
+        let first = [
+            0x00, 0x90, 60, 100,
+            // Δ480 (0.25 s at 120): full up on channel 1.
+            0x83, 0x60, 0xE1, 0x7F, 0x7F,
+            // Δ960 more: centre.
+            0x87, 0x40, 0xE1, 0x00, 0x40,
+            0x00, 0x80, 60, 0,
+            0x00, 0xFF, 0x2F, 0x00,
+        ];
+        let second = [
+            // Δ240 (0.125 s): full down on channel 5, then a quarter up
+            // under running status at Δ480 more.
+            0x81, 0x70, 0xE5, 0x00, 0x00,
+            0x83, 0x60, 0x00, 0x50,
+            0x00, 0xFF, 0x2F, 0x00,
+        ];
+        let mut b = smf(960, &first);
+        b[10..12].copy_from_slice(&2u16.to_be_bytes());
+        b.extend_from_slice(b"MTrk");
+        b.extend_from_slice(&(second.len() as u32).to_be_bytes());
+        b.extend_from_slice(&second);
+        let got = read(&b).expect("a two-track file refused");
+        let wheel: Vec<(f64, i16)> = got.bend.iter().map(|e| (e.at_s, e.value)).collect();
+        assert_eq!(wheel, vec![(0.125, -8192), (0.25, 8191), (0.375, 2048), (0.75, 0)]);
     }
 }

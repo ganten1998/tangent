@@ -300,14 +300,27 @@ const MAX_CONTROLS_PER_BLOCK: usize = 32;
 /// keeps the moves that fit; the next span begins at the level they reached,
 /// as every span began before the moves had frames of their own. The wheel
 /// has a budget of its own so a sweep can never crowd out a note: a note
-/// off that found no room would be a note held for good.
-const MAX_CUES_PER_BLOCK: usize = MAX_EVENTS_PER_BLOCK * 2 + 3 * MAX_CONTROLS_PER_BLOCK;
+/// off that found no room would be a note held for good. A clip's wheel
+/// adds its own moves and the value at the span's head (`CLIP_BEND_CUES`).
+const MAX_CUES_PER_BLOCK: usize = MAX_EVENTS_PER_BLOCK * 2 + 3 * MAX_CONTROLS_PER_BLOCK + CLIP_BEND_CUES;
+
+/// **What a clip's wheel may add to a span's cues and its rack's controls**
+/// (`Renderer::cue_bend`): the value at the head and one at each move the
+/// walk keeps, its moves sharing the pedal's scratch (`pedal_moves`). Its
+/// own budget, for the reason the live wheel has one: a sweep must never
+/// crowd out a note or a pedal.
+const CLIP_BEND_CUES: usize = 1 + 2 * MAX_CONTROLS_PER_BLOCK;
+
+/// **A lane's wheel as told is not known** (`LaneBody::bend_sent`): outside
+/// the wheel's travel, so the next value is always stated.
+const BEND_UNKNOWN: i16 = i16::MIN;
 
 /// **What one lane's rack may be told in one span** (`LaneBody::controls`):
 /// the chunk's live controls whole, and its pedals where they stand at the
 /// span's head and at each move inside it (`rack_pedals`), all three at each,
-/// for every move the pedal walk keeps (`Renderer::pedal_moves`).
-const MAX_LANE_CONTROLS: usize = MAX_CONTROLS_PER_BLOCK + 3 * (1 + 2 * MAX_CONTROLS_PER_BLOCK);
+/// for every move the pedal walk keeps (`Renderer::pedal_moves`), and a
+/// clip's wheel where it moves (`CLIP_BEND_CUES`).
+const MAX_LANE_CONTROLS: usize = MAX_CONTROLS_PER_BLOCK + 3 * (1 + 2 * MAX_CONTROLS_PER_BLOCK) + CLIP_BEND_CUES;
 
 /// The recorder tap is **always stereo**, whatever the instrument renders.
 ///
@@ -5362,6 +5375,11 @@ struct CappedPlugin {
     phase: [f64; 128],
     /// Whether the sustain pedal (CC 64) holds the keys let up.
     sustain: bool,
+    /// Where its pitch wheel stands, in semitones: two either way at full
+    /// travel, as the built-ins read one, taken at once. A hosted
+    /// instrument hears a clip's wheel as a pitch-bend control on the road
+    /// its pedal takes; this is what lets a test hear it arrive.
+    bend: f64,
 }
 
 /// What a [`CappedPlugin`] was asked: the blocks it refused, the longest
@@ -5386,6 +5404,7 @@ impl CappedPlugin {
             down: [false; 128],
             phase: [0.0; 128],
             sustain: false,
+            bend: 0.0,
         }
     }
 
@@ -5432,6 +5451,9 @@ impl CappedPlugin {
                 }
             }
         }
+        if let Some(c) = control.filter(|c| c.controller == Control::PITCH_BEND) {
+            self.bend = 2.0 * (f64::from(c.value.min(16_383)) - 8_192.0) / 8_192.0;
+        }
         if let Some(c) = control.filter(|c| c.controller == Control::SUSTAIN) {
             self.sustain = c.value >= 64;
             if !self.sustain {
@@ -5465,7 +5487,7 @@ impl CappedPlugin {
             for k in 0..128 {
                 if self.level[k] > 0.0 {
                     s += self.level[k] * (self.phase[k] * std::f64::consts::TAU).sin() as f32;
-                    let hz = 440.0 * ((k as f64 - 69.0) / 12.0).exp2();
+                    let hz = 440.0 * ((k as f64 - 69.0 + self.bend) / 12.0).exp2();
                     self.phase[k] = (self.phase[k] + hz / self.rate).fract();
                 }
             }
@@ -6314,6 +6336,11 @@ pub struct PlacedMidi {
     /// locate into the middle of a held pedal, and a loop wrap — without
     /// either of them needing to know it exists.
     pub pedal: Arc<Vec<ClipPedal>>,
+    /// **The pitch wheel, as movements in clip-relative frames**, the
+    /// pedal's twin: from the same expansion, each pass of a loop spelled
+    /// out, read as a VALUE where the playhead stands and never as a stream.
+    /// Empty on a clip nobody bent, which every clip before the wheel was.
+    pub bend: Arc<ClipBends>,
 }
 
 /// One note of a MIDI clip, in frames from the clip's start.
@@ -6337,6 +6364,31 @@ pub struct ClipPedal {
     /// 64 sustain, 66 sostenuto, 67 soft.
     pub cc: u8,
     pub value: u8,
+}
+
+/// **One MIDI clip's pitch wheel, placed**: its movements and the clip's id.
+///
+/// The id is there for the one rule the wheel does not share with the pedal:
+/// where clips overlap on a lane the one that started last speaks, and two
+/// that start on one frame are told apart by it, the later id speaking
+/// (`Renderer::clip_bend_level`). The pedal joins by the highest level and
+/// needs no such thing.
+#[derive(Clone, Default)]
+pub struct ClipBends {
+    /// The clip's id in the document.
+    pub id: u64,
+    /// Sorted by `at`, each pass of a loop spelled out, the clip's end
+    /// recentring where it was left off centre.
+    pub edges: Vec<ClipBend>,
+}
+
+/// One movement of a MIDI clip's wheel, in frames from the clip's start:
+/// its travel from centre, -8192..=8191, exactly as
+/// [`tangent_ui::arrangement::ArrBend`] holds it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ClipBend {
+    pub at: u64,
+    pub value: i16,
 }
 
 
@@ -8914,6 +8966,23 @@ pub(crate) struct LaneBody {
     /// the pedal at a stop, a locate and a clip's end, with no special case:
     /// each falls to zero, which is an edge.
     pedal_sent: [u8; 3],
+    /// **Where the LIVE wheel stands on this lane**, its travel from centre,
+    /// and the MIDI channel it last came on: `live_pedal`'s twin, kept by
+    /// the decide walk from the lane's own routed controls while it listens
+    /// (`Renderer::cue_bend`), so a clip's wheel can be added to it.
+    live_bend: i16,
+    bend_chan: i16,
+    /// **What this lane last told its instruments the wheel stood at**, live
+    /// and clip together (`pedal_sent`'s twin), and the CLIPS' part of it.
+    /// While the clips' part is centre and no clip on the lane holds a wheel
+    /// the live messages go through as they always did; the moment either
+    /// is not, every value the instruments hear is the sum, stated where it
+    /// moves. The clips' part falling to centre at a stop, a locate or a
+    /// clip's end is a move like any other, which is what recentres it.
+    /// [`BEND_UNKNOWN`] after something reset an instrument's wheel behind
+    /// the walk's back (`all_notes_off`), so the next value is stated.
+    bend_sent: i16,
+    bend_clip: i16,
     /// Where the fader has slewed to, advanced per frame toward its target.
     channel_gain: f32,
     /// **How long the lane's rack has had nothing to do**, in frames: the
@@ -9165,6 +9234,10 @@ impl Lane {
                 live_head: [0; 3],
                 live_head_chunk: 0,
                 pedal_sent: [0; 3],
+                live_bend: 0,
+                bend_chan: 0,
+                bend_sent: 0,
+                bend_clip: 0,
                 channel_gain: 1.0,
                 quiet: 0,
                 maps_told: 0,
@@ -13397,6 +13470,10 @@ struct Renderer {
     /// Where a lane's pedals may move inside its span: a scratch the decide
     /// walk fills and reads for one lane at a time (`Renderer::cue_pedals`).
     pedal_moves: Vec<u32>,
+    /// **The wheel's values for one lane's span**, live and clip together,
+    /// built here before they replace the live wheel's messages in its
+    /// controls (`Renderer::cue_bend`): a scratch, so nothing allocates.
+    bend_out: Vec<Control>,
     /// The transport's position in frames, advanced by `run_transport` and
     /// nothing else. Project frames, not clip frames: a clip positions itself
     /// as `pos - placed.start`.
@@ -15416,6 +15493,9 @@ impl Renderer {
                     let b = lane.body_mut();
                     if let Some(d) = b.dx7.as_mut() {
                         d.all_notes_off();
+                        // The DX7's wheel went home with its notes, behind
+                        // the wheel walk's back: the next value is stated.
+                        b.bend_sent = BEND_UNKNOWN;
                     }
                     if let Some(k) = b.keys.as_mut() {
                         k.all_notes_off();
@@ -20746,6 +20826,258 @@ impl Renderer {
         head
     }
 
+    /// **Whether any clip on lane `ch` holds a wheel**: the door to
+    /// everything below. A lane none of whose clips was ever bent costs one
+    /// look at each of its clips a block and is told nothing new.
+    fn lane_holds_wheel(clips: &[PlacedMidi], gens: &[u32], first: Option<&[u32]>, gen: u32, ch: usize) -> bool {
+        lane_range(first, ch, clips.len())
+            .any(|i| clips[i].strip == ch && !clips[i].bend.edges.is_empty() && Schedule::<PlacedMidi>::plays(gens, i, gen))
+    }
+
+    /// **Where a lane's clips hold the wheel at frame `at`**: a VALUE, read
+    /// as the pedal is (`clip_pedal_level`), so a locate into a bend and a
+    /// loop wrap need nothing of their own, and outside every clip it is
+    /// centre, which is the whole of the return at a stop, a locate past
+    /// the clips and a clip's end.
+    ///
+    /// **Where clips overlap, the one that started last speaks**, ties to the
+    /// higher id, from where its own wheel stands (centre for a clip that
+    /// holds none): the one place the wheel parts from the pedal, whose
+    /// clips take the loudest opinion. A wheel has no loudest. The order the
+    /// schedule happens to list the clips in moves nothing, for the reason
+    /// the pedal's `max` gave.
+    fn clip_bend_level(clips: &[PlacedMidi], gens: &[u32], first: Option<&[u32]>, gen: u32, ch: usize, at: u64) -> i16 {
+        let mut speaks: Option<(u64, u64, i16)> = None;
+        for i in lane_range(first, ch, clips.len()) {
+            let mc = &clips[i];
+            if mc.strip != ch || !Schedule::<PlacedMidi>::plays(gens, i, gen) {
+                continue;
+            }
+            if at < mc.start || at >= mc.start.saturating_add(mc.len) {
+                continue;
+            }
+            if speaks.is_some_and(|(start, id, _)| (start, id) >= (mc.start, mc.bend.id)) {
+                continue;
+            }
+            let edges = &mc.bend.edges;
+            let end = edges.partition_point(|e| e.at <= at - mc.start);
+            speaks = Some((mc.start, mc.bend.id, end.checked_sub(1).map_or(0, |i| edges[i].value)));
+        }
+        speaks.map_or(0, |(_, _, v)| v)
+    }
+
+    /// **Where a lane's clips may move its wheel inside a span**: the frames
+    /// past `at` and before `at + frames` at which a clip on the lane begins
+    /// or ends, or a movement of its wheel falls, pushed onto `out` as
+    /// offsets into the span while it has room (`clip_pedal_moves`' rule).
+    /// What the wheel stands at on each is `clip_bend_level`'s to say. Every
+    /// clip's ends, not only a bent one's: one that holds no wheel still
+    /// speaks centre over a clip that started before it.
+    #[allow(clippy::too_many_arguments)]
+    fn clip_bend_moves(
+        clips: &[PlacedMidi],
+        gens: &[u32],
+        first: Option<&[u32]>,
+        gen: u32,
+        ch: usize,
+        at: u64,
+        frames: usize,
+        out: &mut Vec<u32>,
+    ) {
+        let end = at.saturating_add(frames as u64);
+        for i in lane_range(first, ch, clips.len()) {
+            let mc = &clips[i];
+            if mc.strip != ch || !Schedule::<PlacedMidi>::plays(gens, i, gen) {
+                continue;
+            }
+            let clip_end = mc.start.saturating_add(mc.len);
+            if clip_end <= at || mc.start >= end {
+                continue;
+            }
+            let mut push = |f: u64| {
+                if f > at && f < end && out.len() < out.capacity() {
+                    out.push((f - at) as u32);
+                }
+            };
+            push(mc.start);
+            push(clip_end);
+            let edges = &mc.bend.edges;
+            let past = edges.partition_point(|e| mc.start.saturating_add(e.at) <= at);
+            for e in &edges[past..] {
+                let f = mc.start.saturating_add(e.at);
+                if f >= end || e.at >= mc.len {
+                    break;
+                }
+                push(f);
+            }
+        }
+    }
+
+    /// **Where a lane's clips hold the wheel on block offset `k`**, read
+    /// through the block's spans as the pedal is (`spans_pedal_level`), and
+    /// centre where its span stands still.
+    fn spans_bend_level(
+        clips: &[PlacedMidi],
+        gens: &[u32],
+        first: Option<&[u32]>,
+        gen: u32,
+        ch: usize,
+        spans: &[TlSpan],
+        k: u32,
+    ) -> i16 {
+        match spans.iter().rev().find(|s| s.off <= k).or(spans.first()) {
+            Some(s) if s.rolls => Self::clip_bend_level(clips, gens, first, gen, ch, s.pedal_frame(k)),
+            _ => 0,
+        }
+    }
+
+    /// **The pitch wheel of lane `ch`'s span, live and its clips' together,
+    /// as the controls its instruments are handed** (`controls`, this lane's
+    /// routed live controls on the way in). The pedal walk's twin
+    /// (`cue_pedals`), and read off the same spans of the lane's own
+    /// timeline; the DX7 takes its cues from these controls and the rack is
+    /// handed them, so both hear one wheel, and a hosted instrument is sent
+    /// it as a pitch-bend message on the road its notes and pedal take.
+    ///
+    /// **The live wheel and the clips' add**, each an offset from centre,
+    /// clamped to the wheel's travel. While the clips' part is centre all
+    /// through the span and was centre as last told, the live messages go
+    /// through untouched, exactly as they did before a clip could hold a
+    /// wheel: that is what keeps a lane with no wheel in its clips the bits
+    /// it was. Otherwise the live messages are taken out and the sum is
+    /// stated in their place, at the span's head where it is not what the
+    /// lane last told, and on every frame a live message, a clip's
+    /// movement, or a clip's start or end moves it; a live message keeps its
+    /// own channel, and a clip's move takes the channel the live wheel last
+    /// came on.
+    #[allow(clippy::too_many_arguments)]
+    fn cue_bend(
+        &mut self,
+        lane: &mut LaneBody,
+        gen: u32,
+        ch: usize,
+        spans: &[TlSpan],
+        frames: usize,
+        armed: bool,
+        controls: &mut Vec<Control>,
+    ) {
+        if frames == 0 {
+            return;
+        }
+        let wheel_of = |c: &Control| (i32::from(c.value.min(16_383)) - 8_192) as i16;
+        let first = self.spine.ext.midi_first.table();
+        let wheel = Self::lane_holds_wheel(&self.midi_clips, &self.midi_gens, first, gen, ch);
+        let clip_at = |t: u32| -> i16 {
+            if wheel {
+                Self::spans_bend_level(&self.midi_clips, &self.midi_gens, first, gen, ch, spans, t)
+            } else {
+                0
+            }
+        };
+        let mut moves = std::mem::take(&mut self.pedal_moves);
+        moves.clear();
+        if wheel {
+            for span in spans {
+                if span.off > 0 && moves.len() < moves.capacity() {
+                    moves.push(span.off);
+                }
+                if !span.rolls {
+                    continue;
+                }
+                let lo = span.pedal_frame(span.off);
+                let Some(len) = span.end().checked_sub(lo).filter(|n| *n > 0) else {
+                    continue;
+                };
+                let from = moves.len();
+                Self::clip_bend_moves(&self.midi_clips, &self.midi_gens, first, gen, ch, lo, len as usize, &mut moves);
+                let shift = span.at_off(lo) as u32;
+                if shift > 0 {
+                    for m in &mut moves[from..] {
+                        *m += shift;
+                    }
+                }
+            }
+        }
+        // **Today's road**, while the clips' part is centre throughout and
+        // was centre as last told: the live messages untouched, and only
+        // the ledgers kept.
+        let rests = lane.bend_clip == 0 && clip_at(0) == 0 && moves.iter().all(|&t| clip_at(t) == 0);
+        if rests {
+            if armed {
+                for c in controls.iter().filter(|c| c.controller == Control::PITCH_BEND) {
+                    lane.live_bend = wheel_of(c);
+                    lane.bend_chan = c.channel;
+                    lane.bend_sent = lane.live_bend;
+                }
+            }
+            self.pedal_moves = moves;
+            return;
+        }
+        let head_live = if armed { lane.live_bend } else { 0 };
+        if armed {
+            for c in controls.iter().filter(|c| c.controller == Control::PITCH_BEND) {
+                if moves.len() < moves.capacity() {
+                    moves.push((c.offset.max(0) as u32).min(frames.saturating_sub(1) as u32));
+                }
+            }
+        }
+        moves.sort_unstable();
+        moves.dedup();
+        let mut out = std::mem::take(&mut self.bend_out);
+        out.clear();
+        let mut now = lane.bend_sent;
+        let mut chan = lane.bend_chan;
+        let mut clip = clip_at(0);
+        let mut say = |at: u32, live: i16, clip: i16, chan: i16, out: &mut Vec<Control>| {
+            let sum = (i32::from(live) + i32::from(clip)).clamp(
+                i32::from(tangent_ui::arrangement::BEND_MIN),
+                i32::from(tangent_ui::arrangement::BEND_MAX),
+            ) as i16;
+            if sum != now && out.len() < out.capacity() {
+                now = sum;
+                out.push(Control {
+                    offset: at as i32,
+                    controller: Control::PITCH_BEND,
+                    value: (i32::from(sum) + 8_192) as u16,
+                    channel: chan,
+                });
+            }
+        };
+        say(0, head_live, clip, chan, &mut out);
+        let mut live = head_live;
+        for &t in &moves {
+            // The live wheel where it stands on `t`: its last message at or
+            // before it, in the order they came, over where it stood before
+            // the span.
+            if armed {
+                for c in controls.iter().filter(|c| c.controller == Control::PITCH_BEND) {
+                    if (c.offset.max(0) as u32).min(frames.saturating_sub(1) as u32) == t {
+                        live = wheel_of(c);
+                        chan = c.channel;
+                    }
+                }
+            }
+            clip = clip_at(t);
+            say(t, live, clip, chan, &mut out);
+        }
+        lane.bend_sent = now;
+        lane.bend_clip = clip;
+        if armed {
+            lane.live_bend = live;
+            lane.bend_chan = chan;
+        }
+        // The live wheel's messages out, the sum in: `retain` keeps the
+        // other controls in their order and allocates nothing.
+        controls.retain(|c| c.controller != Control::PITCH_BEND);
+        for c in &out {
+            if controls.len() < controls.capacity() {
+                controls.push(*c);
+            }
+        }
+        self.bend_out = out;
+        self.pedal_moves = moves;
+    }
+
     /// **Record one chunk for the eligibility probe.** See [`ProbeCells`].
     ///
     /// Counts only; it renders nothing early and decides nothing. The
@@ -22775,6 +23107,14 @@ impl Renderer {
                         }
                     }
                 }
+                // **The pitch wheel, live and its clips' together**
+                // (`cue_bend`): in the controls, where the DX7 takes its
+                // cues from and the rack is handed them. A kit alone has no
+                // use for a wheel and is sent none; its live messages go
+                // through as they always did.
+                if !(self.spine.ext.desk.drums.contains(ch) && lane_kit_alone(lane, &self.spine.ext.desk, ch)) {
+                    self.cue_bend(lane, lane_gen, ch, spans, frames, armed, &mut lane_controls);
+                }
                 // **The pedal, live and its clips' together** (`cue_pedals`):
                 // where it stands at the span's head and on each frame inside
                 // it that moves it, told to the DX7 and the keyboard as cues
@@ -23254,6 +23594,8 @@ impl Renderer {
                             && d.active()
                         {
                             d.all_notes_off();
+                            // Its wheel went home too (`LaneBody::bend_sent`).
+                            lane.bend_sent = BEND_UNKNOWN;
                         }
                     }
                 }
@@ -23505,6 +23847,9 @@ impl Renderer {
                             && lane.park_from == u64::MAX
                             && lane.audition_on.is_none()
                             && lane.pedal_sent == [0; 3]
+                            // Nor a clip's wheel off centre: resting, the
+                            // lane would never be told its return.
+                            && lane.bend_clip == 0
                             && lane.grain.dead_before(rest_floor)
                             && ch < self.spine.ext.rest_target.len()
                             // The span this visit counted is the one the
@@ -29176,6 +29521,7 @@ impl Engine {
             lane_controls: Vec::with_capacity(MAX_LANE_CONTROLS),
             lane_cues: Vec::with_capacity(MAX_CUES_PER_BLOCK),
             pedal_moves: Vec::with_capacity(2 * MAX_CONTROLS_PER_BLOCK),
+            bend_out: Vec::with_capacity(MAX_CONTROLS_PER_BLOCK + CLIP_BEND_CUES),
             pos: 0,
             seen_req: 0,
             was_rolling: false,
@@ -36802,6 +37148,7 @@ mod tests {
             lane_controls: Vec::with_capacity(MAX_LANE_CONTROLS),
             lane_cues: Vec::with_capacity(MAX_CUES_PER_BLOCK),
             pedal_moves: Vec::with_capacity(2 * MAX_CONTROLS_PER_BLOCK),
+            bend_out: Vec::with_capacity(MAX_CONTROLS_PER_BLOCK + CLIP_BEND_CUES),
             pos: 0,
             seen_req: 0,
             was_rolling: false,
@@ -37902,6 +38249,7 @@ mod tests {
                 (0..lanes)
                     .map(|l| PlacedMidi {
                         pedal: Arc::new(Vec::new()),
+                        bend: Default::default(),
                         strip: l,
                         start: 0,
                         len: 48_000,
@@ -37954,6 +38302,7 @@ mod tests {
         use std::sync::Arc;
         let clip = |lane: usize| PlacedMidi {
             pedal: Arc::new(Vec::new()),
+            bend: Default::default(),
             strip: lane,
             start: 0,
             len: 48_000,
@@ -38070,6 +38419,7 @@ mod tests {
             }
             let clip = |lane: usize| PlacedMidi {
                 pedal: Arc::new(Vec::new()),
+                bend: Default::default(),
                 strip: lane,
                 start: 0,
                 len: 48_000,
@@ -38151,9 +38501,11 @@ mod tests {
         e.set_midi_clips(vec![
             PlacedMidi { strip: 5, start: 0, len: 48_000,
                 notes: Arc::new(vec![ClipNote { at: 0, dur: 2_400, key: PAD_BASE, vel: 100 }]),
+                bend: Default::default(),
                 pedal: Arc::new(Vec::new()) },
             PlacedMidi { strip: 6, start: 0, len: 48_000,
                 notes: Arc::new(vec![ClipNote { at: 0, dur: 2_400, key: PAD_BASE, vel: 100 }]),
+                bend: Default::default(),
                 pedal: Arc::new(Vec::new()) },
         ]);
         e.set_transport(1, 0);
@@ -38209,6 +38561,7 @@ mod tests {
         }
         e.set_midi_clips(vec![PlacedMidi {
             pedal: Arc::new(Vec::new()),
+            bend: Default::default(),
             strip: 5,
             start: 0,
             len: 48_000,
@@ -38302,6 +38655,7 @@ mod tests {
         assert!(quiet < 1e-6, "a bay with no notes made sound: {quiet}");
         e.set_midi_clips(vec![PlacedMidi {
             pedal: Arc::new(Vec::new()),
+            bend: Default::default(),
             strip: CH,
             start: 0,
             len: 96_000,
@@ -38363,6 +38717,7 @@ mod tests {
                 len: 96_000,
                 notes: Arc::new(vec![ClipNote { at: 0, dur: NOTE, key: 48, vel: 110 }]),
                 pedal: Arc::new(pedal),
+                bend: Default::default(),
             }]);
             e.set_transport(1, 0);
             e.set_rolling(true);
@@ -38426,6 +38781,7 @@ mod tests {
                 len: 192_000,
                 notes: Arc::new(vec![ClipNote { at: 0, dur: NOTE, key: 60, vel: 110 }]),
                 pedal: Arc::new(pedal),
+                bend: Default::default(),
             }]);
             e.set_transport(1, 0);
             e.set_rolling(true);
@@ -38463,6 +38819,7 @@ mod tests {
             start: 1_000,
             len: 48_000,
             notes: Arc::new(Vec::new()),
+            bend: Default::default(),
             pedal: Arc::new(vec![
                 ClipPedal { at: 0, cc: 64, value: 127 },
                 ClipPedal { at: 24_000, cc: 64, value: 0 },
@@ -38573,6 +38930,7 @@ mod tests {
         }
         e.set_midi_clips(vec![PlacedMidi {
             pedal: Arc::new(Vec::new()),
+            bend: Default::default(),
             strip: CH,
             start: 0,
             len: 96_000,
@@ -38618,6 +38976,7 @@ mod tests {
         }
         e.set_midi_clips(vec![PlacedMidi {
             pedal: Arc::new(Vec::new()),
+            bend: Default::default(),
             strip: CH,
             start: 0,
             len: 96_000,
@@ -38769,6 +39128,7 @@ mod tests {
         }
         e.set_midi_clips(vec![PlacedMidi {
             pedal: Arc::new(Vec::new()),
+            bend: Default::default(),
             strip: KID,
             start: 0,
             len: 96_000,
@@ -39636,6 +39996,7 @@ mod tests {
             e.render_offline(&mut out);
             e.set_midi_clips(vec![PlacedMidi {
                 pedal: Arc::new(Vec::new()),
+                bend: Default::default(),
                 strip: CH,
                 start: 0,
                 len: 48_000,
@@ -40012,6 +40373,7 @@ mod tests {
         }
         e.set_midi_clips(vec![PlacedMidi {
             pedal: Arc::new(Vec::new()),
+            bend: Default::default(),
             strip: 5,
             start: 0,
             len: 48_000,
@@ -40103,6 +40465,7 @@ mod tests {
         // Something to learn: the drum fixture, struck and ringing.
         e.set_midi_clips(vec![PlacedMidi {
             pedal: Arc::new(Vec::new()),
+            bend: Default::default(),
             strip: 5,
             start: 0,
             len: 48_000,
@@ -40299,6 +40662,7 @@ mod tests {
         e.drain_insert_tap(&mut discard);
         e.set_midi_clips(vec![PlacedMidi {
             pedal: Arc::new(Vec::new()),
+            bend: Default::default(),
             strip: 5,
             start: 0,
             len: 48_000,
@@ -41435,6 +41799,7 @@ mod tests {
             e.set_stems_dry(dry);
             e.set_midi_clips(vec![PlacedMidi {
                 pedal: Arc::new(Vec::new()),
+                bend: Default::default(),
                 strip: CH,
                 start: 0,
                 len: 96_000,
@@ -41492,6 +41857,7 @@ mod tests {
             e.set_stems_dry(dry);
             e.set_midi_clips(vec![PlacedMidi {
                 pedal: Arc::new(Vec::new()),
+                bend: Default::default(),
                 strip: CH,
                 start: 0,
                 len: 96_000,
@@ -41546,6 +41912,7 @@ mod tests {
             e.set_stems_dry(dry);
             e.set_midi_clips(vec![PlacedMidi {
                 pedal: Arc::new(Vec::new()),
+                bend: Default::default(),
                 strip: CH,
                 start: 0,
                 len: 96_000,
@@ -41979,6 +42346,7 @@ mod tests {
             }
             e.set_midi_clips(vec![PlacedMidi {
                 pedal: Arc::new(Vec::new()),
+                bend: Default::default(),
                 strip: 3, start: 0, len: 48_000,
                 notes: Arc::new(vec![ClipNote { at: 0, dur: 2_400, key: PAD_BASE, vel: 100 }]),
             }]);
@@ -42034,6 +42402,7 @@ mod tests {
             }
             e.set_midi_clips(vec![PlacedMidi {
                 pedal: Arc::new(Vec::new()),
+                bend: Default::default(),
                 strip: 5, start: 0, len: 48_000,
                 notes: Arc::new(vec![ClipNote { at: 0, dur: 2_400, key: PAD_BASE, vel: 100 }]),
             }]);
@@ -42277,6 +42646,7 @@ mod tests {
             }
             e.set_midi_clips(vec![PlacedMidi {
                 pedal: Arc::new(Vec::new()),
+                bend: Default::default(),
                 strip: 5, start: 0, len: 48_000,
                 notes: Arc::new(vec![ClipNote { at: 0, dur: 2_400, key: PAD_BASE, vel: 100 }]),
             }]);
@@ -42402,6 +42772,7 @@ mod tests {
             // the one a stale fader plays at the wrong level.
             e.set_midi_clips(vec![PlacedMidi {
                 pedal: Arc::new(Vec::new()),
+                bend: Default::default(),
                 strip: 5, start: 0, len: 48_000,
                 notes: Arc::new(vec![ClipNote { at: 0, dur: 2_400, key: PAD_BASE, vel: 100 }]),
             }]);
@@ -42451,6 +42822,7 @@ mod tests {
             }
             e.set_midi_clips(vec![PlacedMidi {
                 pedal: Arc::new(Vec::new()),
+                bend: Default::default(),
                 strip: 7, start: 0, len: 48_000,
                 notes: Arc::new(vec![ClipNote { at: 0, dur: 2_400, key: PAD_BASE, vel: 100 }]),
             }]);
@@ -42514,6 +42886,7 @@ mod tests {
             }
             e.set_midi_clips(vec![PlacedMidi {
                 pedal: Arc::new(Vec::new()),
+                bend: Default::default(),
                 strip: 5,
                 start: 0,
                 len: 48_000,
@@ -42588,6 +42961,7 @@ mod tests {
             }
             e.set_midi_clips(vec![PlacedMidi {
                 pedal: Arc::new(Vec::new()),
+                bend: Default::default(),
                 strip: 5,
                 start: 0,
                 len: 48_000,
@@ -42663,6 +43037,7 @@ mod tests {
             }
             e.set_midi_clips(vec![PlacedMidi {
                 pedal: Arc::new(Vec::new()),
+                bend: Default::default(),
                 strip: 5,
                 start: 0,
                 len: 48_000,
@@ -42711,6 +43086,7 @@ mod tests {
         // Lane 5 and lane 9, the same kit, a note on each.
         let clip = |lane: usize| PlacedMidi {
             pedal: Arc::new(Vec::new()),
+            bend: Default::default(),
             strip: lane,
             start: 0,
             len: 48_000,
@@ -42813,6 +43189,7 @@ mod tests {
                 .iter()
                 .map(|l| PlacedMidi {
                     pedal: Arc::new(Vec::new()),
+                    bend: Default::default(),
                     strip: *l,
                     start: 0,
                     len: 48_000,
@@ -43864,6 +44241,7 @@ mod tests {
         to_audio
             .push(vec![PlacedMidi {
                 pedal: Arc::new(Vec::new()),
+                bend: Default::default(),
                 strip: 0,
                 start: 0,
                 len: 96_000,
@@ -43955,6 +44333,7 @@ mod tests {
         to_audio
             .push(vec![PlacedMidi {
                 pedal: Arc::new(Vec::new()),
+                bend: Default::default(),
                 strip: 0,
                 start: 0,
                 len: 96_000,
@@ -44040,6 +44419,7 @@ mod tests {
         e.set_pad_kit(7, test_kit(&[0], 4_800, 0.5));
         e.set_midi_clips(vec![PlacedMidi {
             pedal: Arc::new(Vec::new()),
+            bend: Default::default(),
             strip: 7,
             start: 0,
             len: 48_000,
@@ -44069,6 +44449,7 @@ mod tests {
         quiet.set_pad_kit(7, test_kit(&[0], 4_800, 0.5));
         quiet.set_midi_clips(vec![PlacedMidi {
             pedal: Arc::new(Vec::new()),
+            bend: Default::default(),
             strip: 7,
             start: 0,
             len: 48_000,
@@ -44102,6 +44483,7 @@ mod tests {
         let clip = || {
             vec![PlacedMidi {
                 pedal: Arc::new(Vec::new()),
+                bend: Default::default(),
                 strip: 7,
                 start: 0,
                 len: 48_000,
@@ -44168,6 +44550,7 @@ mod tests {
             e.set_pad_params(Slot(7), &kit);
             e.set_midi_clips(vec![PlacedMidi {
                 pedal: Arc::new(Vec::new()),
+                bend: Default::default(),
                 strip: 7,
                 start: 0,
                 len: 48_000,
@@ -44405,6 +44788,7 @@ mod tests {
         let mut e = Engine::offline(48_000, Timebase::new()).expect("offline");
         e.set_midi_clips(vec![PlacedMidi {
             pedal: Arc::new(Vec::new()),
+            bend: Default::default(),
             strip: 0,
             start: 0,
             len: 96_000,
@@ -44537,6 +44921,7 @@ mod tests {
             .collect();
         e.set_midi_clips(vec![PlacedMidi {
             pedal: Arc::new(Vec::new()),
+            bend: Default::default(),
             strip: 0,
             start: 0,
             len: 24_000,
@@ -44595,6 +44980,7 @@ mod tests {
         // reached.
         let storm = |lane: usize| PlacedMidi {
             pedal: Arc::new(Vec::new()),
+            bend: Default::default(),
             strip: lane,
             start: 0,
             len: 48_000,
@@ -44609,6 +44995,7 @@ mod tests {
             storm(1),
             PlacedMidi {
                 pedal: Arc::new(Vec::new()),
+                bend: Default::default(),
                 strip: 2,
                 start: 0,
                 len: 48_000,
@@ -44657,6 +45044,7 @@ mod tests {
         r.midi_clips = (0..4)
             .map(|lane| PlacedMidi {
                 pedal: Arc::new(Vec::new()),
+                bend: Default::default(),
                 strip: lane,
                 start: 0,
                 len: 48_000,
@@ -44726,6 +45114,7 @@ mod tests {
         r.midi_clips = vec![
             PlacedMidi {
                 pedal: Arc::new(Vec::new()),
+                bend: Default::default(),
                 strip: 0,
                 start: 0,
                 len: 48_000,
@@ -44738,6 +45127,7 @@ mod tests {
             },
             PlacedMidi {
                 pedal: Arc::new(Vec::new()),
+                bend: Default::default(),
                 strip: 1,
                 start: 0,
                 len: 48_000,
@@ -44832,6 +45222,7 @@ mod tests {
         );
         r.midi_clips = vec![PlacedMidi {
             pedal: Arc::new(Vec::new()),
+            bend: Default::default(),
             strip: 0,
             start: 0,
             len: f(8.205_128_205_128_206),
@@ -49264,6 +49655,7 @@ mod slot_engine {
                     len: 24_000,
                     notes,
                     pedal: Arc::new(Vec::new()),
+                    bend: Default::default(),
                 },
             }]);
             let (master, stems) = roll(&mut e, 6);
@@ -50010,6 +50402,7 @@ mod slot_engine {
                     start: 0,
                     len: 4 * 48_000,
                     notes: Arc::new(vec![ClipNote { at: 17_017, dur: off - 17_017, key: 60, vel: 110 }]),
+                    bend: Default::default(),
                     pedal: Arc::new(if pedal {
                         vec![ClipPedal { at: 23_552, cc: 64, value: 127 }, ClipPedal { at: UNTIL + 1_000, cc: 64, value: 0 }]
                     } else {
@@ -50154,6 +50547,7 @@ mod slot_engine {
                     len: 48_000 * 4,
                     notes: Arc::new(vec![ClipNote { at: 0, dur, key: SAMPLER_ROOT_KEY, vel: 110 }]),
                     pedal: Arc::new(pedal.to_vec()),
+                    bend: Default::default(),
                 },
             }]);
             let (_, stems) = roll(&mut e, blocks);
@@ -50398,6 +50792,7 @@ mod slot_engine {
                         len: 48_000,
                         notes: Arc::new(vec![ClipNote { at: 0, dur: 20_000, key: PAD_BASE, vel: 110 }]),
                         pedal: Arc::new(Vec::new()),
+                        bend: Default::default(),
                     },
                 }]);
                 let r = e.offline.as_ref().expect("a renderer");
@@ -50474,6 +50869,7 @@ mod slot_engine {
                         len: 48_000,
                         notes: Arc::new(vec![ClipNote { at: 6_000, dur: 20_000, key: PAD_BASE, vel: 110 }]),
                         pedal: Arc::new(Vec::new()),
+                        bend: Default::default(),
                     },
                 }]);
                 e.set_stems(true);
@@ -51790,6 +52186,7 @@ mod slot_engine {
                         len: 48_000,
                         notes: Arc::new(vec![ClipNote { at: 0, dur: 24_000, key: PAD_BASE, vel: 100 }]),
                         pedal: Arc::new(Vec::new()),
+                        bend: Default::default(),
                     },
                 }]);
                 let (_, stems) = roll(&mut e, 16);
@@ -52091,6 +52488,7 @@ mod slot_engine {
                     len: 48_000,
                     notes: Arc::new(vec![ClipNote { at: 4_000, dur: 2_400, key: PAD_BASE, vel: 127 }]),
                     pedal: Arc::new(Vec::new()),
+                    bend: Default::default(),
                 },
             }]);
             e.set_clips_slotted(vec![impulse_at(&e, 1, 4_000)]);
@@ -53691,6 +54089,7 @@ mod slot_engine {
                             len: 96_000,
                             notes: Arc::new(vec![ClipNote { at: BEAT_TWO as u64, dur: 12_000, key, vel: 120 }]),
                             pedal: Arc::new(Vec::new()),
+                            bend: Default::default(),
                         },
                     }]);
                 }
@@ -54204,6 +54603,7 @@ mod slot_engine {
                             ClipNote { at: 40_960, dur: 6_000, key: 64, vel: 120 },
                         ]),
                         pedal: Arc::new(Vec::new()),
+                        bend: Default::default(),
                     },
                 }]);
                 let mut out = vec![0.0f32; BLOCK * 2];
@@ -54329,6 +54729,7 @@ mod slot_engine {
                         len: 4 * 48_000,
                         notes: Arc::new(vec![ClipNote { at: from, dur: 6_000, key, vel: 120 }]),
                         pedal: Arc::new(Vec::new()),
+                        bend: Default::default(),
                     },
                 }]);
             }
@@ -56732,6 +57133,7 @@ mod slot_engine {
                         len: 400_000,
                         notes: Arc::new(notes.iter().map(|&(at, dur, key)| ClipNote { at, dur, key, vel: 100 }).collect()),
                         pedal: Arc::new(pedal.iter().map(|&(at, value)| ClipPedal { at, cc: 64, value }).collect()),
+                        bend: Default::default(),
                     },
                 }
             }
@@ -56975,6 +57377,7 @@ mod slot_engine {
                                     len: 400_000,
                                     notes: Arc::new(notes.iter().map(|&(at, dur, key, vel)| ClipNote { at, dur, key, vel }).collect()),
                                     pedal: Arc::new(vec![ClipPedal { at: 0, cc: 64, value: 127 }, ClipPedal { at: 17_000, cc: 64, value: 0 }]),
+                                    bend: Default::default(),
                                 },
                             }]);
                             e.set_loop(0, 20_000);
@@ -58447,6 +58850,7 @@ mod slot_engine {
                         len: 400_000_000,
                         notes: Arc::new(vec![ClipNote { at: 300_000_000, dur: 4_800, key: 60, vel: 100 }]),
                         pedal: Arc::new(Vec::new()),
+                        bend: Default::default(),
                     },
                 }]);
                 let four = TimeSignature { beats: 4, unit: 4 };
@@ -58767,6 +59171,7 @@ mod slot_engine {
                         len: 48_000,
                         notes: Arc::new(vec![ClipNote { at: 0, dur: 40_000, key: PAD_BASE + 36, vel: 100 }]),
                         pedal: Arc::new(Vec::new()),
+                        bend: Default::default(),
                     },
                 });
             }
@@ -58875,6 +59280,7 @@ mod slot_engine {
                         len: 96_000,
                         notes: Arc::new(vec![ClipNote { at: 0, dur: 48_000, key: SAMPLER_ROOT_KEY, vel: 110 }]),
                         pedal: Arc::new(Vec::new()),
+                        bend: Default::default(),
                     },
                 });
             }
@@ -59806,6 +60212,7 @@ mod sampler_road {
         );
         e.set_midi_clips(vec![PlacedMidi {
             pedal: Arc::new(Vec::new()),
+            bend: Default::default(),
             strip: CH,
             start: 0,
             len: 96_000,
@@ -60030,6 +60437,7 @@ mod sampler_road {
         e.set_maps(Maps { tempo: tempo.clone(), meter: Default::default() });
         e.set_midi_clips(vec![PlacedMidi {
             pedal: Arc::new(Vec::new()),
+            bend: Default::default(),
             strip: CH,
             start: 0,
             len: 4 * u64::from(rate),
@@ -60270,6 +60678,7 @@ mod sampler_road {
     fn held(strip: usize) -> PlacedMidi {
         PlacedMidi {
             pedal: Arc::new(Vec::new()),
+            bend: Default::default(),
             strip,
             start: 0,
             len: 120 * 48_000,
@@ -61966,6 +62375,7 @@ mod memory_inputs {
                     len: u64::from(RATE),
                     notes: Arc::new(vec![ClipNote { at: 0, dur: 2_400, key: PAD_BASE, vel: 100 }]),
                     pedal: Arc::new(Vec::new()),
+                    bend: Default::default(),
                 },
             })
             .collect();
@@ -62615,6 +63025,7 @@ mod hw_insert_road {
             }
             rig.e.set_midi_clips(vec![PlacedMidi {
                 pedal: Arc::new(Vec::new()),
+                bend: Default::default(),
                 strip: 5,
                 start: 0,
                 len: 48_000,
@@ -62741,6 +63152,7 @@ mod hw_insert_road {
             }
             rig.e.set_midi_clips(vec![PlacedMidi {
                 pedal: Arc::new(Vec::new()),
+                bend: Default::default(),
                 strip: 5,
                 start: 0,
                 len: 48_000,
@@ -62884,6 +63296,7 @@ mod hw_insert_road {
         assert_eq!(cell(&rig), figure, "the compensation graph never heard the bypassed bay's figure");
         rig.e.set_midi_clips(vec![PlacedMidi {
             pedal: Arc::new(Vec::new()),
+            bend: Default::default(),
             strip: 5,
             start: 0,
             len: 48_000,
@@ -63540,6 +63953,7 @@ mod tape_motor {
         e.sync_instrument_lanes(1 << NOTE_LANE, 0);
         e.set_midi_clips(vec![PlacedMidi {
             pedal: Arc::new(Vec::new()),
+            bend: Default::default(),
             strip: NOTE_LANE,
             start: 0,
             len: 8 * u64::from(RATE),
@@ -64940,6 +65354,7 @@ mod tape_motor {
                             .collect(),
                     ),
                     pedal: Arc::new(Vec::new()),
+                    bend: Default::default(),
                 })
                 .collect(),
         );
@@ -66120,6 +66535,7 @@ mod strikes {
             len: 4 * 48_000,
             notes: Arc::new(notes.iter().map(|&(at, dur, key)| ClipNote { at, dur, key, vel: 110 }).collect()),
             pedal: Arc::new(pedal.iter().map(|&(at, cc, value)| ClipPedal { at, cc, value }).collect()),
+            bend: Default::default(),
         }
     }
 
@@ -66499,6 +66915,7 @@ mod strikes {
             len: 4 * 48_000,
             notes: Arc::new(notes.iter().map(|&(at, dur, key, vel)| ClipNote { at, dur, key, vel }).collect()),
             pedal: Arc::new(pedal.iter().map(|&(at, cc, value)| ClipPedal { at, cc, value }).collect()),
+            bend: Default::default(),
         };
         let until = 70_000;
         for patch in crate::keys::Patch::ALL {
@@ -66667,6 +67084,7 @@ mod strikes {
                 ClipNote { at: 24_060, dur: 1_000, key, vel: 70 },
             ]),
             pedal: Arc::new(vec![ClipPedal { at: 10_111, cc: 64, value: 127 }, ClipPedal { at: 20_222, cc: 64, value: 0 }]),
+            bend: Default::default(),
         }]);
         let mut out = vec![0.0f32; buf * 2];
         e.set_rolling(false);
@@ -67066,6 +67484,649 @@ mod strikes {
 }
 
 #[cfg(test)]
+mod clip_wheel {
+    //! **A MIDI clip's pitch wheel, heard**: played as it is exported, its
+    //! loop, its end, overlapping clips, the live wheel added to it, a stop
+    //! and a locate, and the road a hosted instrument is sent it by. The
+    //! pedal's own takes (`strikes`) are the pattern; a lane with no wheel
+    //! in its clips is pinned against the build before the wheel.
+    use super::*;
+
+    /// The lane under test.
+    const L: usize = 2;
+    /// Where playback is started: off every grid an export's chunks or a
+    /// grain of the look-ahead fall on, as the pedal's takes start.
+    const PLAY: u64 = 15_100;
+    /// Full travel up, as a clip holds it.
+    const UP: i16 = 8_191;
+
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    enum Inst {
+        Dx7,
+        Analog,
+        Sampler,
+        Hosted,
+    }
+
+    /// Four seconds of a steady 220 Hz tone for the sampler to play.
+    fn steady() -> Arc<tangent_record::decode::Clip> {
+        let frames = 4 * 48_000usize;
+        let samples = (0..frames)
+            .flat_map(|t| {
+                let v = ((t as f64) * std::f64::consts::TAU * 220.0 / 48_000.0).sin() as f32 * 0.25;
+                [v, v * 0.9]
+            })
+            .collect();
+        Arc::new(tangent_record::decode::Clip { samples, rate: 48_000, source: PathBuf::from("wheel-steady.wav") })
+    }
+
+    /// The key each instrument sounds a note on.
+    fn key_of(inst: Inst) -> u8 {
+        match inst {
+            Inst::Sampler => SAMPLER_ROOT_KEY,
+            _ => 60,
+        }
+    }
+
+    fn engine(inst: Inst, clips: Vec<PlacedMidi>) -> Engine {
+        let mut e = crate::render_golden::offline();
+        match inst {
+            Inst::Dx7 => {
+                e.set_builtin_strips(1 << L);
+                let _ = e.sync_instrument_lanes(1 << L, 0);
+            }
+            Inst::Analog => {
+                e.load_insert(L, 0, Some(Path::new(crate::builtin_fx::ANALOG_PATH)), None).expect("the analog loads").expect("and seats");
+            }
+            Inst::Sampler => {
+                e.load_insert(L, 0, Some(Path::new(crate::builtin_fx::SAMPLER_PATH)), None).expect("the sampler loads").expect("and seats");
+                assert!(e.set_sampler_sample(
+                    Slot(L as u32),
+                    Some(SamplerSample { clip: steady(), name: "wheel.wav".to_owned(), source: PathBuf::from("wheel.wav"), root_key: SAMPLER_ROOT_KEY })
+                ));
+            }
+            Inst::Hosted => {
+                let mut out = vec![0.0f32; 512 * 2];
+                e.render_offline(&mut out);
+                let r = e.offline.as_mut().expect("a renderer");
+                r.lane_body_mut(L).chains[CHAIN_OWN].slots[0] = PluginBox(Some(Box::new(Hosted {
+                    backend: Backend::Capped(CappedPlugin::new(48_000.0, Arc::new(CappedAsked::default()))),
+                    bufs: vec![vec![0.0; MAX_BLOCK as usize]; TAP_CHANNELS],
+                    channels: TAP_CHANNELS,
+                    voice: true,
+                    align: None,
+                })));
+            }
+        }
+        e.set_channel_gain(L, 1.0);
+        e.set_midi_clips(clips);
+        e
+    }
+
+    /// A clip on lane `L`: where it starts and how long it runs, its notes
+    /// `(at, dur, key)`, its wheel `(at, value)` and its id.
+    fn clip(start: u64, len: u64, notes: &[(u64, u64, u8)], bend: &[(u64, i16)], id: u64) -> PlacedMidi {
+        PlacedMidi {
+            strip: L,
+            start,
+            len,
+            notes: Arc::new(notes.iter().map(|&(at, dur, key)| ClipNote { at, dur, key, vel: 110 }).collect()),
+            pedal: Arc::new(Vec::new()),
+            bend: Arc::new(ClipBends { id, edges: bend.iter().map(|&(at, value)| ClipBend { at, value }).collect() }),
+        }
+    }
+
+    /// How a take is rendered: the callback's frames, the look-ahead (0
+    /// off, -1 AUTO), where it rolls from, and whether lane `L` listens.
+    #[derive(Clone, Copy, Debug)]
+    struct How {
+        buf: usize,
+        grain_ms: f64,
+        start: u64,
+        listen: bool,
+    }
+
+    /// An export's road: 1024-frame passes from 0:00.
+    const EXPORT: How = How { buf: 1024, grain_ms: 0.0, start: 0, listen: false };
+
+    /// Playback at 32, 256 and 1024-frame buffers, the look-ahead off, AUTO,
+    /// and the lane listening, from `PLAY`.
+    fn playbacks() -> Vec<How> {
+        let mut out = Vec::new();
+        for buf in [32, 256, 1024] {
+            for (grain_ms, listen) in [(0.0, false), (-1.0, false), (-1.0, true)] {
+                out.push(How { buf, grain_ms, start: PLAY, listen });
+            }
+        }
+        out
+    }
+
+    fn prepare(e: &mut Engine, how: How) {
+        e.set_grain_ms(how.grain_ms);
+        if how.listen {
+            e.set_midi_off(u64::MAX & !(1u64 << L));
+        }
+        let mut out = vec![0.0f32; how.buf * 2];
+        e.set_rolling(false);
+        for _ in 0..(8 * 512 / how.buf).max(8) {
+            out.fill(0.0);
+            e.render_offline(&mut out);
+        }
+        e.set_transport(1, how.start);
+        e.set_rolling(true);
+    }
+
+    /// Song frames `[how.start, until)` of the speakers, with live messages
+    /// `(call, offset, bytes)` sent before their call.
+    fn render(mut e: Engine, how: How, until: u64, sends: &[(usize, u64, [u8; 3])]) -> Vec<f32> {
+        prepare(&mut e, how);
+        let frames = (until - how.start) as usize;
+        let mut out = vec![0.0f32; how.buf * 2];
+        let mut heard = Vec::with_capacity(frames * 2 + how.buf * 2);
+        let mut call = 0usize;
+        while heard.len() < frames * 2 {
+            for &(c, offset, bytes) in sends {
+                if c == call {
+                    e.send_midi((offset as f64 * 1e9 / 48_000.0).ceil() as Nanos, &bytes);
+                }
+            }
+            out.fill(0.0);
+            e.render_offline(&mut out);
+            heard.extend_from_slice(&out);
+            call += 1;
+        }
+        heard.truncate(frames * 2);
+        heard
+    }
+
+    /// An export's take with its calls cut at `cuts` as well as at every
+    /// 512 frames, so each cut is a chunk's first frame.
+    fn render_cut(mut e: Engine, cuts: &[u64], until: u64) -> Vec<f32> {
+        prepare(&mut e, How { buf: 512, ..EXPORT });
+        let mut out = vec![0.0f32; 512 * 2];
+        let mut heard = Vec::new();
+        let mut at = 0u64;
+        while at < until {
+            let mut end = (at / 512 + 1) * 512;
+            if let Some(c) = cuts.iter().copied().filter(|&c| c > at).min() {
+                end = end.min(c);
+            }
+            let n = (end.min(until) - at) as usize;
+            let out = &mut out[..n * 2];
+            out.fill(0.0);
+            e.render_offline(out);
+            heard.extend_from_slice(out);
+            at += n as u64;
+        }
+        heard
+    }
+
+    /// Takes `a` and `b`, both from song frame `start`, the same to the bit
+    /// over song frames `[from, to)`.
+    fn assert_same(a: &[f32], b: &[f32], start: u64, from: u64, to: u64, what: &str) {
+        let mut first = None;
+        let mut worst = 0.0f32;
+        for t in from..to {
+            let i = (t - start) as usize * 2;
+            for c in 0..2 {
+                let (x, y) = (a[i + c], b[i + c]);
+                if x.to_bits() != y.to_bits() {
+                    first.get_or_insert(t);
+                    worst = worst.max((x - y).abs());
+                }
+            }
+        }
+        if let Some(t) = first {
+            panic!("{what}: first differs at frame {t}, by at most {worst:.3e}");
+        }
+    }
+
+    /// The left channel of song frames `[from, to)` of a take from `start`.
+    fn left(v: &[f32], start: u64, from: u64, to: u64) -> Vec<f32> {
+        v.chunks_exact(2).skip((from - start) as usize).take((to - from) as usize).map(|f| f[0]).collect()
+    }
+
+    /// **The pitch of a steady stretch, in hertz**, by autocorrelation: the
+    /// period found within a third of an octave of `guess`, then measured
+    /// across as many whole periods as half the stretch holds, the DX7's own
+    /// test's method (`dx7::synth::tests::pitch_of`).
+    fn pitch(x: &[f32], guess: f64) -> f64 {
+        let corr = |lag: usize| -> f64 { (0..x.len() - lag).map(|i| f64::from(x[i]) * f64::from(x[i + lag])).sum() };
+        let peak = |lo: usize, hi: usize| -> f64 {
+            let (mut best, mut top) = (lo, f64::MIN);
+            for lag in lo..=hi {
+                let c = corr(lag);
+                if c > top {
+                    (best, top) = (lag, c);
+                }
+            }
+            let (a, c) = (corr(best - 1), corr(best + 1));
+            let den = a - 2.0 * top + c;
+            best as f64 + if den.abs() > 1e-12 { 0.5 * (a - c) / den } else { 0.0 }
+        };
+        let t = 48_000.0 / guess;
+        let one = peak((t * 0.75) as usize, (t * 1.33) as usize);
+        let periods = ((x.len() / 2) as f64 / one).floor();
+        let span = periods * one;
+        let many = peak((span - one / 3.0) as usize, (span + one / 3.0) as usize);
+        48_000.0 * periods / many
+    }
+
+    /// Middle C's frequency, `semis` semitones off.
+    fn c4(semis: f64) -> f64 {
+        440.0 * ((60.0 - 69.0 + semis) / 12.0).exp2()
+    }
+
+    /// Cents from `from` to `to`.
+    fn cents(from: f64, to: f64) -> f64 {
+        1200.0 * (to / from).log2()
+    }
+
+    /// The wheel every heard take holds: a quarter down from 10,000 (before
+    /// `PLAY`, so a playback starts inside it and has to be told it at its
+    /// head), full up at 20,000 and a quarter down again at 34,000; and the
+    /// note it bends, struck at 16,000, after `PLAY`.
+    const WHEEL: [(u64, i16); 3] = [(10_000, -2_048), (20_000, UP), (34_000, -2_048)];
+    const NOTE_AT: u64 = 16_000;
+
+    fn bent(inst: Inst) -> PlacedMidi {
+        clip(0, 4 * 48_000, &[(NOTE_AT, 60_000, key_of(inst))], &WHEEL, 1)
+    }
+
+    fn straight(inst: Inst) -> PlacedMidi {
+        clip(0, 4 * 48_000, &[(NOTE_AT, 60_000, key_of(inst))], &[], 1)
+    }
+
+    /// **A clip's wheel is heard played as it is exported**, each movement
+    /// on its own frame: on the DX7, the Analog, the sampler and a hosted
+    /// instrument's stand-in, the export's take is the take with its calls
+    /// cut at every movement, and on the DX7 and the stand-in playback at
+    /// 32, 256 and 1024-frame buffers, with the look-ahead off, on AUTO and
+    /// with the lane listening, from inside the first movement, is the
+    /// export to the bit (the pedal's own test holds playback to the export
+    /// on those two as well). And the pitch really moves: on the DX7, the
+    /// note under the wheel, against the unbent note over the same frames
+    /// (4,096 from 24,000 and from 35,500), is two semitones up at full
+    /// travel and half a semitone down at a quarter.
+    ///
+    /// Measured: the DX7 +199.813 cents at full travel (the wheel's 8191 of
+    /// 8192 is +199.976) and -50.066 at a quarter down; the stand-in
+    /// +200.228 and -50.094.
+    ///
+    /// Revert check, run: `cue_bend` made blind to the clips' wheels
+    /// (`lane_holds_wheel` answered false) failed "Dx7: the wheel changed
+    /// nothing, so its samples prove nothing", the export of the bent clip
+    /// the export of the straight one to the bit.
+    #[test]
+    fn a_clips_wheel_is_heard_played_as_it_is_exported() {
+        let until = 40_000u64;
+        let cuts: Vec<u64> = WHEEL.iter().map(|w| w.0).collect();
+        for inst in [Inst::Dx7, Inst::Analog, Inst::Sampler, Inst::Hosted] {
+            let export = render(engine(inst, vec![bent(inst)]), EXPORT, until, &[]);
+            let plain = render(engine(inst, vec![straight(inst)]), EXPORT, until, &[]);
+            assert!(export != plain, "{inst:?}: the wheel changed nothing, so its samples prove nothing");
+            let cut = render_cut(engine(inst, vec![bent(inst)]), &cuts, until);
+            assert_same(&export, &cut, 0, 0, until, &format!("{inst:?}: the clip's wheel against each movement on a chunk's first frame"));
+            if matches!(inst, Inst::Dx7 | Inst::Hosted) {
+                for how in playbacks() {
+                    let played = render(engine(inst, vec![bent(inst)]), how, until, &[]);
+                    assert_same(&played, &export[(how.start as usize * 2)..], how.start, how.start, until, &format!("{inst:?}: the clip's wheel played {how:?} against the export"));
+                }
+                let semis = |w: i16| 2.0 * f64::from(w) / 8_192.0;
+                let f0 = pitch(&left(&plain, 0, 24_000, 28_096), c4(0.0));
+                let up = pitch(&left(&export, 0, 24_000, 28_096), c4(semis(UP)));
+                let f1 = pitch(&left(&plain, 0, 35_500, 39_596), c4(0.0));
+                let down = pitch(&left(&export, 0, 35_500, 39_596), c4(semis(-2_048)));
+                let (a, b) = (cents(f0, up), cents(f1, down));
+                eprintln!("{inst:?} under the clip's wheel: {a:+.3} cents full up, {b:+.3} cents a quarter down");
+                assert!((a - 200.0 * f64::from(UP) / 8_192.0).abs() < 1.0, "{inst:?}: full up bent it {a:+.3} cents");
+                assert!((b + 50.0).abs() < 1.0, "{inst:?}: a quarter down bent it {b:+.3} cents");
+            }
+        }
+    }
+
+    /// **The live wheel and the clip's wheel add**, each an offset from
+    /// centre, clamped to the wheel's travel. On the DX7, listening at 256
+    /// frames from `PLAY`: the live wheel a quarter up 100 frames into call
+    /// 4 (song frame 16,224), the clip's a quarter up from 20,000. Between
+    /// the two the note sounds the live quarter alone, half a semitone up;
+    /// past the clip's it sounds both, a whole semitone. Both full down
+    /// bend it full down and no further: summed unclamped, the value would
+    /// wrap past the wheel's fourteen bits and land full UP.
+    ///
+    /// Measured: +49.784 cents for the live quarter alone, +99.836 for the
+    /// two quarters together, -199.770 for both full down.
+    ///
+    /// Revert check, run: the clamp taken off the sum failed "both full
+    /// down bent it +199.964 cents": -16384 wrapped through the wheel's
+    /// fourteen bits and came out full up.
+    #[test]
+    fn the_live_wheel_and_the_clips_wheel_add() {
+        let how = How { buf: 256, grain_ms: -1.0, start: PLAY, listen: true };
+        let until = 30_000u64;
+        let note = [(NOTE_AT, 60_000, 60)];
+        let plain = render(engine(Inst::Dx7, vec![clip(0, 4 * 48_000, &note, &[], 1)]), how, until, &[]);
+        let take = render(engine(Inst::Dx7, vec![clip(0, 4 * 48_000, &note, &[(20_000, 2_048)], 1)]), how, until, &[(4, 100, [0xE0, 0x00, 0x50])]);
+        let live = cents(pitch(&left(&plain, PLAY, 17_000, 19_500), c4(0.0)), pitch(&left(&take, PLAY, 17_000, 19_500), c4(0.5)));
+        let both = cents(pitch(&left(&plain, PLAY, 22_000, 26_096), c4(0.0)), pitch(&left(&take, PLAY, 22_000, 26_096), c4(1.0)));
+        let floor = render(engine(Inst::Dx7, vec![clip(0, 4 * 48_000, &note, &[(20_000, -8_192)], 1)]), how, until, &[(4, 100, [0xE0, 0x00, 0x00])]);
+        let bottom = cents(pitch(&left(&plain, PLAY, 22_000, 26_096), c4(0.0)), pitch(&left(&floor, PLAY, 22_000, 26_096), c4(-2.0)));
+        eprintln!("live a quarter up {live:+.3} cents; with the clip's quarter {both:+.3}; both full down {bottom:+.3}");
+        assert!((live - 50.0).abs() < 1.0, "the live wheel alone bent it {live:+.3} cents");
+        assert!((both - 100.0).abs() < 1.0, "the live wheel and the clip's together bent it {both:+.3} cents");
+        assert!((bottom + 200.0).abs() < 1.0, "both full down bent it {bottom:+.3} cents");
+    }
+
+    /// One take of the DX7 or the stand-in listening at 256 frames from
+    /// `PLAY` over `clips`, with `at_call(e, call)` run before each call,
+    /// for `calls` calls.
+    fn listened(inst: Inst, clips: Vec<PlacedMidi>, calls: usize, at_call: &dyn Fn(&mut Engine, usize)) -> (Vec<f32>, Engine) {
+        let mut e = engine(inst, clips);
+        prepare(&mut e, How { buf: 256, grain_ms: -1.0, start: PLAY, listen: true });
+        let mut out = vec![0.0f32; 256 * 2];
+        let mut heard = Vec::with_capacity(calls * 512);
+        for call in 0..calls {
+            at_call(&mut e, call);
+            out.fill(0.0);
+            e.render_offline(&mut out);
+            heard.extend_from_slice(&out);
+        }
+        (heard, e)
+    }
+
+    /// **Stop and a locate leave no wheel standing.** The clip's wheel full
+    /// up from 5,000 under a held note, the lane listening at 256 frames
+    /// from `PLAY`: stopped after 16 calls, and a live key struck 50 frames
+    /// into the 24th, it sounds unbent, on the DX7 and on the stand-in, and
+    /// the lane's ledgers stand at centre. Located instead, after 16 calls,
+    /// to 3 s, where a second clip from 2.5 s holds a note at 3.01 s and no
+    /// wheel: that note sounds unbent too. Each is measured over 4,096
+    /// frames from 2,048 past its strike, against the same key struck with
+    /// no wheel anywhere.
+    ///
+    /// Measured: +0.000 cents for the key after the stop and for the note
+    /// past the locate, on both: the same samples as with no wheel at all.
+    ///
+    /// Revert check, run: the clips' part as last told left out of the
+    /// test for today's road (`lane.bend_clip == 0` dropped from `rests`)
+    /// failed "Dx7: the wheel stood through a stop, the key +199.661 cents
+    /// off".
+    #[test]
+    fn stop_and_locate_leave_no_wheel_standing() {
+        let calls = 48usize;
+        let after = |heard: &[f32], call: usize, off: u64| -> Vec<f32> {
+            let from = (call as u64 * 256 + off + 2_048) as usize;
+            heard.chunks_exact(2).skip(from).take(4_096).map(|f| f[0]).collect()
+        };
+        let a = |inst: Inst, wheel: &[(u64, i16)]| clip(0, 120_000, &[(1_000, 100_000, key_of(inst))], wheel, 1);
+        for inst in [Inst::Dx7, Inst::Hosted] {
+            let key = key_of(inst);
+            let stop_at = |e: &mut Engine, call: usize| {
+                if call == 16 {
+                    e.set_rolling(false);
+                }
+                if call == 24 {
+                    e.send_midi((50.0 * 1e9 / 48_000.0_f64).ceil() as Nanos, &[0x90, key, 100]);
+                }
+            };
+            let (stopped, mut e) = listened(inst, vec![a(inst, &[(5_000, UP)])], calls, &stop_at);
+            let (reference, _) = listened(inst, vec![a(inst, &[])], calls, &stop_at);
+            let c = cents(pitch(&after(&reference, 24, 50), c4(0.0)), pitch(&after(&stopped, 24, 50), c4(0.0)));
+            eprintln!("{inst:?}: a live key after a stop under a bent clip: {c:+.3} cents");
+            assert!(c.abs() < 1.0, "{inst:?}: the wheel stood through a stop, the key {c:+.3} cents off");
+            let r = e.offline.as_mut().expect("a renderer");
+            assert_eq!((r.lane_body(L).bend_sent, r.lane_body(L).bend_clip), (0, 0), "{inst:?}: the ledgers stood off centre past the stop");
+            let b = clip(120_000, 72_000, &[(24_480, 20_000, key)], &[], 2);
+            let locate_at = |e: &mut Engine, call: usize| {
+                if call == 16 {
+                    e.set_transport(2, 144_000);
+                }
+            };
+            let (located, _) = listened(inst, vec![a(inst, &[(5_000, UP)]), b.clone()], calls, &locate_at);
+            let (reference, _) = listened(inst, vec![a(inst, &[]), b.clone()], calls, &locate_at);
+            // The note at 144,480 is 480 frames past the locate's call.
+            let c = cents(pitch(&after(&reference, 16, 480), c4(0.0)), pitch(&after(&located, 16, 480), c4(0.0)));
+            eprintln!("{inst:?}: a note located to past a bent clip: {c:+.3} cents");
+            assert!(c.abs() < 1.0, "{inst:?}: the wheel stood through a locate, the note {c:+.3} cents off");
+        }
+    }
+
+    /// **Overlapping clips play as glue joins them**: two clips on lane `L`
+    /// whose wheels overlap render, to the bit, what one clip renders that
+    /// holds both their notes and the wheel `lane_bend_in_song_time` joins
+    /// them into, the rule glue and the MIDI export write by: the clip that
+    /// started last speaks for as long as it lasts, and the one under it
+    /// speaks again from where its own wheel stands when it ends. And two
+    /// that start on one frame, listed either way round: the higher id
+    /// speaks.
+    ///
+    /// Revert check, run: the speaker chosen as the clip that started first
+    /// (`clip_bend_level`'s comparison turned round) failed "two
+    /// overlapping clips against the one glue makes of them: first differs
+    /// at frame 24001", the frame after the second clip's start, where the
+    /// DX7's glide first moves.
+    #[test]
+    fn overlapping_clips_play_as_they_glue() {
+        use tangent_ui::arrangement::{lane_bend_in_song_time, ArrBend, ArrClip, ClipKind};
+        let s = |f: u64| f as f64 / 48_000.0;
+        let arr = |p: &PlacedMidi| ArrClip {
+            kind: ClipKind::Midi,
+            start_s: s(p.start),
+            len_s: s(p.len),
+            id: p.bend.id,
+            bend: p.bend.edges.iter().map(|e| ArrBend { at_s: s(e.at), value: e.value }).collect(),
+            ..Default::default()
+        };
+        let glued = |parts: &[PlacedMidi]| -> PlacedMidi {
+            let clips: Vec<ArrClip> = parts.iter().map(arr).collect();
+            let edges: Vec<(u64, i16)> = lane_bend_in_song_time(&clips).iter().map(|e| ((e.at_s * 48_000.0).round() as u64, e.value)).collect();
+            let start = parts.iter().map(|p| p.start).min().unwrap_or(0);
+            let end = parts.iter().map(|p| p.start + p.len).max().unwrap_or(0);
+            let mut notes: Vec<(u64, u64, u8)> = parts.iter().flat_map(|p| p.notes.iter().map(move |n| (p.start + n.at - start, n.dur, n.key))).collect();
+            notes.sort_unstable();
+            let edges: Vec<(u64, i16)> = edges.into_iter().map(|(at, v)| (at - start, v)).collect();
+            clip(start, end - start, &notes, &edges, 9)
+        };
+        let until = 80_000u64;
+        // The first, from 0:00 for 72,000 frames: a note from 19,200 and the
+        // wheel a quarter up at 21,600 and further at 38,400 (under the
+        // second, so heard only once the second has ended). The second, from
+        // 24,000 to 48,000: down from its own start, and a little up at
+        // 36,000.
+        let first = clip(0, 72_000, &[(19_200, 50_000, 60)], &[(21_600, 2_048), (38_400, 3_000)], 1);
+        let second = clip(24_000, 24_000, &[(4_800, 9_600, 64)], &[(0, -4_096), (12_000, 1_000)], 2);
+        for parts in [vec![first.clone(), second.clone()], vec![second.clone(), first.clone()]] {
+            let both = render(engine(Inst::Dx7, parts.clone()), EXPORT, until, &[]);
+            let one = render(engine(Inst::Dx7, vec![glued(&parts)]), EXPORT, until, &[]);
+            assert_same(&both, &one, 0, 0, until, "two overlapping clips against the one glue makes of them");
+        }
+        // Two from one frame: the higher id speaks.
+        let low = clip(0, 48_000, &[(9_600, 30_000, 60)], &[(0, 1_111)], 3);
+        let high = clip(0, 24_000, &[(4_800, 4_800, 67)], &[(0, -2_222)], 4);
+        for parts in [vec![low.clone(), high.clone()], vec![high.clone(), low.clone()]] {
+            let both = render(engine(Inst::Dx7, parts.clone()), EXPORT, until, &[]);
+            let one = render(engine(Inst::Dx7, vec![glued(&parts)]), EXPORT, until, &[]);
+            assert_same(&both, &one, 0, 0, until, "two clips from one frame against the one glue makes of them");
+        }
+    }
+
+    /// **A hosted instrument is sent the clip's wheel**, as a pitch-bend
+    /// control on the road its notes and pedal take (`LaneBody::controls`,
+    /// what its rack is handed): the value each movement leaves and nothing
+    /// else, on the movement's own frame, in an export's 512-frame chunks.
+    /// And the stand-in, which bends by two semitones at full travel as the
+    /// built-ins do, sounds it (`a_clips_wheel_is_heard_played_as_it_is_
+    /// exported` measures it and holds playback to the export).
+    ///
+    /// Revert check, run: `cue_bend` made blind to the clips' wheels failed
+    /// "what the hosted instrument was sent", `left: []`.
+    #[test]
+    fn a_hosted_instrument_is_sent_the_clips_wheel() {
+        let mut e = engine(Inst::Hosted, vec![bent(Inst::Hosted)]);
+        prepare(&mut e, How { buf: 512, ..EXPORT });
+        let mut out = vec![0.0f32; 512 * 2];
+        let mut sent: Vec<(u64, u16, i16)> = Vec::new();
+        for chunk in 0..80u64 {
+            out.fill(0.0);
+            e.render_offline(&mut out);
+            let r = e.offline.as_mut().expect("a renderer");
+            for c in r.lane_body(L).controls.iter().filter(|c| c.controller == Control::PITCH_BEND) {
+                sent.push((chunk * 512 + c.offset as u64, c.value, c.channel));
+            }
+        }
+        assert_eq!(sent, vec![(10_000, 6_144, 0), (20_000, 16_383, 0), (34_000, 6_144, 0)], "what the hosted instrument was sent");
+    }
+}
+
+#[cfg(test)]
+mod clip_wheel_pin {
+    //! **A lane with no wheel in its clips renders the bits it rendered
+    //! before a clip could hold one**, pinned against that build.
+    use super::*;
+
+    const L: usize = 2;
+
+    fn fnv(h: &mut u64, samples: &[f32]) {
+        for s in samples {
+            for b in s.to_bits().to_le_bytes() {
+                *h ^= u64::from(b);
+                *h = h.wrapping_mul(0x0000_0100_0000_01b3);
+            }
+        }
+    }
+
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    enum Inst {
+        Dx7,
+        Analog,
+    }
+
+    /// One take of lane `L`: a part with notes and a pedal and no wheel,
+    /// rolled at `buf` frames from `start` with the look-ahead at
+    /// `grain_ms`; listening, with the live wheel swept up and back and a
+    /// live key struck under it, when `live` says so. The live wheel is the
+    /// road a lane with no wheel in its clips must leave untouched.
+    fn take(inst: Inst, buf: usize, grain_ms: f64, start: u64, live: bool) -> String {
+        let mut e = crate::render_golden::offline();
+        match inst {
+            Inst::Dx7 => {
+                e.set_builtin_strips(1 << L);
+                let _ = e.sync_instrument_lanes(1 << L, 0);
+            }
+            Inst::Analog => {
+                e.load_insert(L, 0, Some(Path::new(crate::builtin_fx::ANALOG_PATH)), None).expect("the analog loads").expect("and seats");
+            }
+        }
+        e.set_channel_gain(L, 1.0);
+        e.set_grain_ms(grain_ms);
+        if live {
+            e.set_midi_off(u64::MAX & !(1u64 << L));
+        }
+        e.set_midi_clips(vec![PlacedMidi {
+            strip: L,
+            start: 0,
+            len: 4 * 48_000,
+            notes: Arc::new(vec![
+                ClipNote { at: 6_000, dur: 12_333, key: 60, vel: 110 },
+                ClipNote { at: 23_700, dur: 3_000, key: 67, vel: 100 },
+                ClipNote { at: 23_820, dur: 3_000, key: 64, vel: 90 },
+            ]),
+            pedal: Arc::new(vec![ClipPedal { at: 10_111, cc: 64, value: 127 }, ClipPedal { at: 20_222, cc: 64, value: 0 }]),
+            bend: Default::default(),
+        }]);
+        let mut out = vec![0.0f32; buf * 2];
+        e.set_rolling(false);
+        for _ in 0..(8 * 512 / buf).max(8) {
+            out.fill(0.0);
+            e.render_offline(&mut out);
+        }
+        e.set_transport(1, start);
+        e.set_rolling(true);
+        let until = 30_000u64;
+        let mut h = 0xcbf2_9ce4_8422_2325u64;
+        let mut done = start;
+        let mut n = 0usize;
+        while done < until {
+            if live {
+                let stamp = |off: u32| (f64::from(off) * 1e9 / 48_000.0).ceil() as Nanos;
+                match n {
+                    4 => e.send_midi(stamp(100), &[0x90, 62, 100]),
+                    6 => e.send_midi(stamp(30), &[0xE0, 0x00, 0x60]),
+                    7 => e.send_midi(stamp(200), &[0xE0, 0x7F, 0x7F]),
+                    10 => e.send_midi(stamp(5), &[0xE0, 0x00, 0x40]),
+                    _ => {}
+                }
+            }
+            out.fill(0.0);
+            e.render_offline(&mut out);
+            fnv(&mut h, &out);
+            done += buf as u64;
+            n += 1;
+        }
+        format!("{h:016x}")
+    }
+
+    /// The takes `a_clip_with_no_wheel_renders_the_bits_it_rendered` pins.
+    fn takes() -> Vec<(String, String)> {
+        let mut out = Vec::new();
+        for inst in [Inst::Dx7, Inst::Analog] {
+            for (what, buf, grain, start, live) in [
+                ("export", 1024, 0.0, 0, false),
+                ("playback 256 AUTO from 15,100", 256, -1.0, 15_100, false),
+                ("playback 64 off from 1,100", 64, 0.0, 1_100, false),
+                ("listening 256, the live wheel swept under a live key", 256, -1.0, 15_100, true),
+            ] {
+                out.push((format!("{inst:?}, {what}"), take(inst, buf, grain, start, live)));
+            }
+        }
+        out
+    }
+
+    /// **A clip with no wheel renders the bits it rendered**: each take above
+    /// hashes to what the build before the wheel rendered, the commit this
+    /// branch began on (c89eb0cc, the design note over 9ae0fcf3), computed
+    /// there from these lines (less the empty wheel the part carries here)
+    /// and copied here. The listening
+    /// takes are the live wheel's own road, swept up and back under a live
+    /// key on a lane whose clips hold no wheel: it goes through untouched.
+    /// Every render golden (`render_golden::every_desk_renders_its_golden`)
+    /// and every pinned take before this (`strikes::the_analog_the_sampler_
+    /// and_the_kit_render_what_they_did` among them) passes unchanged too.
+    ///
+    /// Revert check, run: today's road made to state a centre at the head of
+    /// every listening span failed both listening takes: "Dx7, listening
+    /// 256, the live wheel swept under a live key: 82c5f1eadcbbab65 (was
+    /// 26eb7d027608c601)" and the Analog's c9be11898c549054 (was
+    /// e0c7dddc739eb8c5).
+    #[test]
+    #[cfg_attr(
+        not(all(target_arch = "aarch64", target_os = "macos")),
+        ignore = "float bits are pinned on aarch64 macOS only"
+    )]
+    fn a_clip_with_no_wheel_renders_the_bits_it_rendered() {
+        let want = [
+            ("Dx7, export", "8dfe73ad74895295"),
+            ("Dx7, playback 256 AUTO from 15,100", "73dfbd1172b2409d"),
+            ("Dx7, playback 64 off from 1,100", "6ad9747708958095"),
+            ("Dx7, listening 256, the live wheel swept under a live key", "26eb7d027608c601"),
+            ("Analog, export", "5da9cf242af06334"),
+            ("Analog, playback 256 AUTO from 15,100", "b25a5b4f8d5c9a74"),
+            ("Analog, playback 64 off from 1,100", "4c6ed46478059297"),
+            ("Analog, listening 256, the live wheel swept under a live key", "e0c7dddc739eb8c5"),
+        ];
+        let got = takes();
+        assert_eq!(got.len(), want.len());
+        let moved: Vec<String> = got
+            .iter()
+            .zip(want)
+            .filter(|((what, h), (w, pin))| what != w || h != pin)
+            .map(|((what, h), (_, pin))| format!("{what}: {h} (was {pin})"))
+            .collect();
+        assert!(moved.is_empty(), "these takes are not what they were:\n{}", moved.join("\n"));
+    }
+}
+
+#[cfg(test)]
 mod grain_blocks {
     //! **No lane is handed a span longer than a block** (`Renderer::to_grid`),
     //! and so a hosted plugin, which takes no longer block than the one it
@@ -67105,6 +68166,7 @@ mod grain_blocks {
             len: 4 * 48_000,
             notes: Arc::new(notes.iter().map(|&(at, dur, key)| ClipNote { at, dur, key, vel: 110 }).collect()),
             pedal: Arc::new(pedal.iter().map(|&(at, cc, value)| ClipPedal { at, cc, value }).collect()),
+            bend: Default::default(),
         }
     }
 

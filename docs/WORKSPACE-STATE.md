@@ -89,8 +89,16 @@ These are preserved tasks, not promises that their implementations are complete.
    range the Analog and the sampler ship with, gliding; and since
    2026-11-11 the Analog's and the sampler's wheels glide by the same five
    milliseconds. Left open by it: fixed-frequency operators bend with the
-   rest (an emulation question), and MIDI clips carry no pitch bend for any
-   instrument.
+   rest (an emulation question).
+7. **The pitch wheel in a MIDI clip: built**
+   (`docs/design/midi-clip-bend.md`, rulings 1 to 6). A clip holds the wheel
+   as its own list (`ArrClip::bend`), recorded with the notes, played and
+   exported as the pedal is, carried by the clip edits, cleared from the
+   clip menu, and kept in and out of `.mid`. Not in it: drawing the curve,
+   a bend range on the clip, per-note bend, any other controller. Built
+   without the owner's hands on a wheel: it wants a recorded bend played
+   back, looped, split and glued, exported, and an old session opened and
+   saved.
 
 Found since and not done:
 
@@ -125,6 +133,21 @@ Found since and not done:
   and the sampler land at once after a silence and do not send it home.
   Each keeps its own copy of the 5 ms constant and no test holds them
   equal.
+- The pedal's restatement on a loop drops a movement that falls on the
+  loop's very first instant on every pass after the first, so a looped take
+  recorded with the damper already down presses it on its first pass only.
+  The wheel, built beside it, states it on every pass; the pedal was left
+  as it is because changing it moves existing sessions.
+- A lane whose last clip is deleted in the middle of a bend or a held pedal,
+  and which is not listening, parks: the DX7 is told the return, but an
+  instrument in the rack (the Analog, the sampler, a plugin) can stay bent
+  or held.
+- The wheel and the pedal restated at a record's press (`bend_live`,
+  `pedal_live`) are kept for the whole room and not per route, so a wheel
+  held on one keyboard is stated on another keyboard's track.
+- Where two overlapping clips start within a frame of each other, the
+  engine tells them apart by start frame and glue by start second, so which
+  one's wheel speaks could differ between the two by less than a frame.
 - A launch at a 64-frame buffer logs a few dropouts in its first seconds:
   five of the seven launches at that size in the log, against two of some
   forty-five opens at 256. They are not a new engine's first blocks running

@@ -454,6 +454,7 @@ fn instrument_desk(lanes: usize, unit: &str, voices: usize) -> Engine {
             len: u64::from(RATE) * 60,
             notes: Arc::clone(&notes),
             pedal: Arc::new(Vec::new()),
+            bend: Default::default(),
         })
         .collect();
     e.set_midi_clips(clips);
@@ -689,6 +690,7 @@ fn midi_pattern_desk(lanes: usize, unit: &str) -> Engine {
                     .collect(),
             ),
             pedal: Arc::new(Vec::new()),
+            bend: Default::default(),
         })
         .collect();
     e.set_midi_clips(clips);
@@ -715,6 +717,7 @@ fn where_the_buffer_size_dependence_comes_from() {
             len: u64::from(RATE) * 60,
             notes: Arc::new(vec![ClipNote { at, dur, key: 60, vel: 100 }]),
             pedal: Arc::new(Vec::new()),
+            bend: Default::default(),
         }]);
         seat(&mut e, 1, &["@tangent-analog"]);
         e.set_transport(1, 0);
@@ -1399,6 +1402,7 @@ fn a_clip_that_starts_after_a_silence_is_not_lost() {
                             .collect(),
                     ),
                     pedal: Arc::new(Vec::new()),
+                    bend: Default::default(),
                 })
                 .collect(),
         );
@@ -1787,6 +1791,7 @@ fn a_hosted_instrument_is_the_same_grained() {
                     len: u64::from(RATE) * 60,
                     notes: Arc::clone(&notes),
                     pedal: Arc::new(Vec::new()),
+                    bend: Default::default(),
                 })
                 .collect(),
         );
@@ -1997,6 +2002,7 @@ fn the_damper_pedal_reaches_a_grained_lane() {
                     len: u64::from(RATE) * 60,
                     notes: Arc::clone(&notes),
                     pedal: Arc::clone(&pedal),
+                    bend: Default::default(),
                 })
                 .collect(),
         );

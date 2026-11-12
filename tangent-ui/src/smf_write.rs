@@ -62,7 +62,7 @@
 //! reader is the lossy half. Worth knowing before reading too much into the
 //! round-trip test at the bottom of this file.
 
-use crate::arrangement::{ArrNote, ArrPedal};
+use crate::arrangement::{ArrBend, ArrNote, ArrPedal};
 use crate::tempo::{MeterMap, TempoMap};
 
 /// Ticks per quarter note.
@@ -110,6 +110,7 @@ pub fn write(
     track_name: &str,
     notes: &[ArrNote],
     pedal: &[ArrPedal],
+    bend: &[ArrBend],
     end_s: f64,
     tempo: &TempoMap,
     meter: &MeterMap,
@@ -128,7 +129,7 @@ pub fn write(
         }
     };
 
-    let performance = performance_track(track_name, notes, pedal, &tick, tick(end_s));
+    let performance = performance_track(track_name, notes, pedal, bend, &tick, tick(end_s));
     // The conductor runs to the same end as the performance, so a DAW that
     // takes its song length from track 0 agrees with the notes.
     let conductor = conductor_track(tempo, meter, performance.end);
@@ -318,6 +319,7 @@ fn performance_track(
     name: &str,
     notes: &[ArrNote],
     pedal: &[ArrPedal],
+    bend: &[ArrBend],
     tick: &dyn Fn(f64) -> u64,
     end_s_tick: u64,
 ) -> Track {
@@ -363,7 +365,18 @@ fn performance_track(
         }
         evs.push((tick(e.at_s), 1, 0xB0, e.cc, e.value.min(127)));
     }
-    evs.sort_by_key(|(at, order, _, key, _)| (*at, *order, *key));
+    // **The wheel shares the pedal's slot**, for the pedal's two reasons: a
+    // return to centre at a note's end comes after the off, and a bend on a
+    // note's first tick reaches the instrument before the note. Its two
+    // data bytes are the fourteen bits, LSB first, and it sorts after the
+    // pedals on a shared tick in the order it was given, so two movements
+    // on one tick keep the later one standing; a file with no wheel sorts
+    // exactly as it always did.
+    for e in bend {
+        let v = (i32::from(e.value) + 8192).clamp(0, 16_383) as u16;
+        evs.push((tick(e.at_s), 1, 0xE0, (v & 0x7F) as u8, (v >> 7) as u8));
+    }
+    evs.sort_by_key(|(at, order, status, key, _)| (*at, *order, if *status == 0xE0 { 128 } else { *key }));
 
     let mut prev = 0u64;
     let mut last = 0u64;
@@ -578,7 +591,7 @@ mod tests {
             note(4.0, 1.0, 72, 90),
             note(6.0, 2.0, 48, 1),
         ];
-        let bytes = write("Bass", &notes, &[], 10.0, &tempo, &meter);
+        let bytes = write("Bass", &notes, &[], &[], 10.0, &tempo, &meter);
         let got = crate::smf_read::read(&bytes).expect("the writer's own file was refused");
         assert_eq!(got.notes.len(), notes.len(), "{:?}", got.notes);
         for (want, back) in notes.iter().zip(&got.notes) {
@@ -611,7 +624,7 @@ mod tests {
         let tempo = TempoMap::constant(120.0);
         let meter = MeterMap::constant(TimeSignature { beats: 4, unit: 4 });
         // One note in the first second; the material runs to three.
-        let bytes = write("T", &[note(0.0, 0.5, 60, 100)], &[], 3.0, &tempo, &meter);
+        let bytes = write("T", &[note(0.0, 0.5, 60, 100)], &[], &[], 3.0, &tempo, &meter);
         // 3 s at 120 bpm is six quarters.
         let want = 6 * u64::from(PPQ);
         let ends = end_of_track_ticks(&bytes);
@@ -623,7 +636,7 @@ mod tests {
 
         // And the other direction: a note that outruns `end_s` pushes the
         // end out, because an EndOfTrack before an event is a broken file.
-        let bytes = write("T", &[note(0.0, 4.0, 60, 100)], &[], 1.0, &tempo, &meter);
+        let bytes = write("T", &[note(0.0, 4.0, 60, 100)], &[], &[], 1.0, &tempo, &meter);
         let ends = end_of_track_ticks(&bytes);
         assert!(
             ends.iter().all(|e| *e == 8 * u64::from(PPQ)),
@@ -662,7 +675,7 @@ mod tests {
         let tempo = TempoMap::constant(120.0);
         let meter = MeterMap::constant(TimeSignature { beats: 4, unit: 4 });
         let notes = vec![note(0.5, 0.5, 60, 100), note(0.0, 0.5, 60, 100)];
-        let bytes = write("T", &notes, &[], 1.0, &tempo, &meter);
+        let bytes = write("T", &notes, &[], &[], 1.0, &tempo, &meter);
 
         // 0.5 s at 120 bpm is one quarter: the shared tick.
         let shared = u64::from(PPQ);
@@ -714,7 +727,7 @@ mod tests {
         let meter = MeterMap::constant(TimeSignature { beats: 4, unit: 4 });
         let at = tempo.seconds_at_beat(4.0);
         assert!((at - 2.7726).abs() < 1.0e-3, "the fixture moved: {at}");
-        let bytes = write("T", &[note(at, 1.0, 60, 100)], &[], at + 1.0, &tempo, &meter);
+        let bytes = write("T", &[note(at, 1.0, 60, 100)], &[], &[], at + 1.0, &tempo, &meter);
         let got = crate::smf_read::read(&bytes).expect("refused its own file");
         assert!(
             (got.notes[0].at_s - at).abs() < 5.0e-3,
@@ -735,7 +748,7 @@ mod tests {
             MeterPoint { at_bar: 0, sig: TimeSignature { beats: 6, unit: 8 } },
             MeterPoint { at_bar: 2, sig: TimeSignature { beats: 3, unit: 4 } },
         ]);
-        let bytes = write("T", &[note(0.0, 0.5, 60, 100)], &[], 8.0, &tempo, &meter);
+        let bytes = write("T", &[note(0.0, 0.5, 60, 100)], &[], &[], 8.0, &tempo, &meter);
         // 6/8 → beats 6, power 3, 12 clocks per click, 8 thirty-seconds.
         let six_eight = [0xFFu8, 0x58, 0x04, 6, 3, 12, 8];
         let three_four = [0xFFu8, 0x58, 0x04, 3, 2, 24, 8];
@@ -797,7 +810,7 @@ mod pedal_tests {
             ArrPedal { at_s: 2.0, cc: 66, value: 100 },
             ArrPedal { at_s: 2.5, cc: 67, value: 64 },
         ];
-        let bytes = write("Keys", &notes, &pedal, 4.0, &tempo, &meter);
+        let bytes = write("Keys", &notes, &pedal, &[], 4.0, &tempo, &meter);
         let got = crate::smf_read::read(&bytes).expect("the writer's own file was refused");
         assert_eq!(got.pedal.len(), pedal.len(), "{:?}", got.pedal);
         for (want, back) in pedal.iter().zip(&got.pedal) {
@@ -835,7 +848,7 @@ mod pedal_tests {
         // lifting on the same instant: all three land on one tick.
         let notes = vec![note(0.0, 1.0, 60, 100), note(1.0, 1.0, 67, 100)];
         let pedal = vec![ArrPedal { at_s: 1.0, cc: 64, value: 0 }];
-        let bytes = write("K", &notes, &pedal, 3.0, &tempo, &meter);
+        let bytes = write("K", &notes, &pedal, &[], 3.0, &tempo, &meter);
         // Every three-byte channel message in the performance track, in
         // order. The file has no running status by design, so a scan for the
         // status bytes is exact.

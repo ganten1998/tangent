@@ -35,6 +35,20 @@ Versions 1.x are the original Python/Qt app; 2.x is the Rust rewrite.
   already feeds this one, or one it already goes to), and letting go there
   makes nothing and says why. A click on the button still opens the routing
   window.
+- **A MIDI clip keeps the pitch wheel.** A part recorded with the wheel
+  played back and exported without it, and a `.mid` brought in lost its
+  bends at the door. The wheel is now recorded into the clip with the notes,
+  a wheel already off centre when you press record included, and it plays
+  back and exports as it was played, on the DX7, the Analog, the sampler
+  and plugin instruments. It follows the clip the way the sustain pedal
+  does: every pass of a loop starts where the wheel stood, the clip's end
+  brings it back to centre, Stop and a jump leave nothing bent, and a
+  split, a glue, a stretch or a tempo change carries it. Where two clips
+  overlap on one track the one that started later has the wheel. The wheel
+  you play adds to the clip's. A `.mid` brings its bends in and an export
+  writes them. Nothing draws the wheel in the MIDI editor yet; a clip that
+  holds one gets Clear Pitch Bend in its right-click menu, one undo step.
+  A song with no wheel in it sounds and saves exactly as before.
 
 ### Fixed
 

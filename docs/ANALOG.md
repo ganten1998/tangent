@@ -268,8 +268,10 @@ and held between −18 and −1 dBFS.
 - **Automation points land at their offsets inside a block** for the analog,
   which is more than the effects' road promises; the echo's free-time-only
   limitation was noted and not touched, per the brief.
-- **Clips carry notes only.** Bend and wheel are live-play only, which is why
-  the automation lanes had to be free.
+- **Clips carry notes, the pedal and the pitch wheel**, and nothing else:
+  the mod wheel and pressure are live-play only, which is why the automation
+  lanes had to be free. A clip's pitch wheel reaches the analog as a bend
+  control on the road the live wheel takes (`docs/ARRANGEMENT.md`).
 - **No typed entry on the panel's dials** in this version.
 
 ## Naming
