@@ -168,6 +168,15 @@ Versions 1.x are the original Python/Qt app; 2.x is the Rust rewrite.
   recording from its MIDI input as before. A bus still holds no clips, and
   an audio file dropped on empty space still looks for an empty or audio
   track before a MIDI one.
+- **An audio file can be up to about three hours long.** Importing or
+  dropping anything longer than 20 minutes was refused, so an hour of
+  ambience would not go in. A clip now holds up to 4 GB of audio, the most
+  one WAV file can carry: 3 h 6 min at 48 kHz, 3 h 22 min at 44.1 kHz and
+  1 h 33 min at 96 kHz. Tangent keeps a clip in memory while the project
+  is open, so an hour at 48 kHz uses about 1.4 GB. A longer file is
+  refused with its length and the limit at your sample rate, instead of
+  "could not be read". Stretching a clip and gluing clips go up to the
+  same length.
 
 ## [5.3.0] - 2026-10-20
 

@@ -87,12 +87,61 @@ impl Clip {
 
 /// The most audio one clip may hold, in frames.
 ///
-/// **Twenty minutes of stereo, which is 460 MB of f32.** A backing track is
-/// three to six minutes; this is not a limit anybody making one will meet, and
-/// it is what stops somebody who picked a two-hour podcast by mistake from
-/// finding out by watching the machine swap. The error says the length, so it
-/// reads as "that file is enormous" rather than as a failure.
-pub const MAX_FRAMES: usize = 20 * 60 * 48_000;
+/// **What one WAV can carry: 4 GiB of 32-bit float stereo**, which is three
+/// hours and six minutes at 48 kHz, three hours twenty-two at 44.1 and an
+/// hour and a half at 96. Four gigabytes is the ceiling the WAV format sets
+/// with its 32-bit sizes, the one every editor that reads WAV lives with,
+/// and it is the real wall here too, not an opinion: every decode that is
+/// not a native read comes back through a WAV of float stereo, and on macOS
+/// `afconvert` refuses a destination that would pass it before it writes a
+/// byte (measured: 11,180 s at 48 kHz decodes, 11,190 s is refused at once).
+/// Under it the length is the user's call. A clip is held in memory while it
+/// plays, so this is also what one clip may cost: an hour of 48 kHz stereo
+/// is 1.4 GB, the ceiling 4 GiB.
+///
+/// **It was twenty minutes**, sized for a backing track, and it refused an
+/// hour of field recording somebody wanted under a session.
+pub const MAX_FRAMES: usize = (u32::MAX / 8) as usize;
+
+/// **The ceiling at `rate`, the way a person reads a long file**: "3 h 6 min".
+/// Rounded DOWN, so the ceiling is never stated longer than it is; a refusal
+/// rounds the file's own length up (see [`too_long`]), so the two can never
+/// read the same.
+pub fn ceiling_text(rate: u32) -> String {
+    hours_minutes(MAX_FRAMES as u64 / 60 / u64::from(rate.max(1)))
+}
+
+/// `186` minutes as "3 h 6 min", `48` as "48 min".
+fn hours_minutes(minutes: u64) -> String {
+    if minutes >= 60 {
+        format!("{} h {} min", minutes / 60, minutes % 60)
+    } else {
+        format!("{minutes} min")
+    }
+}
+
+/// **The one refusal for a file past [`MAX_FRAMES`]**, for every road that
+/// meets one. `frames` is the file's length at `rate` when the road knows
+/// it, and `None` when it only knows the file is longer than the ceiling (a
+/// decoder that refused up front, a stream cut off at the ceiling). The
+/// sentence names the ceiling at THIS rate, because in minutes it moves
+/// with the rate.
+fn too_long(frames: Option<u64>, rate: u32) -> String {
+    let rate = rate.max(1);
+    let cap = ceiling_text(rate);
+    let khz = f64::from(rate) / 1000.0;
+    match frames {
+        Some(frames) => format!(
+            "that file is {} long. A clip holds up to {cap} at {khz} kHz - \
+             split it first, or pick a shorter one.",
+            hours_minutes(frames.div_ceil(60 * u64::from(rate)))
+        ),
+        None => format!(
+            "that file is longer than {cap}, the most a clip holds at {khz} kHz - \
+             split it first, or pick a shorter one."
+        ),
+    }
+}
 
 /// Full scale for 32-bit PCM: 2^31, the magnitude of the most negative sample
 /// an `i32` can hold.
@@ -136,13 +185,8 @@ pub fn decode(path: &Path, rate: u32) -> Result<Clip, String> {
     // The length check speaks in OUTPUT frames, and runs before the
     // resample allocates them.
     let frames_out = (samples.len() / 2) as u64 * u64::from(rate) / u64::from(got.max(1));
-    if frames_out as usize > MAX_FRAMES {
-        return Err(format!(
-            "that file is {:.0} minutes long. The backing track holds up to {} \
-             minutes - trim it first, or pick a shorter one.",
-            frames_out as f64 / f64::from(rate) / 60.0,
-            MAX_FRAMES / 60 / 48_000
-        ));
+    if frames_out > MAX_FRAMES as u64 {
+        return Err(too_long(Some(frames_out), rate));
     }
     let samples = if got == rate {
         samples
@@ -160,7 +204,8 @@ pub fn decode(path: &Path, rate: u32) -> Result<Clip, String> {
 /// [`MAX_FRAMES`] of 32-bit stereo plus room for the chunks in front of
 /// `data`. Anything larger is refused on its size alone, before a byte of it
 /// is read, which is the one thing the child road could never do — it had to
-/// convert the whole file to learn its length.
+/// convert the whole file to learn its length. The streamed child road
+/// (ffmpeg, everywhere but macOS) is read no further than this either.
 const NATIVE_MAX_BYTES: u64 = (MAX_FRAMES as u64) * 2 * 4 + (1 << 20);
 
 /// How much of a file the native road reads before it decides whether to
@@ -210,8 +255,7 @@ fn note_child_spawn() {
 ///   downmix gains are its own, and the doubling here has not been measured
 ///   against them;
 /// * a file longer than [`NATIVE_MAX_BYTES`] on disk — refused unread, the
-///   child then produces the "that file is N minutes long" sentence as it
-///   always has;
+///   child then measures it and [`too_long`] says how long it is;
 /// * anything the first [`NATIVE_PEEK_BYTES`] already rule out — see
 ///   [`peek_declines`]: an MP3, an AIFF or an MP4 costs one small read here
 ///   and not a pass through memory before the child reads it again;
@@ -502,12 +546,24 @@ fn read_wav(path: &Path, rate: u32) -> Result<Vec<u8>, String> {
         })?;
 
     let mut raw = Vec::new();
-    if let Some(mut out) = child.stdout.take() {
+    if let Some(out) = child.stdout.take() {
         // Drained BEFORE waiting: a child whose pipe fills while the parent
         // waits on it is a deadlock, and a five-minute track is a great many
         // pipe buffers.
-        out.read_to_end(&mut raw)
+        //
+        // **And drained only as far as the ceiling.** A streamed WAV has no
+        // length up front (its sizes are `0xFFFFFFFF`), so this is the first
+        // moment the road learns a file is too long, and reading on would
+        // hold the whole of a ten-hour file in memory just to refuse it. One
+        // byte past the ceiling is the answer; the child is stopped there.
+        out.take(NATIVE_MAX_BYTES + 1)
+            .read_to_end(&mut raw)
             .map_err(|e| format!("that file stopped part way through ({e})"))?;
+    }
+    if raw.len() as u64 > NATIVE_MAX_BYTES {
+        let _ = child.kill();
+        let _ = child.wait();
+        return Err(too_long(None, rate));
     }
     let status = child
         .wait()
@@ -565,6 +621,9 @@ fn read_wav(path: &Path, rate: u32) -> Result<Vec<u8>, String> {
         .map_err(|e| format!("that file could not be read ({e})"))?;
     if !out.status.success() {
         let why = String::from_utf8_lossy(&out.stderr);
+        if afconvert_refused_the_length(&why) {
+            return Err(too_long(None, rate));
+        }
         let why = why.lines().last().unwrap_or("").trim().to_owned();
         return Err(if why.is_empty() {
             "that file is not audio this can read".to_owned()
@@ -573,6 +632,19 @@ fn read_wav(path: &Path, rate: u32) -> Result<Vec<u8>, String> {
         });
     }
     std::fs::read(&tmp).map_err(|e| format!("the decoded file went missing ({e})"))
+}
+
+/// **Whether `afconvert` refused because the audio would not fit one WAV.**
+///
+/// Past [`MAX_FRAMES`] of float stereo it stops before writing a byte, with
+/// `Error: couldn't set destination file's estimated duration ('off?')` on
+/// macOS 26: the destination's 32-bit sizes cannot hold the source's
+/// estimated length. Read as it stood, that reached the user as "could not
+/// be read", which sounds like a broken file rather than a long one. Either
+/// half of the message is taken, so a rewording of one still says why.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn afconvert_refused_the_length(stderr: &str) -> bool {
+    stderr.contains("estimated duration") || stderr.contains("'off?'")
 }
 
 #[cfg(test)]
@@ -903,6 +975,47 @@ mod tests {
         assert!(parse_wav(&b, true).is_err());
         let (s, _) = wav_stereo_f32(&b).expect("tolerant");
         assert!(s.is_empty());
+    }
+
+    /// **The ceiling is one WAV of float stereo, and an hour fits under it.**
+    /// An hour of 48 kHz ambience was refused when the ceiling was twenty
+    /// minutes. The wall is pinned at both ends: the frames whose 8 bytes
+    /// fit a 32-bit size, and `afconvert`'s own, measured on macOS 26 at
+    /// 48 kHz (11,180 s decodes, 11,190 s is refused before a byte).
+    #[test]
+    fn the_ceiling_is_one_wav_of_float_stereo_and_an_hour_fits() {
+        assert!(MAX_FRAMES as u64 * 8 <= u64::from(u32::MAX));
+        assert!((MAX_FRAMES as u64 + 1) * 8 > u64::from(u32::MAX));
+        for rate in [44_100u64, 48_000, 88_200, 96_000] {
+            assert!(3600 * rate <= MAX_FRAMES as u64, "an hour at {rate} Hz is over the ceiling");
+        }
+        assert!(11_180 * 48_000 <= MAX_FRAMES as u64);
+        assert!(11_190 * 48_000 > MAX_FRAMES as u64);
+    }
+
+    /// **The refusal names the file's length and the ceiling at THIS rate**,
+    /// and one frame over never reads the same as the ceiling: the ceiling
+    /// rounds down, the file rounds up. A decoder that refused up front is
+    /// said as "longer than", and afconvert's refusal is recognised as one.
+    #[test]
+    fn the_refusal_names_the_length_and_the_ceiling_at_this_rate() {
+        assert_eq!(ceiling_text(48_000), "3 h 6 min");
+        assert_eq!(ceiling_text(44_100), "3 h 22 min");
+        assert_eq!(ceiling_text(96_000), "1 h 33 min");
+        let over = too_long(Some(MAX_FRAMES as u64 + 1), 48_000);
+        assert!(
+            over.contains("is 3 h 7 min long") && over.contains("up to 3 h 6 min at 48 kHz"),
+            "{over}"
+        );
+        let unmeasured = too_long(None, 44_100);
+        assert!(
+            unmeasured.contains("longer than 3 h 22 min") && unmeasured.contains("44.1 kHz"),
+            "{unmeasured}"
+        );
+        assert!(afconvert_refused_the_length(
+            "Error: couldn't set destination file's estimated duration ('off?')\n"
+        ));
+        assert!(!afconvert_refused_the_length("Error: AudioFileOpen failed ('typ?')\n"));
     }
 
     /// The envelope is the outline, and it is as long as it was asked for.

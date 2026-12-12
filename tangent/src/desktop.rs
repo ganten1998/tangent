@@ -14369,10 +14369,10 @@ impl DesktopApp {
                         (audio, stand_in)
                     } else if stretch_over_ceiling(audio.clip.frames(), clip.stretch) {
                         notes.push(format!(
-                            "{} stretched by {:.2} would be longer than the {}-minute ceiling - it plays unstretched",
+                            "{} stretched by {:.2} would run past {}, the longest a clip can be - it plays unstretched",
                             clip.name,
                             clip.stretch,
-                            tangent_record::decode::MAX_FRAMES / 60 / 48_000
+                            tangent_record::decode::ceiling_text(rate)
                         ));
                         self.stretch_cache.insert(key, audio.clone());
                         (audio, None)
@@ -15512,8 +15512,8 @@ impl DesktopApp {
             self.app.notify(
                 Kind::Info,
                 format!(
-                    "That weld would run past {} minutes, longer than a clip can be - glue a shorter stretch.",
-                    tangent_record::decode::MAX_FRAMES / 60 / rate.max(1) as usize
+                    "That weld would run past {}, longer than a clip can be - glue a shorter stretch.",
+                    tangent_record::decode::ceiling_text(rate)
                 ),
             );
             return;
