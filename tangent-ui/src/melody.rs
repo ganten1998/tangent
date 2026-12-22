@@ -26,7 +26,7 @@ use std::sync::Arc;
 use serde_json::Value;
 
 use tangent_melody::analysis::Analysis;
-use tangent_melody::model::{ClipEdits, GridSnap, MelodyDoc, TrackMacros};
+use tangent_melody::model::{ClipEdits, GridSnap, MelodyDoc, NoteRow, TrackMacros};
 use tangent_melody::plan::{self, Drifts, Plan, TimeMap};
 
 use crate::arrangement::{ArrClip, Arrangement, ClipKind, STRETCH_RATIO};
@@ -48,17 +48,31 @@ pub fn edits(clip: &ArrClip) -> Option<ClipEdits> {
     clip.extra.get(KEY).and_then(ClipEdits::from_value)
 }
 
-/// **Write them back.** `None`, or edits that change nothing, takes the entry
-/// away, so a clip returned to what was sung is the clip nobody touched.
+/// **Write them back.** `None` takes the entry away, so a clip returned to
+/// what was sung is the clip nobody touched; [`kept`] says when that is.
 pub fn set_edits(clip: &mut ArrClip, edits: Option<&ClipEdits>) {
     match edits {
-        Some(e) if !e.is_untouched() || e.baked => {
+        Some(e) => {
             clip.extra.insert(KEY.to_owned(), e.to_value());
         }
-        _ => {
+        None => {
             clip.extra.shift_remove(KEY);
         }
     }
+}
+
+/// **What is worth writing of a clip's edits**, over the analysis they were
+/// made on: nothing at all once every note is as it was heard. A slice or a
+/// join changes no sound and is kept all the same, because it is where the
+/// next gesture will take hold.
+#[must_use]
+pub fn kept<'a>(edits: &'a ClipEdits, analysis: &Analysis) -> Option<&'a ClipEdits> {
+    let cut = || {
+        let heard = ClipEdits::snapshot_from(analysis).at_rate(edits.rate);
+        let same = |(a, b): (&NoteRow, &NoteRow)| (a.start, a.end) == (b.start, b.end);
+        heard.notes.len() != edits.notes.len() || !heard.notes.iter().zip(&edits.notes).all(same)
+    };
+    (!edits.is_untouched() || cut()).then_some(edits)
 }
 
 /// **The tracks' macros.** Empty for a song without any, and for an entry a
@@ -116,9 +130,22 @@ pub struct Heard {
     pub hearing: Hearing,
 }
 
+/// **The tracks a live Melody is on**: one seated and not bypassed. On a bus,
+/// a folder or the master there is no clip to reach.
+#[must_use]
+pub fn live(plugins: &BTreeMap<SeatBay, String>, bypass: &BTreeSet<SeatBay>) -> BTreeSet<TrackId> {
+    plugins
+        .iter()
+        .filter(|(bay, unit)| unit.as_str() == UNIT && !bypass.contains(*bay))
+        .filter_map(|(bay, _)| match bay.seat.node {
+            Node::Track(id) => Some(id),
+            _ => None,
+        })
+        .collect()
+}
+
 /// **Every clip a live Melody reaches**, with the track whose macros it
-/// follows: the audio clips of each track that has one seated and not
-/// bypassed. On a bus, a folder or the master there is no clip to reach.
+/// follows: the audio clips of each track that has one ([`live`]).
 ///
 /// The host renders these and no others; the window shows these and no
 /// others. `row` answers which track a lane is.
@@ -128,14 +155,7 @@ pub fn reached<'a>(
     bypass: &BTreeSet<SeatBay>,
     row: impl Fn(usize) -> Option<TrackId>,
 ) -> Vec<(&'a ArrClip, TrackId)> {
-    let live: BTreeSet<TrackId> = plugins
-        .iter()
-        .filter(|(bay, unit)| unit.as_str() == UNIT && !bypass.contains(*bay))
-        .filter_map(|(bay, _)| match bay.seat.node {
-            Node::Track(id) => Some(id),
-            _ => None,
-        })
-        .collect();
+    let live = live(plugins, bypass);
     if live.is_empty() {
         return Vec::new();
     }
@@ -153,7 +173,7 @@ pub fn reached<'a>(
 /// The binary's `warp::project_frame` in fractions of a frame, with a way
 /// back; a test there holds the two together.
 #[derive(Debug, Clone, PartialEq, Default)]
-struct Points(Vec<(f64, f64)>);
+pub(crate) struct Points(Vec<(f64, f64)>);
 
 impl Points {
     /// The points a warp would use: ascending in both, inside the file.
@@ -168,11 +188,11 @@ impl Points {
         Self(pts)
     }
 
-    fn at(&self, x: f64) -> f64 {
+    pub(crate) fn at(&self, x: f64) -> f64 {
         Self::walk(&self.0, x, |p| p)
     }
 
-    fn back(&self, y: f64) -> f64 {
+    pub(crate) fn back(&self, y: f64) -> f64 {
         Self::walk(&self.0, y, |(a, b)| (b, a))
     }
 
@@ -193,6 +213,13 @@ impl Points {
         let (a, b) = (turn(pts[i - 1]), turn(pts[i]));
         a.1 + (x - a.0) * (b.1 - a.1) / (b.0 - a.0)
     }
+}
+
+/// **Where a plan puts each frame of the file**, still in the file's own time:
+/// what goes under the clip's quantize ([`warp_with`]), and what the window
+/// draws a moved note by.
+pub(crate) fn moved(plan: &Plan, frames: u64) -> Points {
+    Points::new(plan.anchors.iter().map(|a| (a.src as f64, a.dst as f64)), frames as f64)
 }
 
 /// A clip's own quantize at `rate`, or no points for a clip without one.
@@ -277,12 +304,31 @@ pub fn plan(
         return Plan::default();
     };
     let edits = edits(clip);
-    if edits.is_none() && (is_newer(clip.extra.get(KEY), false) || track.is_neutral()) {
+    if edits.is_none() && is_newer(clip.extra.get(KEY), false) {
+        return Plan::default();
+    }
+    plan_of(drifts, clip, edits.as_ref(), analysis, track, tempo, meter)
+}
+
+/// **[`plan`] for edits already in the hand**: a drag's, which are not in the
+/// document until it is let go, or the document's own, read once and kept. The
+/// window draws by this and the host renders by [`plan`], which is this.
+#[must_use]
+pub fn plan_of(
+    drifts: &mut Drifts,
+    clip: &ArrClip,
+    edits: Option<&ClipEdits>,
+    analysis: &Analysis,
+    track: &TrackMacros,
+    tempo: &TempoMap,
+    meter: &MeterMap,
+) -> Plan {
+    if edits.is_none() && track.is_neutral() {
         return Plan::default();
     }
     let map = ClipMap::new(clip, analysis.rate, analysis.frames);
     let lines = grid(&track.grid, tempo, meter);
-    plan::compose_with(drifts, analysis, edits.as_ref(), Some(track), &map, &|t| lines.as_ref().map_or(t, |g| g.nearest(t)))
+    plan::compose_with(drifts, analysis, edits, Some(track), &map, &|t| lines.as_ref().map_or(t, |g| g.nearest(t)))
 }
 
 /// **The clip's quantize with a plan's time edit under it**, as the pairs
@@ -299,7 +345,7 @@ pub fn warp_with(clip: &ArrClip, plan: &Plan, rate: u32, frames: u64) -> Option<
     if plan.anchors.iter().all(|a| a.src == a.dst) {
         return None;
     }
-    let moved = Points::new(plan.anchors.iter().map(|a| (a.src as f64, a.dst as f64)), frames as f64);
+    let moved = moved(plan, frames);
     let quantized = quantized(clip, rate, frames);
     let mut at: Vec<f64> = moved.0.iter().map(|p| p.0).collect();
     at.extend(quantized.0.iter().map(|p| moved.back(p.0).round()));
@@ -435,6 +481,29 @@ mod tests {
         let mut c = clip();
         set_edits(&mut c, None);
         assert!(c.extra.is_empty());
+    }
+
+    /// **A cut is kept, though it changes no sound**: the two halves are there
+    /// after a save, and joined again there is nothing left to write.
+    ///
+    /// Revert check, performed: with untouched rows dropped on the way into
+    /// the document, as they were, the clip had no entry after the cut.
+    #[test]
+    fn a_cut_note_is_still_cut_in_the_document() {
+        use tangent_melody::synth::{sing, VoiceSpec};
+        let a = sing(&VoiceSpec::new(RATE).notes(&[(6000.0, 0.6), (6200.0, 0.6)], 0.1)).1.to_analysis(RATE);
+        for rate in [RATE, 44_100] {
+            let mut e = ClipEdits::snapshot_from(&a).at_rate(rate);
+            assert_eq!(kept(&e, &a), None, "notes as they were heard are an edit at {rate}");
+            let mid = (e.notes[0].start + e.notes[0].end) / 2;
+            assert!(e.slice(&a, 0, mid));
+            let mut c = clip();
+            set_edits(&mut c, kept(&e, &a));
+            assert_eq!(edits(&c).map(|e| e.notes.len()), Some(3), "at {rate}");
+            assert!(e.join(&a, 0));
+            set_edits(&mut c, kept(&e, &a));
+            assert!(c.extra.is_empty(), "joined again, it is still an edit at {rate}");
+        }
     }
 
     /// Seated and in circuit, on an audio track: nothing else is reached.
