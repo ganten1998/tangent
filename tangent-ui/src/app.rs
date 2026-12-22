@@ -96944,3 +96944,9 @@ mod melody_gesture_tests;
 #[cfg(test)]
 #[path = "app_board_tests.rs"]
 mod board_tests;
+
+/// **What a window costs while the hand carries it** (`app_windrag_tests.rs`):
+/// every kind of window of ours driven as real child windows.
+#[cfg(test)]
+#[path = "app_windrag_tests.rs"]
+mod windrag_tests;

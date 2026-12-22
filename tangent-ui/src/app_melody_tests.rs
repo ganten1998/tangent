@@ -21,7 +21,7 @@ const SCREEN: Vec2 = Vec2::new(1300.0, 900.0);
 
 /// Three audio tracks, ids from 700; the first two have a Melody and a clip
 /// of four sung notes each, and the window is not open.
-fn song(tag: &str) -> (egui::Context, TangentApp) {
+pub(crate) fn song(tag: &str) -> (egui::Context, TangentApp) {
     let mut s = Settings { show_welcome: false, show_recorder: true, ..Settings::default() };
     s.plugins.clear();
     s.rows = (0..3)
@@ -59,7 +59,7 @@ fn song(tag: &str) -> (egui::Context, TangentApp) {
     (ctx, app)
 }
 
-fn bay(lane: usize) -> SeatBay {
+pub(crate) fn bay(lane: usize) -> SeatBay {
     SeatBay::new(Node::Track(TrackId(700 + lane as u32)), Rack::Chain(0), 0)
 }
 
