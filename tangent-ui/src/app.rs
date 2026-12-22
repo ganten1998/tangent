@@ -1698,6 +1698,9 @@ pub struct TangentApp {
     /// ("@tangent-eq", "keys:2"). Pushed like the cartridge above; the app
     /// never opens the folder itself.
     preset_rows: HashMap<String, Vec<crate::ports::PresetRow>>,
+    /// Where each of those stands, keyed as they are and pushed with them:
+    /// what [`TangentApp::preset_standing`] reads a panel against.
+    preset_sounds: HashMap<String, crate::ports::PresetSounds>,
     /// A preset the host has read back for a face to apply, latched until
     /// [`TangentApp::take_preset_loaded`] drains it.
     preset_loaded: Option<crate::ports::PresetLoaded>,
@@ -5004,6 +5007,7 @@ impl TangentApp {
             cartridge: crate::ports::CartridgeInfo::default(),
             staged: vec![None; dialogs::CARTRIDGE_VOICES],
             preset_rows: HashMap::new(),
+            preset_sounds: HashMap::new(),
             preset_loaded: None,
             keys_preset_ask: None,
             preset_sample: None,
@@ -29858,11 +29862,11 @@ fn matches_stock(d: &crate::arrangement::DeskSnap, shipped: &[(usize, &str)]) ->
                 // BASE back where the control would rest with no curve on it
                 // — see `auto_base`. Not to zero: the base is a level, and
                 // "reset" on a level means the shipped one, which is what
-                // `auto_resting` answers.
+                // `auto_shipped` answers.
                 if let Some(A::AutoDial(lane, slot)) = hit {
                     let lane = lane.auto_lane();
                     if let Some(param) = self.arr_auto_param_at(lane, slot) {
-                        let to = self.auto_resting(lane, param);
+                        let to = self.auto_shipped(lane, param);
                         self.auto_set_base(lane, param, to);
                         self.auto_set_control(lane, param, to);
                         self.arr_save_edits();
@@ -32927,10 +32931,7 @@ fn matches_stock(d: &crate::arrangement::DeskSnap, shipped: &[(usize, &str)]) ->
     ///
     /// The same normalisation the curve stores, so a lane with no points and
     /// a lane whose first point was just dropped on that line agree about
-    /// where the line is. A plugin parameter answers with the plugin's own
-    /// default, which is where the knob rests until somebody moves it; there
-    /// is no way to read a live parameter back from here, and guessing a
-    /// middle would draw a line the plugin is not on.
+    /// where the line is. A plugin's parameter is [`Self::auto_knob`]'s.
     fn auto_resting(&self, lane: AutoLane, param: crate::automation::AutoParam) -> f64 {
         use crate::automation::AutoParam;
         // **The master reads its own controls**, not `channel_gains[16]`,
@@ -32952,11 +32953,7 @@ fn matches_stock(d: &crate::arrangement::DeskSnap, shipped: &[(usize, &str)]) ->
                 // The master sends nowhere: its own curves name its own
                 // controls, and nothing past it takes a send.
                 AutoParam::SendTo { .. } => 0.0,
-                AutoParam::Plugin { id, .. } => self
-                    .auto_param_sb(lane, param)
-                    .and_then(|sb| self.bay_fx_params(sb))
-                    .and_then(|fx| fx.params.iter().find(|q| q.id == id))
-                    .map_or(0.5, |q| q.default_normalised.clamp(0.0, 1.0)),
+                AutoParam::Plugin { .. } => self.auto_knob(lane, param),
             };
         }
         let at = lane;
@@ -32989,15 +32986,44 @@ fn matches_stock(d: &crate::arrangement::DeskSnap, shipped: &[(usize, &str)]) ->
                     0.0
                 }
             }
-            AutoParam::Plugin { id, .. } => {
-                // Bays 3..5 are the track's second rack; `fx_params` is
-                // keyed by rack, so resolve before looking.
-                self.auto_param_sb(at, param)
-                    .and_then(|sb| self.bay_fx_params(sb))
-                    .and_then(|fx| fx.params.iter().find(|p| p.id == id))
-                    .map_or(0.5, |p| p.default_normalised.clamp(0.0, 1.0))
-            }
+            AutoParam::Plugin { .. } => self.auto_knob(at, param),
         }
+    }
+
+    /// **Where a plugin's knob stands with no curve on it**: one of Tangent's
+    /// own is read off its panel, and a hosted plugin's, which there is no
+    /// way to read from here, is taken to be where it ships.
+    ///
+    /// The panel and not the default, because opening a knob's row writes the
+    /// first node at this value (`arr_seed_first_node`) and the engine plays
+    /// it from then on. A default can move from under a knob that did not:
+    /// the amp's did when a fresh one was given a preset to open on, and an
+    /// amp from an older song would have jumped to it the moment a row was
+    /// opened.
+    fn auto_knob(&self, lane: AutoLane, param: crate::automation::AutoParam) -> f64 {
+        let crate::automation::AutoParam::Plugin { id, .. } = param else {
+            return self.auto_resting(lane, param);
+        };
+        let panel = self.auto_param_sb(lane, param).and_then(|sb| {
+            // The face is the last tenant's until the new one's is pushed.
+            let face = self.bay_face(sb).filter(|f| self.plugin(sb) == Some(f.path.as_str()))?;
+            face.params.iter().find(|p| p.id == id).map(|p| f64::from(p.value).clamp(0.0, 1.0))
+        });
+        panel.unwrap_or_else(|| self.auto_shipped(lane, param))
+    }
+
+    /// Where a double-click on a row's dial puts its base: where a plugin's
+    /// knob ships, and any other control where it rests.
+    fn auto_shipped(&self, lane: AutoLane, param: crate::automation::AutoParam) -> f64 {
+        let crate::automation::AutoParam::Plugin { id, .. } = param else {
+            return self.auto_resting(lane, param);
+        };
+        // Bays 3..5 are the track's second rack; `fx_params` is keyed by
+        // rack, so resolve before looking. A middle where nothing is known.
+        self.auto_param_sb(lane, param)
+            .and_then(|sb| self.bay_fx_params(sb))
+            .and_then(|fx| fx.params.iter().find(|p| p.id == id))
+            .map_or(0.5, |p| p.default_normalised.clamp(0.0, 1.0))
     }
 
     /// **Set the control an automation lane names**, normalised.
@@ -34915,6 +34941,12 @@ fn matches_stock(d: &crate::arrangement::DeskSnap, shipped: &[(usize, &str)]) ->
         self.preset_rows.insert(unit, rows);
     }
 
+    /// Where each of `unit`'s presets stands, and the one it opens on, pushed
+    /// by the host with the rows.
+    pub fn set_preset_sounds(&mut self, unit: String, sounds: crate::ports::PresetSounds) {
+        self.preset_sounds.insert(unit, sounds);
+    }
+
     /// What the host last found for `unit`. Empty until it has pushed.
     pub fn preset_rows(&self, unit: &str) -> &[crate::ports::PresetRow] {
         self.preset_rows.get(unit).map(Vec::as_slice).unwrap_or(&[])
@@ -35923,6 +35955,8 @@ fn matches_stock(d: &crate::arrangement::DeskSnap, shipped: &[(usize, &str)]) ->
         }
         live.gr_db = self.bay_gr(sb);
         live.preset_rows = self.preset_rows(&live.face.path).to_vec();
+        live.preset_on = self.preset_standing(sb).unwrap_or_default();
+        live.preset_start = self.preset_start(&live.face.path).map(|p| p.name.clone()).unwrap_or_default();
         if live.face.path == "@tangent-ir" {
             // The face used to be handed the whole shelf and drew it
             // flat. It walks folders now, so what it needs is a listing
@@ -41404,6 +41438,7 @@ fn matches_stock(d: &crate::arrangement::DeskSnap, shipped: &[(usize, &str)]) ->
             DialogAction::TypeInsertParam { bay, id, text } => {
                 self.type_bay_param(bay, id, text);
             }
+            DialogAction::FaceStart { bay } => self.back_to_start(bay),
             // Both, in the order they were asked for, through the one road a
             // single one takes — so a pair is exactly two of the same thing
             // and not a second way to set a parameter.
@@ -96833,6 +96868,7 @@ mod lane_refs_tests {
         ("input_width", Exempt("the open input's channel count")),
         ("cartridge", Exempt("the loaded cartridge's names")),
         ("preset_rows", Exempt("preset files, by unit")),
+        ("preset_sounds", Exempt("preset files, by unit")),
         ("preset_loaded", Exempt("a preset's values, by unit")),
         ("ir_rows", Exempt("the IR shelf")),
         ("ir_scan_gen", Exempt("a generation")),

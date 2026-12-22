@@ -2346,6 +2346,9 @@ pub enum DialogAction {
     /// in [`Self::OpenPedalFace`]; the app resolves whose board it is and
     /// asks the host for the trade a rack's bays make.
     MovePedal { bay: crate::desk_id::SeatBay, from: usize, to: usize },
+    /// **A unit back onto the preset a fresh one opens on.** Appended at the
+    /// END, this enum's law. See [`crate::faces::FaceAction::Start`].
+    FaceStart { bay: crate::desk_id::SeatBay },
 }
 
 /// **The `path` that means "raise the file chooser for this bay" rather
@@ -9074,6 +9077,9 @@ fn show_on(
                                             bay,
                                             sets,
                                         })
+                                    }
+                                    crate::faces::FaceAction::Start => {
+                                        Some(DialogAction::FaceStart { bay })
                                     }
                                     crate::faces::FaceAction::SavePreset { name } => {
                                         Some(DialogAction::FaceSavePreset { bay, name })

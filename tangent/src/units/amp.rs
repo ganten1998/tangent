@@ -434,9 +434,11 @@ pub struct AmpParams {
     pub output: f32,
 }
 
-/// The shipped sound: everything at noon, volume where the amp sits just
+/// The panel at rest: everything at noon, volume where the amp sits just
 /// under unity, bright and vibrato off, a little spring, two twelves with the
-/// microphone near the cloth and off the centre. Warm and clean.
+/// microphone near the cloth and off the centre. What the laws below are
+/// measured at and what a knob nobody wrote down reads as; a fresh amp opens
+/// on a preset (`amp_presets::START`).
 impl Default for AmpParams {
     fn default() -> Self {
         Self {

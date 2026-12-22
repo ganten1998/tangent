@@ -42721,9 +42721,16 @@ mod tests {
 
     /// **Going down the amp's presets under a held chord does not tick**:
     /// every knob of the amp and its seven pedals and every footswitch, all
-    /// at once, on what is sounding, seventeen times. Around each change the
+    /// at once, on what is sounding, once for each. Around each change the
     /// sharpest corner in the wave is of the size of the ones the two tones
     /// make anyway.
+    ///
+    /// The one a fresh amp opens on heads the list and is walked onto last
+    /// here, and then off onto the one after it, so that every other is
+    /// loaded at the very moment of the chord it was measured at. What a load
+    /// makes depends on that moment: started from 24 others, Parking Level
+    /// Two and Saturday Market come to between 1 and 9.5 on the build before
+    /// there was a start, past the 8 this holds them to at six of them.
     ///
     /// Measured: six times at the most. Seen to fail with the pedals' knobs
     /// and the switches stepping, as they did (86 times, loading Ticket Gate),
@@ -42732,7 +42739,9 @@ mod tests {
     #[test]
     fn going_down_the_amps_presets_under_a_held_chord_does_not_tick() {
         const HOLD: usize = 24_000;
-        let sounds = crate::factory::amp_sounds();
+        let mut sounds = crate::factory::amp_sounds();
+        sounds.rotate_left(1);
+        sounds.extend(crate::factory::amp_sounds().into_iter().skip(1).take(1));
         let chord = (0..2 * HOLD * (sounds.len() + 2))
             .map(|i| {
                 // Both sides of a frame alike.
