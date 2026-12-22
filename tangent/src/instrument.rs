@@ -8962,6 +8962,13 @@ pub(crate) struct LaneBody {
     /// The frame an overflowed block still owes this lane, or `u64::MAX`.
     /// Per lane: one lane's overflow used to change what every other skipped.
     park_from: u64,
+    /// **The live keys this lane's instruments were told and not told the end
+    /// of**, a bit a pitch, and the route they came by. A key's own release
+    /// reaches a lane only while it listens, and only by the route the lane
+    /// has then: disarmed under a held key, or given another keyboard, it is
+    /// this that says which notes are owed an end.
+    live_told: u128,
+    live_told_by: tangent_ui::recorder::MidiRoute,
     /// **Where the three pedals stand on the LIVE input, as a level**,
     /// indexed by [`pedal_slot`]. A block's controls are CHANGES and say
     /// nothing on the blocks a held pedal sends nothing, and the lane has to
@@ -9256,6 +9263,8 @@ impl Lane {
                 told: 0,
                 told_off: [0; 128],
                 park_from: u64::MAX,
+                live_told: 0,
+                live_told_by: tangent_ui::recorder::MidiRoute::EVERYTHING,
                 live_pedal: [0; 3],
                 live_head: [0; 3],
                 live_head_chunk: 0,
@@ -23174,6 +23183,25 @@ impl Renderer {
                 // below may move. A held note's off the walk lists first, and
                 // a live key let up that was not struck earlier in the buffer.
                 let mut struck_before = [0u64; (MAX_EVENTS_PER_BLOCK * 2).div_ceil(64)];
+                // **A lane that stops listening lets its live keys go**, and
+                // so does one given another keyboard: the hand's own release
+                // will not reach it, so a key held down across a disarm rang
+                // for good on any track its clips kept running, through a stop
+                // too. All but a pitch a clip is holding, which ends with the
+                // clip's own note.
+                let route = self.spine.ext.midi_routes[ch];
+                let mut live_let_go = false;
+                if lane.live_told != 0 && (!armed || route != lane.live_told_by) {
+                    let mut owed = lane.live_told & !lane.told;
+                    live_let_go = owed != 0;
+                    while owed != 0 {
+                        let pitch = owed.trailing_zeros();
+                        owed &= owed - 1;
+                        lane_notes.push(Note { offset: 0, pitch: pitch as i16, velocity: 0.0, on: false });
+                    }
+                    lane.live_told = 0;
+                }
+                let stranded = lane_notes.len();
                 if armed {
                     // **This lane's OWN live notes**, not the block's. `armed`
                     // says whether the lane is listening; `note_lanes` says
@@ -23182,23 +23210,27 @@ impl Renderer {
                     // event in `collect_notes`. Copying the whole list here is
                     // what made two keyboards impossible: every armed lane heard
                     // every note, whatever its input chip claimed.
-                    let route = self.spine.ext.midi_routes[ch];
                     for (n, m) in self.notes.iter().zip(&self.note_lanes) {
                         if m.reaches(route) {
                             lane_notes.push(*n);
                         }
                     }
+                    lane.live_told_by = route;
                     // In the order they were played: a key let up that was
                     // not struck before it in the buffer was struck in an
                     // earlier one.
                     let mut struck = 0u128;
-                    for (i, n) in lane_notes.iter().enumerate() {
+                    for (i, n) in lane_notes.iter().enumerate().skip(stranded) {
                         let Some(key) = usize::try_from(n.pitch).ok().filter(|k| *k < 128) else {
                             continue;
                         };
                         if n.on {
+                            lane.live_told |= 1u128 << key;
                             struck |= 1u128 << key;
-                        } else if struck & (1u128 << key) == 0 {
+                            continue;
+                        }
+                        lane.live_told &= !(1u128 << key);
+                        if struck & (1u128 << key) == 0 {
                             if let Some(w) = struck_before.get_mut(i / 64) {
                                 *w |= 1u64 << (i % 64);
                             }
@@ -23471,15 +23503,14 @@ impl Renderer {
                 // notes, its pedal coming up, its wheel going home. It was
                 // stood down holding all three, and the next thing played on
                 // the lane found them there. So it is told now, as a stop
-                // tells it: every note it was told ends here (and every live
-                // key, whose own release a lane that does not listen will
-                // never hear), the pedal and the wheel are in its controls
-                // already (`cue_pedals`, `cue_bend`), and its rack goes on
-                // running until it has rung out. The DX7 and the keyboard
+                // tells it: every note it was told ends here (the live keys
+                // were let go above), the pedal and the wheel are in its
+                // controls already (`cue_pedals`, `cue_bend`), and its rack
+                // goes on running until it has rung out. The DX7 and the keyboard
                 // are told in the decide walk itself and need none of this.
                 let rack_voice = lane.chains[CHAIN_OWN].holds_a_voice() || lane.chains[CHAIN_EXTRA].holds_a_voice();
-                if rack_voice && !armed && !lane_has_clips && (lane.told != 0 || !lane_controls.is_empty()) {
-                    let mut held = lane.told | self.live_sounding;
+                if rack_voice && !armed && !lane_has_clips && (lane.told != 0 || live_let_go || !lane_controls.is_empty()) {
+                    let mut held = lane.told;
                     while held != 0 && lane_notes.len() < lane_notes.capacity() {
                         let pitch = held.trailing_zeros();
                         held &= held - 1;
@@ -68713,6 +68744,90 @@ mod clip_wheel {
             }
         }
         assert!(wrong.is_empty(), "the engine's wheel is not where the hand has it:\n{}", wrong.join("\n"));
+    }
+
+    /// **A key held across a disarm is let go there**, on all four
+    /// instruments, on a track with a clip still ahead of it and on one with
+    /// none. The hand's own release comes four calls later, to a track that
+    /// no longer listens. Two seconds on the lane is silent, stopped or
+    /// rolling, and silent again when it is armed once more with nothing
+    /// played. A pitch a clip is holding too is the clip's, and goes on to
+    /// where its note ends.
+    ///
+    /// Revert check, run: the letting go in the walk switched off left the key
+    /// sounding on every one of the four, through the stop as well: "Analog, a
+    /// clip ahead, stopped true: 0.048 still sounding, two seconds after the
+    /// disarm", "Sampler, no clip, stopped true: 0.197 still sounding, armed
+    /// again", "Dx7: 0.110 still sounding after the track was given another
+    /// keyboard".
+    #[test]
+    fn a_key_held_across_a_disarm_is_let_go() {
+        const ALL: u64 = u64::MAX;
+        let mut wrong = Vec::new();
+        for inst in [Inst::Dx7, Inst::Analog, Inst::Sampler, Inst::Hosted] {
+            let key = key_of(inst);
+            // Two calls past the last one measured, so the track has a clip
+            // all through and nothing of the clip's is ever heard.
+            let ahead = PLAY + 1_202 * 256;
+            for (clips, part) in [("a clip ahead", vec![clip(ahead, 48_000, &[(0, 40_000, key)], &[], 1)]), ("no clip", Vec::new())] {
+                for stops in [false, true] {
+                    let (heard, _) = listened(inst, part.clone(), 1_200, &|e: &mut Engine, call: usize| match call {
+                        4 => e.send_midi(0, &[0x90, key, 100]),
+                        24 => e.set_midi_off(ALL),
+                        28 => e.send_midi(0, &[0x80, key, 0]),
+                        400 if stops => e.set_rolling(false),
+                        1_000 => e.set_midi_off(ALL & !(1u64 << L)),
+                        _ => {}
+                    });
+                    let loudest = |from: usize, to: usize| {
+                        heard[from * 512..to * 512].iter().fold(0.0f32, |m, x| m.max(x.abs()))
+                    };
+                    assert!(loudest(8, 24) > 1.0e-3, "{inst:?}, {clips}: the key was never heard, so nothing was held");
+                    for (when, from, to) in [("two seconds after the disarm", 400, 1_000), ("armed again", 1_000, 1_200)] {
+                        let left = loudest(from, to);
+                        if left > 1.0e-3 {
+                            wrong.push(format!("{inst:?}, {clips}, stopped {stops}: {left:.3} still sounding, {when}"));
+                        }
+                    }
+                }
+            }
+            // The clip holds the key the hand is on, and holds it on past
+            // the disarm.
+            let under = vec![clip(0, 200_000, &[(PLAY + 500, 100_000, key)], &[], 1)];
+            let (heard, _) = listened(inst, under, 300, &|e: &mut Engine, call: usize| match call {
+                4 => e.send_midi(0, &[0x90, key, 100]),
+                24 => e.set_midi_off(ALL),
+                _ => {}
+            });
+            let held = heard[60 * 512..120 * 512].iter().fold(0.0f32, |m, x| m.max(x.abs()));
+            if held < 1.0e-3 {
+                wrong.push(format!("{inst:?}: the disarm cut the note the clip was holding"));
+            }
+            // Another keyboard chosen for the track, under a key held on the
+            // one it had: that key's release comes from a keyboard the track
+            // no longer hears.
+            let hw = std::cell::RefCell::new(None);
+            let from_device = |e: &mut Engine, status: u8, vel: u8| {
+                let mut hw = hw.borrow_mut();
+                let tx = hw.get_or_insert_with(|| e.take_hw_midi().expect("the hardware ring"));
+                let _ = tx.push(MidiEvent { stamp: 0, src: 0, status, data1: key, data2: vel });
+            };
+            let (heard, _) = listened(inst, Vec::new(), 1_000, &|e: &mut Engine, call: usize| match call {
+                4 => from_device(e, 0x90, 100),
+                24 => {
+                    let other = tangent_ui::recorder::MidiRoute { src: 0b10, ..tangent_ui::recorder::MidiRoute::EVERYTHING };
+                    e.set_midi_routes(&[other; LEGACY_LANES]);
+                }
+                28 => from_device(e, 0x80, 0),
+                _ => {}
+            });
+            let loudest = |from: usize, to: usize| heard[from * 512..to * 512].iter().fold(0.0f32, |m, x| m.max(x.abs()));
+            assert!(loudest(8, 24) > 1.0e-3, "{inst:?}: the keyboard's key was never heard");
+            if loudest(400, 1_000) > 1.0e-3 {
+                wrong.push(format!("{inst:?}: {:.3} still sounding after the track was given another keyboard", loudest(400, 1_000)));
+            }
+        }
+        assert!(wrong.is_empty(), "a disarm under a held key:\n{}", wrong.join("\n"));
     }
 
     /// **A lane whose last clip is deleted lets its instruments go before it

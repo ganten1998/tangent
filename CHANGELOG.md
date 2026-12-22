@@ -235,6 +235,10 @@ Versions 1.x are the original Python/Qt app; 2.x is the Rust rewrite.
   and the sampler kept it, so a layered track came apart. All three now
   keep it. A track disarmed under a held wheel goes back to centre, and one
   armed under it starts bent.
+- **A key you are holding when a track is disarmed is let go.** On a track
+  with clips it went on sounding, through Stop as well, because the track no
+  longer heard the key come up. The same went for a track given another
+  keyboard under a held key.
 - **Recording with two keyboards keeps each one's pedal and wheel to its
   own track.** A pedal or a pitch wheel held down when you pressed record
   was written at the start of every armed MIDI track, whichever keyboard it
