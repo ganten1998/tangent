@@ -294,7 +294,7 @@ Dropbox, `~/.config/tangent` or the owner's media. Your scratch folder is
 
 ## As built, 2026-12-21: a size the hand sets, the MIDI editor, and several plugin faces
 
-### The helper grew three things
+### The helper grew two things
 
 - **`Spec::resizable`** (`Resizable { min, remembered, ink }`). The size has
   the discipline the place has: settled on the pass the window is born
@@ -310,9 +310,10 @@ Dropbox, `~/.config/tangent` or the owner's media. Your scratch folder is
   `None` is the drumpad's fixed window, which is unchanged.
 - **`Spec::raise`**, for one pass: the client was asked for from another
   window while its own stood behind.
-- **Nothing that names a client**, still. The editor's own answers (what a
-  main window's press puts away, what follows its clip) are in `app.rs`
-  beside the drumpad's.
+
+Nothing in it names a client, still. The editor's own answers (what a main
+window's press puts away, what follows its clip) are in `app.rs` beside the
+drumpad's.
 
 ### The MIDI editor is its second client
 
