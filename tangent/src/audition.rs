@@ -1074,6 +1074,18 @@ pub fn low_guitar() -> Vec<f32> {
     plucked(&score, Pickup::Neck, GUITAR_LUFS + 3.7)
 }
 
+/// **A bass guitar straight in**, on [`Phrase::Bass`] an octave down: the
+/// same strings, as long as a bass has them, over its neck pickup.
+pub fn bass_guitar() -> Vec<f32> {
+    let mut score = Phrase::Bass.score();
+    for (_, ev) in &mut score.events {
+        if let Ev::On(key, _) | Ev::Off(key) = ev {
+            *key -= 12;
+        }
+    }
+    plucked(&score, Pickup::Neck, GUITAR_LUFS)
+}
+
 /// A score on the plucked strings, through one pickup, brought to `lufs`.
 fn plucked(score: &Score, pickup: Pickup, lufs: f32) -> Vec<f32> {
     let mut strings: Vec<Plucked> = Vec::new();
@@ -1186,4 +1198,93 @@ pub fn stray(stereo: &[f32]) -> f32 {
         })
         .sum();
     ((all - played).max(0.0) / played.max(1e-30)).sqrt() as f32
+}
+
+// ── a drummer ───────────────────────────────────────────────────────────────
+
+/// The tempo of [`drums`], and of [`Phrase::Comp`] that goes with it.
+pub const DRUMS_BPM: f32 = 104.0;
+
+/// **Two bars and a stop on a drum kit in a room**, stereo: a bass drum, a
+/// snare with two ghost strokes, a hat in eighths that opens once, and the
+/// room behind them. Sharp fronts and a body under them, which is what a
+/// compressor, a tape and a crusher are told apart by.
+///
+/// Worked out and not recorded: a falling tone with a knock on it, two skin
+/// tones under a burst of noise, and noise over 7 kHz.
+pub fn drums() -> Vec<f32> {
+    let beat = 60.0 / DRUMS_BPM;
+    let frames = ((8.0 * beat + 1.6) * RATE) as usize;
+    let mut seed = 0x02F6_E2B1_u32;
+    let mut noise = move || {
+        seed ^= seed << 13;
+        seed ^= seed >> 17;
+        seed ^= seed << 5;
+        seed as f32 / u32::MAX as f32 * 2.0 - 1.0
+    };
+    let mut close = vec![[0.0_f32; 2]; frames];
+    // `voice` is handed the seconds since the stroke.
+    let mut hit = |at: f32, level: f32, pan: f32, secs: f32, voice: &mut dyn FnMut(f32) -> f32| {
+        let from = (at * beat * RATE) as usize;
+        for i in 0..(secs * RATE) as usize {
+            let Some(f) = close.get_mut(from + i) else { break };
+            let v = level * voice(i as f32 / RATE);
+            f[0] += v * (1.0 - pan.max(0.0));
+            f[1] += v * (1.0 + pan.min(0.0));
+        }
+    };
+    let turn = std::f32::consts::TAU;
+    for bar in 0..2 {
+        let b = bar as f32 * 4.0;
+        for (at, level) in [(0.0, 1.0), (0.75, 0.6), (2.0, 0.95), (2.5, 0.8)] {
+            hit(b + at, level, 0.0, 0.5, &mut |t| {
+                let phase = 47.0 * t + 1.9 * (1.0 - (-t / 0.02).exp());
+                let knock = noise() * (-t / 0.0015).exp() * 0.35;
+                ((turn * phase).sin() * (-t / 0.14).exp() + knock) * 0.9
+            });
+        }
+        for (at, level) in [(1.0, 1.0), (1.75, 0.18), (3.0, 1.0), (3.25, 0.14)] {
+            let (mut low, mut high) = (0.0_f32, 0.0_f32);
+            hit(b + at, level, 0.08, 0.45, &mut |t| {
+                let n = noise();
+                high += 0.55 * (n - high);
+                low += 0.14 * (high - low);
+                let skin = (turn * 186.0 * t).sin() * 0.55 + (turn * 331.0 * t).sin() * 0.3;
+                skin * (-t / 0.06).exp() + (high - low) * (-t / 0.09).exp() * 0.95
+            });
+        }
+        for eighth in 0..8 {
+            let open = bar == 1 && eighth == 7;
+            let level = if eighth % 2 == 0 { 0.26 } else { 0.17 };
+            let (mut a, mut c) = (0.0_f32, 0.0_f32);
+            hit(b + eighth as f32 * 0.5, level, 0.35, 0.6, &mut |t| {
+                let n = noise();
+                a += 0.6 * (n - a);
+                let once = n - a;
+                c += 0.6 * (once - c);
+                (once - c) * (-t / if open { 0.16 } else { 0.028 }).exp()
+            });
+        }
+    }
+    hit(8.0, 1.0, 0.0, 0.5, &mut |t| (turn * (47.0 * t + 1.9 * (1.0 - (-t / 0.02).exp()))).sin() * (-t / 0.16).exp() * 0.9);
+    // The room: four combs a side, no two alike, half a second long, their
+    // tops going first.
+    let mut out = Vec::with_capacity(frames * 2);
+    let lengths = [[1_423usize, 1_777, 2_111, 2_539], [1_511, 1_693, 2_239, 2_393]];
+    let mut lines = lengths.map(|side| side.map(|n| (vec![0.0_f32; n], 0.0_f32)));
+    for (i, f) in close.iter().enumerate() {
+        let sent = 0.5 * (f[0] + f[1]);
+        for (ch, side) in lines.iter_mut().enumerate() {
+            let mut wet = 0.0;
+            for (line, last) in side.iter_mut() {
+                let at = i % line.len();
+                let back = line[at];
+                *last += 0.45 * (back - *last);
+                line[at] = sent + *last * 10.0_f32.powf(-3.0 * line.len() as f32 / (0.5 * RATE));
+                wet += back;
+            }
+            out.push(0.5 * (f[ch] + 0.07 * wet));
+        }
+    }
+    out
 }
