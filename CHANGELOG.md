@@ -183,8 +183,13 @@ Versions 1.x are the original Python/Qt app; 2.x is the Rust rewrite.
   it, a clip, a folder, an export, a freeze. Each pedal keeps its own switch,
   so the ones that were on are on again when the amp is, and their lamps
   show an ember while they wait. If a track has two amps, the pedals go out
-  when both are off. And the switch no longer clicks: the amp itself was cut
-  in and out mid-note, where its pedals already faded.
+  when both are off. The amp's own switch no longer clicks either: the amp
+  was cut in and out mid-note, where Tangent's pedals already faded. Another
+  maker's plugin on the board, Denoise and IR are still switched at once.
+- **An amp in a track's second row of plugins plays its pedals.** They were
+  drawn there, with their lamps lit, and did nothing: only an amp in the
+  first row, or on a folder, ran them. A song with such an amp and pedals
+  switched on will sound them from now on.
 - **The reed pianos' Reed knob does something.** On Reed 200 and Reed Amp it
   could be turned from end to end and hardly be heard. Turned down, the note
   is now round and hollow, close to a bare fundamental; turned up, you hear

@@ -505,7 +505,7 @@ fn control_strip(
         };
         face::keep(&mut out, asked.map(|ask| crate::faces::ask_to_action(c.id, ask)));
     }
-    face::keep(&mut out, pilot(ui, painter, st, live.bypassed, strip.lamp, pt));
+    face::keep(&mut out, pilot(ui, painter, st, live, strip.lamp, pt));
     out
 }
 
@@ -526,6 +526,19 @@ fn lamp(painter: &Painter, at: Pos2, r: f32, lit: bool, ground: Color32) {
     }
 }
 
+/// What pressing the pilot does, and what has become of the pedals: they are
+/// the track's, so another amp in circuit there keeps them.
+fn pilot_says(live: &FaceLive) -> &'static str {
+    match (live.bypassed, live.pedals.is_some()) {
+        (true, true) if live.amps_in == 0 => "the amp is out of circuit, and its pedals with it - press to put them back",
+        (true, true) => "the amp is out of circuit; its pedals play on for the track's other amp - press to put it back",
+        (true, false) => "the amp is out of circuit - press to put it back",
+        (false, true) if live.amps_in < 2 => "take the amp and its pedals out of circuit without unloading them",
+        (false, true) => "take the amp out of circuit without unloading it; its pedals stay for the track's other amp",
+        (false, false) => "take the amp out of circuit without unloading it",
+    }
+}
+
 /// **The pilot lamp is the bypass**: lit while the amp is in circuit, dark
 /// when it is not, and pressing it is the switch. The flag is the mixer's
 /// (`FaceAction::SetBypass`), so this is a second door onto one switch. The
@@ -534,10 +547,11 @@ fn pilot(
     ui: &mut egui::Ui,
     painter: &Painter,
     st: &FaceStyle,
-    bypassed: bool,
+    live: &FaceLive,
     cell: Rect,
     pt: f32,
 ) -> Option<FaceAction> {
+    let bypassed = live.bypassed;
     let resp = ui.interact(cell, ui.id().with(("amp", "pilot")), Sense::click());
     face::fitted_word(
         painter,
@@ -563,11 +577,7 @@ fn pilot(
     lamp(painter, cell.center(), r, !bypassed, st.s.bg);
     resp.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::Checkbox, true, !bypassed, "amp in circuit"));
     face::focus_ring(painter, st, &resp, cell);
-    resp.clone().on_hover_text(if bypassed {
-        "the amp is out of circuit, and its pedals with it - press to put them back"
-    } else {
-        "take the amp and its pedals out of circuit without unloading them"
-    });
+    resp.clone().on_hover_text(pilot_says(live));
     resp.clicked().then_some(FaceAction::SetBypass { on: !bypassed })
 }
 
@@ -913,7 +923,7 @@ struct Tenant {
     whole: String,
     empty: bool,
     off: bool,
-    /// Its own switch is on and the amp's is not, so it is not heard either.
+    /// Its own switch is on and no amp behind it is, so it is not heard either.
     waits: bool,
 }
 
@@ -931,7 +941,7 @@ impl Tenant {
             path: path.to_owned(),
             empty: label.is_empty(),
             off: !label.is_empty() && live.pedals_off[seat],
-            waits: !label.is_empty() && !live.pedals_off[seat] && live.bypassed,
+            waits: !label.is_empty() && !live.pedals_off[seat] && live.bypassed && live.amps_in == 0,
         }
     }
 }
@@ -2129,7 +2139,7 @@ mod tests {
         assert!(bad.is_empty(), "{}", bad.join("\n"));
     }
 
-    /// Every word the last frame painted, and where.
+    /// Every shape in `s`, the ones inside a group too.
     fn each_shape(s: &Shape, f: &mut impl FnMut(&Shape)) {
         match s {
             Shape::Vec(v) => v.iter().for_each(|s| each_shape(s, f)),
@@ -2137,6 +2147,7 @@ mod tests {
         }
     }
 
+    /// Every word the last frame painted, and where.
     fn words_of(hand: &Hand) -> Vec<(String, Rect)> {
         fn walk(s: &Shape, into: &mut Vec<(String, Rect)>) {
             match s {
@@ -2344,6 +2355,18 @@ mod tests {
         assert!(said.ends_with("on, but the amp is bypassed"), "{said}");
         let said = hand.tab_to("pedal 2,").expect("the focus never reached the second pedal");
         assert!(said.ends_with(", bypassed"), "{said}");
+
+        // **Another amp on the track keeps the board in**: this one's window
+        // says what is heard, and what its lamp would do to it.
+        let mut live = an_amp(ID_CEILING);
+        (live.bypassed, live.amps_in, live.pedals_off) = (true, 1, [false; AMP_PEDALS]);
+        assert!(pilot_says(&live).contains("the track's other amp"));
+        let mut hand = Hand::on(live);
+        let said = hand.tab_to("pedal 1,").expect("the focus never reached the first pedal");
+        assert!(said.ends_with(", on"), "{said}");
+        let mut live = an_amp(ID_CEILING);
+        (live.bypassed, live.pedals) = (false, None);
+        assert!(!pilot_says(&live).contains("pedals"), "an amp with no board speaks of its pedals");
     }
 
     /// **A pedal dragged along the board asks to change places with the one

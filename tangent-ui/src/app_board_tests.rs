@@ -408,17 +408,18 @@ fn a_bypassed_amp_stands_its_pedals_down_and_moves_no_switch() {
     app.toggle_bay_bypass(second);
     assert_eq!(*app.out_of_circuit(), set(&[pedals[1]]), "the pedals did not come back as they were");
 
-    // An amp in the second rack counts while the track is a folder, which is
-    // when that rack runs, and not when it is one no longer.
-    let group = SeatBay::new(amp.seat.node, crate::desk_id::Rack::Chain(1), 0);
-    app.set_plugin(group, Some(AMP_PATH));
+    // An amp in the second row stands behind the same board, on a plain
+    // track and on a folder.
+    let below = SeatBay::new(amp.seat.node, crate::desk_id::Rack::Chain(1), 0);
+    app.set_plugin(below, Some(AMP_PATH));
     app.set_plugin(second, None);
     app.toggle_bay_bypass(amp);
-    assert!(app.out_of_circuit().contains(&pedals[0]), "an amp nobody runs kept the board in");
-    app.settings.rows[0].folder = true;
-    assert_eq!(*app.out_of_circuit(), set(&[amp, pedals[1]]), "a folder's group amp is in and its board is out");
+    for folder in [false, true] {
+        app.settings.rows[0].folder = folder;
+        assert_eq!(*app.out_of_circuit(), set(&[amp, pedals[1]]), "folder {folder}: the second row's amp is in and its board is out");
+    }
     app.settings.rows[0].folder = false;
-    app.set_plugin(group, None);
+    app.set_plugin(below, None);
     app.toggle_bay_bypass(amp);
 
     // The master's amp has no board, and this one is not its.

@@ -5446,10 +5446,11 @@ mod tests {
 
     // ── a bypassed amp and its pedals ──────────────────────────────────────
 
-    /// **A clip through `amps` amps with a trim on their first pedal**, on
-    /// row 0, which is armed for a guitar, or on the folder row 0 is, over
-    /// the clip on row 1. The desk, the amps' bays and the pedal's.
-    fn pedalled(tag: &str, folder: bool, amps: u8) -> (PathBuf, TangentApp, Vec<SeatBay>, SeatBay) {
+    /// **A clip through an amp in each of `bays` (rack, bay) with a trim on
+    /// their first pedal**, on row 0, which is armed for a guitar, or on the
+    /// folder row 0 is, over the clip on row 1. The desk, the amps' bays and
+    /// the pedal's.
+    fn pedalled(tag: &str, folder: bool, bays: &[(u16, u8)]) -> (PathBuf, TangentApp, Vec<SeatBay>, SeatBay) {
         let mut s = blank();
         kind(&mut s, &[0, 1], ChannelKind::Audio);
         (s.rows[0].folder, s.rows[1].in_folder) = (folder, folder);
@@ -5457,7 +5458,7 @@ mod tests {
             (s.rows[0].arm, s.rows[0].input) = (true, "0".to_owned());
         }
         let owner = row(&s, 0);
-        let amps: Vec<SeatBay> = (0..amps).map(|n| SeatBay::new(owner, Rack::Chain(u16::from(folder)), n)).collect();
+        let amps: Vec<SeatBay> = bays.iter().map(|(rack, n)| SeatBay::new(owner, Rack::Chain(*rack), *n)).collect();
         let pedal = SeatBay::new(owner, Rack::Pedal(0), 0);
         s.plugins.extend(amps.iter().map(|a| (*a, crate::builtin_fx::AMP_PATH.to_owned())));
         s.plugins.insert(pedal, TRIM_PATH.to_owned());
@@ -5537,17 +5538,27 @@ mod tests {
     /// signal has: played, exported, frozen, and a guitar into the open
     /// input. Reported from the desk: a pedal was still heard with the amp
     /// bypassed, because the engine runs the board wherever an amp is SEATED
-    /// and only the amp's own bay was told it was out. On a track and on a
-    /// folder's group; and on a track with two amps, whose one board stands
-    /// down only when both are out. No switch of a pedal's is moved.
+    /// and only the amp's own bay was told it was out. On a track, in either
+    /// of its rows of plugins, and on a folder; and on a track with an amp in
+    /// each row, whose one board plays for either and stands down when both
+    /// are out. No switch of a pedal's is moved.
     ///
     /// Revert check, performed: with `TangentApp::out_of_circuit` answering
     /// the switches alone the export is at 0.056 with the amp out, the pedal's
-    /// level, where the plain clip is at 0.295.
+    /// level, where the plain clip is at 0.295; and with a loose track's
+    /// second rack left out of `lane_board_arms`, as it was, the pedal does
+    /// nothing in front of the amp in the second row.
     #[test]
     fn a_bypassed_amp_takes_its_pedals_out_with_it_on_every_road() {
-        for (tag, folder, amps) in [("amp-out", false, 1), ("amp-out-folder", true, 1), ("amp-out-two", false, 2)] {
-            let (dir, mut app, bays, pedal) = pedalled(tag, folder, amps);
+        let desks: [(&str, bool, &[(u16, u8)]); 5] = [
+            ("amp-out", false, &[(0, 0)]),
+            ("amp-out-second-row", false, &[(1, 0)]),
+            ("amp-out-folder", true, &[(0, 0)]),
+            ("amp-out-folder-second-row", true, &[(1, 0)]),
+            ("amp-out-two", false, &[(0, 0), (1, 0)]),
+        ];
+        for (tag, folder, seats) in desks {
+            let (dir, mut app, bays, pedal) = pedalled(tag, folder, seats);
             let hear = |app: &TangentApp| {
                 let mut roads: Vec<(&str, f32)> = every_road(app).into_iter().map(|(r, v)| (r, peak(&v))).collect();
                 if !folder {
@@ -5555,16 +5566,23 @@ mod tests {
                 }
                 roads
             };
-            // One amp of two out, or the one there is still in: the pedal is
-            // heard, so the trim is a trim.
-            for a in &bays[1..] {
-                app.toggle_bay_bypass(*a);
+            // Each amp in circuit by itself, the last one first: the pedal is
+            // heard in front of it, so the trim is a trim.
+            let mut trimmed = Vec::new();
+            for only in bays.iter().rev() {
+                for a in &bays {
+                    if app.bay_bypassed(*a) == (a == only) {
+                        app.toggle_bay_bypass(*a);
+                    }
+                }
+                trimmed = hear(&app);
+                app.toggle_bay_bypass(pedal);
+                for ((road, on), (_, off)) in trimmed.iter().zip(hear(&app)) {
+                    assert!(off > on * 2.0, "{tag}, {road}: the pedal does nothing in front of an amp in circuit: {on} and {off}");
+                }
+                app.toggle_bay_bypass(pedal);
             }
-            let trimmed = hear(&app);
             app.toggle_bay_bypass(pedal);
-            for ((road, on), (_, off)) in trimmed.iter().zip(hear(&app)) {
-                assert!(off > on * 2.0, "{tag}, {road}: the pedal does nothing in front of an amp in circuit: {on} and {off}");
-            }
             // All of the amp out, its pedal off by hand: the plain signal.
             app.toggle_bay_bypass(bays[0]);
             let plain = hear(&app);
@@ -5593,7 +5611,7 @@ mod tests {
     /// step of 0.41 where the rests have 0.025.
     #[test]
     fn an_amp_and_its_pedals_switch_without_a_click() {
-        let (dir, mut app, bays, pedal) = pedalled("amp-click", false, 1);
+        let (dir, mut app, bays, pedal) = pedalled("amp-click", false, &[(0, 0)]);
         let (mut e, mut b) = live_with_clips(&app);
         load_the_rack(&mut e, &b, &app);
         let at = b.lane(0).expect("the amp's lane");
