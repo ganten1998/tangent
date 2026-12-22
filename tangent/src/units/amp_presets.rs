@@ -13,9 +13,11 @@
 //! says what it is for.
 //!
 //! Voiced on the guitar in `audition.rs`, each on the part it is for
-//! (`AMP_PARTS`) and all of them on one common verse, then measured on a real
-//! one played straight in. The Output knob is what brings them to one
-//! level; Volume is tone. The compressors listen past the low strings
+//! (`AMP_PARTS`), all of them on one common verse and all of them on a guitar
+//! tuned down and played hard, which is how a real one straight in turned out
+//! to differ from the other two: a clean amp hands on every decibel it is
+//! given and a full one does not. The Output knob is what brings them to one
+//! level; Volume is tone. Most of the compressors listen past the low strings
 //! (`key_hpf`), or a bass note would duck the chord over it.
 //!
 //! `factory.rs` turns these into files, with every knob in them.
@@ -62,104 +64,108 @@ pub const FACTORY: [Factory; 17] = [
     Factory {
         name: "Room Twelve",
         about: "the amp and nothing else, a little spring behind it: for any part that wants to be plain",
-        amp: &[("reverb", 0.26), ("output", 0.455)],
+        amp: &[("volume", 0.81), ("bass", 0.44), ("reverb", 0.26), ("output", 0.355)],
         board: [off(COMP), off(WAH), off(DRIVE), off(CHORUS), off(TREM), off(ECHO), off(PLATE)],
     },
     Factory {
         name: "Morning Downbeat",
         about: "compressed, close and dry, as if into the desk: for the take at ten in the morning",
-        amp: &[("bright", 1.0), ("volume", 0.55), ("treble", 0.55), ("middle", 0.7), ("bass", 0.4), ("reverb", 0.0), ("cab", ONE_TWELVE), ("mic_dist", 0.05), ("output", 0.56)],
+        amp: &[("bright", 1.0), ("volume", 0.55), ("treble", 0.47), ("middle", 0.7), ("bass", 0.4), ("reverb", 0.0), ("cab", ONE_TWELVE), ("mic_dist", 0.05), ("output", 0.585)],
         board: [on(COMP, &[("threshold", 0.62), ("release", 0.45), ("makeup", 0.62), ("key_hpf", 0.8)]), off(WAH), off(DRIVE), off(CHORUS), off(TREM), off(ECHO), off(PLATE)],
     },
     Factory {
         name: "Seventeenth Floor",
         about: "a slow chorus thrown wide and a bright plate: for ninths picked a string at a time over the lights",
-        amp: &[("bright", 1.0), ("volume", 0.55), ("treble", 0.6), ("middle", 0.35), ("bass", 0.35), ("reverb", 0.1), ("output", 0.42)],
+        amp: &[("bright", 1.0), ("volume", 0.55), ("treble", 0.6), ("middle", 0.35), ("bass", 0.35), ("reverb", 0.1), ("output", 0.44)],
         board: [on(COMP, &[("threshold", 0.68), ("ratio", 0.35), ("makeup", 0.58), ("key_hpf", 0.8)]), off(WAH), off(DRIVE), on(CHORUS, &[("rate", 0.2), ("depth", 0.75), ("width", 1.0), ("tone", 0.8), ("mix", 0.95)]), off(TREM), off(ECHO), on(PLATE, &[("decay", 0.3), ("predelay", 0.15), ("width", 1.0), ("mix", 0.35)])],
     },
     Factory {
         name: "Ticket Gate",
         about: "short, bright and held tight: for sixteenths high on the neck, on time to the second",
-        amp: &[("bright", 1.0), ("volume", 0.5), ("treble", 0.65), ("middle", 0.35), ("bass", 0.45), ("reverb", 0.05), ("cab", ONE_TWELVE), ("mic_pos", 0.1), ("output", 0.44)],
+        amp: &[("bright", 1.0), ("volume", 0.58), ("treble", 0.65), ("middle", 0.35), ("bass", 0.52), ("reverb", 0.05), ("cab", ONE_TWELVE), ("mic_pos", 0.12), ("mic_dist", 0.08), ("output", 0.37)],
         board: [on(COMP, &[("threshold", 0.6), ("ratio", 0.65), ("attack", 0.25), ("release", 0.3), ("makeup", 0.7), ("key_hpf", 1.0)]), off(WAH), off(DRIVE), off(CHORUS), off(TREM), off(ECHO), off(PLATE)],
     },
     Factory {
         name: "Parking Level Two",
         about: "one hard repeat off a concrete wall: for a muted line that doubles the bass",
-        amp: &[("volume", 0.6), ("treble", 0.6), ("middle", 0.65), ("bass", 0.4), ("reverb", 0.0), ("mic_pos", 0.3), ("output", 0.445)],
+        amp: &[("volume", 0.6), ("treble", 0.6), ("middle", 0.65), ("bass", 0.4), ("reverb", 0.0), ("mic_pos", 0.3), ("output", 0.455)],
         board: [on(COMP, &[("threshold", 0.6), ("ratio", 0.5), ("attack", 0.4), ("release", 0.35), ("makeup", 0.66), ("key_hpf", 0.8)]), off(WAH), off(DRIVE), off(CHORUS), off(TREM), on(ECHO, &[("time", 0.34), ("feedback", 0.08), ("tone", 0.7), ("mix", 0.6)]), off(PLATE)],
     },
     Factory {
         name: "Saturday Market",
         about: "dry, woody and forward, the middle up: for a samba with the thumb on the bass strings",
-        amp: &[("volume", 0.65), ("treble", 0.35), ("middle", 0.95), ("bass", 0.15), ("reverb", 0.12), ("cab", ONE_TWELVE), ("mic_pos", 0.45), ("mic_dist", 0.3), ("output", 0.66)],
+        amp: &[("volume", 0.65), ("treble", 0.35), ("middle", 0.95), ("bass", 0.15), ("reverb", 0.12), ("cab", ONE_TWELVE), ("mic_pos", 0.45), ("mic_dist", 0.3), ("output", 0.63)],
         board: [off(COMP), off(WAH), off(DRIVE), off(CHORUS), off(TREM), off(ECHO), off(PLATE)],
     },
     Factory {
         name: "Afternoon Shade",
         about: "round and soft, the top taken off: for a bossa chord melody played with the fingers",
-        amp: &[("volume", 0.6), ("treble", 0.2), ("middle", 0.6), ("reverb", 0.15), ("mic_pos", 0.8), ("mic_dist", 0.35), ("output", 0.495)],
-        board: [on(COMP, &[("ratio", 0.3), ("attack", 0.5), ("release", 0.6), ("makeup", 0.56), ("key_hpf", 0.8)]), off(WAH), off(DRIVE), off(CHORUS), off(TREM), off(ECHO), on(PLATE, &[("decay", 0.12), ("width", 0.7), ("mix", 0.3)])],
+        amp: &[("volume", 0.63), ("treble", 0.2), ("middle", 0.64), ("reverb", 0.15), ("mic_pos", 0.74), ("mic_dist", 0.35), ("output", 0.605)],
+        board: [on(COMP, &[("threshold", 0.62), ("ratio", 0.39), ("attack", 0.5), ("release", 0.6), ("makeup", 0.57), ("key_hpf", 0.35)]), off(WAH), off(DRIVE), off(CHORUS), off(TREM), off(ECHO), on(PLATE, &[("decay", 0.12), ("width", 0.7), ("mix", 0.3)])],
     },
     Factory {
         name: "Downstairs Bar",
         about: "a small combo in a low room, dark, the microphone at the edge: for walking under a singer",
-        amp: &[("treble", 0.1), ("middle", 0.65), ("bass", 0.25), ("reverb", 0.18), ("cab", ONE_TWELVE), ("mic_pos", 1.0), ("mic_dist", 0.45), ("output", 0.59)],
+        amp: &[("volume", 0.87), ("treble", 0.06), ("middle", 0.91), ("bass", 0.12), ("reverb", 0.18), ("cab", ONE_TWELVE), ("mic_pos", 1.0), ("mic_dist", 0.55), ("output", 0.45)],
         board: [off(COMP), off(WAH), off(DRIVE), off(CHORUS), off(TREM), off(ECHO), off(PLATE)],
     },
     Factory {
         name: "Ceiling Fan",
         about: "the amp's own vibrato, slow and deep, and the spring up: for a ballad with room in it",
-        amp: &[("volume", 0.65), ("treble", 0.45), ("bass", 0.2), ("vib_on", 1.0), ("vib_speed", 0.4), ("vib_depth", 0.55), ("reverb", 0.35), ("output", 0.775)],
+        amp: &[("volume", 0.66), ("treble", 0.47), ("bass", 0.13), ("vib_on", 1.0), ("vib_speed", 0.1), ("vib_depth", 0.55), ("reverb", 0.35), ("mic_pos", 0.36), ("mic_dist", 0.19), ("output", 0.775)],
         board: [off(COMP), off(WAH), off(DRIVE), off(CHORUS), off(TREM), off(ECHO), off(PLATE)],
     },
     Factory {
         name: "Cabin Lights",
-        about: "chords that cross slowly between the speakers and hang: for the last flight, everyone asleep",
-        amp: &[("volume", 0.68), ("bass", 0.25), ("reverb", 0.0), ("output", 0.6)],
-        board: [off(COMP), off(WAH), off(DRIVE), on(CHORUS, &[("rate", 0.08), ("depth", 0.6), ("tone", 0.5), ("mix", 0.6)]), on(TREM, &[("speed", 0.05), ("depth", 0.3), ("stereo", 1.0)]), off(ECHO), on(PLATE, &[("decay", 0.7), ("predelay", 0.3), ("width", 1.0), ("mix", 0.6)])],
+        about: "chords that sway from speaker to speaker and hang: for the last flight, everyone asleep",
+        amp: &[("volume", 0.68), ("treble", 0.54), ("middle", 0.45), ("bass", 0.18), ("reverb", 0.0), ("mic_pos", 0.29), ("mic_dist", 0.11), ("output", 0.605)],
+        board: [off(COMP), off(WAH), off(DRIVE), on(CHORUS, &[("rate", 0.08), ("depth", 0.6), ("tone", 0.5), ("mix", 0.6)]), on(TREM, &[("speed", 0.0), ("depth", 0.42), ("stereo", 1.0)]), off(ECHO), on(PLATE, &[("decay", 0.7), ("predelay", 0.3), ("width", 1.0), ("mix", 0.6)])],
     },
     Factory {
         name: "Outer Loop",
         about: "clean and wide, the echo a dotted eighth behind: for a line that drives itself at night",
-        amp: &[("bright", 1.0), ("volume", 0.6), ("middle", 0.45), ("bass", 0.35), ("reverb", 0.1), ("output", 0.45)],
+        amp: &[("bright", 1.0), ("volume", 0.6), ("middle", 0.45), ("bass", 0.35), ("reverb", 0.1), ("output", 0.42)],
         board: [on(COMP, &[("threshold", 0.65), ("ratio", 0.4), ("makeup", 0.62), ("key_hpf", 0.8)]), off(WAH), off(DRIVE), on(CHORUS, &[("rate", 0.15), ("depth", 0.5), ("width", 1.0), ("tone", 0.6), ("mix", 0.6)]), off(TREM), on(ECHO, &[("time", 0.663), ("feedback", 0.4), ("tone", 0.45), ("mix", 0.6)]), off(PLATE)],
     },
+    // The compressor here holds the filter's follower down as well as the
+    // peaks: the wah stands wide open from a level of about -15 dBFS, so with
+    // any makeup in front of it there is nothing left for the pick to open.
+    // What that costs is put back at the amp.
     Factory {
         name: "Arcade Floor",
         about: "a filter that opens as hard as you pick: for a funk part that talks back",
-        amp: &[("volume", 0.6), ("treble", 0.6), ("middle", 0.6), ("bass", 0.4), ("reverb", 0.05), ("cab", ONE_TWELVE), ("mic_pos", 0.25), ("output", 0.4)],
-        board: [on(COMP, &[("threshold", 0.68), ("ratio", 0.4), ("attack", 0.7), ("makeup", 0.65), ("key_hpf", 0.8)]), on(WAH, &[("sens", 0.6), ("base", 0.48), ("q", 0.65), ("mix", 0.85)]), off(DRIVE), off(CHORUS), off(TREM), off(ECHO), off(PLATE)],
+        amp: &[("volume", 0.82), ("treble", 0.36), ("middle", 0.62), ("bass", 0.41), ("reverb", 0.05), ("cab", ONE_TWELVE), ("mic_pos", 0.3), ("mic_dist", 0.13), ("output", 0.725)],
+        board: [on(COMP, &[("threshold", 0.8), ("release", 0.45), ("makeup", 0.42)]), on(WAH, &[("sens", 0.85), ("base", 0.36), ("q", 0.58), ("mix", 0.7)]), off(DRIVE), off(CHORUS), off(TREM), off(ECHO), off(PLATE)],
     },
     Factory {
         name: "Dry Lake",
         about: "the spring turned well up and nothing in a hurry: for a slide, or two strings held to the horizon",
-        amp: &[("treble", 0.6), ("middle", 0.6), ("bass", 0.25), ("reverb", 0.55), ("mic_dist", 0.4), ("output", 0.495), ("mic_pos", 0.2)],
+        amp: &[("treble", 0.6), ("middle", 0.6), ("bass", 0.25), ("reverb", 0.55), ("mic_pos", 0.2), ("mic_dist", 0.4), ("output", 0.495)],
         board: [on(COMP, &[("threshold", 0.6), ("ratio", 0.4), ("release", 0.6), ("makeup", 0.62), ("key_hpf", 0.7)]), off(WAH), off(DRIVE), off(CHORUS), off(TREM), off(ECHO), off(PLATE)],
     },
     Factory {
-        name: "Low Water Crossing",
+        name: "Gravel Turnout",
         about: "the amp up to where it starts to answer back: for eighths with the windows down",
-        amp: &[("bright", 1.0), ("volume", 0.91), ("treble", 0.75), ("middle", 0.55), ("bass", 0.25), ("mic_pos", 0.1), ("output", 0.18)],
-        board: [on(COMP, &[("threshold", 0.68), ("ratio", 0.3), ("attack", 0.65), ("release", 0.45), ("makeup", 0.61), ("key_hpf", 0.8)]), off(WAH), off(DRIVE), off(CHORUS), off(TREM), off(ECHO), off(PLATE)],
+        amp: &[("bright", 1.0), ("volume", 0.88), ("treble", 0.69), ("middle", 0.55), ("bass", 0.25), ("mic_pos", 0.29), ("output", 0.205)],
+        board: [on(COMP, &[("threshold", 0.68), ("ratio", 0.31), ("attack", 0.65), ("release", 0.45), ("makeup", 0.61), ("key_hpf", 0.89)]), off(WAH), off(DRIVE), off(CHORUS), off(TREM), off(ECHO), off(PLATE)],
     },
     Factory {
         name: "Hillside Drive",
         about: "a little gain into an amp that is already full, one echo behind: for a solo that sings",
-        amp: &[("volume", 0.85), ("treble", 0.55), ("middle", 0.7), ("bass", 0.35), ("reverb", 0.15), ("output", 0.165)],
-        board: [off(COMP), off(WAH), on(DRIVE, &[("drive", 0.12), ("tone", 0.55), ("level", 0.7)]), off(CHORUS), off(TREM), on(ECHO, &[("time", 0.62), ("feedback", 0.3), ("tone", 0.4), ("mix", 0.35)]), off(PLATE)],
+        amp: &[("volume", 0.86), ("treble", 0.49), ("middle", 0.7), ("bass", 0.35), ("reverb", 0.15), ("output", 0.345)],
+        board: [off(COMP), off(WAH), on(DRIVE, &[("drive", 0.12), ("tone", 0.55), ("level", 0.5)]), off(CHORUS), off(TREM), on(ECHO, &[("time", 0.62), ("feedback", 0.3), ("tone", 0.4), ("mix", 0.35)]), off(PLATE)],
     },
     Factory {
         name: "Long Shadows",
         about: "smooth, all middle, the notes held up by the pedal and a plate: for the chorus out",
-        amp: &[("volume", 0.6), ("treble", 0.4), ("middle", 0.9), ("bass", 0.35), ("reverb", 0.0), ("mic_pos", 0.5), ("output", 0.365)],
+        amp: &[("volume", 0.6), ("treble", 0.4), ("middle", 0.9), ("bass", 0.35), ("reverb", 0.0), ("mic_pos", 0.5), ("output", 0.375)],
         board: [on(COMP, &[("threshold", 0.6), ("makeup", 0.58), ("key_hpf", 0.8)]), off(WAH), on(DRIVE, &[("drive", 0.6), ("tone", 0.35), ("level", 0.6), ("symmetry", 1.0)]), off(CHORUS), off(TREM), off(ECHO), on(PLATE, &[("decay", 0.45), ("predelay", 0.2), ("width", 1.0), ("mix", 0.4)])],
     },
     Factory {
         name: "Standing Room",
         about: "the volume all the way round and a clean push into it: for whole chords, late, with the drummer",
-        amp: &[("volume", 1.0), ("treble", 0.55), ("middle", 0.7), ("bass", 0.35), ("reverb", 0.1), ("mic_dist", 0.3), ("output", 0.11)],
-        board: [on(COMP, &[("threshold", 1.0), ("ratio", 0.0), ("makeup", 0.7)]), off(WAH), off(DRIVE), off(CHORUS), off(TREM), off(ECHO), off(PLATE)],
+        amp: &[("volume", 1.0), ("middle", 0.7), ("bass", 0.27), ("reverb", 0.1), ("mic_dist", 0.24), ("output", 0.14)],
+        board: [on(COMP, &[("threshold", 1.0), ("ratio", 0.0), ("makeup", 0.69)]), off(WAH), off(DRIVE), off(CHORUS), off(TREM), off(ECHO), off(PLATE)],
     },
 ];
 
@@ -167,10 +173,12 @@ pub const FACTORY: [Factory; 17] = [
 mod tests {
     use super::*;
     use crate::audition::{
-        apart_db, db, guitar, loudness, picture, still_chord, stray, true_peak, Phrase, Pickup, AMP_PARTS, BLOCK, RATE,
+        apart_db, db, guitar, loudness, low_guitar, picture, still_chord, stray, true_peak, Phrase, Pickup, AMP_PARTS,
+        BLOCK, RATE,
     };
     use crate::builtin_fx::{spec_for, BuiltinUnit, AMP_PATH};
     use crate::factory::{amp_sounds, Sound};
+    use crate::units::wah::{Wah, WahParams};
 
     /// The ones whose tone is the amp or a pedal giving way.
     const PUSHED: [&str; 3] = ["Hillside Drive", "Long Shadows", "Standing Room"];
@@ -256,40 +264,43 @@ mod tests {
     }
 
     /// **Stepping down the list is a change of tone and not of level.** Each
-    /// preset on the part it was made for, and all of them on one verse:
-    /// within 3 dB both ways by the desk's own loudness, the highest point
-    /// between the samples 3 dB and more under full scale, and no two of
-    /// them within 2.5 dB of each other on the verse in tone, ring and motion
-    /// (`audition::apart_db`; an ear tells one).
+    /// preset on the part it was made for, all of them on one verse, and all
+    /// of them on a guitar tuned down and played hard: within 3 dB each time
+    /// by the desk's own loudness, the highest point between the samples 3 dB
+    /// and more under full scale (1 dB on the hot guitar, which comes in
+    /// louder than a part should), and no two of them within 2.5 dB of each
+    /// other on the verse in tone, ring and motion (`audition::apart_db`; an
+    /// ear tells one).
     ///
-    /// Measured: 2.9 dB on their own parts and 2.9 dB on the verse; the
-    /// highest peak is Ceiling Fan's at -5.1 dBFS, and the nearest pair
-    /// Afternoon Shade and Downstairs Bar, 3.0 dB apart. Seen to fail with
-    /// Arcade Floor's Output left where the amp ships it: "on its own part:
-    /// 5.3 dB from Outer Loop to Arcade Floor".
+    /// Measured: 2.8 dB on their own parts, 2.7 on the verse, 2.8 on the low
+    /// guitar; the highest peaks are Arcade Floor's at -5.3 dBFS and, on the
+    /// hot guitar, Ceiling Fan's at -1.4; the nearest pair is Morning Downbeat
+    /// and Ticket Gate, 3.2 dB apart. Seen to fail with the presets as they
+    /// were voiced on the first two alone: "on the low guitar: 7.5 dB from
+    /// Arcade Floor to Downstairs Bar".
     #[test]
     fn the_presets_sit_together_and_no_two_are_one_tone() {
         let sounds = amp_sounds();
-        let verse = guitar(Phrase::Verse, Pickup::Neck);
-        let heard: Vec<(Vec<f32>, Vec<f32>)> = std::thread::scope(|scope| {
+        let (verse, low) = (guitar(Phrase::Verse, Pickup::Neck), low_guitar());
+        let heard: Vec<[Vec<f32>; 3]> = std::thread::scope(|scope| {
             let hands: Vec<_> = sounds
                 .iter()
                 .zip(&AMP_PARTS)
                 .map(|(s, (_, phrase, pickup))| {
-                    let verse = &verse;
-                    scope.spawn(move || (play(s, &guitar(*phrase, *pickup)), play(s, verse)))
+                    let (verse, low) = (&verse, &low);
+                    scope.spawn(move || [play(s, &guitar(*phrase, *pickup)), play(s, verse), play(s, low)])
                 })
                 .collect();
             hands.into_iter().map(|h| h.join().expect("a preset")).collect()
         });
         let mut bad = Vec::new();
-        for (what, on) in [("its own part", 0), ("the verse", 1)] {
+        for (on, (what, room)) in [("its own part", 3.0), ("the verse", 3.0), ("the low guitar", 1.0)].into_iter().enumerate() {
             let mut levels: Vec<(f32, &str)> = Vec::new();
-            for (s, both) in sounds.iter().zip(&heard) {
-                let x = if on == 0 { &both.0 } else { &both.1 };
+            for (s, played) in sounds.iter().zip(&heard) {
+                let x = &played[on];
                 let top = db(true_peak(x));
                 println!("{:<20} {what}: {:.1} LUFS, {top:.1} dBFS", s.name, loudness(x));
-                if !x.iter().all(|v| v.is_finite()) || top > -3.0 {
+                if !x.iter().all(|v| v.is_finite()) || top > -room {
                     bad.push(format!("{} reaches {top:.1} dBFS on {what}", s.name));
                 }
                 levels.push((loudness(x), s.name));
@@ -301,7 +312,7 @@ mod tests {
                 bad.push(format!("on {what}: {:.1} dB from {} to {}", high.0 - low.0, low.1, high.1));
             }
         }
-        let pictures: Vec<_> = heard.iter().map(|(_, x)| picture(x)).collect();
+        let pictures: Vec<_> = heard.iter().map(|played| picture(&played[1])).collect();
         let mut near = (f32::MAX, "", "");
         for i in 0..pictures.len() {
             for j in 0..i {
@@ -318,12 +329,128 @@ mod tests {
         assert!(bad.is_empty(), "the presets:\n  {}", bad.join("\n  "));
     }
 
+    /// The value of a pedal's knob in a shipped file.
+    fn knob(sound: &Sound, path: &str, symbol: &str) -> f32 {
+        let (board, _) = crate::board::preset_board(&sound.state, |_| false).expect("a board");
+        let seat = board.iter().find(|s| s.path == path).expect("the pedal");
+        seat.values.iter().find(|(k, _)| k == symbol).expect("its knob").1 as f32
+    }
+
+    /// **Arcade Floor's filter opens as hard as you pick**, as its line says.
+    /// Its own compressor in front of its own wah, and where the wah's corner
+    /// stands every millisecond while something sounds: over the part it is
+    /// for it travels more than an octave from the tenth to the ninetieth
+    /// hundredth, the same part picked 9 dB softer opens it more than an
+    /// octave less, and a hot guitar tuned down does not hold it open.
+    ///
+    /// Measured: 345 to 1301 Hz over its part, open to 381 when picked
+    /// softer, 668 to 1627 on the low guitar. Seen to fail with 7 dB of makeup
+    /// in front of the wah, as it was: 843 to 1354 Hz, and picked softer or on
+    /// the low guitar it stood at 1354 as well, as far as it goes.
+    #[test]
+    fn arcade_floors_filter_follows_the_pick() {
+        let sounds = amp_sounds();
+        let s = sounds.iter().find(|s| s.name == "Arcade Floor").expect("the preset");
+        let at = |symbol: &str| knob(s, WAH, symbol);
+        let dials = WahParams { sens: at("sens"), base: at("base"), q: at("q"), mix: at("mix") };
+        // The tenth and the ninetieth hundredth of where the corner stood.
+        let opened = |dry: &[f32]| {
+            let mut comp = rig(s, false).swap_remove(0);
+            let mut wah = Wah::new(RATE);
+            let shut = wah.corner_hz(&dials);
+            let mut hz = Vec::new();
+            for block in dry.chunks_exact(48 * 2) {
+                let io: Vec<Vec<f32>> = (0..2).map(|c| block.iter().skip(c).step_by(2).copied().collect()).collect();
+                let mut held = vec![vec![0.0f32; 48]; 2];
+                comp.process(&io, 48, &mut held);
+                let mut both: Vec<f32> = (0..48).flat_map(|f| [held[0][f], held[1][f]]).collect();
+                wah.process(&mut both, 48, 2, &dials);
+                hz.push(wah.corner_hz(&dials));
+            }
+            hz.retain(|v| *v > shut * 1.05);
+            hz.sort_by(f32::total_cmp);
+            (hz[hz.len() / 10], hz[hz.len() * 9 / 10])
+        };
+        let part = guitar(Phrase::Funk, Pickup::Bridge);
+        let soft: Vec<f32> = part.iter().map(|v| v * 0.355).collect();
+        let (own, soft, low) = (opened(&part), opened(&soft), opened(&low_guitar()));
+        println!("corner, Hz: {own:.0?} on its part, {soft:.0?} picked softer, {low:.0?} on the low guitar");
+        assert!(own.1 > 2.0 * own.0, "over its own part the filter only goes from {:.0} to {:.0} Hz", own.0, own.1);
+        assert!(own.1 > 2.0 * soft.1, "picked softer it still opens to {:.0} Hz of {:.0}", soft.1, own.1);
+        assert!(low.1 > 2.0 * low.0, "a hot guitar holds it between {:.0} and {:.0} Hz", low.0, low.1);
+    }
+
+    /// How far a level swings, in dB, and how many times a second, read off a
+    /// row of levels a hundredth of a second apart.
+    fn swing(levels: &[f32]) -> (f32, f32) {
+        let mut sorted = levels.to_vec();
+        sorted.sort_by(f32::total_cmp);
+        let (low, high) = (sorted[sorted.len() / 20], sorted[sorted.len() * 19 / 20]);
+        // Up through a third and then down through it is one swing: noise
+        // about the middle is not counted.
+        let (up, down) = (low + (high - low) * 0.66, low + (high - low) * 0.33);
+        let (mut over, mut times) = (false, 0);
+        for v in levels {
+            if !over && *v > up {
+                (over, times) = (true, times + 1);
+            } else if over && *v < down {
+                over = false;
+            }
+        }
+        (high - low, times as f32 * 100.0 / levels.len() as f32)
+    }
+
+    /// **What sways does so as its line says**: Ceiling Fan's vibrato slower
+    /// than the amp's own speed and deep, and Cabin Lights' chords from one
+    /// speaker to the other. A steady noise through each, eight seconds.
+    ///
+    /// Measured: Ceiling Fan 7.4 dB three times a second, where the amp's own
+    /// speed is four; Cabin Lights 6.6 dB from side to side. Seen to fail with
+    /// the vibrato's Speed at 0.4 ("4.49 times a second against 4.05") and with
+    /// the tremolo's Depth at 0.3 ("barely leaves the middle: 2.6 dB").
+    #[test]
+    fn what_a_line_says_of_the_sway_is_heard() {
+        let sounds = amp_sounds();
+        let named = |name: &str| sounds.iter().find(|s| s.name == name).expect("the preset");
+        let mut seed = 1u32;
+        let steady: Vec<f32> = (0..(8.0 * RATE) as usize)
+            .flat_map(|_| {
+                seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                let v = ((seed >> 8) as f32 / 8_388_608.0 - 1.0) * 0.12;
+                [v, v]
+            })
+            .collect();
+        // Each side's level over a tenth of a second, a hundredth apart, once
+        // the first second has gone by.
+        let sides = |s: &Sound| -> [Vec<f32>; 2] {
+            let heard = play(s, &steady);
+            std::array::from_fn(|c| {
+                let x: Vec<f32> = heard.chunks_exact(2).skip(RATE as usize).map(|f| f[c]).collect();
+                x.windows(4_800).step_by(480).map(|w| 10.0 * (w.iter().map(|v| v * v).sum::<f32>() / 4_800.0).log10()).collect()
+            })
+        };
+        let (deep, times) = swing(&sides(named("Ceiling Fan"))[0]);
+        let mut plain = amp_sounds().into_iter().find(|s| s.name == "Ceiling Fan").expect("the preset");
+        let rest = spec_for(AMP_PATH).expect("the amp").params.iter().find(|p| p.symbol == "vib_speed").expect("it");
+        plain.values.iter_mut().find(|(k, _)| k == "vib_speed").expect("it").1 = f64::from(rest.default);
+        let (_, amps_own) = swing(&sides(&plain)[0]);
+        println!("Ceiling Fan: {deep:.1} dB, {times:.2} times a second; at the amp's own speed {amps_own:.2}");
+        assert!(deep > 6.0, "Ceiling Fan is not deep: {deep:.1} dB");
+        assert!(times < 0.8 * amps_own, "Ceiling Fan is not slow: {times:.2} times a second against {amps_own:.2}");
+
+        let [left, right] = sides(named("Cabin Lights"));
+        let between: Vec<f32> = left.iter().zip(&right).map(|(l, r)| l - r).collect();
+        let (far, times) = swing(&between);
+        println!("Cabin Lights: {far:.1} dB from side to side, {times:.2} times a second");
+        assert!(far > 5.0, "Cabin Lights barely leaves the middle: {far:.1} dB");
+    }
+
     /// **The amp stays clean**: a chord held hard comes back as itself, with
     /// less than a twentieth of it turned into other notes, from every
     /// preset but the three that are meant to give way, and those do.
     ///
-    /// Measured: the clean ones 0.5 to 2.4 %, Low Water Crossing at the edge
-    /// 4.0 %, the pushed ones 19 to 42 %. Seen to fail with the drive left on
+    /// Measured: the clean ones 0.4 to 2.4 %, Gravel Turnout at the edge
+    /// 4.2 %, the pushed ones 18 to 42 %. Seen to fail with the drive left on
     /// in front of Room Twelve: 32 %.
     #[test]
     fn only_the_pushed_ones_break_up_on_a_chord() {

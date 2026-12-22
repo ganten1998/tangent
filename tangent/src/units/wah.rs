@@ -140,6 +140,33 @@ pub struct Wah {
     idle: bool,
 }
 
+/// A dial is a number out of a settings file somebody may have edited: clamp,
+/// and treat anything non-finite as the dial's resting place.
+fn dial(v: f32, rest: f32) -> f32 {
+    if v.is_finite() {
+        v.clamp(0.0, 1.0)
+    } else {
+        rest
+    }
+}
+
+/// The resting corner in Hz and the octaves a full follower adds to it.
+/// Design math in f64, the audio path stays f32, exactly as the keys arm
+/// runs it.
+fn sweep(params: &WahParams) -> (f32, f32) {
+    let base = (f64::from(WAH_BASE_HZ.0)
+        * f64::from(WAH_BASE_HZ.1 / WAH_BASE_HZ.0).powf(f64::from(dial(params.base, 0.5)))) as f32;
+    (base, 1.0 + WAH_OCTAVES * dial(params.sens, 0.55))
+}
+
+/// Level to drive, drive to octaves, octaves to a corner, clamped where the
+/// keys arm clamps it.
+#[inline]
+fn corner(env: f32, base: f32, oct: f32) -> f32 {
+    let drive = (env * WAH_DRIVE).clamp(0.0, 1.0);
+    (base * 2.0_f32.powf(oct * drive)).clamp(WAH_FC_HZ.0, WAH_FC_HZ.1)
+}
+
 impl Wah {
     pub fn new(sample_rate: f32) -> Self {
         Self {
@@ -162,15 +189,6 @@ impl Wah {
         channels: usize,
         params: &WahParams,
     ) {
-        // A dial is a number out of a settings file somebody may have edited:
-        // clamp, and treat anything non-finite as the dial's resting place.
-        let dial = |v: f32, rest: f32| {
-            if v.is_finite() {
-                v.clamp(0.0, 1.0)
-            } else {
-                rest
-            }
-        };
         let mix = dial(params.mix, 1.0);
         if mix < WAH_OFF {
             // Off is a wire AND a reset, once: a follower still holding the
@@ -191,11 +209,8 @@ impl Wah {
         let sr = f64::from(self.sample_rate);
         let atk = (1.0 - (-1.0 / (f64::from(WAH_ATTACK_MS) * 0.001 * sr)).exp()) as f32;
         let rel = (1.0 - (-1.0 / (f64::from(WAH_RELEASE_MS) * 0.001 * sr)).exp()) as f32;
-        let base = (f64::from(WAH_BASE_HZ.0)
-            * f64::from(WAH_BASE_HZ.1 / WAH_BASE_HZ.0).powf(f64::from(dial(params.base, 0.5))))
-            as f32;
+        let (base, oct) = sweep(params);
         let damp = WAH_DAMP.0 + (WAH_DAMP.1 - WAH_DAMP.0) * dial(params.q, 0.5);
-        let oct = 1.0 + WAH_OCTAVES * dial(params.sens, 0.55);
 
         for frame in buf.chunks_exact_mut(channels).take(frames) {
             let dry = [frame[0], frame[1]];
@@ -207,10 +222,7 @@ impl Wah {
             let coeff = if lvl > self.env { atk } else { rel };
             self.env = flush(self.env + (lvl - self.env) * coeff);
 
-            // The sweep: level to drive, drive to octaves, octaves to a
-            // corner — clamped where the keys arm clamps it.
-            let drive = (self.env * WAH_DRIVE).clamp(0.0, 1.0);
-            let fc = (base * 2.0_f32.powf(oct * drive)).clamp(WAH_FC_HZ.0, WAH_FC_HZ.1);
+            let fc = corner(self.env, base, oct);
             let fcoef =
                 (2.0 * (std::f32::consts::PI * fc / self.sample_rate).sin()).clamp(0.0, WAH_FCOEF_MAX);
 
@@ -230,6 +242,12 @@ impl Wah {
                 frame[ch] = dry[ch] + (wet - dry[ch]) * mix;
             }
         }
+    }
+
+    /// Where the filter stands for the touch it last heard, in Hz.
+    pub fn corner_hz(&self, params: &WahParams) -> f32 {
+        let (base, oct) = sweep(params);
+        corner(self.env, base, oct)
     }
 
     /// Drop the follower and the filter states. Called when the unit leaves

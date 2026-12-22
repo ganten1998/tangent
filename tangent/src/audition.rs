@@ -691,7 +691,7 @@ pub const AMP_PARTS: [(&str, Phrase, Pickup); 17] = [
     ("Outer Loop", Phrase::Double, Pickup::Neck),
     ("Arcade Floor", Phrase::Funk, Pickup::Bridge),
     ("Dry Lake", Phrase::Pairs, Pickup::Neck),
-    ("Low Water Crossing", Phrase::Brush, Pickup::Bridge),
+    ("Gravel Turnout", Phrase::Brush, Pickup::Bridge),
     ("Hillside Drive", Phrase::Solo, Pickup::Neck),
     ("Long Shadows", Phrase::Solo, Pickup::Bridge),
     ("Standing Room", Phrase::Stand, Pickup::Bridge),
@@ -1051,6 +1051,30 @@ const GUITAR_LUFS: f32 = -18.0;
 /// **A phrase on a plain electric guitar, straight in**: the same signal on
 /// both sides, as a mono track hands an insert.
 pub fn guitar(phrase: Phrase, pickup: Pickup) -> Vec<f32> {
+    plucked(&phrase.score(), pickup, GUITAR_LUFS)
+}
+
+/// **A guitar tuned down a fourth and played hard on its low strings**,
+/// straight in: the same player on [`Phrase::Bass`], and 3.7 dB louder than
+/// the rest.
+///
+/// It stands in for a real take, which has most of its power under 200 Hz and
+/// is not kept here. Amp presets that were level on [`guitar`]'s parts lay
+/// 9 dB apart on that take, and of a hundred and ten plain parts tried this
+/// one says so best: each of the seventeen stands against the others as it
+/// does on the take, to 0.6 dB RMS.
+pub fn low_guitar() -> Vec<f32> {
+    let mut score = Phrase::Bass.score();
+    for (_, ev) in &mut score.events {
+        if let Ev::On(key, _) | Ev::Off(key) = ev {
+            *key -= 5;
+        }
+    }
+    plucked(&score, Pickup::Neck, GUITAR_LUFS + 3.7)
+}
+
+/// A score on the plucked strings, through one pickup, brought to `lufs`.
+fn plucked(score: &Score, pickup: Pickup, lufs: f32) -> Vec<f32> {
     let mut strings: Vec<Plucked> = Vec::new();
     // The coil and its cable: a resonance, and nothing over it.
     let (hz, q) = match pickup {
@@ -1061,7 +1085,7 @@ pub fn guitar(phrase: Phrase, pickup: Pickup) -> Vec<f32> {
     let k = 1.0 / q;
     let a = 1.0 / (1.0 + g * (g + k));
     let (mut s1, mut s2) = (0.0_f32, 0.0_f32);
-    let mut out = phrase.score().render(|events, block| {
+    let mut out = score.render(|events, block| {
         let mut due = events.iter().peekable();
         for (f, out) in block.chunks_exact_mut(2).enumerate() {
             while let Some((_, ev)) = due.next_if(|(at, _)| *at == f) {
@@ -1082,7 +1106,7 @@ pub fn guitar(phrase: Phrase, pickup: Pickup) -> Vec<f32> {
             out.fill(v2);
         }
     });
-    let gain = 10.0_f32.powf((GUITAR_LUFS - loudness(&out)) / 20.0);
+    let gain = 10.0_f32.powf((lufs - loudness(&out)) / 20.0);
     out.iter_mut().for_each(|v| *v *= gain);
     out
 }
