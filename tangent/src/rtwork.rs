@@ -104,8 +104,8 @@
 
 use crate::parker::Parker;
 use std::mem::{size_of, transmute};
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::atomic::{fence, AtomicBool, AtomicPtr, AtomicU32, AtomicU64, Ordering};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 /// The time-constraint parameters for one worker, in nanoseconds.
@@ -550,29 +550,18 @@ const _: () = assert!(
     size_of::<*const (dyn Fn(usize, usize) + Sync)>() == size_of::<(*const (), *const ())>()
 );
 
-// SAFETY: `Job` is only ever dereferenced by a worker between the dispatch
-// that published it and the barrier that ends it, and the caller of
-// [`LanePool::run_list`] is blocked for the whole of that window. See there.
-unsafe impl Send for Job {}
-unsafe impl Sync for Job {}
-
-impl Default for Job {
-    fn default() -> Self {
-        Self {
-            work: (std::ptr::null(), std::ptr::null()),
-            list: std::ptr::null(),
-            len: 0,
-            hands: 1,
-        }
-    }
+/// Where one worker sleeps between rounds.
+struct Berth {
+    parker: Parker,
+    /// The worker is asleep, or about to be. Raised by the worker, and taken
+    /// down by whoever wakes it, so that a worker still awake from the last
+    /// round costs the caller no system call: it finds the new round itself.
+    parked: AtomicBool,
 }
 
 struct Gate {
-    /// Bumped once per dispatch. A worker that wakes with an older number
-    /// has nothing to do and parks again, which is what makes a spurious
-    /// wake harmless.
-    round: Mutex<u64>,
-    wake: Condvar,
+    /// One for each worker, by its place in the pool.
+    berths: Box<[Berth]>,
     /// **The round in the high half, the cursor into the list in the low
     /// half.** Everything before the cursor has been claimed by some hand.
     ///
@@ -592,6 +581,9 @@ struct Gate {
     /// cursor part-way down a list exactly as for one at zero, which is the
     /// case a mask never had: a stale worker looking at someone else's
     /// half-claimed list sees the same refusal as at its start.
+    ///
+    /// **It is also what publishes the job**, so that no lock is needed to
+    /// hand one over: see [`Gate::publish`].
     owed: AtomicU64,
     /// **Lanes finished, as a count.** The caller waits for this to reach the
     /// list's length. A count rather than a mask because a mask is one bit
@@ -610,9 +602,13 @@ struct Gate {
     stop: AtomicBool,
     /// How many workers are real-time and joined. See [`RtReady`].
     ready: RtReady,
-    /// The current job. Written by the caller before the round is bumped and
-    /// read by workers after it, so the mutex orders the two.
-    job: Mutex<Job>,
+    /// **The current job, as five separate words.** Each may be read while
+    /// the caller is writing the next one, so on their own they mean nothing;
+    /// `owed` says when they belong together. See [`Gate::publish`].
+    work: [AtomicPtr<()>; 2],
+    list: AtomicPtr<u32>,
+    len: AtomicU32,
+    hands: AtomicU32,
     /// How often the caller slept past the end of a round: see
     /// [`LanePool::lost_wakes`].
     #[cfg(test)]
@@ -636,6 +632,94 @@ impl Gate {
             && self.asleep.swap(false, Ordering::SeqCst)
         {
             self.caller.wake();
+        }
+    }
+
+    /// **Hand round `round` and its job to the workers**, without a lock.
+    ///
+    /// The word is CLOSED first: the new round, with a cursor no list
+    /// reaches. Then the job's words are written, and then the word is
+    /// opened with the cursor at the start. A worker reads the word, then the
+    /// job, and then has to win a claim on the word before it touches a
+    /// pointer.
+    ///
+    /// * It read the word open: the opening store is what it read from, so
+    ///   the job's words are at least this round's.
+    /// * And at most: if any of them came from a later round, that round was
+    ///   closed before the word it read was written, the two fences carry
+    ///   the closing over to it, and its claim finds a round that is not its
+    ///   own.
+    ///
+    /// **Why closed, and not simply the old word until the new one is
+    /// ready.** A worker that is late to a finished round would find the old
+    /// round's word with its cursor at the old list's end, could read the
+    /// NEW list's length beside it, and if that is longer its claim on the
+    /// old word would succeed: a lane of a list that is not published yet,
+    /// counted into a round nobody has started.
+    fn publish(&self, round: u64, job: Job) {
+        self.owed.store(owed_word(round, CLOSED), Ordering::Relaxed);
+        fence(Ordering::Release);
+        self.done.store(0, Ordering::Relaxed);
+        self.work[0].store(job.work.0.cast_mut(), Ordering::Relaxed);
+        self.work[1].store(job.work.1.cast_mut(), Ordering::Relaxed);
+        self.list.store(job.list.cast_mut(), Ordering::Relaxed);
+        self.len.store(job.len, Ordering::Relaxed);
+        self.hands.store(job.hands, Ordering::Relaxed);
+        // Sequentially consistent, which a Release is part of, because
+        // `rouse` looks at the berths next. See `next_round`.
+        self.owed.store(owed_word(round, 0), Ordering::SeqCst);
+    }
+
+    /// **Wake up to `most` workers, and only sleeping ones.** A round of two
+    /// lanes needs one worker beside the caller; waking four to find that
+    /// three of them have nothing to do was most of what a small fork cost
+    /// the rest of the machine.
+    fn rouse(&self, most: usize) {
+        let mut left = most;
+        for berth in &self.berths {
+            if left == 0 {
+                break;
+            }
+            if berth.parked.swap(false, Ordering::SeqCst) {
+                berth.parker.wake();
+                left -= 1;
+            }
+        }
+    }
+
+    /// **A worker's wait for a round newer than `seen`**, and the job that
+    /// goes with it; `None` when the pool is being taken down.
+    ///
+    /// The same order as the caller's own sleep: raise the flag, look again,
+    /// then sleep. The caller opens the round before it looks at the flag, so
+    /// one of the two always sees the other. A wake that was not needed is
+    /// kept by the parker and costs one more look.
+    fn next_round(&self, seen: u64, berth: &Berth) -> Option<(u64, Job)> {
+        let open = |word: u64| (word >> CURSOR_BITS != seen && word as u32 != CLOSED).then_some(word >> CURSOR_BITS);
+        loop {
+            if self.stop.load(Ordering::SeqCst) {
+                return None;
+            }
+            if let Some(round) = open(self.owed.load(Ordering::Acquire)) {
+                let job = Job {
+                    work: (
+                        self.work[0].load(Ordering::Relaxed).cast_const(),
+                        self.work[1].load(Ordering::Relaxed).cast_const(),
+                    ),
+                    list: self.list.load(Ordering::Relaxed).cast_const(),
+                    len: self.len.load(Ordering::Relaxed),
+                    hands: self.hands.load(Ordering::Relaxed),
+                };
+                // Pairs with the fence in `publish`: every claim made after
+                // this sees at least the round these words came from.
+                fence(Ordering::Acquire);
+                return Some((round, job));
+            }
+            berth.parked.store(true, Ordering::SeqCst);
+            if !self.stop.load(Ordering::SeqCst) && open(self.owed.load(Ordering::SeqCst)).is_none() {
+                berth.parker.wait(BERTH_NAP);
+            }
+            berth.parked.store(false, Ordering::SeqCst);
         }
     }
 }
@@ -700,13 +784,15 @@ const MAX_WORKERS: usize = 16;
 ///
 /// Persistent, because a thread spawned per block would allocate a stack on
 /// the audio thread and could not carry a workgroup membership worth having.
-/// Parked on a condvar between blocks, which measures about 5 us to wake and
-/// is the only cost the pool has when the desk is small enough not to need
-/// it - and the fork asks [`Self::ready`] before paying even that.
+/// Each worker sleeps in a berth of its own between rounds, which measures
+/// about 5 us to wake, and is woken only for a round that has a lane for it.
+/// Nothing on the way in or out takes a lock.
 pub struct LanePool {
     gate: Arc<Gate>,
     hands: Vec<std::thread::JoinHandle<()>>,
     width: usize,
+    /// The last round dispatched. The caller's own, so relaxed.
+    round: AtomicU64,
     tally: Tally,
 }
 
@@ -727,22 +813,28 @@ impl LanePool {
     /// where the live one cannot get a real-time grant at all.
     ///
     /// **Everything a wait needs is made here**, off the audio thread. Where
-    /// the system will not give the caller a place to sleep there are no
+    /// the system will not give everybody a place to sleep there are no
     /// workers at all, and every lane renders on the caller: a caller that
     /// could only spin can starve the worker it is waiting for.
     pub fn new(width: usize, wg: Option<Arc<Workgroup>>, plan: Option<RtPlan>) -> Self {
         let caller = Parker::new();
-        let width = if caller.works() { width.clamp(1, MAX_WORKERS) } else { 0 };
+        let berths: Box<[Berth]> = (0..width.clamp(1, MAX_WORKERS))
+            .map(|_| Berth { parker: Parker::new(), parked: AtomicBool::new(false) })
+            .collect();
+        let sound = caller.works() && berths.iter().all(|b| b.parker.works());
+        let width = if sound { berths.len() } else { 0 };
         let gate = Arc::new(Gate {
-            round: Mutex::new(0),
-            wake: Condvar::new(),
-            owed: AtomicU64::new(0),
+            berths,
+            owed: AtomicU64::new(owed_word(0, CLOSED)),
             done: AtomicU32::new(0),
             caller,
             asleep: AtomicBool::new(false),
             stop: AtomicBool::new(false),
             ready: RtReady::default(),
-            job: Mutex::new(Job::default()),
+            work: [AtomicPtr::new(std::ptr::null_mut()), AtomicPtr::new(std::ptr::null_mut())],
+            list: AtomicPtr::new(std::ptr::null_mut()),
+            len: AtomicU32::new(0),
+            hands: AtomicU32::new(1),
             #[cfg(test)]
             lost: AtomicU32::new(0),
         });
@@ -767,14 +859,14 @@ impl LanePool {
                 .spawn(move || {
                     #[cfg(test)]
                     crate::rt_alloc::mark_hand_of(owner);
-                    worker(&gate, wg.as_ref(), plan, hand);
+                    worker(&gate, &gate.berths[i], wg.as_ref(), plan, hand);
                 })
                 .ok();
             if let Some(h) = spawned {
                 hands.push(h);
             }
         }
-        Self { gate, hands, width, tally: Tally::default() }
+        Self { gate, hands, width, round: AtomicU64::new(0), tally: Tally::default() }
     }
 
     /// **What the caller's waits came to since the last call**, which clears
@@ -878,53 +970,25 @@ impl LanePool {
         }
         #[cfg(test)]
         FORKED_HERE.with(|n| n.set(n.get() + 1));
-        // **The round is decided here and PUBLISHED LAST.** The cursor is
-        // stamped with it below, the workers read it back off the condvar,
-        // and a claim is refused unless the two agree. The bump itself stays
-        // after the job is written, because that is what orders the two: a
-        // worker that sees this round is guaranteed to see the job that goes
-        // with it, and there is exactly one caller of this method.
-        let round = {
-            let Ok(round) = self.gate.round.lock() else {
-                serial();
-                return;
-            };
-            round.wrapping_add(1)
-        };
+        // One caller, so a load and a store are enough.
+        let round = self.round.load(Ordering::Relaxed).wrapping_add(1);
+        self.round.store(round, Ordering::Relaxed);
         let hands = u32::try_from(self.hands()).unwrap_or(u32::MAX);
-        self.gate.owed.store(owed_word(round, 0), Ordering::Release);
-        self.gate.done.store(0, Ordering::Release);
-        {
-            let mut job = match self.gate.job.lock() {
-                Ok(j) => j,
-                // A poisoned gate means a worker panicked mid-block. Do the
-                // work here rather than hand it to a pool in that state.
-                Err(_) => {
-                    serial();
-                    return;
-                }
-            };
-            // The lifetime is erased here and restored by the barrier
-            // below, which is the whole of the argument in this method's
-            // doc comment.
-            //
-            // SAFETY: a `&dyn Fn` and a pair of pointers are the same two
-            // words, asserted above. Nothing dereferences either half except
-            // the worker, through the inverse transmute, inside the window
-            // this call blocks for.
-            job.work = unsafe {
-                transmute::<*const (dyn Fn(usize, usize) + Sync), (*const (), *const ())>(
-                    std::ptr::from_ref(work),
-                )
-            };
-            job.list = list.as_ptr();
-            job.len = len;
-            job.hands = hands;
-        }
-        if let Ok(mut r) = self.gate.round.lock() {
-            *r = round;
-        }
-        self.gate.wake.notify_all();
+        // The lifetime is erased here and restored by the barrier below,
+        // which is the whole of the argument in this method's doc comment.
+        //
+        // SAFETY: a `&dyn Fn` and a pair of pointers are the same two words,
+        // asserted above. Nothing dereferences either half except a worker,
+        // through the inverse transmute, inside the window this call blocks
+        // for.
+        let halves = unsafe {
+            transmute::<*const (dyn Fn(usize, usize) + Sync), (*const (), *const ())>(
+                std::ptr::from_ref(work),
+            )
+        };
+        self.gate.publish(round, Job { work: halves, list: list.as_ptr(), len, hands });
+        // The caller is a hand itself, so a list of two wakes one worker.
+        self.gate.rouse(list.len() - 1);
         // Armed before the caller's first lane, so that the wait below runs
         // on an unwind out of `work` as well as on the way out. See
         // `Barrier`.
@@ -943,11 +1007,12 @@ impl LanePool {
 
 impl Drop for LanePool {
     fn drop(&mut self) {
-        self.gate.stop.store(true, Ordering::Release);
-        if let Ok(mut round) = self.gate.round.lock() {
-            *round = round.wrapping_add(1);
+        self.gate.stop.store(true, Ordering::SeqCst);
+        // Everybody, asleep or not: the wake is kept for one that is on its
+        // way to lie down.
+        for berth in &self.gate.berths {
+            berth.parker.wake();
         }
-        self.gate.wake.notify_all();
         for h in self.hands.drain(..) {
             let _ = h.join();
         }
@@ -1183,6 +1248,16 @@ fn claim(owed: &AtomicU64, round: u64, len: u32, hands: u32) -> Option<std::ops:
 const CURSOR_BITS: u32 = 32;
 const ROUND_MASK: u64 = u64::MAX >> CURSOR_BITS;
 
+/// **A cursor no list reaches**: the round is being written, and nobody may
+/// claim from it or read its job yet. A list is at most this long, so
+/// [`claim`] refuses it with no case of its own. See [`Gate::publish`].
+const CLOSED: u32 = u32::MAX;
+
+/// How long a worker sleeps before it looks for itself. Only a net: a wake is
+/// never lost, and a worker that did miss one would cost its share of one
+/// round and not the round.
+const BERTH_NAP: Duration = Duration::from_secs(10);
+
 /// The word a dispatch stores: this round, with the cursor at `cursor`.
 fn owed_word(round: u64, cursor: u32) -> u64 {
     ((round & ROUND_MASK) << CURSOR_BITS) | u64::from(cursor)
@@ -1197,7 +1272,7 @@ fn owed_word(round: u64, cursor: u32) -> u64 {
 ///
 /// `hand` is this worker's number for the life of the pool. See
 /// [`LanePool::hands`].
-fn worker(gate: &Arc<Gate>, wg: Option<&Arc<Workgroup>>, plan: Option<RtPlan>, hand: usize) {
+fn worker(gate: &Gate, berth: &Berth, wg: Option<&Arc<Workgroup>>, plan: Option<RtPlan>, hand: usize) {
     // **No plan is a bounce.** Nothing to ask the kernel for, so nothing
     // that can be refused: the thread is ordinary and it is ready.
     let rt = plan.is_none_or(realtime);
@@ -1223,30 +1298,10 @@ fn worker(gate: &Arc<Gate>, wg: Option<&Arc<Workgroup>>, plan: Option<RtPlan>, h
         counted,
     };
     let mut seen = 0u64;
-    loop {
-        let round = {
-            let Ok(guard) = gate.round.lock() else { break };
-            let Ok(guard) = gate.wake.wait_while(guard, |r| *r == seen && !gate.stop.load(Ordering::Acquire))
-            else {
-                break;
-            };
-            *guard
-        };
-        if gate.stop.load(Ordering::Acquire) {
-            break;
-        }
+    while let Some((round, job)) = gate.next_round(seen, berth) {
         seen = round;
-        // The job is read under the same mutex the dispatch wrote it under,
-        // so this worker cannot see a half-published one. It may be a LATER
-        // round's job than `round`; then every claim below is refused by the
-        // stamp before either pointer is touched.
-        let job = {
-            let Ok(job) = gate.job.lock() else { break };
-            *job
-        };
-        if job.len == 0 || job.work.0.is_null() || job.list.is_null() {
-            continue;
-        }
+        // It may be a LATER round's job than `round`; then every claim below
+        // is refused by the stamp before either pointer is touched.
         while let Some(batch) = claim(&gate.owed, round, job.len, job.hands) {
             // The batch is marked when this guard drops, which is on every
             // path out of `work` including an unwind. See `MarkDone`.
@@ -1327,6 +1382,11 @@ mod tests {
         let deep = AtomicU64::new(owed_word(3, u32::MAX - 1));
         assert_eq!(claim(&deep, 3, u32::MAX, 1), Some(u32::MAX - 1..u32::MAX), "the top index was lost to the round");
         assert_eq!(deep.load(Ordering::Relaxed) >> CURSOR_BITS, 3, "the cursor carried into the round");
+
+        // A round that is still being written hands out nothing, to the
+        // longest list there can be, for its own round.
+        let closed = AtomicU64::new(owed_word(9, CLOSED));
+        assert_eq!(claim(&closed, 9, u32::MAX, 1), None, "a closed round handed out a lane");
     }
 
     /// **A panic in one lane must not hang the audio thread for ever.**
@@ -1382,6 +1442,7 @@ mod tests {
 
     use super::*;
     use std::sync::atomic::AtomicUsize;
+    use std::sync::Mutex;
 
     /// A plan for the block sizes this app opens at, and the two ways a plan
     /// can be refused.
@@ -1743,16 +1804,16 @@ mod tests {
     #[test]
     fn a_list_of_one_stays_on_the_caller() {
         let pool = LanePool::new(4, None, None);
-        let before = *pool.gate.round.lock().expect("round");
+        let before = pool.round.load(Ordering::Relaxed);
         let caller = std::thread::current().id();
         let seen = Mutex::new(Vec::new());
         pool.run_list(&[9], &|lane, hand| {
             seen.lock().expect("seen").push((lane, hand, std::thread::current().id()));
         });
         assert_eq!(*seen.lock().expect("seen"), vec![(9, 0, caller)]);
-        assert_eq!(*pool.gate.round.lock().expect("round"), before, "one lane woke the pool");
+        assert_eq!(pool.round.load(Ordering::Relaxed), before, "one lane woke the pool");
         pool.run_list(&[], &|_, _| panic!("an empty list ran something"));
         pool.run_list(&[1, 2], &|_, _| {});
-        assert_eq!(*pool.gate.round.lock().expect("round"), before + 1, "two lanes did not fork");
+        assert_eq!(pool.round.load(Ordering::Relaxed), before + 1, "two lanes did not fork");
     }
 }

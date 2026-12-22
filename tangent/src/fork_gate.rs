@@ -325,6 +325,7 @@ pub(crate) mod tests {
 
     /// **A small buffer is judged as a small buffer.** The same half a
     /// millisecond of lanes is a tenth of 256 frames and two fifths of 64.
+    /// Undone (every chunk held against 256 frames): 64 did not fork.
     #[test]
     fn sixty_four_frames_are_judged_as_sixty_four_frames() {
         let same = 560_000;

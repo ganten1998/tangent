@@ -533,6 +533,10 @@ Since 2026-12-22:
   (`parker.rs`), woken by the hand that finishes last. It never yields: on
   macOS a yield drops a real-time thread to the lowest priority for up to
   10 ms.
+- The dispatch takes no lock. The job is five relaxed words, published by the
+  claim word, which is stored closed before they are written and open after
+  (`Gate::publish`). Each worker sleeps in a place of its own, and a round
+  wakes at most as many as it has lanes beside the caller's own.
 - A live engine forks a chunk only when its lanes and nodes are worth it
   (`fork_gate.rs`): above two fifths of the chunk's deadline, back to one
   thread after a second under a quarter, and always for the first second

@@ -215,6 +215,26 @@ mod tests {
         }
     }
 
+    /// **Handing a round over takes no lock.** Four workers used to wake into
+    /// the mutex the caller had just let go of, and a worker taken off its
+    /// core while it held one kept the audio thread out. The whole of the
+    /// pool is read, so the lock cannot come back one call further down.
+    /// Fails on the pool as it was before `Gate::publish`.
+    #[test]
+    fn the_pool_takes_no_lock() {
+        let src = shipped_rtwork();
+        let run_list = src
+            .split_once("    pub fn run_list(")
+            .and_then(|(_, rest)| rest.split_once("\nimpl Drop for LanePool"))
+            .expect("run_list, and what follows it")
+            .0;
+        assert!(run_list.contains("claim("), "the scan is not reading run_list");
+        assert!(!run_list.contains(".lock()"), "run_list takes a lock");
+        for word in [".lock()", "Mutex", "Condvar"] {
+            assert!(!src.contains(word), "rtwork.rs has {word} outside its tests");
+        }
+    }
+
     /// Processor time this thread has used, in nanoseconds.
     #[cfg(unix)]
     fn thread_cpu_ns() -> u64 {
@@ -403,7 +423,9 @@ mod tests {
     /// 2 ms late, which in a session is a dropout nobody could explain. So
     /// it is counted (`LanePool::lost_wakes`) rather than waited for. A
     /// handful is allowed because a worker can be taken off its core between
-    /// its last count and its look at the flag, which looks the same.
+    /// its last count and its look at the flag, which looks the same. Undone
+    /// (no second look at the count once the flag is up): 101 wakes lost in
+    /// 1,888 rounds.
     #[test]
     fn no_wake_is_lost_in_two_hundred_thousand_rounds() {
         const ROUNDS: usize = 200_000;
@@ -421,6 +443,66 @@ mod tests {
         assert!(s.lost <= 5, "{} wakes were lost in {} rounds", s.lost, s.rounds);
         let (slept, of) = (s.parks as usize, s.rounds);
         assert!(slept > of / 50, "the caller slept in {slept} of {of} rounds, so nothing was tested");
+    }
+
+    /// **The same with two pools in turn**, so that every round finds the
+    /// other pool's workers still busy with theirs and its own late from the
+    /// round before last: what a worker reads of a round has to be that
+    /// round's or be refused (`Gate::publish`). Undone (the word not closed
+    /// while the job is written): 23 rounds of the test above and one of this
+    /// ran a lane twice or not at all.
+    #[test]
+    fn two_pools_back_to_back_keep_their_rounds_apart() {
+        const ROUNDS: usize = 200_000;
+        let t = Instant::now();
+        let s = within(Duration::from_secs(60), "the stress of two pools", || stress(ROUNDS, 2));
+        println!(
+            "{} rounds on two pools in {:?}: {} slept, {} sleeps ran out, {} wakes lost",
+            s.rounds,
+            t.elapsed(),
+            s.parks,
+            s.timeouts,
+            s.lost
+        );
+        assert_eq!(s.wrong, 0, "rounds that did not run each lane exactly once");
+        assert!(s.lost <= 5, "{} wakes were lost in {} rounds", s.lost, s.rounds);
+    }
+
+    /// **A worker on its way to lie down hears the next round.** One worker,
+    /// two lanes, and a caller that will not finish without it, dispatching
+    /// again a different moment later each time, so that some rounds land
+    /// between the worker's last look at the word and its sleep. A wake lost
+    /// there costs the round a worker until `BERTH_NAP` is over, ten seconds.
+    /// Undone (no second look at the word): a round of 10.06 s.
+    #[test]
+    fn a_worker_lying_down_hears_the_next_round() {
+        const ROUNDS: u64 = 100_000;
+        let longest = within(Duration::from_secs(60), "the rounds of one worker", || {
+            let pool = LanePool::new(1, None, None);
+            let mut longest = Duration::ZERO;
+            let began = Instant::now();
+            for round in 0..ROUNDS {
+                let joined = AtomicBool::new(false);
+                let t = Instant::now();
+                pool.run_list(&[0, 1], &|_, hand| {
+                    if hand == 0 {
+                        while !joined.load(Ordering::Acquire) {
+                            std::hint::spin_loop();
+                        }
+                    } else {
+                        joined.store(true, Ordering::Release);
+                    }
+                });
+                longest = longest.max(t.elapsed());
+                if longest > Duration::from_secs(5) || began.elapsed() > ENOUGH {
+                    break;
+                }
+                busy(round % 40 * 50);
+            }
+            longest
+        });
+        println!("rounds with one worker, the longest {longest:?}");
+        assert!(longest < Duration::from_secs(5), "a worker slept through a round: {longest:?}");
     }
 
     /// **A lane that panics on a worker while the caller is asleep wakes
