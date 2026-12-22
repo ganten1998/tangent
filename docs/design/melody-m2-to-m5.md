@@ -174,8 +174,9 @@ the desk's. Every one of them is on the help card.
 - **A drag is worked out from where it began, every time**, never from its
   own last step, so a note pushed against its neighbour gives back what it
   took when the hand goes back.
-- **A group goes up by degrees of the key**, not by the cents of the note
-  under the hand: each stays as far off its own degree as it was sung. A
+- **A group goes up by degrees of the key**, or by semitones without one,
+  not by the cents of the note under the hand: each stays as far off its own
+  degree as it was sung. A
   note put somewhere with Alt is held there against PITCH
   (`TARGET_LOCKED`); one put on a degree is let go again.
 - **The front edge puts the vowel on the grid**, not the consonant, and the
@@ -185,5 +186,7 @@ the desk's. Every one of them is on the help card.
 - **`set_edits` writes what it is given.** It dropped rows with nothing
   moved in them, and a cut that moves nothing was lost with them.
   `melody::kept` decides now, against the analysis.
-- **An hour of notes** (about 5,800 of them) looks at the few dozen in view
-  and no others, which a test counts.
+- **An hour of notes** (about 5,800 of them) paints the few dozen in view
+  and no others, which a test counts. Two things go by the whole clip: its
+  entry is compared with the document once a frame (0.1 ms), and each move
+  of a drag plans it again (2 ms). A hand held still plans nothing.

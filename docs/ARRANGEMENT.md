@@ -221,12 +221,18 @@ the writing.
 
 - **Always a window of its own** where one is allowed, sized by the hand,
   and in fullscreen and screen-reader mode a panel over the whole canvas,
-  which then has the pointer and the keys. Pressing a chip again turns the
-  open window to that track and brings it forward.
+  which then has the pointer and the keys: nothing under it hears one,
+  wherever the pointer is, but for the keys that mean the same everywhere
+  (Space, undo, save, the view keys), and nothing under it is offered to a
+  screen reader. Pressing a chip again turns the open window to that track
+  and brings it forward. The view stays where a hand put it, playing or not.
 - **One gesture is one undo moment.** What the hand is doing is a draft,
   worked out each time from the notes as they were when it began; the plan
   is drawn from the draft, and the document is written once, when the button
-  or the key comes up. A drag that comes home writes nothing. Every clip is
+  or the key comes up. A drag or a dial that comes home writes nothing. An
+  undo, a freeze or a bypass under a held gesture ends it there, and nothing
+  of it is written. A drag begins where a click ends, at 6 points, so a
+  double click that slips is still one cut. Every clip is
   written through `melody::set_edits`, and `melody::kept` says what of its
   edits is worth keeping: a note cut in two and not moved is.
 - **What is drawn is the plan.** `tangent_melody::plan` composes it, once
@@ -237,8 +243,13 @@ the writing.
 - **The grid on the strip is this machine's**, for moving notes by hand. The
   rhythm grid at the bottom is the track's, in the song, and is what TIME
   moves notes to; turning TIME up on a track that has none takes the
-  strip's. `Settings::melody_*` holds the window's place, its size and how
+  strip's, and home again in the same turn gives it back. A note with a TIME
+  of its own counts as one, in view or not. `Settings::melody_*` holds the window's place, its size and how
   it was left, each written only once it is not what a new machine has.
+- **A clip's notes are the ones it plays.** What a trim leaves out is not
+  what the height is fitted to, not picked by select all, not read out and
+  not heard by SUGGEST. A loop's notes are the first pass's, and are read
+  out where they come round first in view.
 - Not to be edited, and saying so: a clip still being listened to, a frozen
   track, a bypassed Melody, and edits a newer build wrote.
 
