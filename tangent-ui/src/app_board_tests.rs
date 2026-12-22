@@ -336,3 +336,39 @@ fn init_lands_the_start_with_its_pedals_as_one_moment() {
     init(&mut app, master);
     assert_eq!(app.bay_face(master).map(|f| (f.params[0].value, f.params[1].value)), Some((0.7, 0.2)));
 }
+
+/// **Opening a row for one of an amp's knobs leaves the knob where it is.**
+/// The row's first node is where the panel stands, so an amp from an older
+/// song, whose knobs are not where a fresh one's are, sounds as it did; and
+/// a double-click on the row's dial is what goes to where it ships. A hosted
+/// plugin's knob, which cannot be read here, starts where it ships.
+///
+/// Undone (`auto_knob` answering with the shipped value, as a row did), the
+/// amp's `a` jumps from 0.7 to 0.5 as its row is opened.
+#[test]
+fn a_row_opened_on_an_amps_knob_starts_where_the_knob_stands() {
+    use crate::automation::AutoParam;
+    let (_ctx, mut app, amp, _pedals) = an_amp_with_a_board();
+    let hosted = app.strip_slot_bay(recorder::StripRef::Row(0), 1).expect("the next bay");
+    app.set_plugin(hosted, Some(HOSTED));
+    let ships = |id: u32| crate::ports::FxParam {
+        id,
+        title: format!("knob {id}"),
+        units: String::new(),
+        default_normalised: 0.5,
+        step_count: 0,
+    };
+    let bay = || crate::ports::FxParams { params: vec![ships(0), ships(1)], ..Default::default() };
+    app.set_rack_fx_params(amp.seat, [bay(), bay(), Default::default()]);
+    let lane = AutoLane::Row(0);
+    let first = |app: &TangentApp, param| app.arrangement.automation.get(lane, param).and_then(|c| c.points().first()).map(|p| p.value as f32);
+    for (bay, id, stands) in [(0, 0, 0.7), (0, 1, 0.2), (1, 0, 0.5)] {
+        let param = AutoParam::Plugin { bay, id };
+        app.arr_toggle_automation_param(lane, param);
+        assert_eq!(first(&app, param), Some(stands), "bay {bay}, knob {id}");
+        assert_eq!(app.auto_shipped(lane, param), 0.5);
+    }
+    // Another amp's face in the bay, not pushed yet: nothing of it is read.
+    app.set_plugin(amp, Some(DRIVE));
+    assert_eq!(app.auto_resting(lane, AutoParam::Plugin { bay: 0, id: 0 }), 0.5, "the last tenant's knob");
+}

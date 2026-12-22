@@ -79,7 +79,10 @@ amp does (Front Door), and nothing in this is the amp's own:
 - **Moving a default is a promise to keep** to everything already saved: what
   a file leaves out goes on reading as it did (`builtin_fx::absent_reads_as`;
   the amp's is `amp_presets::AT_REST`, which its presets are written from too,
-  so none of them follows the defaults).
+  so none of them follows the defaults). An automation row reads a default as
+  well: its first node is written where the knob stands, off the panel
+  (`TangentApp::auto_knob`), and not where the unit ships, or opening a row in
+  an older song would move the knob.
 - **The strip says which preset the panel is on**, on every unit's window,
   where the closed menu said "load...". It is worked out from where the panel
   stands (`TangentApp::preset_standing`): the preset that loading again would
