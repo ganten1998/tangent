@@ -18223,14 +18223,18 @@ impl Renderer {
             // sends carry the withheld share on. A desk with no bus keeps the
             // reckoning below, figure for figure.
             let carried = (self.plan_drives() && self.plan.post.buses).then(|| self.carry_held(lane, is_folder, direct));
-            let (held, folder_sent) = match carried {
-                Some(h) => h,
+            let ways = match carried {
+                Some(w) => w,
                 None => {
                     // See `folder_chain_gain`: the room's subtrahend for a
                     // grouped strip is what its folders will make of it, not
                     // the raw input, and for a folder's own strip that starts
                     // with its own fold.
                     let chain = self.folder_chain_gain(lane);
+                    let chain_late = self.folder_chain_latency(lane);
+                    // And what the folders above it send of it - see
+                    // `folder_send_gain`.
+                    let sent = self.folder_send_gain(lane);
                     // **And for a ROUTED strip, what its routes make of it**,
                     // because that is where it reaches the mix instead
                     // (`route_transfer`). Routed away, nothing of it goes
@@ -18241,21 +18245,23 @@ impl Renderer {
                     // out of the room inverted. A folder's own input keeps the
                     // old reckoning.
                     let base = if self.spine.ext.folders[lane] >= 0 { chain } else { [0.0; 2] };
-                    let planned = if !is_folder && self.plan_drives() { self.plan_routed_held(lane, base) } else { None };
+                    let straight = Ways::one(chain_late, base, sent);
+                    let planned = if !is_folder && self.plan_drives() { self.plan_routed_held(lane, straight) } else { None };
                     #[cfg(test)]
                     let planned = planned.or_else(|| {
-                        (!is_folder && !self.plan_drives()).then(|| self.shim_routed_held(lane, base, &mut transfer)).flatten()
+                        (!is_folder && !self.plan_drives())
+                            .then(|| self.shim_routed_held(lane, base, &mut transfer))
+                            .flatten()
+                            .map(|held| Ways::one(chain_late, held, sent))
                     });
-                    // And what the folders above it send of it - see
-                    // `folder_send_gain`.
-                    (planned.unwrap_or(chain), self.folder_send_gain(lane))
+                    planned.unwrap_or_else(|| Ways::one(chain_late, chain, sent))
                 }
             };
-            // **How late its folders' racks make it, which is how far ahead
-            // its subtrahend is written** (`DryLine`); what the line cannot
-            // reach is said (`Shared::room_residue`) and not followed.
-            let chain_late = self.folder_chain_latency(lane) as usize;
-            let late = chain_late.min(DryLine::reach(frames));
+            // **How late each way out makes it, which is how far ahead its
+            // subtrahend is written** (`DryLine`); what the line cannot reach
+            // is said (`Shared::room_residue`) and not followed.
+            let reach = DryLine::reach(frames);
+            let (held, sent) = ways.now();
             for i in 0..n {
                 // The room's own slew, advanced here rather than above: it
                 // moves once per frame however many inputs are open, and
@@ -18310,12 +18316,8 @@ impl Renderer {
                     // The room's subtrahend, ADDED to rather than written:
                     // four inputs share one buffer and the last one to run
                     // would otherwise be the only one the speakers were spared.
-                    if late == 0 {
-                        if let Some(d) = self.input_dry.get_mut(at + c) {
-                            *d += src * keep_out * held[c.min(1)];
-                        }
-                    } else {
-                        self.dry_line.add(late, i, c, src * keep_out * held[c.min(1)]);
+                    if let Some(d) = self.input_dry.get_mut(at + c) {
+                        *d += src * keep_out * held[c.min(1)];
                     }
                     // Post-fader, like every other send here, and closed with
                     // the room: a channel nobody can hear must not arrive back
@@ -18326,25 +18328,24 @@ impl Renderer {
                     // The share its folders send is the group's sum after
                     // their racks, so it comes off the bus as late as they
                     // make it, like the subtrahend above.
-                    if late == 0 {
-                        if let Some(a) = self.aux.get_mut(at + c) {
-                            *a += src * send * heard_now - src * keep_out * folder_sent[c.min(1)];
-                        }
-                    } else {
-                        if let Some(a) = self.aux.get_mut(at + c) {
-                            *a += src * send * heard_now;
-                        }
-                        self.aux_dry_line.add(late, i, c, src * keep_out * folder_sent[c.min(1)]);
+                    if let Some(a) = self.aux.get_mut(at + c) {
+                        *a += src * send * heard_now - src * keep_out * sent[c.min(1)];
+                    }
+                    for (late, held, sent) in ways.later() {
+                        let late = (*late as usize).min(reach);
+                        self.dry_line.add(late, i, c, src * keep_out * held[c.min(1)]);
+                        self.aux_dry_line.add(late, i, c, src * keep_out * sent[c.min(1)]);
                     }
                 }
             }
             room_to = room;
             self.monitor_fades[input][1] = room_in;
-            // **Kept out, and through a folder rack that delays it**: said,
-            // not mended (`Shared::room_residue`). Asked where the chunk
+            // **Kept out, and later than the line can reach**: said, not
+            // mended (`Shared::room_residue`). Asked where the chunk
             // ends, past the slews, of an input that is on the bus at all.
             if live && 1.0 - room * room_in > 0.5 {
-                residue = residue.max(u32::try_from(chain_late - late).unwrap_or(u32::MAX));
+                let past = ways.later().map(|w| (w.0 as usize).saturating_sub(reach)).max().unwrap_or(0);
+                residue = residue.max(u32::try_from(past).unwrap_or(u32::MAX));
             }
             // **And the input's share of its strip's sends**: what it put on
             // the bus, post-fader as the line above made it, and before its
@@ -26882,11 +26883,12 @@ impl Renderer {
         self.spine.ext.transfer = out;
     }
 
-    /// **What a routed live input's arrivals make at the master**, per side,
-    /// on top of `base` (what its folders fold): the room's subtrahend for a
-    /// strip routed away (see `mix_monitor`), from the plan's transfer.
-    /// `None` for a strip with no route out.
-    fn plan_routed_held(&mut self, lane: usize, base: [f32; 2]) -> Option<[f32; 2]> {
+    /// **What a routed live input's arrivals make at the master**, per side
+    /// and by how late each route is, on top of `ways` (what its folders
+    /// fold): the room's subtrahend for a strip routed away (see
+    /// `mix_monitor`), from the plan's transfer. `None` for a strip with no
+    /// route out.
+    fn plan_routed_held(&mut self, lane: usize, mut ways: Ways) -> Option<Ways> {
         let rank = self.plan.rank_of(Slot(u32::try_from(lane).ok()?))? as usize;
         if !self.plan.routes.routed.contains(rank) {
             return None;
@@ -26894,7 +26896,6 @@ impl Renderer {
         self.plan_transfer();
         // Added onto what its folders fold, in the order the room's walk
         // always added them.
-        let mut held = base;
         for e in self.plan.routes.edges.iter() {
             let crate::desk_plan::RouteTo::Lane(to) = e.to else { continue };
             if e.from as usize != rank || !e.live {
@@ -26905,10 +26906,36 @@ impl Renderer {
                 continue;
             }
             let t = self.spine.ext.transfer.get(to as usize).copied().unwrap_or([0.0; 2]);
-            held[0] += gain * t[0];
-            held[1] += gain * t[1];
+            ways.add(self.arrival_pay(to), [gain * t[0], gain * t[1]], [0.0; 2]);
         }
-        Some(held)
+        Some(ways)
+    }
+
+    /// **How late what is routed into a node is made**, in frames: a bus or a
+    /// folder charges what it charges the desk's own compensation
+    /// (`node_pay`). A plain track that another is routed into charges its
+    /// OWN first rack, the one its arrivals go through (`run_node`), and what
+    /// its own routes on charge, the longest of them: it is no part of the
+    /// compensation, so it is walked here, as far as the plan has lanes.
+    fn arrival_pay(&self, rank: u32) -> u32 {
+        use crate::desk_plan::{NodeKind, RouteTo};
+        let (mut at, mut late) = (rank, 0u32);
+        for _ in 0..self.plan.lanes.len() {
+            if self.plan.post.route.get(at as usize).copied().flatten() != Some(NodeKind::Dest) {
+                return late.saturating_add(self.node_pay(at));
+            }
+            let Some(l) = self.plan.lanes.get(at as usize) else { break };
+            late = late.saturating_add(Rack::latency(&self.shared, &self.spine.ext.desk.frozen, lane_seat(l.slot.0 as usize, CHAIN_OWN)));
+            let next = self.plan.routes.edges.iter().find_map(|e| match e.to {
+                RouteTo::Lane(t) if e.live && e.from == at && sane_route_gain(self.plan.gain(e.gain)) > 0.0 => Some(t),
+                _ => None,
+            });
+            match next {
+                Some(t) => at = t,
+                None => break,
+            }
+        }
+        late
     }
 
     /// **The bus-aware transfer's figures for this chunk**, into
@@ -26957,41 +26984,41 @@ impl Renderer {
     /// by its figure (`fill_carry`). A folder's own input lands in its own
     /// gather and passes what its row gate passes. The strip's OWN sends are
     /// not here: they are closed with the room where they are made.
-    fn carry_held(&mut self, lane: usize, is_folder: bool, direct: f32) -> ([f32; 2], [f32; 2]) {
+    ///
+    /// Each way with how late it is: a node charges what it charges the
+    /// desk's own compensation (`node_pay`, `arrival_pay`).
+    fn carry_held(&mut self, lane: usize, is_folder: bool, direct: f32) -> Ways {
         use crate::desk_plan::{carry_at, RouteTo};
         let Some(rank) = u32::try_from(lane).ok().and_then(|s| self.plan.rank_of(Slot(s))) else {
-            return ([direct; 2], [0.0; 2]);
+            return Ways::one(0, [direct; 2], [0.0; 2]);
         };
         self.fill_carry();
         let fig = |r: u32| {
             let fold = self.plan.post.fold.contains(r as usize);
             self.spine.ext.carry.get(carry_at(r, fold)).copied().unwrap_or([0.0; 4])
         };
-        let mut held = [[0.0f32; 2]; 2];
-        let mut add = |g: f32, v: [f32; 4]| {
-            held[0][0] += g * v[0];
-            held[0][1] += g * v[1];
-            held[1][0] += g * v[2];
-            held[1][1] += g * v[3];
+        let mut ways = Ways::new();
+        let mut add = |late: u32, g: f32, v: [f32; 4]| {
+            ways.add(late, [g * v[0], g * v[1]], [g * v[2], g * v[3]]);
         };
         if is_folder {
             let gate = self.spine.lanes.get(lane).and_then(Option::as_deref).map_or(1.0, |l| l.peek().row_gate);
-            add(gate, fig(rank));
+            add(self.node_pay(rank), gate, fig(rank));
         } else {
-            add(1.0, [direct, direct, 0.0, 0.0]);
+            add(0, 1.0, [direct, direct, 0.0, 0.0]);
             if let Some(p) = self.plan.lanes.get(rank as usize).and_then(|l| l.parent) {
-                add(1.0, fig(p));
+                add(self.node_pay(p), 1.0, fig(p));
             }
             for e in self.plan.routes.edges.iter() {
                 let (RouteTo::Lane(t), true) = (e.to, e.live) else { continue };
                 if e.from == rank {
                     let gain = sane_route_gain(self.plan.gain(e.gain));
                     let v = self.spine.ext.carry.get(carry_at(t, false)).copied().unwrap_or([0.0; 4]);
-                    add(gain, v);
+                    add(self.arrival_pay(t), gain, v);
                 }
             }
         }
-        (held[0], held[1])
+        ways
     }
 
     /// Where lane `ch`'s fader has slewed to, unity for a slot with no lane.
@@ -28107,6 +28134,59 @@ const STEM_TAPS: usize = 8;
 /// the device's block in flight beside it, as the scratch has always been
 /// (`widest * 4096`).
 const MONITOR_SCRATCH_FRAMES: usize = 4096;
+
+/// **The ways a withheld input leaves its strip, by how late each one is**:
+/// the frames the racks on it take, and what a unit of the input becomes at
+/// the master and in the effects bus by it, per side, through gains.
+///
+/// The room takes the input out once per way, each at the moment that way
+/// delivers it ([`DryLine`]). Ways that are equally late are one. A strip
+/// has more than [`Self::MOST`] different ones only on a desk built to; what
+/// does not fit goes with the last.
+#[derive(Clone, Copy, Debug)]
+struct Ways {
+    n: usize,
+    at: [(u32, [f32; 2], [f32; 2]); Self::MOST],
+}
+
+impl Ways {
+    const MOST: usize = 8;
+
+    fn new() -> Self {
+        Self { n: 0, at: [(0, [0.0; 2], [0.0; 2]); Self::MOST] }
+    }
+
+    fn one(late: u32, held: [f32; 2], sent: [f32; 2]) -> Self {
+        let mut w = Self::new();
+        w.add(late, held, sent);
+        w
+    }
+
+    fn add(&mut self, late: u32, held: [f32; 2], sent: [f32; 2]) {
+        let at = match self.at[..self.n].iter().position(|w| w.0 == late) {
+            Some(i) => i,
+            None if self.n < Self::MOST => {
+                self.at[self.n].0 = late;
+                self.n += 1;
+                self.n - 1
+            }
+            None => Self::MOST - 1,
+        };
+        for c in 0..2 {
+            self.at[at].1[c] += held[c];
+            self.at[at].2[c] += sent[c];
+        }
+    }
+
+    /// What arrives with no delay at all, and the rest.
+    fn now(&self) -> ([f32; 2], [f32; 2]) {
+        self.at[..self.n].iter().find(|w| w.0 == 0).map_or(([0.0; 2], [0.0; 2]), |w| (w.1, w.2))
+    }
+
+    fn later(&self) -> impl Iterator<Item = &(u32, [f32; 2], [f32; 2])> {
+        self.at[..self.n].iter().filter(|w| w.0 != 0)
+    }
+}
 
 /// **The room's subtrahend, written ahead of time.**
 ///
@@ -66133,6 +66213,9 @@ mod tape_motor {
         monitor: bool,
         racks: Vec<(usize, &'static str, Option<Vec<u8>>)>,
         parents: Vec<(usize, usize)>,
+        /// The lanes that are buses, and the routes as (from, into).
+        buses: Vec<usize>,
+        routes: Vec<(usize, usize)>,
         clip_on: Option<usize>,
         input: (f64, f64),
     }
@@ -66150,14 +66233,29 @@ mod tape_motor {
                 .map(|s| InLane {
                     slot: Slot(s as u32),
                     gen: e.lane_gen(Slot(s as u32)).expect("a lane at every slot"),
-                    flags: if s == TRACK { LaneFlags::ARMED | LaneFlags::MIDI_OFF } else { LaneFlags::MIDI_OFF },
+                    flags: if s == TRACK {
+                        LaneFlags::ARMED | LaneFlags::MIDI_OFF
+                    } else if self.buses.contains(&s) {
+                        LaneFlags::BUS | LaneFlags::MIDI_OFF
+                    } else {
+                        LaneFlags::MIDI_OFF
+                    },
                     parent: parent_of(s),
                     punch: None,
                     midi: tangent_ui::recorder::MidiRoute::EVERYTHING,
                     pick: None,
                 })
                 .collect();
-            e.publish_plan(&PlanInputs { lanes, ..PlanInputs::default() }).expect("the plan goes");
+            let routes = self
+                .routes
+                .iter()
+                .map(|(from, to)| crate::desk_plan::InRoute {
+                    from: Slot(*from as u32),
+                    to: crate::desk_plan::RouteEnd::Lane(Slot(*to as u32)),
+                    gain: 1.0,
+                })
+                .collect();
+            e.publish_plan(&PlanInputs { lanes, routes, ..PlanInputs::default() }).expect("the plan goes");
             e.settle_offline();
             if let Some(lane) = self.clip_on {
                 let clip = tone(500.0, 12.0, RATE);
@@ -66266,7 +66364,7 @@ mod tape_motor {
         ];
         for (name, racks, parents) in desks {
             for hz in [167.0, 330.0, 500.0, 1_000.0, 2_500.0] {
-                let desk = |monitor: bool| KeptOut { monitor, racks: racks.clone(), parents: parents.clone(), clip_on: None, input: (hz, 0.1) };
+                let desk = |monitor: bool| KeptOut { monitor, racks: racks.clone(), parents: parents.clone(), buses: vec![], routes: vec![], clip_on: None, input: (hz, 0.1) };
                 let heard = rms_of(&desk(true).run().0);
                 let kept_out = rms_of(&desk(false).run().0);
                 assert!(heard > 1e-3, "{name}, {hz} Hz: the input was not heard with monitoring on ({heard}), so nothing was proved");
@@ -66277,6 +66375,58 @@ mod tape_motor {
                 );
             }
         }
+    }
+
+    /// **And through a track or a bus it is routed into.** The same fault by
+    /// another road: the line followed folders only, so a microphone routed
+    /// into a bus with the denoiser on it was played against itself with
+    /// monitoring off, up to 6 dB louder than let in. Each way out of the
+    /// strip is taken out at the moment that way delivers it (`Ways`): a
+    /// bus, a bus in a folder, a bus into a bus, a plain track another is
+    /// routed into, and two routes of which one is late.
+    /// Revert check, run: with every route charged nothing, a bus and a plain
+    /// track play the input at +3.0 dB of its monitored level at 250 Hz, and
+    /// a bus into a bus at +6.0.
+    #[test]
+    fn a_kept_out_input_routed_into_a_delaying_rack_is_out_of_the_room() {
+        use crate::builtin_fx::DENOISE_PATH;
+        const INTO: usize = 2;
+        const ON: usize = 3;
+        const FOLDER: usize = 4;
+        type Desk = (&'static str, Vec<usize>, Vec<usize>, Vec<(usize, usize)>, Vec<(usize, usize)>);
+        let desks: [Desk; 7] = [
+            ("a bus", vec![INTO], vec![INTO], vec![], vec![(TRACK, INTO)]),
+            ("a bus in a folder", vec![INTO, FOLDER], vec![INTO], vec![(INTO, FOLDER)], vec![(TRACK, INTO)]),
+            ("a bus into a bus", vec![INTO, ON], vec![INTO, ON], vec![], vec![(TRACK, INTO), (INTO, ON)]),
+            ("two buses, one of them late", vec![INTO], vec![INTO, ON], vec![], vec![(TRACK, INTO), (TRACK, ON)]),
+            ("a plain track", vec![INTO], vec![], vec![], vec![(TRACK, INTO)]),
+            ("a plain track into another", vec![INTO, ON], vec![], vec![], vec![(TRACK, INTO), (INTO, ON)]),
+            ("two plain tracks, one of them late", vec![INTO], vec![], vec![], vec![(TRACK, INTO), (TRACK, ON)]),
+        ];
+        let mut wrong = Vec::new();
+        for (name, late, buses, parents, routes) in desks {
+            // Not at 167 or 500 Hz, where two ways 3 ms apart cancel each
+            // other and there is nothing to hear with monitoring on either.
+            for hz in [250.0, 330.0] {
+                let desk = |monitor: bool| KeptOut {
+                    monitor,
+                    racks: late.iter().map(|l| (*l, DENOISE_PATH, None)).collect(),
+                    parents: parents.clone(),
+                    buses: buses.clone(),
+                    routes: routes.clone(),
+                    clip_on: None,
+                    input: (hz, 0.1),
+                };
+                let heard = rms_of(&desk(true).run().0);
+                let kept_out = rms_of(&desk(false).run().0);
+                assert!(heard > 1e-3, "{name}, {hz} Hz: the input was not heard with monitoring on ({heard}), so nothing was proved");
+                let db = db_of(kept_out, heard);
+                if db > -80.0 {
+                    wrong.push(format!("{name}, {hz} Hz: {db:+.1} dB of its monitored level"));
+                }
+            }
+        }
+        assert!(wrong.is_empty(), "with monitoring off the speakers play the input:\n{}", wrong.join("\n"));
     }
 
     /// **A clip beside a kept-out input is heard as if the input were not
@@ -66296,6 +66446,8 @@ mod tape_motor {
             monitor,
             racks: vec![(FOLDER, DENOISE_PATH, None)],
             parents: vec![(LANE, FOLDER), (TRACK, FOLDER)],
+            buses: vec![],
+            routes: vec![],
             clip_on: clip.then_some(LANE),
             input: (330.0, level),
         };
@@ -66323,6 +66475,8 @@ mod tape_motor {
             monitor,
             racks: vec![(FOLDER, DENOISE_PATH, None)],
             parents: vec![(TRACK, FOLDER)],
+            buses: vec![],
+            routes: vec![],
             clip_on: None,
             input: (330.0, 0.1),
         };

@@ -123,8 +123,9 @@ Versions 1.x are the original Python/Qt app; 2.x is the Rust rewrite.
   folder with a plugin that looks ahead.** With monitoring off, an armed
   microphone in a folder whose rack held the denoiser was heard anyway, three
   milliseconds against itself: hollow, and up to 6 dB louder than with
-  monitoring on. It is now silent, through a folder in a folder too, and a
-  clip beside it plays exactly as it did. Takes were never affected.
+  monitoring on. It is now silent, through a folder in a folder, a bus or a
+  track it is routed into as well, and a clip beside it plays exactly as it
+  did. Takes were never affected.
 - **The keyboard plays the track whose MIDI clip you are editing, on an
   audio track too.** With the MIDI editor open on a clip on an audio track,
   a MIDI keyboard played nothing, or the armed instrument track instead. It

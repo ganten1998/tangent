@@ -127,12 +127,23 @@ ahead as the racks of the folders above the input are late
 due, for the mix and for the share the folders send to the effects bus.
 An input under no delaying folder is subtracted as it always was.
 
+**Routes too, since 2026-12-21** (`instrument::Ways`). A route into a bus, or
+into a plain track, whose rack delays was the same fault by another road: +3
+to +6 dB of the monitored level at 250 Hz. A strip's ways out are now taken
+one by one, its own, its folder's and each route's, each with the gains it
+passes and the racks it pays, and each is subtracted at the moment it arrives.
+A bus and a folder charge what they charge the desk's compensation
+(`node_pay`); a plain track that is routed into, which is no part of that,
+charges its own first rack and whatever it is routed into in turn
+(`arrival_pay`).
+
 Left as it was:
 
+- **A way that splits further on**, in a bus with two ways out of its own of
+  different length, is taken out at the longer one's time. A bus that sends to
+  another holds the two together, so this wants a plain track with two routes.
 - **A rack that changes the sound** leaves what it changed in the room
   (choice B would close it for a folder holding nothing else).
-- **A route into a bus whose rack delays** is the same fault by another
-  road, and the line does not follow routes: only folders.
 - **A folder's pedalboard** is not counted in the chain's latency; no pedal
   looks ahead today.
 - **A chain later than 0.68 s at 48 kHz** is followed as far as the line
