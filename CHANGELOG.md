@@ -90,6 +90,10 @@ Versions 1.x are the original Python/Qt app; 2.x is the Rust rewrite.
 
 ### Fixed
 
+- **A skin keeps its pitch dial after a restart.** Every skin gives the pitch
+  dial a colour of its own, and that one colour was never saved: from the
+  next launch on the dial was the stock cream, whatever the skin. It is saved
+  now, and a skin you already wear gets its dial back by itself.
 - **Opening a file panel on macOS can no longer take Tangent down.** A
   click, or a change of focus, that landed in the moment a panel was coming
   up (Insert Media, Open, Load Kit) could close the whole program, with

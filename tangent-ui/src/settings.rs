@@ -2327,7 +2327,7 @@ impl Default for Settings {
             interval_text_color: Rgb::new(0xE8, 0xDC, 0xC0),
             fx_knob_color: Rgb::new(0x6C, 0x9B, 0xD2),
             master_knob_color: Rgb::new(0xE8, 0x3A, 0x4E),
-            varispeed_color: Rgb::new(0xE8, 0xDC, 0xC0),
+            varispeed_color: STOCK_DIAL,
             velocity_loud_color: Rgb::new(0xff, 0x8d, 0x89),
             velocity_quiet_color: Rgb::new(0x40, 0xbd, 0x51),
             meter_bg_color: Rgb::new(0x0B, 0x0E, 0x0A),
@@ -2776,6 +2776,17 @@ impl ResetScope {
     }
 }
 
+/// The pitch dial as it ships: the app's own cream.
+const STOCK_DIAL: Rgb = Rgb { r: 0xE8, g: 0xDC, b: 0xC0 };
+
+/// The pitch dial of the factory theme called `name`, or the stock one where
+/// there is no such theme: what a settings file that does not name the dial's
+/// colour means.
+fn theme_dial(name: &str) -> Rgb {
+    let theme = crate::theme::factory().into_iter().find(|t| t.name == name);
+    theme.and_then(|t| t.varispeed).unwrap_or(STOCK_DIAL)
+}
+
 impl Settings {
     /// The colour a theme named for `role` in DARK mode, if it named one.
     ///
@@ -3222,7 +3233,6 @@ impl Settings {
         take_color(&mut map, "interval_text_color", &mut s.interval_text_color);
         take_color(&mut map, "fx_knob_color", &mut s.fx_knob_color);
         take_color(&mut map, "master_knob_color", &mut s.master_knob_color);
-        take_color(&mut map, "varispeed_color", &mut s.varispeed_color);
         take_color(&mut map, "velocity_loud_color", &mut s.velocity_loud_color);
         take_color(&mut map, "velocity_quiet_color", &mut s.velocity_quiet_color);
         take_color(&mut map, "meter_bg_color", &mut s.meter_bg_color);
@@ -3253,6 +3263,10 @@ impl Settings {
                 s.theme_name = t.to_owned();
             }
         }
+        // Behind the theme's name, because a file that says nothing about the
+        // dial means the dial that theme has: see where it is written.
+        s.varispeed_color = theme_dial(&s.theme_name);
+        take_color(&mut map, "varispeed_color", &mut s.varispeed_color);
 
         if let Some(n) = map.shift_remove("monitor_width").and_then(|v| v.as_i64()) {
             // A stored width outside anything a display has is a file to
@@ -5877,6 +5891,15 @@ impl Settings {
         if !self.background_meters {
             map.insert("background_meters".into(), Value::Bool(false));
         }
+        // **The pitch dial's colour**, at the END like every additive key. It
+        // was read from the day it existed and never written, so a skin lost
+        // its dial at every launch. Written only when it is not the theme's
+        // own, which is what a file without it is read as: the files those
+        // builds left behind come right by themselves, and every file nobody
+        // has recoloured keeps its exact bytes.
+        if self.varispeed_color != theme_dial(&self.theme_name) {
+            map.insert("varispeed_color".into(), Value::String(self.varispeed_color.to_hex()));
+        }
         for (k, v) in &self.extra {
             map.insert(k.clone(), v.clone());
         }
@@ -8084,6 +8107,39 @@ mod tests {
         assert!(!back.extra.contains_key("theory_frames"), "the key was read and not claimed");
         back.reset(ResetScope::Playing);
         assert!(back.theory_frames, "a reset left the frames off");
+    }
+
+    /// **A theme is still the theme after a restart**, in every one of its
+    /// colours. The pitch dial's was read from the file and never written to it,
+    /// so a skin was right on the day it was picked and had the stock cream
+    /// dial from the next launch on.
+    ///
+    /// A file those builds left behind says which theme it wore and nothing of
+    /// the dial, and gets that theme's own; a dial somebody coloured by hand is
+    /// kept, the stock cream on another theme included.
+    ///
+    /// Proof it bites: leave the write out and 63 of the 96 files come back in
+    /// another dial, read an absent one as the stock cream and 31 do.
+    #[test]
+    fn a_theme_comes_back_from_the_file_in_all_its_colours() {
+        let mut bad = Vec::new();
+        for theme in crate::theme::factory() {
+            let mut s = Settings::default();
+            theme.apply(&mut s);
+            let colours = |s: &Settings| crate::theme::Theme::capture(&theme.name, s);
+            for dial in [s.varispeed_color, Rgb::new(1, 2, 3), Settings::default().varispeed_color] {
+                s.varispeed_color = dial;
+                let back = Settings::from_json(&s.to_json());
+                if colours(&back) != colours(&s) {
+                    bad.push(format!("{}: {:?} came back as {:?}", theme.name, colours(&s), colours(&back)));
+                }
+                assert!(!back.extra.contains_key("varispeed_color"), "the key was read and not claimed");
+            }
+        }
+        assert!(bad.is_empty(), "{} files\n{}", bad.len(), bad[0]);
+        // The default says nothing about it, so a file nobody has recoloured
+        // keeps its exact bytes.
+        assert!(!Settings::default().to_json().contains("varispeed_color"));
     }
 
     /// **`TANGENT_SETTINGS_PATH` is process-global, and tests are not.**
