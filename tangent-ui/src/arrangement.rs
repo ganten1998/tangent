@@ -7362,7 +7362,7 @@ mod tests {
         });
         moves_both("the count-in going unsaid", |a| desk(a).count_in = None);
         moves_both("the theme", |a| {
-            desk(a).look.as_mut().unwrap().theme = "Centennial".into();
+            desk(a).look.as_mut().unwrap().theme = "Stillwater".into();
         });
         moves_both("the channel palette", |a| {
             desk(a).look.as_mut().unwrap().palette = 2;

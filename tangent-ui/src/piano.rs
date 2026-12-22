@@ -154,11 +154,12 @@ const KEYS_APART: f32 = 9.0;
 /// itself.**
 ///
 /// In light mode the naturals are the theme's `white_key` and the sharps its
-/// `black_key`, and on seventeen themes that is a near-black sharp on a
-/// bone natural — nothing to derive. On the two dark-designed themes
-/// (Nocturne, Phosphor) both are near-black and the whole piano band was one
-/// slab: 1.10:1 and 1.04:1 measured, which is not a dim keyboard but an
-/// absent one. The owner photographed it twice.
+/// `black_key`, and on nearly every theme that is a near-black sharp on a
+/// bone natural: nothing to derive. On a dark-designed theme (Amber and
+/// Urushi today; Nocturne and Phosphor when this was written) both are
+/// near-black and the whole piano band was one slab: 1.10:1 and 1.04:1
+/// measured, which is not a dim keyboard but an absent one. The owner
+/// photographed it twice.
 ///
 /// **The theme cannot fix this from its own fields, which is why the piano
 /// does.** `white_key` is pinned to `background` and `black_key` to
@@ -757,7 +758,7 @@ mod tests {
     ///
     /// So a derived key is capped at the pale this desk already paints with.
     /// Only a DERIVED one: a theme that named its own pale key keeps it, and
-    /// Centennial's sits above this line on purpose.
+    /// Stillwater's snow sits above this line on purpose.
     ///
     /// Revert check performed: walk toward `Color32::WHITE` again and both
     /// dark-designed themes name themselves here.
@@ -934,9 +935,10 @@ mod tests {
         }
         // The ones that need it are the dark-designed themes, and nobody
         // else — named, so this notices if a new theme joins them silently.
-        // Amber and Phosphor were the two; the 2026-10-08 batch added five
-        // more built the same way (a near-black light ground), in factory
-        // order, and `scripts/palgen.py`'s `LIFTED` holds the same list.
+        // Two again: five more built the same way (a near-black light
+        // ground) came on 2026-10-08 and all but Urushi left on 2026-12-21,
+        // Phosphor with them, and none of the sixteen that came that day is
+        // built so. `scripts/palgen.py`'s `LIFTED` holds the same list.
         let lifted: Vec<String> = crate::theme::factory()
             .into_iter()
             .filter(|theme| {
@@ -949,7 +951,7 @@ mod tests {
             .collect();
         assert_eq!(
             lifted,
-            ["Amber", "Phosphor", "Urushi", "Sodium", "Chartres", "Toffee", "Lamplight"],
+            ["Amber", "Urushi"],
             "a different set of themes needs the sharps lifted now"
         );
     }

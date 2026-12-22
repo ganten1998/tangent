@@ -510,24 +510,32 @@ impl Theme {
 /// **Thirty-two, and they are a spread rather than variations on one idea.**
 /// Three are the owner's own applications' palettes (Valentine, Hydra,
 /// Navi), kept faithful to what those apps look like rather than
-/// approximated; four are instrument panels the app has some claim to
-/// (Centennial, Rhodes, Silverface, Reed); the rest are materials, weather
-/// and objects (a lacquer box, a paperback shelf, a rose window, a
-/// woodblock print, a desk lamp). Four desks are light (Sandstone,
-/// Centennial, Celadon, Overprint); seven carry their ground dark
-/// (Amber, Phosphor, Urushi, Sodium, Chartres, Toffee, Lamplight), which
-/// is the set the piano lifts the sharps of; the others are a pale page
-/// over a dark desk. There is no mid-tone desk: Zinc began as one and
-/// could not stay one, because a mid-tone well moves the transport red
+/// approximated; three are instrument panels the app has some claim to
+/// (Rhodes, Silverface, Reed); nine are materials, weather and light
+/// (sandstone, a glaze, copper, a storm, an amber screen, a lacquer box, a
+/// kiln, a woodblock print, plain grey); and **sixteen are places outdoors**
+/// (2026-12-21), the owner's "nature inspired tried and true palettes",
+/// "distinct, but homey and cozy": Moorland, Stillwater, Afterglow, Fern,
+/// Causeway, Pinewood, Ember, Salvia, Nebula, Daybreak, Fittonia, Squall,
+/// Lichen, Meltwater, Dune and Orchid. Each of those names below what every
+/// main colour IS where it was found.
+///
+/// Five desks are light (Sandstone, Stillwater, Celadon, Squall,
+/// Meltwater); two carry their ground dark (Amber, Urushi), which is the
+/// set the piano lifts the sharps of; the others are a pale page over a
+/// dark desk. There is no mid-tone desk: one was tried on 2026-09-18 and
+/// could not stay, because a mid-tone well moves the transport red
 /// (`dialogs::every_theme_dresses_the_export_window`).
 ///
 /// **The order is an index.** `factory()`'s position is what a saved desk
 /// persists as `palette_choice`, and `mixer_panel::PALETTES` is in the same
 /// order, so a theme is replaced IN ITS SLOT and never removed or reordered.
 /// The 2026-09-18 redo did exactly that for seven of them (Studio, Aurora,
-/// Blueprint, Porcelain, Dusk, Iris, Nocturne); their names are gone from
-/// here, their palette bytes stay in `STRIP_COLORS`, and the slot's row in
-/// `PALETTES` points at the replacement's appended run.
+/// Blueprint, Porcelain, Dusk, Iris, Nocturne) and the 2026-12-21 one for
+/// sixteen; their names are gone from here, their palette bytes stay in
+/// `STRIP_COLORS`, and the slot's row in `PALETTES` points at the
+/// replacement's appended run. The sixteen are still themes, though: see
+/// [`retired`].
 pub fn factory() -> Vec<Theme> {
     vec![
         Theme::factory_default(),
@@ -696,42 +704,40 @@ pub fn factory() -> Vec<Theme> {
             channel_palette: Some(4),
             dark: dark_of(&[("background", (0x14, 0x14, 0x14))]),
         },
-        // ── Ochre: the earth pigment as the BAND. Studio's slot (retired
-        // 2026-09-18, the owner: "replace with something more inspired and
-        // not yet covered by the rest of the themes"), and the one warm band
-        // in the set with real chroma, where Rhodes' brown and Copper's
-        // verdigris sit under 15. Chalk page, bone knobs, cornflower for what
-        // sounds and indigo for what is held: the yellow ochre and
-        // ultramarine of a fresco. The band is lighter (0.084 luminance)
-        // than any other dark band here, which is why every mark on it is
-        // pale: 3:1 over it starts at 0.35, so the master is a salmon rather
-        // than a crimson. Designed and gated by `scripts/palgen.py --themes`,
-        // its desk by `--redo`, as are the six below.
+        // ── Moorland: hills behind hills in fog. Every surface is one layer of
+        // the same grey-green, and they darken as they come nearer: the band is
+        // the fog between the hills, the strips the middle hill, the wells the
+        // near one, and the dark page the ground underfoot. The knobs are the
+        // pale top of the fog and the readouts the first stars over it. The
+        // pressed key is the dry moor grass with the light on it. A held key
+        // and the pitch dial are heather, as grey as the fog and exactly across
+        // the wheel from it, because a moor wants one thing in flower.
         Theme {
-            name: "Ochre".to_owned(),
-            background: c(0xf1, 0xed, 0xe2),
-            white_key: c(0xf1, 0xed, 0xe2),
-            black_key: c(0x1e, 0x1a, 0x12),
-            key_active: c(0x8a, 0xb0, 0xd8),
-            sustain: c(0x2e, 0x3a, 0x7a),
-            key_separator: c(0x8a, 0x70, 0x30),
-            text: c(0xf4, 0xec, 0xd6),
-            theory_line: c(0xa8, 0x94, 0x60),
-            interval_text: c(0xf0, 0xd0, 0x80),
-            recorder_bg: c(0x5a, 0x41, 0x11),
-            fx_knob: c(0xec, 0xdc, 0xb0),
-            master_knob: c(0xff, 0x7a, 0x6a),
-            varispeed: c(0x8a, 0xb0, 0xd8),
-            meter_bg: c(0x24, 0x1c, 0x0e),
-            scope_draw: c(0xf0, 0xb8, 0x30),
-            fx_strip: c(0x4a, 0x35, 0x10),
-            input_chip: c(0x8a, 0xb0, 0xd8),
-            fretboard: c(0x24, 0x1c, 0x0e),
-            string: c(0xc8, 0xb0, 0x70),
-            velocity_loud: c(0xfe, 0x7d, 0x3d),
-            velocity_quiet: c(0x70, 0x9f, 0xfe),
+            name: "Moorland".to_owned(),
+            background: c(0xdf, 0xe3, 0xda),
+            white_key: c(0xdf, 0xe3, 0xda),
+            black_key: c(0x16, 0x1b, 0x18),
+            key_active: c(0xc9, 0xb8, 0x78),
+            sustain: c(0x9d, 0x7f, 0x9b),
+            key_separator: c(0x4a, 0x59, 0x4e),
+            text: c(0xe6, 0xe8, 0xdc),
+            theory_line: c(0x6b, 0x77, 0x6b),
+            interval_text: c(0xd0, 0xe2, 0xc7),
+            recorder_bg: c(0x49, 0x4e, 0x40),
+            fx_knob: c(0xb5, 0xbe, 0xb0),
+            master_knob: c(0xf2, 0xa0, 0x8c),
+            varispeed: c(0x8b, 0x6d, 0x8a),
+            meter_bg: c(0x18, 0x20, 0x1c),
+            scope_draw: c(0xd4, 0xc4, 0x8c),
+            fx_strip: c(0x3a, 0x46, 0x3c),
+            input_chip: c(0x8a, 0x7a, 0x90),
+            fretboard: c(0x17, 0x1c, 0x19),
+            string: c(0x98, 0xa2, 0x94),
+            // velgen.py's solver against this theme's own roll.
+            velocity_loud: c(0xff, 0x70, 0x88),
+            velocity_quiet: c(0x2b, 0xb5, 0x59),
             channel_palette: Some(5),
-            dark: dark_of(&[("background", (0x1e, 0x1a, 0x12))]),
+            dark: dark_of(&[("background", (0x16, 0x1b, 0x18))]),
         },
         // ── Reed: the reed electric piano this app models (keys/reed.rs), in
         // the avocado the 200 wore. Aurora's slot (retired 2026-09-18). An
@@ -812,96 +818,82 @@ pub fn factory() -> Vec<Theme> {
             channel_palette: Some(7),
             dark: dark_of(&[("background", (0x2b, 0x24, 0x1d))]),
         },
-        // ── Centennial: the DX7 II Centennial, 1987: Yamaha's hundredth
-        // birthday in brushed silver with gold legends and black cheeks. The
-        // gold is an ACCENT and never the text: it is beautiful at 3:1 on
-        // silver and unreadable as a paragraph. Slate blue on the input chip
-        // is the one cool note, as it is on the instrument.
-        //
-        // **A darker band, at the owner's word (2026-09-18): "make the
-        // recorder colour slightly darker grey."** #c2c2c8 to #b6b6bc, about
-        // seven percent, and the gold marks deepened one step (#785c17 to
-        // #6f5515, #7d5f18 to #725716) so they keep 3:1 on it; the master
-        // clears as it was.
+        // ── Stillwater: a snow-capped mountain over a flat grey lake. The band
+        // is the sky and the water, which are the same pale grey with the cold
+        // still in it, and the page is the snow. The pressed key is the
+        // mountain itself, a slate blue; the strips are its lower slopes in
+        // haze and the wells the dark hill in front. The knobs are the autumn
+        // hillside, lifted from almost black until the russet shows, and a held
+        // key is the peach-grey of the cloud bank. The pitch dial is the deep
+        // blue at the mountain's foot. A light desk, and the neutral one:
+        // Celadon is green, Squall is warm and Meltwater is plainly blue.
         Theme {
-            name: "Centennial".to_owned(),
-            background: c(0xf2, 0xf1, 0xee),
-            white_key: c(0xf2, 0xf1, 0xee),
-            black_key: c(0x26, 0x26, 0x2a),
-            key_active: c(0x6f, 0x55, 0x15),
-            sustain: c(0x3f, 0x4a, 0x55),
-            key_separator: c(0x9a, 0x9a, 0xa0),
-            text: c(0x1f, 0x1f, 0x23),
-            theory_line: c(0x8e, 0x8e, 0x96),
-            interval_text: c(0x6f, 0x57, 0x14),
-            recorder_bg: c(0xb6, 0xb6, 0xbc),
-            fx_knob: c(0x72, 0x57, 0x16),
-            master_knob: c(0x9c, 0x32, 0x26),
-            varispeed: c(0x35, 0x50, 0x6e),
-            meter_bg: c(0x2a, 0x2a, 0x2e),
-            scope_draw: c(0xd8, 0xb4, 0x5a),
-            fx_strip: c(0xd5, 0xd5, 0xda),
-            input_chip: c(0x5d, 0x6b, 0x78),
-            fretboard: c(0x3a, 0x3a, 0x40),
-            string: c(0xc9, 0xc9, 0xcf),
-            velocity_loud: c(0xff, 0xa3, 0xab),
-            velocity_quiet: c(0x47, 0xd0, 0x67),
+            name: "Stillwater".to_owned(),
+            background: c(0xe9, 0xe6, 0xe2),
+            white_key: c(0xe9, 0xe6, 0xe2),
+            black_key: c(0x13, 0x1b, 0x24),
+            key_active: c(0x35, 0x62, 0x8a),
+            sustain: c(0xd0, 0xa1, 0x89),
+            key_separator: c(0xa9, 0xaa, 0xaa),
+            text: c(0x1c, 0x25, 0x2d),
+            theory_line: c(0x8d, 0x94, 0x99),
+            interval_text: c(0x35, 0x62, 0x8a),
+            recorder_bg: c(0xd4, 0xd6, 0xdc),
+            fx_knob: c(0x78, 0x49, 0x36),
+            master_knob: c(0xa3, 0x3a, 0x34),
+            varispeed: c(0x27, 0x4d, 0x69),
+            meter_bg: c(0x1c, 0x28, 0x33),
+            scope_draw: c(0xa3, 0xc9, 0xde),
+            fx_strip: c(0x3a, 0x4b, 0x57),
+            input_chip: c(0x70, 0x95, 0xac),
+            fretboard: c(0x31, 0x41, 0x4e),
+            string: c(0xc6, 0xc4, 0xc4),
+            // velgen.py's solver against this theme's own roll.
+            velocity_loud: c(0xff, 0x91, 0x70),
+            velocity_quiet: c(0x57, 0xb0, 0xff),
             channel_palette: Some(8),
-            dark: dark_of(&[("background", (0x26, 0x26, 0x2a))]),
+            dark: dark_of(&[("background", (0x13, 0x1b, 0x24))]),
         },
-        // ── Zinc: the metal, and the violet the set lost. Blueprint's
-        // slot (retired 2026-09-18, "essentially an alternate Navi"), so
-        // the one hue the replacement must not be is blue. Zinc weathers to
-        // a blue-violet grey, and nothing here is violet at all since Dusk
-        // and Iris went, so the band is that patina with brass for what is
-        // HELD — the two metals an old panel is made of — and a pale zinc
-        // lilac for what sounds. The brass is deeper than a brass wants to
-        // be: a lighter one read 1.19:1 against the lilac, which is a held
-        // note and a struck one telling nothing apart.
-        //
-        // **It began as a mid-tone desk and could not stay one.** The first
-        // design for this slot was a pewter band at 0.30 luminance carrying
-        // dark ink — the daylight desk that does not glare, which is
-        // genuinely not covered by the rest of the set. Every colour gate
-        // passed and `dialogs::every_theme_dresses_the_export_window` did
-        // not: a well in the middle of the range sits within 3:1 of this
-        // app's one fixed transport red, so the playhead had to be
-        // recoloured on all four of that theme's dressings where the whole
-        // set is allowed seven. A desk that makes the app move its own red
-        // everywhere is a desk fighting the transport, so the concept
-        // yielded and the metal stayed. See `scripts/palgen.py`'s
-        // `playhead_moves`.
+        // ── Afterglow: the sea a few minutes after sunset. The band is the sky
+        // halfway up, a greyed slate indigo a step toward the rose so it stands
+        // off Navi. The wells, the dark page and the lanes are the water under
+        // it. The pressed key, the knobs and the trace are the horizon line,
+        // one coral rose, and that line is all the light there is, so nothing
+        // else here glows. A held key is the blue of the foam in the
+        // foreground. The page is the pale lilac just above where the sun went,
+        // and the pitch dial the cream inside it.
         Theme {
-            name: "Zinc".to_owned(),
-            background: c(0xe8, 0xe4, 0xee),
-            white_key: c(0xe8, 0xe4, 0xee),
-            black_key: c(0x1a, 0x16, 0x22),
-            key_active: c(0xb9, 0xa8, 0xe0),
-            sustain: c(0xb0, 0x84, 0x30),
-            key_separator: c(0x4a, 0x40, 0x60),
-            text: c(0xe8, 0xe4, 0xee),
-            theory_line: c(0x6a, 0x5f, 0x80),
-            interval_text: c(0xc9, 0xb8, 0xe8),
-            recorder_bg: c(0x33, 0x2a, 0x45),
-            fx_knob: c(0xbf, 0xb0, 0xe0),
-            master_knob: c(0xff, 0x5a, 0x6a),
-            varispeed: c(0x78, 0xc8, 0xd8),
-            meter_bg: c(0x1a, 0x16, 0x22),
-            scope_draw: c(0xcb, 0xb8, 0xf0),
-            fx_strip: c(0x28, 0x20, 0x36),
-            input_chip: c(0x8f, 0x7f, 0xb8),
-            fretboard: c(0x1a, 0x16, 0x22),
-            string: c(0xa0, 0x9a, 0xb0),
-            velocity_loud: c(0xff, 0x70, 0x88),
-            velocity_quiet: c(0x19, 0xb3, 0x94),
+            name: "Afterglow".to_owned(),
+            background: c(0xed, 0xe0, 0xe6),
+            white_key: c(0xed, 0xe0, 0xe6),
+            black_key: c(0x15, 0x1e, 0x32),
+            key_active: c(0xf0, 0x94, 0x9c),
+            sustain: c(0x58, 0x9c, 0xd4),
+            key_separator: c(0x4d, 0x51, 0x7c),
+            text: c(0xf2, 0xe6, 0xea),
+            theory_line: c(0xa5, 0x9c, 0xb0),
+            interval_text: c(0xea, 0xb4, 0xd8),
+            recorder_bg: c(0x4b, 0x48, 0x67),
+            fx_knob: c(0xf2, 0xa9, 0xb0),
+            master_knob: c(0xff, 0x7a, 0x6a),
+            varispeed: c(0xf6, 0xe2, 0xd6),
+            meter_bg: c(0x1a, 0x21, 0x38),
+            scope_draw: c(0xf7, 0xa3, 0xa6),
+            fx_strip: c(0x27, 0x30, 0x4e),
+            input_chip: c(0xf0, 0x94, 0x9c),
+            fretboard: c(0x15, 0x1e, 0x32),
+            string: c(0xa5, 0xa0, 0xc8),
+            // velgen.py's solver against this theme's own roll.
+            velocity_loud: c(0xff, 0x89, 0x95),
+            velocity_quiet: c(0x57, 0xa5, 0xff),
             channel_palette: Some(9),
-            dark: dark_of(&[("background", (0x1a, 0x16, 0x22))]),
+            dark: dark_of(&[("background", (0x15, 0x1e, 0x32))]),
         },
-        // ── Celadon: the glaze. Porcelain's slot (retired 2026-09-18). The
-        // third light desk, cool where Sandstone is warm and green where
-        // Centennial is grey, with plum for what sounds and pine for what is
+        // ── Celadon: the glaze. Porcelain's slot (retired 2026-09-18). A
+        // light desk, cool where Sandstone is warm and green where
+        // Stillwater is grey, with plum for what sounds and pine for what is
         // held, both DARK, as marks on paper have to be. A dark well with a
-        // pale celadon trace, like Centennial's.
+        // pale celadon trace.
         Theme {
             name: "Celadon".to_owned(),
             background: c(0xe2, 0xeb, 0xe6),
@@ -928,34 +920,40 @@ pub fn factory() -> Vec<Theme> {
             channel_palette: Some(10),
             dark: dark_of(&[("background", (0x2c, 0x3a, 0x34))]),
         },
-        // ── Moss: deep forest, lichen text, and a low amber sustain. The
-        // sustain is DARKER than the struck note here — on a green ground a
-        // second bright mark competes with the first.
+        // ── Fern: fronds coming out of deep shade. The band is the green of
+        // the lower leaves, and the wells and the dark page are the shade
+        // behind them; the strips are the lowest fronds, only just out of the
+        // dark. The pressed key is the lit face of a frond, a dusty sage rather
+        // than a bright leaf, and the knobs are its cooler underside. A held
+        // key is the one frond going over to straw, and the pitch dial is the
+        // paler tip of it. The master is the dry brown at the stem, warmed
+        // until it reads.
         Theme {
-            name: "Moss".to_owned(),
-            background: c(0xe4, 0xea, 0xd9),
-            white_key: c(0xe4, 0xea, 0xd9),
-            black_key: c(0x13, 0x1a, 0x12),
-            key_active: c(0x8f, 0xc4, 0x6a),
-            sustain: c(0xb0, 0x7f, 0x28),
-            key_separator: c(0x2c, 0x3a, 0x26),
-            text: c(0xe4, 0xea, 0xd9),
-            theory_line: c(0x6b, 0x7d, 0x5e),
-            interval_text: c(0xb9, 0xcf, 0x9a),
-            recorder_bg: c(0x2f, 0x40, 0x29),
-            fx_knob: c(0x8f, 0xc4, 0x6a),
-            master_knob: c(0xe8, 0x6a, 0x4a),
-            varispeed: c(0xD8, 0xCF, 0xA8),
-            meter_bg: c(0x16, 0x1f, 0x13),
-            scope_draw: c(0xa8, 0xd8, 0x78),
-            fx_strip: c(0x26, 0x33, 0x1f),
-            input_chip: c(0x7f, 0xae, 0x94),
-            fretboard: c(0x1d, 0x27, 0x18),
-            string: c(0x9a, 0xa8, 0x8c),
-                        velocity_loud: c(0xff, 0x8a, 0x3d),
-            velocity_quiet: c(0x1b, 0xbe, 0x9d),
+            name: "Fern".to_owned(),
+            background: c(0xdf, 0xe4, 0xd6),
+            white_key: c(0xdf, 0xe4, 0xd6),
+            black_key: c(0x0c, 0x13, 0x11),
+            key_active: c(0x96, 0xa3, 0x74),
+            sustain: c(0xd8, 0xb4, 0x65),
+            key_separator: c(0x35, 0x46, 0x3a),
+            text: c(0xdf, 0xe4, 0xd2),
+            theory_line: c(0x66, 0x73, 0x5b),
+            interval_text: c(0xc7, 0xd1, 0x9f),
+            recorder_bg: c(0x1c, 0x38, 0x26),
+            fx_knob: c(0x8f, 0xac, 0x94),
+            master_knob: c(0xdd, 0x8a, 0x5c),
+            varispeed: c(0xe3, 0xdb, 0xae),
+            meter_bg: c(0x03, 0x0d, 0x09),
+            scope_draw: c(0xc7, 0xd1, 0x9f),
+            fx_strip: c(0x27, 0x37, 0x2c),
+            input_chip: c(0x66, 0x73, 0x5b),
+            fretboard: c(0x0d, 0x16, 0x16),
+            string: c(0x8a, 0x93, 0x7c),
+            // velgen.py's solver against this theme's own roll.
+            velocity_loud: c(0xfa, 0x75, 0x3c),
+            velocity_quiet: c(0x17, 0xa2, 0x37),
             channel_palette: Some(11),
-            dark: dark_of(&[("background", (0x13, 0x1a, 0x12))]),
+            dark: dark_of(&[("background", (0x0c, 0x13, 0x11))]),
         },
         // ── Rhodes: black tolex, cream keys, and the nameplate's red on the
         // master. Warm where Studio is neutral: this is a wooden instrument
@@ -1014,37 +1012,45 @@ pub fn factory() -> Vec<Theme> {
             channel_palette: Some(13),
             dark: dark_of(&[("background", (0x14, 0x20, 0x1d))]),
         },
-        // ── Prism: charcoal, and one colour per control, the slider caps of
-        // a polysynth. Dusk's slot (retired 2026-09-18, "Dusk and Iris are
-        // too close: replace them"). Cyan for what sounds, magenta for what
-        // is held, yellow knobs, a red master, green on the scope, orange on
-        // the input chip; the pitch dial is the one white thing so it is not
-        // another cap.
+        // ── Causeway: wet basalt columns under a dawn sky. The strips, the
+        // wells and the lanes are the stones, a wet blue, and they are most of
+        // the window because they are most of the scene; the gaps between them
+        // are nearly black. The band is the rose of the cloud the light has
+        // only just reached. It was the stone at first, and there is no free
+        // place for that: a dark blue-grey band stands within a few steps of
+        // Storm, Silverface, Daybreak or Woodblock, and one pale enough to
+        // clear them leaves the marker strip under it no colour of its own. The
+        // sky over the stones was free, and it is the half of the scene that
+        // warms a room. The pressed key and the timecode are the peach at the
+        // horizon. The held key and the input chip are that sky lying blue in
+        // the rock pools, the knobs are sea foam, and the page is the brightest
+        // part of the dawn.
         Theme {
-            name: "Prism".to_owned(),
-            background: c(0xee, 0xee, 0xf2),
-            white_key: c(0xee, 0xee, 0xf2),
-            black_key: c(0x18, 0x18, 0x1c),
-            key_active: c(0x38, 0xb8, 0xf0),
-            sustain: c(0xf0, 0x50, 0xb0),
-            key_separator: c(0x35, 0x35, 0x3c),
-            text: c(0xec, 0xec, 0xe8),
-            theory_line: c(0x8a, 0x8a, 0x92),
-            interval_text: c(0xf0, 0xc0, 0x20),
-            recorder_bg: c(0x35, 0x35, 0x3c),
-            fx_knob: c(0xf0, 0xc0, 0x20),
-            master_knob: c(0xff, 0x40, 0x40),
-            varispeed: c(0xe6, 0xe6, 0xec),
-            meter_bg: c(0x1c, 0x1c, 0x20),
-            scope_draw: c(0x50, 0xe0, 0x70),
-            fx_strip: c(0x28, 0x28, 0x2e),
-            input_chip: c(0xf0, 0x8a, 0x30),
-            fretboard: c(0x1c, 0x1c, 0x20),
-            string: c(0xa0, 0xa0, 0xa8),
-            velocity_loud: c(0xff, 0x70, 0x70),
-            velocity_quiet: c(0x21, 0xa7, 0xeb),
+            name: "Causeway".to_owned(),
+            background: c(0xee, 0xe5, 0xdf),
+            white_key: c(0xee, 0xe5, 0xdf),
+            black_key: c(0x10, 0x22, 0x2e),
+            key_active: c(0xee, 0xa8, 0x88),
+            sustain: c(0x6f, 0xa2, 0xbf),
+            key_separator: c(0x4a, 0x4a, 0x5c),
+            text: c(0xf4, 0xe6, 0xde),
+            theory_line: c(0xa8, 0x9c, 0x98),
+            interval_text: c(0xf0, 0xbf, 0xa6),
+            recorder_bg: c(0x5e, 0x40, 0x54),
+            fx_knob: c(0xa2, 0xbc, 0xcd),
+            master_knob: c(0xff, 0x94, 0x7c),
+            varispeed: c(0xf6, 0xd8, 0xc4),
+            meter_bg: c(0x0e, 0x1b, 0x28),
+            scope_draw: c(0xf4, 0xb8, 0x98),
+            fx_strip: c(0x2f, 0x4a, 0x62),
+            input_chip: c(0x6f, 0xa2, 0xbf),
+            fretboard: c(0x10, 0x1a, 0x24),
+            string: c(0xa9, 0xa6, 0xb0),
+            // velgen.py's solver against this theme's own roll.
+            velocity_loud: c(0xff, 0x78, 0x57),
+            velocity_quiet: c(0x24, 0xa7, 0xff),
             channel_palette: Some(14),
-            dark: dark_of(&[("background", (0x18, 0x18, 0x1c))]),
+            dark: dark_of(&[("background", (0x10, 0x22, 0x2e))]),
         },
         // ── Storm: slate, and the bolt. Iris's slot (retired 2026-09-18). A
         // blue-grey band darker than Pewter's and greyer than Navi's,
@@ -1111,10 +1117,10 @@ pub fn factory() -> Vec<Theme> {
         // `every_theme_keeps_a_legible_keyboard_in_both_modes` names the
         // themes that need the lift, and it is these two.
         //
-        // ── Amber: the other phosphor. Phosphor is the green console; this
-        // is the amber one beside it. Everything glows one amber (text,
-        // keys, knobs, trace) with a paler bloom for what is held and the
-        // warning red-orange on the master, the same red Phosphor wears.
+        // ── Amber: a console with an amber screen. The green one it was
+        // drawn beside, Phosphor, is a file now (see `retired`). Everything
+        // glows one amber (text, keys, knobs, trace) with a paler bloom for
+        // what is held and a warning red-orange on the master.
         Theme {
             name: "Amber".to_owned(),
             background: c(0x10, 0x0c, 0x06),
@@ -1141,33 +1147,41 @@ pub fn factory() -> Vec<Theme> {
             channel_palette: Some(16),
             dark: dark_of(&[("background", (0x08, 0x06, 0x04))]),
         },
-        // ── Phosphor: the green console. Scope-green actives, one warm
-        // amber for the held state, and a warning red-orange master.
+        // ── Pinewood: a pine wood at night, seen from a cabin. The band is the
+        // last green the needles still show, the wells are the black between
+        // the trunks, and the lanes are the floor of the wood where a little
+        // light gets down to it, grey with some green left in it, so the desk
+        // is a quiet wood and not a void. The knobs and a held key are bare
+        // branches, silver with the blue taken out, and the pitch dial is the
+        // brightest twig. The pressed key is the cabin window, the one lamp out
+        // there; nothing else on the keyboard is lit. The readouts are the same
+        // lamp from further off.
         Theme {
-            name: "Phosphor".to_owned(),
-            background: c(0x0b, 0x0e, 0x0a),
-            white_key: c(0x0b, 0x0e, 0x0a),
-            black_key: c(0x05, 0x07, 0x05),
-            key_active: c(0xa3, 0xe0, 0x48),
-            sustain: c(0xd2, 0xa3, 0x6c),
-            key_separator: c(0x22, 0x2c, 0x1e),
-            text: c(0xc8, 0xe8, 0xb0),
-            theory_line: c(0x3a, 0x48, 0x34),
-            interval_text: c(0x9a, 0xc0, 0x84),
-            recorder_bg: c(0x1c, 0x2c, 0x16),
-            fx_knob: c(0x8f, 0xae, 0x3f),
-            master_knob: c(0xe0, 0x58, 0x40),
-            varispeed: c(0xc8, 0xe8, 0xb0),
-            velocity_loud: c(0xe8, 0x8c, 0x40),
-            velocity_quiet: c(0x48, 0xa8, 0x88),
-            meter_bg: c(0x05, 0x07, 0x05),
-            scope_draw: c(0xa3, 0xe0, 0x48),
-            fx_strip: c(0x16, 0x22, 0x12),
-            input_chip: c(0x6f, 0xae, 0x3f),
-            fretboard: c(0x05, 0x07, 0x05),
-            string: c(0x6a, 0x80, 0x60),
+            name: "Pinewood".to_owned(),
+            background: c(0xdc, 0xd9, 0xd3),
+            white_key: c(0xdc, 0xd9, 0xd3),
+            black_key: c(0x0f, 0x15, 0x14),
+            key_active: c(0xf3, 0xae, 0x62),
+            sustain: c(0x92, 0x90, 0x8e),
+            key_separator: c(0x33, 0x40, 0x3b),
+            text: c(0xe2, 0xdd, 0xd2),
+            theory_line: c(0x6f, 0x6f, 0x6c),
+            interval_text: c(0xc9, 0xc3, 0xb8),
+            recorder_bg: c(0x0a, 0x2b, 0x29),
+            fx_knob: c(0xa8, 0xa2, 0x9a),
+            master_knob: c(0xe8, 0x76, 0x4a),
+            varispeed: c(0xf2, 0xed, 0xe4),
+            meter_bg: c(0x0a, 0x14, 0x12),
+            scope_draw: c(0xeb, 0xc9, 0xa0),
+            fx_strip: c(0x44, 0x4d, 0x49),
+            input_chip: c(0x7a, 0x78, 0x73),
+            fretboard: c(0x14, 0x1b, 0x19),
+            string: c(0x9a, 0x9a, 0x98),
+            // velgen.py's solver against this theme's own roll.
+            velocity_loud: c(0xe5, 0x7c, 0x20),
+            velocity_quiet: c(0x18, 0xaa, 0x96),
             channel_palette: Some(17),
-            dark: dark_of(&[("background", (0x05, 0x07, 0x05))]),
+            dark: dark_of(&[("background", (0x0f, 0x15, 0x14))]),
         },
         // ── Silverface: the Dual Showman Reverb's faceplate. The DAW grew
         // a Fender amp built from the actual AA769 schematic, and this is
@@ -1234,8 +1248,8 @@ pub fn factory() -> Vec<Theme> {
         // written; the velocity pairs are `scripts/velgen.py`'s.
         // ── Urushi: a black lacquer writing box with cinnabar trays and gold
         // dust. Warm, glossy, and nothing like a terminal. A DARK-ground theme,
-        // the third after Amber and Phosphor, so its light ground is a
-        // near-black and the piano lifts its sharps (`keys_apart`). The band is
+        // with Amber the only one, so its light ground is a near-black and
+        // the piano lifts its sharps (`keys_apart`). The band is
         // a red you read as lacquer rather than wine: darker and more orange
         // than Default's #61373a, at hue 36 where Default's sits at 18.
         // Maki-e gold sounds and cinnabar is held, the reverse of the first cut:
@@ -1272,126 +1286,125 @@ pub fn factory() -> Vec<Theme> {
             channel_palette: Some(19),
             dark: dark_of(&[("background", (0x0a, 0x05, 0x04))]),
         },
-        // ── Paperback: a shelf of mid-century paperbacks. A burnt orange
-        // cover stripe for the band, a white middle panel for the page, and the
-        // series colours down the spines. The first saturated band in the empty
-        // stretch between hue 20 and 60 (Rhodes sits there at chroma 7). The
-        // pressed key is the fiction orange, bright enough to show on the white
-        // page and on the band; a cream key would vanish on a white page. Held
-        // is the essays' blue, lifted out of the dead zone to 0.25 luminance so
-        // the note name on it reads. The knobs are the cover's cream panel warmed
-        // toward the orange, so the band is two tones and one blue: green knobs
-        // beside an orange key read as Christmas, and a plain cream sat 3.6 dE
-        // from Woodblock's washi knobs. The scope and the pitch dial are a pale
-        // blue rather than cream: the browser's file rows print in the trace's
-        // colour and its folders in the band's cream ink, and a cream trace put
-        // the two 3.7 dE apart; the dial must stand 25 dE off the knobs.
+        // ── Ember: lava running into the sea at dusk, read as a hearth in a
+        // dark room. The band is the basalt where the fire lights it from
+        // behind, a red-brown near black. The strips, the wells and the lanes
+        // are the blue smoke with the light turned low, so the orange has its
+        // own complement to glow against. The pressed key is the hottest drip,
+        // the timecode the paler gold just above it, the knobs the cooler lava
+        // higher up, and the master the yellow-white core. A held key is the
+        // smoke itself. The page is pale ash.
         Theme {
-            name: "Paperback".to_owned(),
-            background: c(0xf5, 0xf3, 0xee),
-            white_key: c(0xf5, 0xf3, 0xee),
-            black_key: c(0x1e, 0x14, 0x0e),
-            key_active: c(0xff, 0x8a, 0x3a),
-            sustain: c(0x5a, 0x8a, 0xe0),
-            key_separator: c(0x8a, 0x5a, 0x3a),
-            text: c(0xf2, 0xe6, 0xcc),
-            theory_line: c(0xb0, 0xa8, 0x98),
-            interval_text: c(0xc0, 0x4a, 0x14),
-            recorder_bg: c(0x74, 0x38, 0x1a),
-            fx_knob: c(0xff, 0xcc, 0x9c),
-            master_knob: c(0xff, 0x6a, 0x5a),
-            varispeed: c(0x9c, 0xc0, 0xf8),
-            meter_bg: c(0x24, 0x14, 0x0c),
-            scope_draw: c(0x9c, 0xc0, 0xf8),
-            fx_strip: c(0x5e, 0x2c, 0x14),
-            input_chip: c(0xff, 0x8a, 0x3a),
-            fretboard: c(0x24, 0x14, 0x0c),
-            string: c(0xc8, 0xb8, 0xa0),
+            name: "Ember".to_owned(),
+            background: c(0xe4, 0xdc, 0xda),
+            white_key: c(0xe4, 0xdc, 0xda),
+            black_key: c(0x13, 0x0f, 0x22),
+            key_active: c(0xf2, 0x8c, 0x30),
+            sustain: c(0x7a, 0x8c, 0xc6),
+            key_separator: c(0x3c, 0x33, 0x54),
+            text: c(0xf0, 0xe2, 0xd4),
+            theory_line: c(0xa3, 0x9a, 0xa8),
+            interval_text: c(0xf0, 0xa8, 0x78),
+            recorder_bg: c(0x3c, 0x23, 0x2c),
+            fx_knob: c(0xee, 0x6c, 0x46),
+            master_knob: c(0xff, 0xd2, 0x7a),
+            varispeed: c(0xea, 0xdf, 0xd6),
+            meter_bg: c(0x18, 0x14, 0x28),
+            scope_draw: c(0xff, 0xb0, 0x60),
+            fx_strip: c(0x3d, 0x37, 0x56),
+            input_chip: c(0x7a, 0x8c, 0xc6),
+            fretboard: c(0x13, 0x0f, 0x22),
+            string: c(0xa7, 0x9f, 0xb8),
             // velgen.py's solver against this theme's own roll.
-            velocity_loud: c(0xfa, 0x75, 0x3c),
-            velocity_quiet: c(0x19, 0xb2, 0x4c),
+            velocity_loud: c(0xff, 0x84, 0x3d),
+            velocity_quiet: c(0x70, 0x91, 0xff),
             channel_palette: Some(20),
-            dark: dark_of(&[("background", (0x1e, 0x14, 0x0e))]),
+            dark: dark_of(&[("background", (0x13, 0x0f, 0x22))]),
         },
-        // ── Malachite: a polished slab of malachite, banded emerald rings
-        // set off with rose quartz. The first green band above chroma 20, clear
-        // of Moss (hue 135), Reed (116) and Copper's verdigris (180, chroma 13).
-        // The page is a faint rose-quartz white so it is not Celadon's
-        // green-white. Rose quartz sounds and is the first pink trace on the
-        // menu; what is held is a DEEPER malachite green, because a pale mint
-        // held key would vanish on the white page.
+        // ── Salvia: blue sage in flower, a pale moon on a pond, and one small
+        // butterfly. The band is the deep water, much darker than Hydra's teal
+        // and with no green glow in it. The strips are the petals in shade, a
+        // dark cobalt, and they carry the lanes with them; in the water's own
+        // colour this was Woodblock's desk under a darker band. The wells are
+        // the darkest water. The pressed key and the trace are the rim of the
+        // moon, where its cyan is deep enough to show on a pale page, and the
+        // knobs are the petals lifted until they read on the band. The held key
+        // and the input chip are the rust spot on the butterfly's wing, the
+        // only warm marks beside the coral master. The page is the halo round
+        // the moon.
         Theme {
-            name: "Malachite".to_owned(),
-            background: c(0xf3, 0xec, 0xec),
-            white_key: c(0xf3, 0xec, 0xec),
-            black_key: c(0x1a, 0x2a, 0x22),
-            key_active: c(0xff, 0x86, 0xa4),
-            sustain: c(0x2f, 0xa0, 0x70),
-            key_separator: c(0x2a, 0x5a, 0x44),
-            text: c(0xe8, 0xf4, 0xec),
-            theory_line: c(0xb0, 0xa4, 0xa6),
-            interval_text: c(0x1a, 0x6a, 0x4a),
-            recorder_bg: c(0x00, 0x54, 0x3c),
-            fx_knob: c(0xc4, 0xec, 0xd0),
-            master_knob: c(0xff, 0x70, 0x80),
-            varispeed: c(0xf0, 0xb8, 0xc8),
-            meter_bg: c(0x0c, 0x1e, 0x16),
-            scope_draw: c(0xff, 0x86, 0xa4),
-            fx_strip: c(0x00, 0x3e, 0x2c),
-            input_chip: c(0xff, 0x86, 0xa4),
-            fretboard: c(0x0c, 0x1e, 0x16),
-            string: c(0xa8, 0xc8, 0xb8),
+            name: "Salvia".to_owned(),
+            background: c(0xdf, 0xec, 0xee),
+            white_key: c(0xdf, 0xec, 0xee),
+            black_key: c(0x05, 0x1a, 0x28),
+            key_active: c(0x4f, 0xb4, 0xe6),
+            sustain: c(0xd8, 0x76, 0x2e),
+            key_separator: c(0x0a, 0x4a, 0x62),
+            text: c(0xe0, 0xee, 0xf0),
+            theory_line: c(0x86, 0xa4, 0xae),
+            interval_text: c(0x9f, 0xb0, 0xf8),
+            recorder_bg: c(0x00, 0x38, 0x48),
+            fx_knob: c(0x8a, 0x9c, 0xf4),
+            master_knob: c(0xff, 0x7a, 0x5c),
+            varispeed: c(0xd8, 0xee, 0xf0),
+            meter_bg: c(0x02, 0x1b, 0x2a),
+            scope_draw: c(0x6c, 0xc8, 0xf2),
+            fx_strip: c(0x1f, 0x35, 0x66),
+            input_chip: c(0xd8, 0x76, 0x2e),
+            fretboard: c(0x02, 0x1b, 0x2a),
+            string: c(0x86, 0xae, 0xbc),
             // velgen.py's solver against this theme's own roll.
-            velocity_loud: c(0xff, 0x70, 0x88),
-            velocity_quiet: c(0x19, 0xb4, 0x80),
+            velocity_loud: c(0xfe, 0x7d, 0x3d),
+            velocity_quiet: c(0x3d, 0xa5, 0xff),
             channel_palette: Some(21),
-            dark: dark_of(&[("background", (0x1a, 0x2a, 0x22))]),
+            dark: dark_of(&[("background", (0x05, 0x1a, 0x28))]),
         },
-        // ── Sodium: a city at 3 a.m. from a night bus. An ultraviolet sky
-        // for the band, sodium streetlamps for what sounds, one magenta neon sign
-        // for what is held, and the blue-green of a mercury lamp on the knobs. A
-        // DARK-ground theme like Amber and Phosphor, so the piano lifts its
-        // sharps. Not the retired Dusk (lavender page, violet band, orange key):
-        // this page is black, the band carries twice Zinc's chroma on a bluer
-        // hue, and the magenta and mercury are new. The knobs are mercury rather
-        // than lilac so it never reads as Zinc turned down.
+        // ── Nebula: a rose cloud in a midnight sky, the one dramatic skin of
+        // the sixteen. The band, the strips, the wells and the dark page are
+        // one indigo at four depths, because a sky like that is nearly all sky.
+        // The pressed key is the crimson of the cloud softened to rose: the raw
+        // crimson sat on top of the transport red, and the loudness meter could
+        // no longer be seen going hot. The knobs are the lilac edge where the
+        // rose meets the blue, and the held key and the trace are the teal rim
+        // around it. The page is starlight, a cold blue-white, and the master
+        // is coral so it stays apart from the rose.
         Theme {
-            name: "Sodium".to_owned(),
-            background: c(0x0e, 0x0a, 0x16),
-            white_key: c(0x0e, 0x0a, 0x16),
-            black_key: c(0x06, 0x04, 0x09),
-            key_active: c(0xff, 0x9a, 0x2a),
-            sustain: c(0xe8, 0x5a, 0xd0),
-            key_separator: c(0x2c, 0x1e, 0x44),
-            text: c(0xf0, 0xc8, 0x90),
-            theory_line: c(0x4a, 0x3a, 0x6a),
-            interval_text: c(0xe8, 0xa0, 0xe0),
-            recorder_bg: c(0x24, 0x1b, 0x4f),
-            fx_knob: c(0x6a, 0xd8, 0xc8),
-            master_knob: c(0xff, 0x50, 0x40),
-            varispeed: c(0xf0, 0xc8, 0x90),
-            meter_bg: c(0x06, 0x04, 0x09),
-            scope_draw: c(0xff, 0x9a, 0x2a),
-            fx_strip: c(0x1a, 0x14, 0x40),
-            input_chip: c(0xd0, 0x70, 0xe0),
-            fretboard: c(0x06, 0x04, 0x09),
-            string: c(0x7a, 0x6a, 0x90),
+            name: "Nebula".to_owned(),
+            background: c(0xe7, 0xe2, 0xee),
+            white_key: c(0xe7, 0xe2, 0xee),
+            black_key: c(0x0f, 0x0e, 0x28),
+            key_active: c(0xe0, 0x70, 0x8f),
+            sustain: c(0x3c, 0x8b, 0xad),
+            key_separator: c(0x2c, 0x2a, 0x66),
+            text: c(0xe9, 0xe4, 0xf4),
+            theory_line: c(0x9a, 0x98, 0xbc),
+            interval_text: c(0xc5, 0x8b, 0xd6),
+            recorder_bg: c(0x23, 0x22, 0x48),
+            fx_knob: c(0xc5, 0x8b, 0xd6),
+            master_knob: c(0xff, 0x6a, 0x50),
+            varispeed: c(0xe9, 0xdf, 0xf2),
+            meter_bg: c(0x0b, 0x0b, 0x22),
+            scope_draw: c(0x7c, 0xc4, 0xd8),
+            fx_strip: c(0x27, 0x27, 0x46),
+            input_chip: c(0xe0, 0x70, 0x8f),
+            fretboard: c(0x0f, 0x0e, 0x28),
+            string: c(0x8d, 0x8b, 0xb8),
             // velgen.py's solver against this theme's own roll.
-            velocity_loud: c(0xe5, 0x7c, 0x20),
-            velocity_quiet: c(0xc1, 0x7b, 0xe5),
+            velocity_loud: c(0xff, 0x57, 0x78),
+            velocity_quiet: c(0x1a, 0xa1, 0xbc),
             channel_palette: Some(22),
-            dark: dark_of(&[("background", (0x06, 0x04, 0x09))]),
+            dark: dark_of(&[("background", (0x0f, 0x0e, 0x28))]),
         },
         // ── Kiln: an unglazed flowerpot fresh from a wood-fired kiln.
         // Terracotta paper, soot, and the glow of the firebox. The PAGE is the
         // hero, the only warm page on the menu that is clay rather than cream,
         // held at 0.68 luminance so it still takes the dark ink. The band is
-        // soot and deliberately carries no brick, because Paperback and Urushi
-        // already own the saturated bands between hue 40 and 55. What sounds is
+        // soot and deliberately carries no brick, because Urushi already owns
+        // the saturated red-brown. What sounds is
         // an ember, a full-chroma red-orange: the first cut's firebox orange
-        // sat 5.3 dE from Paperback's key, and the ember is 22 from it and
-        // 18.6 from Woodblock's seal while staying 20 dE off the loudness
-        // meter's hot red. 2.53:1 on the clay is about as far as a key can
+        // was another skin's key to the eye, and the ember is 18.6 from
+        // Woodblock's seal and 26 from Ember's lava while staying 20 dE off
+        // the loudness meter's hot red. 2.53:1 on the clay is about as far as a key can
         // stand off this page, because it must clear 3:1 on the soot and carry
         // its note name, which puts it at 0.22 luminance or more. The knobs are
         // the glow itself rather than cream, and what is held is a deep
@@ -1424,134 +1437,117 @@ pub fn factory() -> Vec<Theme> {
             channel_palette: Some(23),
             dark: dark_of(&[("background", (0x2a, 0x16, 0x12))]),
         },
-        // ── Lapis: a Byzantine ceiling, ground lapis lazuli for the sky and
-        // gold leaf for the stars. The band is ultramarine at hue 295, as
-        // saturated as the chroma ceiling allows (41 against 42): the most
-        // chromatic band on the menu and plainly not Navi's chroma-27 navy. The
-        // page is warm plaster, not Prism's blue-white, which the first cut sat
-        // 0.6 dE from. A pale ultramarine sounds and the gold is held, the
-        // reverse of Storm's yellow key and blue hold; the knobs are a brighter
-        // leaf than the held gold, where the first cut pressed the knobs' own
-        // hex and a pressed key said nothing the knobs did not. The pressed
-        // blue leans violet because a key must clear 3:1 on this band, and a
-        // plain pale blue there is Navi's #7f9bff.
+        // ── Daybreak: a mountain ridge above a sea of cloud, a minute before
+        // the sun. The band is the high sky still holding the night, and the
+        // dark page and the black keys are the charcoal ridge in front of it.
+        // The strips are the shaded side of the cloud, a warm grey, and the
+        // light page is its lit top. The pressed key is first light, the amber
+        // line along the horizon, the readouts are the paler edge of it, and
+        // the knobs are the peach haze just above the ridge. A held key is the
+        // cloud before the light gets to it. Amber stays on what is lit,
+        // because at that hour it is one thin strip in a blue morning.
         Theme {
-            name: "Lapis".to_owned(),
-            background: c(0xef, 0xec, 0xe4),
-            white_key: c(0xef, 0xec, 0xe4),
-            black_key: c(0x14, 0x1a, 0x40),
-            key_active: c(0x8c, 0x8c, 0xff),
-            sustain: c(0xe8, 0xb6, 0x40),
-            key_separator: c(0x2a, 0x34, 0x78),
-            text: c(0xec, 0xe8, 0xdc),
-            theory_line: c(0xa8, 0xaa, 0xbc),
-            interval_text: c(0x2a, 0x3a, 0x9a),
-            recorder_bg: c(0x23, 0x2d, 0x6a),
-            fx_knob: c(0xf8, 0xd0, 0x60),
-            master_knob: c(0xff, 0x6a, 0x5a),
-            varispeed: c(0xf4, 0xe4, 0xb0),
-            meter_bg: c(0x0c, 0x10, 0x30),
-            scope_draw: c(0xf8, 0xe8, 0xa8),
-            fx_strip: c(0x1a, 0x21, 0x52),
-            input_chip: c(0x8c, 0x8c, 0xff),
-            fretboard: c(0x0c, 0x10, 0x30),
-            string: c(0xa8, 0xac, 0xc8),
+            name: "Daybreak".to_owned(),
+            background: c(0xe9, 0xe2, 0xd8),
+            white_key: c(0xe9, 0xe2, 0xd8),
+            black_key: c(0x12, 0x17, 0x1b),
+            key_active: c(0xf4, 0xcb, 0x8a),
+            sustain: c(0x90, 0xa3, 0xb4),
+            key_separator: c(0x3a, 0x4c, 0x5b),
+            text: c(0xf0, 0xe6, 0xd8),
+            theory_line: c(0x6f, 0x7f, 0x8c),
+            interval_text: c(0xe0, 0xbf, 0xa4),
+            recorder_bg: c(0x12, 0x25, 0x37),
+            fx_knob: c(0xe0, 0xbf, 0xa4),
+            master_knob: c(0xee, 0x7f, 0x5c),
+            varispeed: c(0xa9, 0xbb, 0xcb),
+            meter_bg: c(0x08, 0x09, 0x0b),
+            scope_draw: c(0xfb, 0xe3, 0xac),
+            fx_strip: c(0x54, 0x4a, 0x43),
+            input_chip: c(0xc6, 0xc0, 0xba),
+            fretboard: c(0x1a, 0x21, 0x27),
+            string: c(0xc6, 0xc0, 0xba),
             // velgen.py's solver against this theme's own roll.
-            velocity_loud: c(0xfe, 0x72, 0x56),
-            velocity_quiet: c(0x70, 0x9a, 0xfe),
+            velocity_loud: c(0xdd, 0x68, 0x1f),
+            velocity_quiet: c(0x39, 0x8a, 0xee),
             channel_palette: Some(24),
-            dark: dark_of(&[("background", (0x14, 0x1a, 0x40))]),
+            dark: dark_of(&[("background", (0x12, 0x17, 0x1b))]),
         },
-        // ── Chartres: a rose window lit from behind. Cobalt, ruby, emerald
-        // and topaz glass held in lead. A DARK-ground theme (the piano lifts
-        // its sharps) on a neutral lead-black, and a blue-black band, the lead
-        // at night, at 0.022 luminance: below 0.016 the varispeed dial's recess,
-        // the band darkened twice, has no room left (at 0.013 it sat 1.17:1
-        // where a shape wants 1.18). The blue also takes it off Silverface's
-        // grey band, 8.2 dE away.
-        // Blue leads the marks as it leads the strips, because a rose window is
-        // mostly blue glass: cobalt knobs and a paler cobalt trace, ruby sounds,
-        // emerald is held, topaz on the marks. The first cut pressed cobalt and
-        // put emerald on the knobs, and beside an even four-jewel cycle on black
-        // that read as Prism with the lights off. The master is a warm coral so
-        // it does not fight the ruby.
+        // ── Fittonia: nerve plant leaves at night. The dark page is the gap
+        // between the leaves, and the wells and lanes are the teal side of the
+        // leaf itself. The band is the leaf seen through its own veins, a mauve
+        // slate. The pressed key, the trace and the pitch dial are the pink
+        // vein and the knobs are the pale mint one, both kept to marks because
+        // on the plant they are thin lines on a dark ground. A held key is the
+        // small teal leaf at the edge. The page is the mint vein washed almost
+        // to white, so a pink key sits on it the way the vein sits on the leaf.
         Theme {
-            name: "Chartres".to_owned(),
-            background: c(0x0c, 0x0c, 0x0d),
-            white_key: c(0x0c, 0x0c, 0x0d),
-            black_key: c(0x05, 0x05, 0x05),
-            key_active: c(0xe8, 0x57, 0x7e),
-            sustain: c(0x48, 0xd8, 0x90),
-            key_separator: c(0x2a, 0x2c, 0x3a),
-            text: c(0xe8, 0xec, 0xf0),
-            theory_line: c(0x40, 0x44, 0x58),
-            interval_text: c(0xf0, 0xb8, 0x3a),
-            recorder_bg: c(0x24, 0x28, 0x38),
-            fx_knob: c(0x40, 0x70, 0xff),
-            master_knob: c(0xff, 0x7a, 0x50),
-            varispeed: c(0xe8, 0xec, 0xf0),
-            meter_bg: c(0x05, 0x05, 0x05),
-            scope_draw: c(0x7a, 0xa0, 0xff),
-            fx_strip: c(0x1a, 0x1c, 0x28),
-            input_chip: c(0xf0, 0xb8, 0x3a),
-            fretboard: c(0x05, 0x05, 0x05),
-            string: c(0x7a, 0x7e, 0x94),
+            name: "Fittonia".to_owned(),
+            background: c(0xe1, 0xe9, 0xe7),
+            white_key: c(0xe1, 0xe9, 0xe7),
+            black_key: c(0x15, 0x21, 0x2d),
+            key_active: c(0xc7, 0x8f, 0xc4),
+            sustain: c(0x4f, 0x93, 0x84),
+            key_separator: c(0x4d, 0x3f, 0x64),
+            text: c(0xe8, 0xe2, 0xec),
+            theory_line: c(0x92, 0xa0, 0x9e),
+            interval_text: c(0xa2, 0xd3, 0xb8),
+            recorder_bg: c(0x39, 0x2f, 0x47),
+            fx_knob: c(0xa2, 0xd3, 0xb8),
+            master_knob: c(0xf0, 0x68, 0x7c),
+            varispeed: c(0xe6, 0xb8, 0xdc),
+            meter_bg: c(0x0f, 0x25, 0x28),
+            scope_draw: c(0xdc, 0x9f, 0xd0),
+            fx_strip: c(0x1f, 0x2e, 0x3b),
+            input_chip: c(0xc7, 0x8f, 0xc4),
+            fretboard: c(0x15, 0x21, 0x2d),
+            string: c(0x8f, 0x98, 0xa8),
             // velgen.py's solver against this theme's own roll.
-            velocity_loud: c(0xfe, 0x56, 0x72),
-            velocity_quiet: c(0x17, 0xa8, 0x47),
+            velocity_loud: c(0xff, 0x70, 0xa5),
+            velocity_quiet: c(0x19, 0xb5, 0x8e),
             channel_palette: Some(25),
-            dark: dark_of(&[("background", (0x05, 0x05, 0x05))]),
+            dark: dark_of(&[("background", (0x15, 0x21, 0x2d))]),
         },
-        // ── Overprint: a two-colour risograph zine. Fluorescent pink and
-        // federal blue on bright copier paper, a little out of register. The
-        // one new LIGHT desk, so every mark on the band is dark, and it joins
-        // `heart_border`'s charcoal-edge themes. The band is a pale pink ink
-        // wash at 0.72 luminance. The strip is a near-white with a pink cast at
-        // 0.83, and that is a narrow window rather than a taste: a light strip
-        // spends the export window's playhead budget, and at 0.82 its dark-mode
-        // well sat 2.95:1 from the transport red and moved the playhead; at
-        // 0.87 the playhead was safe and a floating panel's field, the strip
-        // walked 30% further toward white, sat 1.04:1 from the panel. 0.83 is
-        // 3.00:1 and 1.05:1, both floors. Not a Porcelain revival: that was a
-        // blue-grey desk with cobalt and violet marks.
-        // A brighter riso blue sounds than the federal on the knobs, because
-        // there is no dark-mode key: one colour has to show on the paper AND on
-        // the dark naturals, and the band's 3:1 caps it at 0.12 luminance. The
-        // federal sat 1.48:1 on the dark naturals, a pressed key that vanished;
-        // this blue on naturals deepened to #1a1030 is 2.86:1. The other drum,
-        // the fluorescent pink, is what is held.
+        // ── Squall: a ship heeling under a parchment sky. The band is the lit
+        // cloud, and the page is the same cloud a little yellower. The strips
+        // are the sea under the hull, and the wells and the dark page the
+        // trough of the wave. The pressed key is the green inside a breaking
+        // wave, deepened so it stands on parchment, and the readouts are the
+        // foam on top of it. The knobs are the slate of the far cloud and the
+        // pitch dial the ship's timber. A held key is the pennant at the
+        // masthead, the one rust red here. A light desk over dark lanes.
         Theme {
-            name: "Overprint".to_owned(),
-            background: c(0xfb, 0xf7, 0xef),
-            white_key: c(0xfb, 0xf7, 0xef),
-            black_key: c(0x1a, 0x10, 0x30),
-            key_active: c(0x2f, 0x52, 0xd8),
-            sustain: c(0xf0, 0x6a, 0xa0),
-            key_separator: c(0xc8, 0xa8, 0xb8),
-            text: c(0x2a, 0x1a, 0x44),
-            theory_line: c(0xc8, 0xb8, 0xc0),
-            interval_text: c(0x1e, 0x35, 0x90),
-            recorder_bg: c(0xf9, 0xd2, 0xe0),
-            fx_knob: c(0x1e, 0x35, 0x90),
-            master_knob: c(0xa8, 0x2a, 0x1a),
-            varispeed: c(0x2a, 0x1a, 0x44),
-            meter_bg: c(0x2a, 0x1a, 0x44),
-            scope_draw: c(0xf9, 0xa8, 0xc8),
-            fx_strip: c(0xf1, 0xe9, 0xee),
-            input_chip: c(0x1e, 0x35, 0x90),
-            fretboard: c(0xc8, 0xa8, 0xb8),
-            string: c(0x4a, 0x3a, 0x5a),
+            name: "Squall".to_owned(),
+            background: c(0xeb, 0xe1, 0xd0),
+            white_key: c(0xeb, 0xe1, 0xd0),
+            black_key: c(0x0c, 0x21, 0x2e),
+            key_active: c(0x24, 0x69, 0x5c),
+            sustain: c(0xd4, 0x63, 0x3a),
+            key_separator: c(0xb0, 0xa5, 0x91),
+            text: c(0x13, 0x26, 0x2f),
+            theory_line: c(0x8f, 0x8a, 0x7c),
+            interval_text: c(0x24, 0x69, 0x5c),
+            recorder_bg: c(0xee, 0xdf, 0xd3),
+            fx_knob: c(0x2c, 0x4d, 0x5d),
+            master_knob: c(0xa8, 0x36, 0x2a),
+            varispeed: c(0x4a, 0x31, 0x24),
+            meter_bg: c(0x0a, 0x24, 0x32),
+            scope_draw: c(0x81, 0xc2, 0xb3),
+            fx_strip: c(0x0e, 0x3e, 0x4f),
+            input_chip: c(0x80, 0xaa, 0x9e),
+            fretboard: c(0x3a, 0x2a, 0x1f),
+            string: c(0xd1, 0xc6, 0xb5),
             // velgen.py's solver against this theme's own roll.
-            velocity_loud: c(0xff, 0xa3, 0xc2),
-            velocity_quiet: c(0xa2, 0xb9, 0xfe),
+            velocity_loud: c(0xff, 0x78, 0x57),
+            velocity_quiet: c(0x19, 0xb5, 0x8b),
             channel_palette: Some(26),
-            dark: dark_of(&[("background", (0x1a, 0x10, 0x30))]),
+            dark: dark_of(&[("background", (0x0c, 0x21, 0x2e))]),
         },
         // ── Woodblock: a woodblock print of a great wave. Prussian blue
-        // on washi paper, and one vermilion seal in the corner. The only band in
-        // the empty arc between hue 210 and 260, and it stays clear of Navi,
-        // Storm and the retired Blueprint by being teal-side Prussian on
-        // warm-grey paper with a red-orange key. The seal sounds; the bokashi
+        // on washi paper, and one vermilion seal in the corner. The band sits
+        // between Salvia's teal and Navi's navy, and it stays clear of both
+        // and of Storm by being teal-side Prussian on warm-grey paper with a
+        // red-orange key. The seal sounds; the bokashi
         // sky is what is held. The seal was lifted a step from #f0623a, which
         // sat 2.98:1 on the band.
         Theme {
@@ -1581,153 +1577,148 @@ pub fn factory() -> Vec<Theme> {
             channel_palette: Some(27),
             dark: dark_of(&[("background", (0x0e, 0x2a, 0x3c))]),
         },
-        // ── Toffee: a 1930s cast-resin radio. Butterscotch cabinet, jade
-        // dial, cherry knobs. A DARK-ground theme (the piano lifts its sharps).
-        // The band is lighter and more saturated than Amber's, about 22 dE off
-        // it, and what sounds is the JADE of the dial, not amber: that is what
-        // keeps it from being an Amber clone. The jade is deepened to 21.9 dE
-        // off Hydra's, and the rest is the radio rather than the menu: the
-        // knobs are the cherry, the master a cream knob so it cannot be taken
-        // for them, what is held is the butterscotch itself and the trace a
-        // cherry glow. The first cut's cream knobs sat 2.7 dE from Ochre's and
-        // its pale hold 4.2 from Amber's. The held butterscotch is as deep as
-        // it can go and stay 1.25:1 off the jade (1.26:1).
+        // ── Lichen: pale flecks on old bark. The band is the bark where the
+        // light catches it, a real umber; the strips are the same bark in
+        // shade, and the wells and the dark page are the cracks. The pressed
+        // key is the lichen, blue-green and chalky, the knobs are its palest,
+        // mintiest edge, and the readouts the brightest fleck. A held key is
+        // freshly broken bark and the pitch dial the dry wood under it. This is
+        // the warm brown of the set, and the lichen stays small on it because
+        // it is small on the tree.
         Theme {
-            name: "Toffee".to_owned(),
-            background: c(0x16, 0x0e, 0x08),
-            white_key: c(0x16, 0x0e, 0x08),
-            black_key: c(0x0a, 0x06, 0x04),
-            key_active: c(0x34, 0xa0, 0x78),
-            sustain: c(0xdc, 0x90, 0x38),
-            key_separator: c(0x3a, 0x24, 0x10),
-            text: c(0xf4, 0xe2, 0xb8),
-            theory_line: c(0x5a, 0x40, 0x20),
-            interval_text: c(0xe8, 0xb0, 0x60),
-            recorder_bg: c(0x4e, 0x2d, 0x04),
-            fx_knob: c(0xf0, 0x5a, 0x5a),
-            master_knob: c(0xf8, 0xec, 0xd0),
-            varispeed: c(0x9e, 0xe8, 0xcc),
-            meter_bg: c(0x0a, 0x06, 0x04),
-            scope_draw: c(0xff, 0x8a, 0x80),
-            fx_strip: c(0x3a, 0x22, 0x04),
-            input_chip: c(0x34, 0xa0, 0x78),
-            fretboard: c(0x0a, 0x06, 0x04),
-            string: c(0x9a, 0x7a, 0x50),
+            name: "Lichen".to_owned(),
+            background: c(0xeb, 0xe2, 0xd8),
+            white_key: c(0xeb, 0xe2, 0xd8),
+            black_key: c(0x1b, 0x14, 0x12),
+            key_active: c(0x84, 0xc3, 0xc8),
+            sustain: c(0xbe, 0x80, 0x55),
+            key_separator: c(0x5a, 0x46, 0x38),
+            text: c(0xef, 0xe4, 0xd6),
+            theory_line: c(0x8a, 0x74, 0x66),
+            interval_text: c(0xb3, 0xd9, 0xd3),
+            recorder_bg: c(0x58, 0x3c, 0x2a),
+            fx_knob: c(0xc3, 0xe2, 0xd2),
+            master_knob: c(0xf5, 0x8a, 0x62),
+            varispeed: c(0xde, 0xb4, 0x8c),
+            meter_bg: c(0x1f, 0x16, 0x13),
+            scope_draw: c(0xab, 0xe4, 0xe5),
+            fx_strip: c(0x3f, 0x2c, 0x22),
+            input_chip: c(0x6e, 0x93, 0x9a),
+            fretboard: c(0x26, 0x1b, 0x17),
+            string: c(0xa8, 0x94, 0x84),
             // velgen.py's solver against this theme's own roll.
-            velocity_loud: c(0xfe, 0x7d, 0x3d),
-            velocity_quiet: c(0x1a, 0xb7, 0x82),
+            velocity_loud: c(0xf7, 0x70, 0x3b),
+            velocity_quiet: c(0x19, 0xa8, 0xb2),
             channel_palette: Some(28),
-            dark: dark_of(&[("background", (0x0a, 0x06, 0x04))]),
+            dark: dark_of(&[("background", (0x1b, 0x14, 0x12))]),
         },
-        // ── Confetti: an 80s Memphis sideboard. Butter laminate, a
-        // mulberry band, and squiggles in teal, pink and lemon. The loud one.
-        // The page is a pale butter far more chromatic than any cream here, and
-        // deliberately not blush: a blush page over a berry band is Valentine's
-        // formula. Teal sounds and pink is held (the measured #ff7a8a sat
-        // 1.14:1 from the teal and is deepened); lemon is the scope and the
-        // pitch dial, on the band only, never a key on butter.
+        // ── Meltwater: boulders in a pool under a glacier. The band is thin
+        // ice with daylight behind it, softened until it stopped looking like a
+        // swimming pool. The page is the same ice paler still, and the dark
+        // page is the mouth of the cave. The strips and the wells are the wet
+        // boulders, greyer than they really are, so a full arrangement stays
+        // quiet. The pressed key is the streak of sand on the near boulder,
+        // deepened to stand on a light band, and the pitch dial is that sand in
+        // shadow. The knobs are the deep ice and a held key the lit water. A
+        // light desk.
         Theme {
-            name: "Confetti".to_owned(),
-            background: c(0xf6, 0xec, 0xbc),
-            white_key: c(0xf6, 0xec, 0xbc),
-            black_key: c(0x2a, 0x0e, 0x24),
-            key_active: c(0x2c, 0xc4, 0xb8),
-            sustain: c(0xf0, 0x58, 0x7a),
-            key_separator: c(0x6a, 0x2a, 0x5a),
-            text: c(0xf8, 0xec, 0xd0),
-            theory_line: c(0xc0, 0xb0, 0x7a),
-            interval_text: c(0x7a, 0x1a, 0x5c),
-            recorder_bg: c(0x4e, 0x1a, 0x44),
-            fx_knob: c(0x6a, 0x8a, 0xf8),
-            master_knob: c(0xff, 0x6a, 0x50),
-            varispeed: c(0xff, 0xd2, 0x3a),
-            meter_bg: c(0x1e, 0x0a, 0x1a),
-            scope_draw: c(0xff, 0xd2, 0x3a),
-            fx_strip: c(0x3c, 0x12, 0x34),
-            input_chip: c(0x2c, 0xc4, 0xb8),
-            fretboard: c(0x1e, 0x0a, 0x1a),
-            string: c(0xc8, 0xa8, 0xb8),
+            name: "Meltwater".to_owned(),
+            background: c(0xdf, 0xeb, 0xec),
+            white_key: c(0xdf, 0xeb, 0xec),
+            black_key: c(0x0a, 0x20, 0x25),
+            key_active: c(0x84, 0x57, 0x2a),
+            sustain: c(0x3f, 0x9f, 0xae),
+            key_separator: c(0x7f, 0xa9, 0xae),
+            text: c(0x0f, 0x2a, 0x30),
+            theory_line: c(0x6f, 0x94, 0x96),
+            interval_text: c(0x02, 0x51, 0x5b),
+            recorder_bg: c(0xb3, 0xd8, 0xde),
+            fx_knob: c(0x02, 0x51, 0x5b),
+            master_knob: c(0x9c, 0x3a, 0x2a),
+            varispeed: c(0x5a, 0x41, 0x28),
+            meter_bg: c(0x0f, 0x24, 0x27),
+            scope_draw: c(0xb2, 0xe4, 0xfa),
+            fx_strip: c(0x35, 0x50, 0x4f),
+            input_chip: c(0x62, 0x9e, 0x90),
+            fretboard: c(0x1f, 0x3a, 0x3a),
+            string: c(0xb9, 0xc8, 0xc2),
             // velgen.py's solver against this theme's own roll.
-            velocity_loud: c(0xfe, 0x56, 0x72),
-            velocity_quiet: c(0x17, 0xa3, 0x9e),
+            velocity_loud: c(0xff, 0x84, 0x3d),
+            velocity_quiet: c(0x1c, 0xb6, 0xc8),
             channel_palette: Some(29),
-            dark: dark_of(&[("background", (0x2a, 0x0e, 0x24))]),
+            dark: dark_of(&[("background", (0x0a, 0x20, 0x25))]),
         },
-        // ── Lamplight: a green glass desk lamp in a dark study. Emerald
-        // shade, brass chain, a warm pool of light on leather. A DARK-ground
-        // theme (the piano lifts its sharps). The band is emerald glass about
-        // 21 dE from Phosphor's, and every mark is WARM so it can never read as
-        // Phosphor: lamplight white sounds, a brighter glass green is held,
-        // oxblood leather on the knobs and brass on the dial and scope. The
-        // leather is as deep as clears 3:1 on the emerald (3.24:1); the first
-        // cut's #e88a74 read as coral, and coral beside a green band is
-        // Malachite's rose. The brass is lighter than a brass wants to be
-        // because #e8c070 sat 24 dE from the gain cap.
+        // ── Dune: a sand slope after sunset, under a violet sky. The band is
+        // the lit sand, a warm taupe, so the skin leads with the ground and is
+        // not one more purple. The wells, the lanes and the dark page are the
+        // shaded side of the same slope, violet going to black. The pressed
+        // key, the knobs and the trace are the pale violet strip over the
+        // horizon, because that strip is the only thing out there that still
+        // shines. A held key is the crest, a step darker than the page so it
+        // shows on pale naturals; the page is the same sand by day, the master
+        // a low coral, the pitch dial bone.
         Theme {
-            name: "Lamplight".to_owned(),
-            background: c(0x0a, 0x12, 0x0e),
-            white_key: c(0x0a, 0x12, 0x0e),
-            black_key: c(0x05, 0x08, 0x06),
-            key_active: c(0xff, 0xe6, 0xa8),
-            sustain: c(0x6f, 0xcf, 0x9a),
-            key_separator: c(0x1a, 0x34, 0x26),
-            text: c(0xf0, 0xe2, 0xc0),
-            theory_line: c(0x2a, 0x4a, 0x36),
-            interval_text: c(0xe8, 0xc0, 0x70),
-            recorder_bg: c(0x00, 0x46, 0x1f),
-            fx_knob: c(0xd0, 0x70, 0x5a),
-            master_knob: c(0xff, 0x5a, 0x6a),
-            varispeed: c(0xf0, 0xd8, 0xa0),
-            meter_bg: c(0x05, 0x08, 0x06),
-            scope_draw: c(0xe8, 0xc0, 0x70),
-            fx_strip: c(0x00, 0x34, 0x16),
-            input_chip: c(0xd0, 0x70, 0x5a),
-            fretboard: c(0x05, 0x08, 0x06),
-            string: c(0x8a, 0x9a, 0x80),
+            name: "Dune".to_owned(),
+            background: c(0xeb, 0xe0, 0xd6),
+            white_key: c(0xeb, 0xe0, 0xd6),
+            black_key: c(0x17, 0x11, 0x25),
+            key_active: c(0xa4, 0x9b, 0xd6),
+            sustain: c(0xa9, 0x85, 0x70),
+            key_separator: c(0x52, 0x46, 0x5c),
+            text: c(0xef, 0xe3, 0xd6),
+            theory_line: c(0xa8, 0x98, 0x8f),
+            interval_text: c(0xdc, 0xc0, 0xa6),
+            recorder_bg: c(0x5b, 0x48, 0x46),
+            fx_knob: c(0xb3, 0xa9, 0xe2),
+            master_knob: c(0xf0, 0x78, 0x5c),
+            varispeed: c(0xea, 0xdf, 0xd2),
+            meter_bg: c(0x1a, 0x13, 0x27),
+            scope_draw: c(0xb9, 0xae, 0xf2),
+            fx_strip: c(0x39, 0x2e, 0x3a),
+            input_chip: c(0xa4, 0x9b, 0xd6),
+            fretboard: c(0x22, 0x1a, 0x30),
+            string: c(0xb7, 0xa7, 0x9c),
             // velgen.py's solver against this theme's own roll.
-            velocity_loud: c(0xfe, 0x72, 0x56),
-            velocity_quiet: c(0x19, 0xb3, 0x66),
+            velocity_loud: c(0xf5, 0x6c, 0x3b),
+            velocity_quiet: c(0x98, 0x85, 0xf7),
             channel_palette: Some(30),
-            dark: dark_of(&[("background", (0x05, 0x08, 0x06))]),
+            dark: dark_of(&[("background", (0x17, 0x11, 0x25))]),
         },
-        // ── Ditto: a spirit-duplicator handout still smelling of solvent.
-        // Aniline violet ink on white copy paper, the purple of every school
-        // worksheet. The page is plain copy white, deliberately not lilac
-        // (Zinc's page and the retired Iris and Dusk were lilac), and the band
-        // is the ink, nudged bluer than the first cut's so it stands 13 dE off
-        // Confetti's mulberry rather than 10.5. Ditto violet sounds and a deep
-        // aniline purple is held: the first cut pressed a hot magenta and held
-        // a pink-white that sat 1.37:1 on the white keys, a held key that looked
-        // unpressed, where this purple is 6.4:1. The knobs are the pale violet
-        // of a fiftieth copy, the pitch dial the one cool mark. Named for the
-        // machine rather than the dye, as the rest of its batch is named for a
-        // thing.
+        // ── Orchid: a star cloud in deep space, lit from inside, and named for
+        // its colour. The band is the plum around the light, and the strips,
+        // the wells, the lanes and the dark page are the same plum going out to
+        // black. The pressed key is the orchid pink of the lit gas. The peach
+        // heart was tried as the pressed key first and vanished on its own
+        // page, so it is the held key instead, deepened, and the timecode. The
+        // knobs are the pale orchid just outside the heart, the pitch dial the
+        // one cool thing here, a blue-green wisp, and the page is the heart
+        // itself, cream with peach in it.
         Theme {
-            name: "Ditto".to_owned(),
-            background: c(0xf6, 0xf5, 0xf2),
-            white_key: c(0xf6, 0xf5, 0xf2),
-            black_key: c(0x2a, 0x12, 0x36),
-            key_active: c(0x9a, 0x7c, 0xff),
-            sustain: c(0x7a, 0x3a, 0xa8),
-            key_separator: c(0x6a, 0x3a, 0x7a),
-            text: c(0xf4, 0xe8, 0xf0),
-            theory_line: c(0xb8, 0xb0, 0xbc),
-            interval_text: c(0x6a, 0x2a, 0x7a),
-            recorder_bg: c(0x45, 0x1f, 0x59),
-            fx_knob: c(0xe8, 0xd0, 0xf0),
-            master_knob: c(0xff, 0x6a, 0x50),
-            varispeed: c(0xa8, 0xe0, 0xd8),
-            meter_bg: c(0x1e, 0x0a, 0x26),
-            scope_draw: c(0xc0, 0xa8, 0xff),
-            fx_strip: c(0x36, 0x16, 0x4a),
-            input_chip: c(0x9a, 0x7c, 0xff),
-            fretboard: c(0x1e, 0x0a, 0x26),
-            string: c(0xb8, 0xa0, 0xc0),
+            name: "Orchid".to_owned(),
+            background: c(0xf4, 0xe2, 0xda),
+            white_key: c(0xf4, 0xe2, 0xda),
+            black_key: c(0x1a, 0x0a, 0x24),
+            key_active: c(0xcb, 0x76, 0xb0),
+            sustain: c(0xe8, 0xa2, 0x7e),
+            key_separator: c(0x64, 0x3c, 0x82),
+            text: c(0xf4, 0xe4, 0xea),
+            theory_line: c(0xb0, 0x9c, 0xac),
+            interval_text: c(0xdd, 0x86, 0xbf),
+            recorder_bg: c(0x46, 0x26, 0x4e),
+            fx_knob: c(0xe1, 0xb6, 0xd0),
+            master_knob: c(0xff, 0x7a, 0x62),
+            varispeed: c(0xa9, 0xc6, 0xc4),
+            meter_bg: c(0x1e, 0x10, 0x24),
+            scope_draw: c(0xf6, 0xc4, 0xc0),
+            fx_strip: c(0x32, 0x1d, 0x3c),
+            input_chip: c(0xcb, 0x76, 0xb0),
+            fretboard: c(0x14, 0x08, 0x1c),
+            string: c(0xa8, 0x90, 0xb4),
             // velgen.py's solver against this theme's own roll.
-            velocity_loud: c(0xff, 0x57, 0x9d),
-            velocity_quiet: c(0x1f, 0x9e, 0xde),
+            velocity_loud: c(0xff, 0x57, 0xa0),
+            velocity_quiet: c(0xaa, 0x81, 0xf0),
             channel_palette: Some(31),
-            dark: dark_of(&[("background", (0x2a, 0x12, 0x36))]),
+            dark: dark_of(&[("background", (0x1a, 0x0a, 0x24))]),
         },
     ]
 }
@@ -1772,13 +1763,61 @@ pub fn user_themes() -> Vec<Theme> {
         .collect()
 }
 
-/// Find a theme by name: factory first, then the user folder. A user theme
-/// that shadows a factory name loses, so "Default" always means Default.
+/// Find a theme by name: factory first, then the user folder, then the ones
+/// that used to ship. A user theme that shadows a factory name loses, so
+/// "Default" always means Default; one that shadows a [`retired`] name wins,
+/// because a file somebody put in that folder is the one they mean.
 pub fn by_name(name: &str) -> Option<Theme> {
     factory()
         .into_iter()
         .find(|t| t.name == name)
         .or_else(|| user_themes().into_iter().find(|t| t.name == name))
+        .or_else(|| retired().into_iter().find(|t| t.name == name))
+}
+
+/// The files in `docs/retired-themes`, in the slot order the themes had.
+///
+/// Each was written by [`Theme::to_json`] from the table in [`factory`] on
+/// the day before it left it.
+const RETIRED: [&str; 16] = [
+    include_str!("../../docs/retired-themes/Ochre.json"),
+    include_str!("../../docs/retired-themes/Centennial.json"),
+    include_str!("../../docs/retired-themes/Zinc.json"),
+    include_str!("../../docs/retired-themes/Moss.json"),
+    include_str!("../../docs/retired-themes/Prism.json"),
+    include_str!("../../docs/retired-themes/Phosphor.json"),
+    include_str!("../../docs/retired-themes/Paperback.json"),
+    include_str!("../../docs/retired-themes/Malachite.json"),
+    include_str!("../../docs/retired-themes/Sodium.json"),
+    include_str!("../../docs/retired-themes/Lapis.json"),
+    include_str!("../../docs/retired-themes/Chartres.json"),
+    include_str!("../../docs/retired-themes/Overprint.json"),
+    include_str!("../../docs/retired-themes/Toffee.json"),
+    include_str!("../../docs/retired-themes/Confetti.json"),
+    include_str!("../../docs/retired-themes/Lamplight.json"),
+    include_str!("../../docs/retired-themes/Ditto.json"),
+];
+
+/// The sixteen themes that left the menu on 2026-12-21, still worn by
+/// anybody who was wearing one.
+///
+/// **A session carries its theme's NAME and nothing else**
+/// (`arrangement::Look`), and the app opens a session every time it starts.
+/// A name nobody can answer for opens as Default, so without this the first
+/// launch after the update would have painted Default over the colours of
+/// everybody wearing one of these, who had changed nothing. They are
+/// answered for here, by [`by_name`] alone: not in the menu and not in the T
+/// cycle, so picking another theme is how you leave one, and the file (or
+/// Save Theme As while it is still on screen) is how it goes back in the
+/// menu.
+///
+/// The seven retired on 2026-09-18 are not here: three months of sessions
+/// have been opened and saved since they left.
+pub fn retired() -> Vec<Theme> {
+    RETIRED
+        .iter()
+        .filter_map(|text| Theme::from_json(text, "retired"))
+        .collect()
 }
 
 /// The example file, written into the user folder the first time the app
@@ -1856,13 +1895,13 @@ pub const EXAMPLE: &str = r##"{
   "_comment5": "channels, the click and the master wear. A number, not a colour,",
   "_comment6": "one palette per factory theme, in the menu's order:",
   "_comment7": "0 Default     1 Valentine   2 Hydra       3 Navi",
-  "_comment8": "4 Mono        5 Ochre       6 Reed        7 Sandstone",
-  "_comment9": "8 Centennial  9 Zinc       10 Celadon    11 Moss",
-  "_comment10": "12 Rhodes    13 Copper    14 Prism      15 Storm",
-  "_comment10b": "16 Amber     17 Phosphor  18 Silverface 19 Urushi",
-  "_comment10c": "20 Paperback 21 Malachite 22 Sodium    23 Kiln",
-  "_comment10d": "24 Lapis     25 Chartres  26 Overprint 27 Woodblock",
-  "_comment10e": "28 Toffee    29 Confetti  30 Lamplight 31 Ditto",
+  "_comment8": "4 Mono        5 Moorland    6 Reed        7 Sandstone",
+  "_comment9": "8 Stillwater  9 Afterglow   10 Celadon    11 Fern",
+  "_comment10": "12 Rhodes     13 Copper     14 Causeway   15 Storm",
+  "_comment10b": "16 Amber      17 Pinewood   18 Silverface 19 Urushi",
+  "_comment10c": "20 Ember      21 Salvia     22 Nebula     23 Kiln",
+  "_comment10d": "24 Daybreak   25 Fittonia   26 Squall     27 Woodblock",
+  "_comment10e": "28 Lichen     29 Meltwater  30 Dune       31 Orchid",
   "_comment11": "It only takes effect while the track menu's palette is on AUTO;",
   "_comment12": "a palette picked by hand there outlives any theme. Leave it out",
   "_comment13": "and the channels keep dressing for whichever theme is applied.",
@@ -1888,17 +1927,14 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_factory_set_is_sixteen_themes_with_default_first() {
+    fn the_factory_set_is_thirty_two_themes_with_default_first() {
         let f = factory();
         // Thirty-two since the 2026-10-08 batch appended thirteen after
-        // Silverface. A count that moves is a slot that moved or a theme
+        // Silverface; the 2026-12-21 sixteen each took a slot that was
+        // already there. A count that moves is a slot that moved or a theme
         // that went missing, and `palette_choice` is saved by slot, so the
         // number is pinned rather than read off the list.
-        assert_eq!(
-            f.len(),
-            32,
-            "Default, fifteen more, the dark two, Silverface, and the thirteen of 2026-10-08"
-        );
+        assert_eq!(f.len(), 32, "a theme was added or lost, not replaced in its slot");
         assert_eq!(f[0].name, "Default");
         // **Default RESTORES rather than declining to speak.** A theme that
         // set nothing left whatever the last theme wrote, so picking Default
@@ -1923,6 +1959,121 @@ mod tests {
         let before = names.len();
         names.dedup();
         assert_eq!(names.len(), before, "duplicate theme name");
+    }
+
+    /// **The sixteen that left the menu on 2026-12-21, as they were.** The
+    /// slot, the dark ground, then every role in `ROLES` order, copied out of
+    /// `factory()`'s own source the day before they left it. The files are
+    /// what a person drops back in; this is what they are held to.
+    const RETIRED_AS_SHIPPED: [(&str, i64, &str, &str); 16] = [
+        ("Ochre", 5, "1e1a12", "f1ede2 f1ede2 1e1a12 8ab0d8 2e3a7a 8a7030 f4ecd6 \
+             a89460 f0d080 5a4111 ecdcb0 ff7a6a 8ab0d8 241c0e \
+             f0b830 4a3510 8ab0d8 241c0e c8b070 fe7d3d 709ffe"),
+        ("Centennial", 8, "26262a", "f2f1ee f2f1ee 26262a 6f5515 3f4a55 9a9aa0 1f1f23 \
+             8e8e96 6f5714 b6b6bc 725716 9c3226 35506e 2a2a2e \
+             d8b45a d5d5da 5d6b78 3a3a40 c9c9cf ffa3ab 47d067"),
+        ("Zinc", 9, "1a1622", "e8e4ee e8e4ee 1a1622 b9a8e0 b08430 4a4060 e8e4ee \
+             6a5f80 c9b8e8 332a45 bfb0e0 ff5a6a 78c8d8 1a1622 \
+             cbb8f0 282036 8f7fb8 1a1622 a09ab0 ff7088 19b394"),
+        ("Moss", 11, "131a12", "e4ead9 e4ead9 131a12 8fc46a b07f28 2c3a26 e4ead9 \
+             6b7d5e b9cf9a 2f4029 8fc46a e86a4a d8cfa8 161f13 \
+             a8d878 26331f 7fae94 1d2718 9aa88c ff8a3d 1bbe9d"),
+        ("Prism", 14, "18181c", "eeeef2 eeeef2 18181c 38b8f0 f050b0 35353c ecece8 \
+             8a8a92 f0c020 35353c f0c020 ff4040 e6e6ec 1c1c20 \
+             50e070 28282e f08a30 1c1c20 a0a0a8 ff7070 21a7eb"),
+        ("Phosphor", 17, "050705", "0b0e0a 0b0e0a 050705 a3e048 d2a36c 222c1e c8e8b0 \
+             3a4834 9ac084 1c2c16 8fae3f e05840 c8e8b0 050705 \
+             a3e048 162212 6fae3f 050705 6a8060 e88c40 48a888"),
+        ("Paperback", 20, "1e140e", "f5f3ee f5f3ee 1e140e ff8a3a 5a8ae0 8a5a3a f2e6cc \
+             b0a898 c04a14 74381a ffcc9c ff6a5a 9cc0f8 24140c \
+             9cc0f8 5e2c14 ff8a3a 24140c c8b8a0 fa753c 19b24c"),
+        ("Malachite", 21, "1a2a22", "f3ecec f3ecec 1a2a22 ff86a4 2fa070 2a5a44 e8f4ec \
+             b0a4a6 1a6a4a 00543c c4ecd0 ff7080 f0b8c8 0c1e16 \
+             ff86a4 003e2c ff86a4 0c1e16 a8c8b8 ff7088 19b480"),
+        ("Sodium", 22, "060409", "0e0a16 0e0a16 060409 ff9a2a e85ad0 2c1e44 f0c890 \
+             4a3a6a e8a0e0 241b4f 6ad8c8 ff5040 f0c890 060409 \
+             ff9a2a 1a1440 d070e0 060409 7a6a90 e57c20 c17be5"),
+        ("Lapis", 24, "141a40", "efece4 efece4 141a40 8c8cff e8b640 2a3478 ece8dc \
+             a8aabc 2a3a9a 232d6a f8d060 ff6a5a f4e4b0 0c1030 \
+             f8e8a8 1a2152 8c8cff 0c1030 a8acc8 fe7256 709afe"),
+        ("Chartres", 25, "050505", "0c0c0d 0c0c0d 050505 e8577e 48d890 2a2c3a e8ecf0 \
+             404458 f0b83a 242838 4070ff ff7a50 e8ecf0 050505 \
+             7aa0ff 1a1c28 f0b83a 050505 7a7e94 fe5672 17a847"),
+        ("Overprint", 26, "1a1030", "fbf7ef fbf7ef 1a1030 2f52d8 f06aa0 c8a8b8 2a1a44 \
+             c8b8c0 1e3590 f9d2e0 1e3590 a82a1a 2a1a44 2a1a44 \
+             f9a8c8 f1e9ee 1e3590 c8a8b8 4a3a5a ffa3c2 a2b9fe"),
+        ("Toffee", 28, "0a0604", "160e08 160e08 0a0604 34a078 dc9038 3a2410 f4e2b8 \
+             5a4020 e8b060 4e2d04 f05a5a f8ecd0 9ee8cc 0a0604 \
+             ff8a80 3a2204 34a078 0a0604 9a7a50 fe7d3d 1ab782"),
+        ("Confetti", 29, "2a0e24", "f6ecbc f6ecbc 2a0e24 2cc4b8 f0587a 6a2a5a f8ecd0 \
+             c0b07a 7a1a5c 4e1a44 6a8af8 ff6a50 ffd23a 1e0a1a \
+             ffd23a 3c1234 2cc4b8 1e0a1a c8a8b8 fe5672 17a39e"),
+        ("Lamplight", 30, "050806", "0a120e 0a120e 050806 ffe6a8 6fcf9a 1a3426 f0e2c0 \
+             2a4a36 e8c070 00461f d0705a ff5a6a f0d8a0 050806 \
+             e8c070 003416 d0705a 050806 8a9a80 fe7256 19b366"),
+        ("Ditto", 31, "2a1236", "f6f5f2 f6f5f2 2a1236 9a7cff 7a3aa8 6a3a7a f4e8f0 \
+             b8b0bc 6a2a7a 451f59 e8d0f0 ff6a50 a8e0d8 1e0a26 \
+             c0a8ff 36164a 9a7cff 1e0a26 b8a0c0 ff579d 1f9ede"),
+    ];
+
+    /// **A retired theme's file is the theme, to the byte.** Each of the
+    /// sixteen files in `docs/retired-themes` reads back as every role the
+    /// table held, its slot and its dark ground, and is exactly what the app
+    /// itself writes for that theme, so one dropped into the themes folder is
+    /// the skin that left. None of them is in the menu under its old name.
+    ///
+    /// Revert check: change one digit in any of the files and its role fails
+    /// here by name.
+    #[test]
+    fn every_retired_theme_file_is_the_theme_that_left() {
+        let files = retired();
+        assert_eq!(files.len(), RETIRED.len(), "a retired theme's file does not parse");
+        for ((file, text), (name, slot, ground, roles)) in
+            files.iter().zip(RETIRED).zip(RETIRED_AS_SHIPPED)
+        {
+            assert_eq!(file.name, name);
+            assert_eq!(file.channel_palette, Some(slot), "{name} names another row");
+            let want: Vec<&str> = roles.split_whitespace().collect();
+            assert_eq!(want.len(), ROLES.len(), "{name}'s row here does not name every role");
+            for (role, hex) in ROLES.iter().zip(want) {
+                assert_eq!(
+                    file.role(role).map(|c| c.to_hex()),
+                    Some(format!("#{hex}")),
+                    "{name} came back with another {role}"
+                );
+            }
+            assert_eq!(file.dark.len(), 1, "{name} names more for dark mode than its ground");
+            assert_eq!(file.dark["background"].to_hex(), format!("#{ground}"), "{name}'s dark ground");
+            assert_eq!(text, format!("{}\n", file.to_json()), "{name}'s file is not what the app writes");
+            assert!(
+                factory().iter().all(|t| t.name != name),
+                "{name} is in the menu and among the retired"
+            );
+        }
+    }
+
+    /// **Factory, then the folder, then the retired.** A retired name still
+    /// answers with the theme that wore it; a file of the same name in the
+    /// user folder answers first, because somebody put it there; and neither
+    /// is offered by the factory list or the folder's on its own.
+    ///
+    /// Revert check: without the last `or_else` in `by_name` the first
+    /// assertion finds nobody of that name.
+    #[test]
+    fn a_retired_name_still_finds_its_theme_and_a_file_of_that_name_wins() {
+        for (name, ..) in RETIRED_AS_SHIPPED {
+            let t = by_name(name).unwrap_or_else(|| panic!("nobody answers for {name}"));
+            assert_eq!(t.name, name);
+        }
+        let shipped = by_name("Toffee").expect("Toffee");
+        let mine = Theme { sustain: c(0x12, 0x34, 0x56), ..shipped.clone() };
+        let path = mine.save().expect("the test's themes folder takes a file");
+        let found = by_name("Toffee").expect("Toffee");
+        let listed = user_themes().iter().filter(|t| t.name == "Toffee").count();
+        std::fs::remove_file(path).expect("the test's own file");
+        assert_eq!(found, mine, "the shipped Toffee answered over the one in the folder");
+        assert_eq!(listed, 1, "a file dropped in the folder is not in the menu's list");
+        assert_eq!(by_name("Toffee"), Some(shipped), "the shipped one did not come back");
     }
 
     /// **A theme that does not name a palette is a theme the channels

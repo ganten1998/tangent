@@ -21,7 +21,7 @@ of its range; a gradient whose ends measure the same is not one.
 
 The owner's instruction is red for the loudest and green for the quietest on
 the Default theme, and a per-theme pair after that. The HUE FAMILY is kept
-across all sixteen — hot for loud, cool for quiet — for the reason the record
+across all of them (hot for loud, cool for quiet) for the reason the record
 light and the playhead are the same red in every theme: a meaning that changes
 with the wallpaper is a meaning learned twice. What each theme chooses is
 WHICH hot and WHICH cool, so the pair sits in its own palette instead of being
@@ -33,7 +33,7 @@ Legibility is not solved here, and deliberately. `midi_editor::velocity_ink`
 pushes whatever colour it is handed away from the roll until it clears the
 floor, the same way `arrangement_panel::redder_of` does for the playhead — so a
 USER theme naming two bad colours still gets a readable lane. This script
-designs the sixteen that ship, and the Rust test proves they need no push on
+designs the ones that ship, and the Rust test proves they need no push on
 their own themes, which is what makes them *chosen* rather than *corrected*.
 
 Usage:
@@ -205,7 +205,7 @@ def solve(hue, faces, sat=0.86, ceiling=None):
     return best[1], best[2]
 
 
-# ── the sixteen, by identity ───────────────────────────────────────────────
+# ── the pairs, by identity ─────────────────────────────────────────────────
 #
 # A hot hue and a cool one per theme, named for what the theme already is.
 # Default is the owner's own instruction — red loudest, green quietest — and
@@ -216,37 +216,37 @@ HUES = {
     "Hydra":      (18, 158),   # its coral against its seafoam
     "Navi":       (8, 168),    # warm red on navy, cyan-green back
     "Mono":       (0, 130),    # neutral theme keeps the canonical pair
-    "Ochre":      (20, 220),   # brick against ultramarine, a fresco's pair
     "Reed":       (10, 100),   # the script's coral, the sage
     "Sandstone":  (12, 104),   # brick and moss, for a warm paper roll
-    "Centennial": (355, 134),  # a flat red and a flat green, like the theme
-    "Zinc":       (350, 168),  # a red for the brass, a green for the patina
     "Celadon":    (340, 158),  # plum-red and the glaze's own green
-    "Moss":       (24, 168),   # rust, and a cool green that is NOT the roll
     "Rhodes":     (6, 156),    # red over warm brown, jade back
     "Copper":     (16, 164),   # copper-red against its teal
-    "Prism":      (0, 200),    # the red cap and the cyan cap
     "Storm":      (8, 216),    # red against storm blue
-    "Amber":      (12, 160),   # red-orange, and the same teal Phosphor keeps
-    "Phosphor":   (27, 160),   # the console's orange and its teal
+    "Amber":      (12, 160),   # red-orange against a cool teal
     "Silverface": (12, 190),   # the jewel's glow and the script's turquoise
-    # The 2026-10-08 batch, slots 19..31.
+    # What is still here of the 2026-10-08 batch.
     "Urushi":     (8, 150),    # vermilion, and the pine of the scope
-    "Paperback":  (18, 140),   # the fiction orange, the crime green
-    "Malachite":  (350, 160),  # rose quartz against the stone's green
-    "Sodium":     (28, 280),   # the streetlamp against the ultraviolet sky
     "Kiln":       (16, 150),   # the ember and the ash glaze
-    "Lapis":      (10, 222),   # a red for the gold, the ultramarine back
-    "Chartres":   (350, 140),  # ruby glass and emerald glass
-    "Overprint":  (340, 225),  # the two drums: fluorescent pink, federal blue
     "Woodblock":  (12, 200),   # the seal and the wave
-    "Toffee":     (20, 160),   # cherry against the jade dial
-    "Confetti":   (350, 178),  # Memphis pink and Memphis teal
-    "Lamplight":  (10, 150),   # oxblood leather and the green glass shade
-    "Ditto":      (335, 200),  # aniline magenta and the duplicator's faded blue
-    # The 2026-09-18 redo retired Studio (14, 96), Aurora (338, 148),
-    # Blueprint (20, 176), Porcelain (348, 146), Dusk (344, 170) and Iris
-    # (330, 140); their pairs went with them.
+    # The 2026-12-21 sixteen, in slot order: each skin's own warm and cool.
+    "Moorland":   (350, 140),  # heather pink against the wet green of the hill
+    "Stillwater": (14, 208),   # autumn russet and the mountain's blue
+    "Afterglow":  (354, 212),  # the coral horizon and the blue under it
+    "Fern":       (18, 134),   # a dry frond and a live one
+    "Causeway":   (12, 204),   # the dawn and the water in the rock pools
+    "Pinewood":   (28, 172),   # the lamp and the needles
+    "Ember":      (22, 226),   # the drip and the smoke
+    "Salvia":     (20, 208),   # the butterfly's rust and the petal's blue
+    "Nebula":     (348, 190),  # the rose cloud and its teal rim
+    "Daybreak":   (23, 213),   # first light and the sky above it
+    "Fittonia":   (338, 165),  # the pink vein and the mint one
+    "Squall":     (12, 164),   # the pennant and the foam
+    "Lichen":     (17, 184),   # broken bark and the lichen on it
+    "Meltwater":  (22, 186),   # wet sand and the ice
+    "Dune":       (16, 250),   # warm sand and the violet sky
+    "Orchid":     (334, 262),  # the lit cloud's pink and its shade
+    # A retired theme's pair goes with it, into the file it is kept as
+    # (docs/retired-themes, for the sixteen that left on 2026-12-21).
 }
 
 

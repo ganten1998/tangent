@@ -516,12 +516,15 @@ fn over(c: Color32, ground: Color32) -> Color32 {
 /// colour, the other intervals from `interval_text`, the open-string letter
 /// and the octave arrow from the lit dot, the damped-string crosses and the
 /// caption from the wood. But a theme paints the board, and a role chosen
-/// next to one ground lands on another: Centennial's chord colour is a
-/// near-black chosen for its pale band, and its board is `#3a3a40`, so the
-/// root was 1.3:1. Same rule as `chord_strip::label_ink`: kept when it
+/// next to one ground lands on another: Squall's chord colour is a
+/// near-black chosen for its pale band, and its board is `#3a2a1f`, so the
+/// root would be 1.1:1. Same rule as `chord_strip::label_ink`: kept when it
 /// reads, otherwise walked off the ground (`distinct_surface_at`), and if a
 /// mid-tone ground stops that walk short, the ground's own ink.
-fn ink_on(asked: Color32, ground: Color32) -> Color32 {
+///
+/// `pub(crate)` for the mixer's chips, which are the same case: a theme role
+/// with a word on it (`mixer_panel::chip_inks`).
+pub(crate) fn ink_on(asked: Color32, ground: Color32) -> Color32 {
     use crate::recorder_panel::{contrast_ratio, distinct_surface_at, INK_DARK, INK_LIGHT};
     let asked = over(asked, ground);
     let out = distinct_surface_at(asked, ground, 4.5);
@@ -1868,7 +1871,9 @@ mod tests {
     /// crosses, and the caption. Measured from what `draw` PAINTS, ground and
     /// ink both, at 4.5:1.
     ///
-    /// Centennial wrote its root `R` in `#1f1f23` on its `#3a3a40` board.
+    /// The light bands are the hard case: their chord colour is chosen for
+    /// the band and Squall's is 1.14:1 on its own board. The theme this was
+    /// written for (Centennial, retired since) was 1.3:1.
     #[test]
     fn every_theme_writes_the_neck_in_ink_its_ground_can_carry() {
         use crate::recorder_panel::contrast_ratio;

@@ -557,9 +557,9 @@ const CARD_FLOOR: f32 = 1.6;
 /// And how far the meter's empty track has to stand off the card.
 ///
 /// The panel's own well is "a step away from the ink", which is the right
-/// look and has nowhere to go on the extremes: on Phosphor's near-black card
-/// a recessed well is 1.09:1 from the card and on Porcelain's near-white one
-/// it is 1.08:1 — a meter whose empty half is invisible, so a bar at 10% reads
+/// look and has nowhere to go on the extremes: on a near-black card a
+/// recessed well was measured at 1.09:1 from the card and on a near-white one
+/// at 1.08:1, a meter whose empty half is invisible, so a bar at 10% reads
 /// as a bar at 100%. Where the well cannot recede, `distinct_surface_at` lifts
 /// it instead.
 const TRACK_FLOOR: f32 = 1.35;

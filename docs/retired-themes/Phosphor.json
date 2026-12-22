@@ -1,0 +1,28 @@
+{
+  "name": "Phosphor",
+  "white_key": "#0b0e0a",
+  "black_key": "#050705",
+  "key_active": "#a3e048",
+  "sustain": "#d2a36c",
+  "key_separator": "#222c1e",
+  "text": "#c8e8b0",
+  "theory_line": "#3a4834",
+  "interval_text": "#9ac084",
+  "recorder_bg": "#1c2c16",
+  "fx_knob": "#8fae3f",
+  "master_knob": "#e05840",
+  "varispeed": "#c8e8b0",
+  "velocity_loud": "#e88c40",
+  "velocity_quiet": "#48a888",
+  "meter_bg": "#050705",
+  "scope_draw": "#a3e048",
+  "fx_strip": "#162212",
+  "background": "#0b0e0a",
+  "input_chip": "#6fae3f",
+  "fretboard": "#050705",
+  "string": "#6a8060",
+  "channel_palette": 17,
+  "dark": {
+    "background": "#050705"
+  }
+}

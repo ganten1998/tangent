@@ -1,0 +1,28 @@
+{
+  "name": "Paperback",
+  "white_key": "#f5f3ee",
+  "black_key": "#1e140e",
+  "key_active": "#ff8a3a",
+  "sustain": "#5a8ae0",
+  "key_separator": "#8a5a3a",
+  "text": "#f2e6cc",
+  "theory_line": "#b0a898",
+  "interval_text": "#c04a14",
+  "recorder_bg": "#74381a",
+  "fx_knob": "#ffcc9c",
+  "master_knob": "#ff6a5a",
+  "varispeed": "#9cc0f8",
+  "velocity_loud": "#fa753c",
+  "velocity_quiet": "#19b24c",
+  "meter_bg": "#24140c",
+  "scope_draw": "#9cc0f8",
+  "fx_strip": "#5e2c14",
+  "background": "#f5f3ee",
+  "input_chip": "#ff8a3a",
+  "fretboard": "#24140c",
+  "string": "#c8b8a0",
+  "channel_palette": 20,
+  "dark": {
+    "background": "#1e140e"
+  }
+}

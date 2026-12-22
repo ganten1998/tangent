@@ -8549,31 +8549,29 @@ impl TangentApp {
         self.monitor_rect = rect;
     }
 
-    /// **The heart's outline, by theme.** Measured against the fill
-    /// everywhere — see `recorder_panel::heart_border` — except on
-    /// Centennial, where the owner asked for "a dark either gray or black or
-    /// charcoal border around the heart always": the measured pick goes
-    /// white on that theme's reds, and white is the one thing the heart on
-    /// that particular panel must not wear. Charcoal rather than black so it
-    /// reads as an edge on the wave's darkest colours too, and always,
-    /// whichever mode.
+    /// **The heart's outline.** Measured against the fill (see
+    /// `recorder_panel::heart_border`), except on a LIGHT band, where it is
+    /// always charcoal.
     ///
-    /// **And on Sandstone and Celadon, for the same reason.** Both are light
-    /// bands, so `heart_tint` darkens the fill to clear them and the measured
-    /// pick then goes near-white - an outline drawn in almost the band's own
-    /// colour. The owner: "sandstone and celadon have heart border colors
-    /// that are near white, and illegible -- make them dark". The edge only,
-    /// and nothing else about either theme. Overprint (2026-10-08) is the
-    /// fourth light band, a pale pink wash, and takes the same edge for
-    /// the same reason rather than waiting to be photographed.
+    /// The owner met this three times. On the first light desk: "a dark
+    /// either gray or black or charcoal border around the heart always",
+    /// because the measured pick went white on that theme's reds. Then
+    /// "sandstone and celadon have heart border colors that are near white,
+    /// and illegible -- make them dark". It is one fault: on a light band
+    /// `heart_tint` darkens the fill to clear the band, the measured pick
+    /// then goes near-white, and that is an outline in the band's own
+    /// colour. Charcoal rather than black so it reads as an edge on the
+    /// wave's darkest colours too, whichever mode.
+    ///
+    /// **So the band is what is asked, and not the theme's name.** This was
+    /// a list of four names, which every new light theme had to be added to
+    /// by somebody who remembered, and which a user's own light theme was
+    /// never on. A band that takes the dark ink is a light band.
     fn heart_border(&self, fill: egui::Color32) -> egui::Color32 {
-        if matches!(
-            self.settings.theme_name.as_str(),
-            "Centennial" | "Sandstone" | "Celadon" | "Overprint"
-        ) {
-            egui::Color32::from_rgb(0x2b, 0x2b, 0x2e)
-        } else {
+        if recorder_panel::wants_light_ink(recorder_panel::palette(&self.settings).bg) {
             recorder_panel::heart_border(fill)
+        } else {
+            egui::Color32::from_rgb(0x2b, 0x2b, 0x2e)
         }
     }
 
@@ -11637,7 +11635,9 @@ impl TangentApp {
         // A name that has gone - a user theme whose file was deleted, or a
         // document from another machine - falls back to the factory default,
         // which is what every other theme lookup in this app does and is the
-        // one theme that always exists.
+        // one theme that always exists. A theme that used to SHIP has not
+        // gone: `by_name` still answers for those (`theme::retired`), or
+        // every update that changes the menu would repaint somebody's desk.
         if let Some(l) = d.look.as_ref() {
             self.settings.palette_auto = l.palette_auto;
             match crate::theme::by_name(&l.theme) {
@@ -32525,8 +32525,10 @@ fn matches_stock(d: &crate::arrangement::DeskSnap, shipped: &[(usize, &str)]) ->
     ///
     /// **By NAME, not by index.** The user folder can gain or lose a file
     /// between two presses, and an index into a list that changed underneath
-    /// would jump somewhere arbitrary. A name that has gone starts the cycle
-    /// again at Default, which is the one theme that always exists.
+    /// would jump somewhere arbitrary. A name that is not in the list starts
+    /// the cycle again at Default, which is the one theme that always exists;
+    /// that is also where T goes from a theme that left the menu, and undo
+    /// goes back to it.
     fn cycle_theme(&mut self) {
         let mut all = crate::theme::factory();
         all.extend(crate::theme::user_themes());
@@ -45351,7 +45353,7 @@ impl TangentApp {
         // always zero pixels wide and nobody saw it. A
         // window somebody can drag is almost never at the layout's own aspect,
         // so the gap is now on screen most of the time — and a black frame
-        // round a Porcelain or Centennial desk reads as a rendering fault
+        // round a light desk reads as a rendering fault
         // rather than as letterboxing.
         //
         // `themed_bg` is the same resolution the keyboard's own ground uses:
@@ -75083,43 +75085,52 @@ mod tests {
         }
     }
 
-    /// **The heart on Centennial wears charcoal, whatever its fill.** The
-    /// owner's word: "a dark either gray or black or charcoal border around
-    /// the heart in centennial always". Everywhere else the outline is the
-    /// measured pick, which on a dark fill is white — so the check is that
-    /// a fill that would take white anywhere else takes charcoal here.
+    /// **The heart on a light band wears charcoal, whatever its fill.** The
+    /// owner's word, of the first light desk this app had: "a dark either
+    /// gray or black or charcoal border around the heart always". Everywhere
+    /// else the outline is the measured pick, which on a dark fill is white,
+    /// so the check is that a fill that would take white on a dark band takes
+    /// charcoal on a light one, over every factory theme, and that the edge
+    /// can be seen on the band it lands on.
+    ///
+    /// Revert check: put the list of names back in `heart_border` and
+    /// Stillwater, the first light band that was never on it, fails here.
     #[test]
-    fn the_heart_on_centennial_always_wears_a_dark_edge() {
+    fn the_heart_on_every_light_band_wears_a_dark_edge() {
         let (_ctx, mut app) = headless(Caps::DESKTOP);
+        let charcoal = egui::Color32::from_rgb(0x2b, 0x2b, 0x2e);
         let dark_fill = egui::Color32::from_rgb(0x30, 0x10, 0x10);
-        app.settings.theme_name = "Default".to_owned();
-        assert_eq!(
-            app.heart_border(dark_fill),
-            recorder_panel::heart_border(dark_fill),
-            "off Centennial the outline is the measured pick"
-        );
         assert_ne!(
             recorder_panel::heart_border(dark_fill),
-            egui::Color32::from_rgb(0x2b, 0x2b, 0x2e),
+            charcoal,
             "the fixture's fill has to be one the measurement would edge in white"
         );
-        // Sandstone and Celadon too: light bands, where the measured pick on
-        // their darkened fills was a near-white edge nobody could see. And
-        // Overprint, the light band the 2026-10-08 batch added.
-        for theme in ["Centennial", "Sandstone", "Celadon", "Overprint"] {
-            assert!(
-                crate::theme::factory().iter().any(|t| t.name == theme),
-                "{theme} is not a factory theme any more - this test names it"
-            );
-            app.settings.theme_name = theme.to_owned();
-            for fill in [dark_fill, egui::Color32::from_rgb(0xe0, 0x40, 0x40), egui::Color32::WHITE] {
-                assert_eq!(
-                    app.heart_border(fill),
-                    egui::Color32::from_rgb(0x2b, 0x2b, 0x2e),
-                    "on {theme} a {fill:?} heart lost its charcoal edge"
-                );
+        let mut light = Vec::new();
+        for theme in crate::theme::factory() {
+            theme.apply(&mut app.settings);
+            for dark in [false, true] {
+                app.settings.dark_mode = dark;
+                let band = recorder_panel::palette(&app.settings).bg;
+                let is_light = recorder_panel::luminance(band) > 0.5;
+                for fill in [dark_fill, egui::Color32::from_rgb(0xe0, 0x40, 0x40), egui::Color32::WHITE] {
+                    let want = if is_light { charcoal } else { recorder_panel::heart_border(fill) };
+                    assert_eq!(app.heart_border(fill), want, "{}: a {fill:?} heart", theme.name);
+                }
+                if is_light {
+                    assert!(
+                        recorder_panel::contrast_ratio(charcoal, band) >= 4.5,
+                        "{}: the edge is lost in the band",
+                        theme.name
+                    );
+                }
+                if is_light && !dark {
+                    light.push(theme.name.clone());
+                }
             }
         }
+        // Named, so a new light band says so here rather than arriving
+        // unannounced.
+        assert_eq!(light, ["Sandstone", "Stillwater", "Celadon", "Squall", "Meltwater"]);
     }
 
     /// Throwaway probe, the reconcile probe's shape (see desktop.rs): what
@@ -78839,8 +78850,8 @@ mod tests {").expect("the tests module")];
             app.open_unit_face(app.row_bay(0, 0).expect("row 0's first bay"));
             pointer_frame(&ctx, &mut app, Vec::new());
             let all = crate::theme::factory();
-            // Wherever the shipped theme sits in the list — it is Centennial
-            // now, and this used to assume the first entry.
+            // Wherever the shipped theme sits in the list: it has not always
+            // been the first entry, and this used to assume it was.
             let from = all
                 .iter()
                 .position(|t| t.name == app.settings.theme_name)
@@ -79079,8 +79090,8 @@ mod tests {").expect("the tests module")];
             "a plugin window took the main window's keys while it was focused"
         );
         // **From wherever the shipped theme sits, not from the top of the
-        // list.** The default moved to Centennial and this read `all[1]`,
-        // which was only ever right while Default shipped first.
+        // list.** The app once shipped wearing another theme and this read
+        // `all[1]`, which is only right while Default ships first.
         let from = all
             .iter()
             .position(|t| t.name == app.settings.theme_name)
@@ -87321,7 +87332,7 @@ mod velocity_selection_tests {
 
 #[cfg(test)]
 mod folder_tests {
-    use super::tests::headless;
+    use super::tests::{headless, headless_with};
     use super::*;
 
 
@@ -87845,6 +87856,70 @@ mod folder_tests {
         // match is not a document with unsaved changes, and an asterisk here
         // would be one on every project ever opened.
         assert!(!app.project_dirty_exact(), "the project opened dirty");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// **Somebody wearing a theme that left the menu is still wearing it.**
+    ///
+    /// The 2026-12-21 batch took sixteen themes out of the factory list. The
+    /// settings file holds every colour, so it cannot lose them, but a
+    /// session holds the theme's NAME alone and the app opens a session every
+    /// time it starts: a name nobody answers for was opened as Default, over
+    /// the colours the settings had just put back. For all sixteen, then: the
+    /// settings come back from the file as they went in; the session opens in
+    /// the skin that left, both modes; the menu offers the whole factory list
+    /// with nothing greyed as worn, and does not list the old skin; T goes to
+    /// Default and nowhere arbitrary; and one undo wears the old skin again.
+    ///
+    /// Revert check: take the `retired` line out of `theme::by_name` and the
+    /// session opens in Default ("Ochre opened as Default").
+    #[test]
+    fn a_theme_that_left_the_menu_is_still_worn_by_whoever_wore_it() {
+        let root = tests::project_scratch("retiredskins");
+        let retired = crate::theme::retired();
+        assert_eq!(retired.len(), 16, "a retired theme's file does not parse");
+        for old in retired {
+            let name = old.name.clone();
+            // The last run of the version that had it: worn, saved, closed.
+            let was = {
+                let (_ctx, mut app) = headless_with(Caps::DESKTOP, Settings::default());
+                old.apply(&mut app.settings);
+                app.settings.save();
+                app.settings.clone()
+            };
+            let worn = |s: &Settings| crate::theme::Theme::capture(&s.theme_name, s);
+            assert_eq!(worn(&was), old, "{name}: the fixture is not wearing it");
+            let doc = crate::arrangement::doc_in(&root.join(&name));
+            std::fs::create_dir_all(root.join(&name)).expect("project dir");
+            let mut arr = crate::arrangement::Arrangement::default();
+            arr.desk = Some(TangentApp::desk_snapshot_of(&was));
+            arr.save_to(&doc);
+
+            // The next launch.
+            let loaded = Settings::load();
+            assert_eq!(worn(&loaded), old, "{name}: the settings file lost its colours");
+            let (ctx, mut app) = headless_with(Caps::DESKTOP, loaded);
+            app.open_project(&doc);
+            assert_eq!(app.settings.theme_name, name, "{name} opened as {}", app.settings.theme_name);
+            assert_eq!(worn(&app.settings), old, "{name}: the session opened in other colours");
+
+            // The menu.
+            let view = app.menu_view();
+            assert_eq!(view.theme_name, name);
+            assert_eq!(view.factory_themes.len(), 32);
+            assert!(
+                view.factory_themes.iter().chain(&view.user_themes).all(|t| *t != name),
+                "{name} is in the menu, where it no longer lives"
+            );
+
+            // T, and back.
+            app.arr_save_edits();
+            app.commit_view_change();
+            app.apply_key_action(&ctx, keys::KeyAction::CycleTheme);
+            assert_eq!(app.settings.theme_name, "Default", "{name}: T went somewhere arbitrary");
+            app.undo();
+            assert_eq!(worn(&app.settings), old, "{name}: undo did not wear it again");
+        }
         let _ = std::fs::remove_dir_all(&root);
     }
 

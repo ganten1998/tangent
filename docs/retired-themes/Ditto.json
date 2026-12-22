@@ -1,0 +1,28 @@
+{
+  "name": "Ditto",
+  "white_key": "#f6f5f2",
+  "black_key": "#2a1236",
+  "key_active": "#9a7cff",
+  "sustain": "#7a3aa8",
+  "key_separator": "#6a3a7a",
+  "text": "#f4e8f0",
+  "theory_line": "#b8b0bc",
+  "interval_text": "#6a2a7a",
+  "recorder_bg": "#451f59",
+  "fx_knob": "#e8d0f0",
+  "master_knob": "#ff6a50",
+  "varispeed": "#a8e0d8",
+  "velocity_loud": "#ff579d",
+  "velocity_quiet": "#1f9ede",
+  "meter_bg": "#1e0a26",
+  "scope_draw": "#c0a8ff",
+  "fx_strip": "#36164a",
+  "background": "#f6f5f2",
+  "input_chip": "#9a7cff",
+  "fretboard": "#1e0a26",
+  "string": "#b8a0c0",
+  "channel_palette": 31,
+  "dark": {
+    "background": "#2a1236"
+  }
+}

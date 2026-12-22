@@ -1,0 +1,28 @@
+{
+  "name": "Toffee",
+  "white_key": "#160e08",
+  "black_key": "#0a0604",
+  "key_active": "#34a078",
+  "sustain": "#dc9038",
+  "key_separator": "#3a2410",
+  "text": "#f4e2b8",
+  "theory_line": "#5a4020",
+  "interval_text": "#e8b060",
+  "recorder_bg": "#4e2d04",
+  "fx_knob": "#f05a5a",
+  "master_knob": "#f8ecd0",
+  "varispeed": "#9ee8cc",
+  "velocity_loud": "#fe7d3d",
+  "velocity_quiet": "#1ab782",
+  "meter_bg": "#0a0604",
+  "scope_draw": "#ff8a80",
+  "fx_strip": "#3a2204",
+  "background": "#160e08",
+  "input_chip": "#34a078",
+  "fretboard": "#0a0604",
+  "string": "#9a7a50",
+  "channel_palette": 28,
+  "dark": {
+    "background": "#0a0604"
+  }
+}

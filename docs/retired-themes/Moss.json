@@ -1,0 +1,28 @@
+{
+  "name": "Moss",
+  "white_key": "#e4ead9",
+  "black_key": "#131a12",
+  "key_active": "#8fc46a",
+  "sustain": "#b07f28",
+  "key_separator": "#2c3a26",
+  "text": "#e4ead9",
+  "theory_line": "#6b7d5e",
+  "interval_text": "#b9cf9a",
+  "recorder_bg": "#2f4029",
+  "fx_knob": "#8fc46a",
+  "master_knob": "#e86a4a",
+  "varispeed": "#d8cfa8",
+  "velocity_loud": "#ff8a3d",
+  "velocity_quiet": "#1bbe9d",
+  "meter_bg": "#161f13",
+  "scope_draw": "#a8d878",
+  "fx_strip": "#26331f",
+  "background": "#e4ead9",
+  "input_chip": "#7fae94",
+  "fretboard": "#1d2718",
+  "string": "#9aa88c",
+  "channel_palette": 11,
+  "dark": {
+    "background": "#131a12"
+  }
+}
