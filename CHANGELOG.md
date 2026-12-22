@@ -369,7 +369,10 @@ Versions 1.x are the original Python/Qt app; 2.x is the Rust rewrite.
   with them; a lit one is brighter, or deeper on the pale skins, by enough to
   tell without the colour, in every skin. The cassette is a cassette, TAP is a
   key in the tempo knob's orange, and in a small window the detail goes and
-  the signs stay.
+  the signs stay. They answer the hand as well: a thin lip lights round the one
+  the pointer is on, and a pressed one goes down into its well and darkens
+  until you let go. Only a button that would do something lights up, and a
+  recorded video never shows it.
 - **The theory band's elements are framed.** The circle of fifths, the
   Tonnetz, the harmonic triangles and the sheet music each stand in a frame of
   their own, with clear ground between them, in the skin's own line colour.

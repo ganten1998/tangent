@@ -180,6 +180,12 @@ impl Mat {
         Self { crown_hi: toward(self.face, Color32::WHITE, t), ..self }
     }
 
+    /// The same part pushed in: a hollow is lit along its foot, where the light
+    /// still reaches, and dark along its top.
+    pub fn turned(self) -> Self {
+        Self { hi: self.lo, lo: self.hi, crown_hi: self.crown_lo, crown_lo: self.crown_hi, ..self }
+    }
+
     /// The same part in another wall.
     pub fn walled(self, wall: Color32) -> Self {
         Self { wall, ..self }
@@ -243,6 +249,12 @@ impl Cast {
             r.extend_with(v.pos);
             r
         })
+    }
+
+    /// The paint itself, for a test to read the tones off.
+    #[cfg(test)]
+    pub fn mesh(&self) -> &Mesh {
+        &self.mesh
     }
 
     #[cfg(test)]
@@ -311,6 +323,35 @@ impl Cast {
         let b = self.ring(s, h - grow, 0.0, |v, _| toward(foot, top, 0.5 - 0.5 * v.y));
         self.bridge(a, b, n);
         self.cap(b, n, s.c, toward(top, foot, 0.5));
+    }
+
+    /// A silhouette in one colour, `dy` lower than it is. Behind a part that
+    /// has gone down into a well, and a little above it, this is the shade on
+    /// the wall it has left.
+    pub fn flat_at(&mut self, s: &Sil, dy: f32, c: Color32) {
+        let (n, h) = (s.pts.len(), self.px * 0.5);
+        let a = self.ring(s, -h, dy, |_, _| Color32::TRANSPARENT);
+        let b = self.ring(s, h, dy, |_, _| c);
+        self.bridge(a, b, n);
+        self.cap(b, n, s.c + Vec2::new(0.0, dy), c);
+    }
+
+    /// **A line round a silhouette**, `gap` clear of it and `w` wide, each
+    /// place on it in the tone of the way it faces. Both belong on the pixel
+    /// grid, as a rail's width does.
+    pub fn line(&mut self, s: &Sil, gap: f32, w: f32, tone: impl Fn(Vec2) -> Color32) {
+        let (n, h, px) = (s.pts.len(), self.px * 0.5, self.px);
+        let mut last = self.ring(s, -(gap + w + h), 0.0, |_, _| Color32::TRANSPARENT);
+        let mut to = |me: &mut Self, out: f32, tone: &dyn Fn(Vec2) -> Color32| {
+            let r = me.ring(s, -out, 0.0, |v, _| tone(v));
+            me.bridge(last, r, n);
+            last = r;
+        };
+        to(self, gap + w - h, &tone);
+        if w > px * 1.5 {
+            to(self, gap + h, &tone);
+        }
+        to(self, gap - h, &|_| Color32::TRANSPARENT);
     }
 
     /// The part itself: wall, chamfer, face. `grow` moves the whole of it

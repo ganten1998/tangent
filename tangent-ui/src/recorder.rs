@@ -362,6 +362,12 @@ pub struct RecorderView<'a> {
     /// A Play waiting on a count's downbeat - see
     /// [`RecorderState::play_pending`]. Appended.
     pub play_pending: bool,
+    /// **The transport button under the hand, and whether it is down.** The
+    /// app works it out (`TangentApp::sense_row`); the band draws it and asks
+    /// nothing. Not [`Self::pointer`], which is only where the hand is and is
+    /// the analyzer's. `None` on the compositor's copy: a film has no hand in
+    /// it. Appended.
+    pub touch: Option<crate::recorder_panel::RowTouch>,
 }
 
 /// The band timeline's overview of the ARRANGEMENT: every clip as a block
@@ -461,6 +467,7 @@ impl RecorderView<'_> {
             tempo_held: false,
             count_beat: None,
             play_pending: false,
+            touch: None,
         }
     }
 }
@@ -1980,6 +1987,7 @@ impl RecorderState {
             tempo_held: self.tempo_held(),
             count_beat: self.count_beat,
             play_pending: self.play_pending,
+            touch: None,
             gr_db: self.gr_db,
             dest: &self.dest,
             project_dest: &self.project_dest,
