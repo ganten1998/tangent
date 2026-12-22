@@ -13639,6 +13639,12 @@ struct Renderer {
     /// and the input's own sends to buses close with the room as its knob
     /// does: a bus processes, so past it nothing could be taken back out.
     input_dry: Vec<f32>,
+    /// What `input_dry` owes to chunks still to come: the subtrahend of an
+    /// input whose folders' racks delay it ([`DryLine`]).
+    dry_line: DryLine,
+    /// The same for the share of it its folders send to the effects bus,
+    /// which `mix_monitor` takes off the bus before the bus runs.
+    aux_dry_line: DryLine,
     /// Whether the room and the take differ this block — in CONTENT, because
     /// monitoring is withholding an input, or in TREATMENT, because a live
     /// input is being played through and the speakers take the chain that does
@@ -15689,6 +15695,10 @@ impl Renderer {
             // the input's stretch (`VsNow::steps`).
             self.vs_chunk_from = done;
             self.mix_monitor(n, at, rolling);
+            // What the room's subtrahend owes this chunk from chunks before
+            // it (`DryLine`): after the monitor pass on every road it takes,
+            // and before the bus and the room read either buffer.
+            self.take_dry_lines(n);
             self.mix_preview(n);
             // The drumpad, upstream of the bus return, the room split and
             // the master — so the pads are limited, mastered, heard and
@@ -17086,6 +17096,12 @@ impl Renderer {
         // `Renderer::motor_stage`, whose hold lets go for one): no ring, no
         // player.
         self.room_tracking = false;
+        // The room's subtrahend starts every chunk empty, on every road out
+        // of here: what the lines hold for this chunk is added after
+        // (`take_dry_lines`), ring or no ring.
+        if let Some(dry) = self.input_dry.get_mut(..frames * TAP_CHANNELS) {
+            dry.fill(0.0);
+        }
         // **And no channel's board belongs to the room until this pass says
         // so.** Cleared here rather than beside `board_ran` at the head of
         // the chunk, because this is the only writer: an interface that is
@@ -17609,9 +17625,6 @@ impl Renderer {
         let room_target = if monitoring { 1.0 } else { 0.0 };
         let frames_got = got / ch_in;
         let n = frames.min(frames_got);
-        if let Some(dry) = self.input_dry.get_mut(..frames * TAP_CHANNELS) {
-            dry.fill(0.0);
-        }
         // The room's slew is the room's, not any one channel's: it moves once
         // per frame however many inputs are open, or four inputs would each
         // drag it a quarter of the way and the fade would depend on how many
@@ -18158,6 +18171,11 @@ impl Renderer {
                     (planned.unwrap_or(chain), self.folder_send_gain(lane))
                 }
             };
+            // **How late its folders' racks make it, which is how far ahead
+            // its subtrahend is written** (`DryLine`); what the line cannot
+            // reach is said (`Shared::room_residue`) and not followed.
+            let chain_late = self.folder_chain_latency(lane) as usize;
+            let late = chain_late.min(DryLine::reach(frames));
             for i in 0..n {
                 // The room's own slew, advanced here rather than above: it
                 // moves once per frame however many inputs are open, and
@@ -18212,8 +18230,12 @@ impl Renderer {
                     // The room's subtrahend, ADDED to rather than written:
                     // four inputs share one buffer and the last one to run
                     // would otherwise be the only one the speakers were spared.
-                    if let Some(d) = self.input_dry.get_mut(at + c) {
-                        *d += src * keep_out * held[c.min(1)];
+                    if late == 0 {
+                        if let Some(d) = self.input_dry.get_mut(at + c) {
+                            *d += src * keep_out * held[c.min(1)];
+                        }
+                    } else {
+                        self.dry_line.add(late, i, c, src * keep_out * held[c.min(1)]);
                     }
                     // Post-fader, like every other send here, and closed with
                     // the room: a channel nobody can hear must not arrive back
@@ -18221,8 +18243,18 @@ impl Renderer {
                     // folders' sends too**: the fold sends the group's sum,
                     // withheld share and all, so that share is taken off the
                     // bus here, before the bus runs.
-                    if let Some(a) = self.aux.get_mut(at + c) {
-                        *a += src * send * heard_now - src * keep_out * folder_sent[c.min(1)];
+                    // The share its folders send is the group's sum after
+                    // their racks, so it comes off the bus as late as they
+                    // make it, like the subtrahend above.
+                    if late == 0 {
+                        if let Some(a) = self.aux.get_mut(at + c) {
+                            *a += src * send * heard_now - src * keep_out * folder_sent[c.min(1)];
+                        }
+                    } else {
+                        if let Some(a) = self.aux.get_mut(at + c) {
+                            *a += src * send * heard_now;
+                        }
+                        self.aux_dry_line.add(late, i, c, src * keep_out * folder_sent[c.min(1)]);
                     }
                 }
             }
@@ -18232,7 +18264,7 @@ impl Renderer {
             // not mended (`Shared::room_residue`). Asked where the chunk
             // ends, past the slews, of an input that is on the bus at all.
             if live && 1.0 - room * room_in > 0.5 {
-                residue = residue.max(self.folder_chain_latency(lane));
+                residue = residue.max(u32::try_from(chain_late - late).unwrap_or(u32::MAX));
             }
             // **And the input's share of its strip's sends**: what it put on
             // the bus, post-fader as the line above made it, and before its
@@ -26821,6 +26853,26 @@ impl Renderer {
         self.spine.lanes.get(ch).and_then(Option::as_deref).map_or(1.0, |l| l.peek().channel_gain)
     }
 
+    /// **What has come due of the room's delayed subtrahend**
+    /// ([`DryLine`]): into `input_dry`, and off the effects bus, for the
+    /// chunk's `frames`. Run once a chunk straight after `mix_monitor`,
+    /// whichever road that took out, so a line is emptied for the frames
+    /// after its input went away as well.
+    fn take_dry_lines(&mut self, frames: usize) {
+        let dry = &mut self.input_dry;
+        self.dry_line.take(frames, |i, c, v| {
+            if let Some(d) = dry.get_mut(i * TAP_CHANNELS + c) {
+                *d += v;
+            }
+        });
+        let aux = &mut self.aux;
+        self.aux_dry_line.take(frames, |i, c, v| {
+            if let Some(a) = aux.get_mut(i * TAP_CHANNELS + c) {
+                *a -= v;
+            }
+        });
+    }
+
     /// **How late the folders above a lane make its audio**, in frames: the
     /// latency of each one's two racks, summed up the chain, the folder
     /// itself first for a folder's own strip. The walk `folder_chain_gain`
@@ -27909,6 +27961,80 @@ const STEM_TAPS: usize = 8;
 /// the device's block in flight beside it, as the scratch has always been
 /// (`widest * 4096`).
 const MONITOR_SCRATCH_FRAMES: usize = 4096;
+
+/// **The room's subtrahend, written ahead of time.**
+///
+/// The room keeps an input out by taking it off the mix
+/// (`Renderer::input_dry`), and what it takes off is the input as it ENTERS
+/// the desk. Under a folder whose rack delays, the mix holds that input
+/// late by the rack's latency, so the two did not meet: the speakers played
+/// the input against itself, a comb up to 6 dB louder than the input let in
+/// (`docs/design/withheld-folder-residue.md`, the measurement). So an
+/// input under such a chain writes its subtrahend into this line as many
+/// frames ahead as the chain is late, and each chunk takes out of the line
+/// what has come due: the dry input leaves the mix at the moment the
+/// rack's output of it arrives.
+///
+/// Exact for a rack that only delays. For one that also changes the sound
+/// the room is left with what it changed, in time, which is what a rack
+/// that does not delay has always left.
+///
+/// A ring of [`DRY_LINE`] frames, interleaved like the mix. A chain later
+/// than the ring can reach is written at the ring's reach and the rest is
+/// reported (`Shared::room_residue`). Built with the renderer; the callback
+/// adds, takes and moves an index.
+struct DryLine {
+    buf: Vec<f32>,
+    /// The ring's frame for the first frame of the chunk being made.
+    at: usize,
+    /// How many frames from `at` hold something: a line nobody writes costs
+    /// the chunk an index and nothing else.
+    ahead: usize,
+}
+
+/// The ring's length in frames, a power of two: 0.68 s at 48 kHz, which is
+/// past any latency a rack on this desk reports.
+const DRY_LINE: usize = 1 << 15;
+
+impl DryLine {
+    fn new() -> Self {
+        Self { buf: vec![0.0; DRY_LINE * TAP_CHANNELS], at: 0, ahead: 0 }
+    }
+
+    /// The furthest ahead a chunk of `frames` may write.
+    fn reach(frames: usize) -> usize {
+        DRY_LINE.saturating_sub(frames.max(1))
+    }
+
+    /// Add `v` to channel `c` of the frame `late` frames after the chunk's
+    /// frame `i`. `late + i` must be under [`DRY_LINE`] (see `reach`).
+    #[inline]
+    fn add(&mut self, late: usize, i: usize, c: usize, v: f32) {
+        let frame = (self.at + late + i) & (DRY_LINE - 1);
+        if let Some(cell) = self.buf.get_mut(frame * TAP_CHANNELS + c) {
+            *cell += v;
+        }
+        self.ahead = self.ahead.max(late + i + 1);
+    }
+
+    /// Hand over what has come due in a chunk of `frames`, as `(frame,
+    /// channel, value)`, and move on by the chunk.
+    fn take(&mut self, frames: usize, mut out: impl FnMut(usize, usize, f32)) {
+        for i in 0..frames.min(self.ahead) {
+            let frame = (self.at + i) & (DRY_LINE - 1);
+            for c in 0..TAP_CHANNELS {
+                if let Some(cell) = self.buf.get_mut(frame * TAP_CHANNELS + c) {
+                    let v = std::mem::take(cell);
+                    if v != 0.0 {
+                        out(i, c, v);
+                    }
+                }
+            }
+        }
+        self.at = (self.at + frames) & (DRY_LINE - 1);
+        self.ahead = self.ahead.saturating_sub(frames);
+    }
+}
 
 /// **The monitor ring's way down to rest**: the block it was handed late,
 /// let go of once a second of reads has shown that nothing needed it.
@@ -29567,6 +29693,8 @@ impl Engine {
             room_effects: crate::effects::Effects::new_live(rate as f32),
             room: vec![0.0; MAX_BLOCK as usize * TAP_CHANNELS],
             input_dry: vec![0.0; MAX_BLOCK as usize * TAP_CHANNELS],
+            dry_line: DryLine::new(),
+            aux_dry_line: DryLine::new(),
             room_live: false,
             room_withholds: false,
             room_road: RoomRoad::OneMix,
@@ -37123,6 +37251,8 @@ mod tests {
             room_effects: crate::effects::Effects::new_live(RATE as f32),
             room: vec![0.0; MAX_BLOCK as usize * TAP_CHANNELS],
             input_dry: vec![0.0; MAX_BLOCK as usize * TAP_CHANNELS],
+            dry_line: DryLine::new(),
+            aux_dry_line: DryLine::new(),
             room_live: false,
             room_withholds: false,
             room_road: RoomRoad::OneMix,
@@ -65565,16 +65695,16 @@ mod tape_motor {
     }
 
     /// **The engine says when the room is playing a kept-out input against
-    /// itself, and only then.** The owner's desk in miniature (an armed
-    /// input on a track inside a folder): with the denoiser on the folder's
-    /// rack, its lookahead up, and monitoring off, `Engine::room_residue`
-    /// answers the rack's own delay, 3 ms of frames. With monitoring on, with
-    /// no rack, and with the same rack on another lane, it answers 0: those
-    /// are the three desks the measurement below finds silent. The host
-    /// writes the change into the log (`desktop.rs`, beside the rest's
-    /// line), which is the whole use of it. Revert check, performed: with
-    /// the store at the foot of `mix_monitor` taken out, the first assertion
-    /// fails at 0 frames.
+    /// itself, and a delay it follows is not that.** The owner's desk in
+    /// miniature (an armed input on a track inside a folder), the denoiser
+    /// on the folder's rack with its lookahead up, monitoring off: this
+    /// answered the rack's 3 ms of frames while the room played the input
+    /// combed. The subtrahend is written that far ahead now (`DryLine`), the
+    /// room is silent (the tests below), and `Engine::room_residue` answers
+    /// 0 there as it does with monitoring on, with no rack and with the rack
+    /// on another lane. What it still reports is a chain later than the line
+    /// can reach, which `the_dry_line_holds_what_it_is_given_until_it_is_due`
+    /// pins from the line's side.
     #[test]
     fn the_engine_says_when_the_room_plays_a_kept_out_input_against_itself() {
         const FOLDER: usize = 4;
@@ -65633,11 +65763,263 @@ mod tape_motor {
             }
             e.room_residue()
         };
-        let three_ms = RATE * 3 / 1000;
-        assert_eq!(said(false, Some(FOLDER)), three_ms, "an input kept out under a delaying folder rack was not reported");
+        assert_eq!(said(false, Some(FOLDER)), 0, "a delay the room's subtrahend follows was reported as a fault");
         assert_eq!(said(true, Some(FOLDER)), 0, "an input the room hears was reported as played against itself");
         assert_eq!(said(false, None), 0, "an input kept out under no rack was reported");
         assert_eq!(said(false, Some(LANE)), 0, "a delaying rack on another lane was reported");
+    }
+
+    /// **The owner's desk in miniature, for the room's delayed subtrahend**
+    /// (`DryLine`): an armed input on [`TRACK`], built-in units in bay 0 of
+    /// the lanes `racks` names, the folders `parents` gives as (child,
+    /// parent), a 500 Hz clip on `clip_on` with the song rolling, and an
+    /// input sine of `input` (hertz, level). `run` plays it and answers the
+    /// last second of what the speakers got and of what the take got, left
+    /// side.
+    struct KeptOut {
+        monitor: bool,
+        racks: Vec<(usize, &'static str, Option<Vec<u8>>)>,
+        parents: Vec<(usize, usize)>,
+        clip_on: Option<usize>,
+        input: (f64, f64),
+    }
+
+    impl KeptOut {
+        fn run(&self) -> (Vec<f32>, Vec<f32>) {
+            use crate::desk_plan::{InLane, LaneFlags};
+            use crate::engine_bridge::{InputRow, InputStream, LaneAt, PickTable};
+            use tangent_record::audio::{ChannelPick, Picks};
+            use tangent_ui::desk_id::TrackId;
+            let mut e = Engine::offline(RATE, Timebase::new()).expect("an offline engine needs no device");
+            e.settle_offline();
+            let parent_of = |s: usize| self.parents.iter().find(|(c, _)| *c == s).map(|(_, p)| Slot(*p as u32));
+            let lanes: Vec<InLane> = (0..LEGACY_LANES)
+                .map(|s| InLane {
+                    slot: Slot(s as u32),
+                    gen: e.lane_gen(Slot(s as u32)).expect("a lane at every slot"),
+                    flags: if s == TRACK { LaneFlags::ARMED | LaneFlags::MIDI_OFF } else { LaneFlags::MIDI_OFF },
+                    parent: parent_of(s),
+                    punch: None,
+                    midi: tangent_ui::recorder::MidiRoute::EVERYTHING,
+                    pick: None,
+                })
+                .collect();
+            e.publish_plan(&PlanInputs { lanes, ..PlanInputs::default() }).expect("the plan goes");
+            e.settle_offline();
+            if let Some(lane) = self.clip_on {
+                let clip = tone(500.0, 12.0, RATE);
+                let len = clip.frames() as u64;
+                e.set_clips(vec![Placed { clip, strip: lane, start: 0, offset: 0, len, fade_in: 0, fade_out: 0, gain: 1.0 }]);
+            }
+            for (seat, path, state) in &self.racks {
+                e.load_insert(*seat, 0, Some(Path::new(path)), state.as_deref())
+                    .expect("the unit loads")
+                    .expect("and is seated");
+            }
+            let rows: Vec<InputRow> = (0..LEGACY_LANES)
+                .map(|i| InputRow {
+                    id: TrackId(i as u32),
+                    audio: i == TRACK,
+                    spec: (i == TRACK).then_some(ChannelPick::Mono(0)),
+                    armed: i == TRACK,
+                })
+                .collect();
+            let stream = InputStream { device_channels: Some(1), picks: Picks::EVERYTHING };
+            let mut table = PickTable::default();
+            table.bind(&rows, &stream);
+            e.set_monitor_on(self.monitor);
+            let mut tap = e.take_recorder_tap().expect("a take tap");
+            let (mut tx, rx) = RingBuffer::<f32>::new(RATE as usize);
+            e.set_monitor(Some((rx, 1, vec![1u8].into_boxed_slice(), PASS as u32, Picks::EVERYTHING)));
+            let lane_of = |id: TrackId| {
+                let slot = Slot(id.0);
+                e.lane_gen(slot).map(|gen| LaneAt { slot, gen })
+            };
+            let monitor_table = table.monitor(lane_of);
+            e.set_monitor_inputs(&monitor_table, &Picks::EVERYTHING);
+            let mut t = Transport::new();
+            if self.clip_on.is_some() {
+                t.toggle_play();
+            }
+            let (hz, level) = self.input;
+            let (mut fed, mut room, mut take, mut taped) = (0usize, Vec::new(), Vec::new(), Vec::new());
+            let passes = 3 * RATE as usize / PASS;
+            for pass in 0..passes {
+                for _ in 0..PASS {
+                    let v = (std::f64::consts::TAU * hz * fed as f64 / f64::from(RATE)).sin() * level;
+                    let _ = tx.push(v as f32);
+                    fed += 1;
+                }
+                let p = one(&mut e, &mut t, PASS);
+                taped.clear();
+                tap.drain(&mut taped);
+                // The last second, long past every fade and every unit's
+                // own settling.
+                if pass >= passes - RATE as usize / PASS {
+                    room.extend(p.out.chunks_exact(2).map(|f| f[0]));
+                    take.extend(taped.chunks_exact(2).map(|f| f[0]));
+                }
+            }
+            (room, take)
+        }
+    }
+
+    fn rms_of(x: &[f32]) -> f64 {
+        (x.iter().map(|v| f64::from(*v) * f64::from(*v)).sum::<f64>() / x.len().max(1) as f64).sqrt()
+    }
+
+    fn db_of(x: f64, against: f64) -> f64 {
+        20.0 * (x.max(1e-12) / against.max(1e-12)).log10()
+    }
+
+    /// **An input the room is told to leave out is out of the room, through
+    /// a folder rack that delays it.** The fault of
+    /// `docs/design/withheld-folder-residue.md`, closed: with the denoiser on
+    /// the folder's rack, its lookahead up (3 ms), and monitoring off, the
+    /// speakers played the input against itself, +6.0 dB of its monitored
+    /// level at 167, 500 and 2,500 Hz. With the subtrahend written as far
+    /// ahead as the rack is late (`DryLine`) each tone is at least 80 dB
+    /// under the same room with monitoring on. Then two more desks: the
+    /// folder inside a second folder with a denoiser of its own (the
+    /// latencies add), and a Tape holding 1,200 frames on another lane (the
+    /// desk's alignment target moves and the live road does not).
+    /// Revert check, performed: with `late` held at 0 in `mix_monitor` the
+    /// first tone fails at +6.0 dB.
+    #[test]
+    fn a_kept_out_input_under_a_delaying_folder_rack_is_out_of_the_room() {
+        use crate::builtin_fx::{spec_for, state_text, DENOISE_PATH, TAPE_PATH};
+        const FOLDER: usize = 4;
+        const OUTER: usize = 3;
+        let still_tape = {
+            let spec = spec_for(TAPE_PATH).expect("a built-in");
+            let mut v = spec.defaults();
+            for (i, x) in [(0, 0.0), (3, 0.0), (4, 0.0), (7, 0.0), (9, 1.0)] {
+                v[i] = x;
+            }
+            state_text(spec, &v, &[]).into_bytes()
+        };
+        let desks: [(&str, Vec<(usize, &'static str, Option<Vec<u8>>)>, Vec<(usize, usize)>); 3] = [
+            ("one folder", vec![(FOLDER, DENOISE_PATH, None)], vec![(TRACK, FOLDER)]),
+            (
+                "a folder in a folder",
+                vec![(FOLDER, DENOISE_PATH, None), (OUTER, DENOISE_PATH, None)],
+                vec![(TRACK, FOLDER), (FOLDER, OUTER)],
+            ),
+            (
+                "one folder, a Tape on another lane",
+                vec![(FOLDER, DENOISE_PATH, None), (LANE, TAPE_PATH, Some(still_tape))],
+                vec![(TRACK, FOLDER)],
+            ),
+        ];
+        for (name, racks, parents) in desks {
+            for hz in [167.0, 330.0, 500.0, 1_000.0, 2_500.0] {
+                let desk = |monitor: bool| KeptOut { monitor, racks: racks.clone(), parents: parents.clone(), clip_on: None, input: (hz, 0.1) };
+                let heard = rms_of(&desk(true).run().0);
+                let kept_out = rms_of(&desk(false).run().0);
+                assert!(heard > 1e-3, "{name}, {hz} Hz: the input was not heard with monitoring on ({heard}), so nothing was proved");
+                let db = db_of(kept_out, heard);
+                assert!(
+                    db <= -80.0,
+                    "{name}, {hz} Hz: with monitoring off the speakers play the input at {db:+.1} dB of its monitored level"
+                );
+            }
+        }
+    }
+
+    /// **A clip beside a kept-out input is heard as if the input were not
+    /// there.** An overdub: the folder holds a track playing a 500 Hz clip
+    /// and the armed track, its rack the denoiser with its lookahead up,
+    /// monitoring off. The rack runs on the two together, and the room
+    /// takes the input back out in time: what the speakers play with the
+    /// input sounding and with it silent differ by under -80 dB of the
+    /// input's monitored level, and the clip is there in both. Revert check,
+    /// performed: with `late` held at 0 the difference is -24.0 dB, the
+    /// 3 ms comb's level at this input's 330 Hz.
+    #[test]
+    fn a_clip_beside_a_kept_out_input_is_heard_as_if_the_input_were_not_there() {
+        use crate::builtin_fx::DENOISE_PATH;
+        const FOLDER: usize = 0;
+        let desk = |monitor: bool, clip: bool, level: f64| KeptOut {
+            monitor,
+            racks: vec![(FOLDER, DENOISE_PATH, None)],
+            parents: vec![(LANE, FOLDER), (TRACK, FOLDER)],
+            clip_on: clip.then_some(LANE),
+            input: (330.0, level),
+        };
+        let with_input = desk(false, true, 0.1).run().0;
+        let without = desk(false, true, 0.0).run().0;
+        let heard = rms_of(&desk(true, false, 0.1).run().0);
+        assert!(heard > 1e-3, "the input was not heard with monitoring on ({heard}), so nothing was proved");
+        assert!(rms_of(&without) > 1e-3, "the clip was not heard ({}), so nothing was proved", rms_of(&without));
+        let left: Vec<f32> = with_input.iter().zip(&without).map(|(a, b)| a - b).collect();
+        let db = db_of(rms_of(&left), heard);
+        assert!(db <= -80.0, "beside a clip, the kept-out input is in the speakers at {db:+.1} dB of its monitored level");
+    }
+
+    /// **What is recorded does not depend on what the room is told.** The
+    /// take of the same desk with monitoring off and with it on: the input
+    /// under its folder's rack is in both, the same to within rounding
+    /// (the room's road takes the subtrahend out of the mix and puts the
+    /// same buffer back). A pin, true before the subtrahend was delayed and
+    /// after: mute decides the take, monitoring decides only the room.
+    #[test]
+    fn the_take_holds_a_kept_out_input_as_it_holds_a_heard_one() {
+        use crate::builtin_fx::DENOISE_PATH;
+        const FOLDER: usize = 4;
+        let desk = |monitor: bool| KeptOut {
+            monitor,
+            racks: vec![(FOLDER, DENOISE_PATH, None)],
+            parents: vec![(TRACK, FOLDER)],
+            clip_on: None,
+            input: (330.0, 0.1),
+        };
+        let (off, on) = (desk(false).run().1, desk(true).run().1);
+        assert!(rms_of(&on) > 1e-3, "the take holds no input ({}), so nothing was proved", rms_of(&on));
+        let differ: Vec<f32> = off.iter().zip(&on).map(|(a, b)| a - b).collect();
+        let db = db_of(rms_of(&differ), rms_of(&on));
+        assert!(db <= -100.0, "the take with monitoring off differs from the take with it on by {db:+.1} dB");
+    }
+
+    /// **The line holds what it is given until it is due, and no longer**
+    /// (`DryLine`): a value written `late` frames ahead of a chunk's frame
+    /// comes out in the chunk that reaches it, at the frame it was written
+    /// for, once, across the ring's wrap, and a line nobody wrote hands
+    /// over nothing. A chunk can reach its own length short of the ring.
+    #[test]
+    fn the_dry_line_holds_what_it_is_given_until_it_is_due() {
+        let mut line = DryLine::new();
+        let mut got: Vec<(usize, usize, f32)> = Vec::new();
+        line.take(64, |i, c, v| got.push((i, c, v)));
+        assert!(got.is_empty(), "an empty line handed something over");
+        // Ten frames ahead of frames 0..4 of this chunk, both sides.
+        for i in 0..4 {
+            line.add(10, i, 0, 1.0 + i as f32);
+            line.add(10, i, 1, -(1.0 + i as f32));
+        }
+        line.take(8, |i, c, v| got.push((i, c, v)));
+        assert!(got.is_empty(), "the line handed over frames that were not due: {got:?}");
+        line.take(8, |i, c, v| got.push((i, c, v)));
+        let want: Vec<(usize, usize, f32)> = (0..4).flat_map(|k| [(2 + k, 0, 1.0 + k as f32), (2 + k, 1, -(1.0 + k as f32))]).collect();
+        assert_eq!(got, want, "the line did not hand over what it was given, where it was due");
+        got.clear();
+        line.take(64, |i, c, v| got.push((i, c, v)));
+        assert!(got.is_empty(), "the line handed the same frames over twice: {got:?}");
+        // Across the wrap: march to within a chunk of the ring's end.
+        let mut at = 16 + 64;
+        while at + 256 < DRY_LINE {
+            line.take(256, |_, _, _| panic!("an empty line handed something over"));
+            at += 256;
+        }
+        let late = DryLine::reach(256);
+        assert_eq!(late, DRY_LINE - 256, "a chunk cannot reach its own length short of the ring");
+        line.add(late, 255, 0, 0.5);
+        let mut seen = None;
+        let mut frames = 0usize;
+        while seen.is_none() && frames < 2 * DRY_LINE {
+            line.take(256, |i, c, v| seen = Some((frames + i, c, v)));
+            frames += 256;
+        }
+        assert_eq!(seen, Some((late + 255, 0, 0.5)), "a value written at the line's reach came out elsewhere");
     }
 
     /// **What the speakers play of a microphone they were told to leave
