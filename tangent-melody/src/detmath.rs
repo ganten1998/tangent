@@ -254,6 +254,37 @@ pub(crate) fn cents_of_hz(hz: f64) -> f64 {
     6900.0 + 1200.0 * log2(hz / crate::A4_HZ)
 }
 
+/// **The natural logarithm of a positive, normal `f32`**, good to about an
+/// `f32`'s own precision and written so a loop of them vectorises: no
+/// branches, no table. The renderers take one per spectrum bin. Zero,
+/// subnormals and negatives answer nonsense (finite, never a panic), so a
+/// caller adds a floor first.
+#[inline]
+pub(crate) fn ln_f32(x: f32) -> f32 {
+    // The exponent that leaves the mantissa in [sqrt(1/2), sqrt(2)).
+    let i = x.to_bits() as i32;
+    let e = (i - 0x3f35_04f3) >> 23;
+    let m = f32::from_bits((i - (e << 23)) as u32);
+    let s = (m - 1.0) / (m + 1.0);
+    let s2 = s * s;
+    let p = 2.0 + s2 * (0.666_666_7 + s2 * (0.4 + s2 * 0.285_714_3));
+    e as f32 * std::f32::consts::LN_2 + s * p
+}
+
+/// **e to the `x`, in `f32`**, for the same loops. Clamped to the range a
+/// normal `f32` can hold, so it never answers infinity.
+#[inline]
+pub(crate) fn exp_f32(x: f32) -> f32 {
+    let x = x.clamp(-87.0, 88.0);
+    let k = (x * std::f32::consts::LOG2_E).round();
+    // ln 2 in two parts, the high one exact against any exponent here.
+    let r = (x - k * 0.693_359_4) + k * 2.121_944_4e-4;
+    let p = 1.0
+        + r * (1.0
+            + r * (0.5 + r * (0.166_666_67 + r * (0.041_666_668 + r * (0.008_333_334 + r * 0.001_388_889)))));
+    p * f32::from_bits(((127 + k as i32) << 23) as u32)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -297,6 +328,25 @@ mod tests {
         assert_eq!(atan2(0.0, 0.0), 0.0);
         assert!((atan2(1.0, 0.0) - std::f64::consts::FRAC_PI_2).abs() < 1e-15);
         assert!((atan2(-1.0, 0.0) + std::f64::consts::FRAC_PI_2).abs() < 1e-15);
+    }
+
+    #[test]
+    fn the_single_precision_pair_is_good_to_single_precision() {
+        let mut x = 1.2e-38f32;
+        while x < 3.0e38 {
+            let (got, want) = (f64::from(ln_f32(x)), f64::from(x).ln());
+            assert!((got - want).abs() <= 2e-6 * want.abs().max(1.0), "ln {x}: {got} against {want}");
+            x *= 1.37;
+        }
+        let mut x = -86.0f32;
+        while x < 87.0 {
+            assert!(close(f64::from(exp_f32(x)), f64::from(x).exp(), 1e-6), "exp {x}");
+            x += 0.173;
+        }
+        for wild in [f32::NEG_INFINITY, -1e9, 1e9, f32::INFINITY] {
+            assert!(exp_f32(wild).is_finite(), "exp {wild}");
+        }
+        assert!(ln_f32(0.0).is_finite() && ln_f32(-1.0).is_finite());
     }
 
     #[test]
