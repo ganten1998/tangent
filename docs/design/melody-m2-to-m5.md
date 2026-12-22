@@ -87,6 +87,40 @@ moves each note's anchor point `o` to `o + r (G(o) - o)` in HEARD time.
 A plan's time anchors keep the first 40 ms of a moved note at its own speed,
 hold the per-segment factor to 0.5 to 2, and pin untouched neighbours.
 
+**As built (2026-12-21), where the words above left a choice:**
+
+- **The rows never ask for what a plan may not render.** The 0.5 to 2 limit
+  binds the edit gestures too, so a drag stops where the sound stops: a rest
+  gives half to twice its length, a note its part past the opening, and only
+  then does the neighbour's facing edge give. Two notes sung without a gap
+  share one edge. With no macro on, every start and end lands on its target
+  to the frame.
+- **The opening that is never stretched** is the consonant and the first
+  40 ms of the vowel (at most half the vowel).
+- **Who yields**, when a macro sends two edges to one place: an onset that was
+  not asked to move and both ends of a row marked "not a note" stay; then the
+  moved onsets, in time order; then the ends; then the file's own two ends. An
+  untouched note's END gives way only to a neighbour's onset that the rest
+  between them cannot let through, as it does to the hand.
+- **The anchor list opens and closes on an anchor that has not moved**, so
+  "the identity outside" and `warp`'s carried tail are the same thing. The
+  exception is a first or last note that needs more than its lead-in or tail
+  can give: then the file's first frame, or its last hop, moves too.
+- **The drift is measured on the note without its attack and release**, and
+  without hops over 600 cents from its centre (the tracker's slips), from the
+  row's own centre.
+- **Flattened vibrato** is the curve itself pulled to the centre, not the
+  fitted sinusoid taken away, so a vibrato that fades in is not given one
+  before it starts.
+- **Voiced hops outside every note** follow the note they touch, fading to
+  nothing 100 ms from it when they go on longer than that.
+- **A baked clip** takes no macro, the notes' own percentages included.
+- **Cost**: 100 notes over 3 minutes compose in 0.04 to 0.15 ms, except that
+  a correction with the vibrato kept fits each note it acts on (a millisecond
+  or more a note). `compose_with` keeps those fits in a `Drifts`, one per
+  clip: 0.11 ms with everything on. The first call after an analysis still
+  pays, so make it on the crew.
+
 ## M4 and M5, the window and the host
 
 Decided after M2 and M3 are in, on the seams below.
