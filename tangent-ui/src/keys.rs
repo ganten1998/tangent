@@ -1159,6 +1159,7 @@ mod tests {
             "ENTER" => vec!["Enter"],
             "S-H" => vec!["H"],
             "J" => vec!["J"],
+            "L" => vec!["L"],
             "G" => vec!["G"],
             "D" => vec!["D"],
             "Z" => vec!["Z"],
