@@ -2742,7 +2742,7 @@ mod tests {
     use super::*;
 
     /// **The pointer reads on the dial's face, and the face on the black
-    /// outline** — the one un-themed picture on the panel, held the same
+    /// outline**: the one un-themed picture on the panel, held the same
     /// way the themed ones are.
     #[test]
     fn the_pointer_reads_on_the_dial_face() {
