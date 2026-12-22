@@ -102,9 +102,11 @@
 //! They share `PRIV_SCHED_RTPRIO` so the privilege conclusion carries, but a
 //! green `rtprio(1)` is a proxy for this code path and not a test of it.
 
+use crate::parker::Parker;
 use std::mem::{size_of, transmute};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
+use std::time::{Duration, Instant};
 
 /// The time-constraint parameters for one worker, in nanoseconds.
 ///
@@ -475,7 +477,7 @@ mod elsewhere {
     /// The priority is deliberately LOW within the class. A worker sits
     /// below the audio callback it is serving, so that a pool which somehow
     /// spun could never starve the thread holding the device; the barrier
-    /// yields after a bounded spin for the same reason. `EPERM` is the
+    /// sleeps after a bounded spin for the same reason. `EPERM` is the
     /// ordinary answer on a desktop with no `RLIMIT_RTPRIO` and no rtkit
     /// grant, and it means there is no pool, which is the honest outcome.
     #[cfg(not(target_os = "windows"))]
@@ -587,8 +589,16 @@ struct Gate {
     /// **Lanes finished, as a count.** The caller waits for this to reach the
     /// list's length. A count rather than a mask because a mask is one bit
     /// per lane and stops at the word's width, and because a batch is marked
-    /// with one add however many lanes it held. See [`MarkDone`].
+    /// with one add however many lanes it held. Only [`Gate::finish`] adds
+    /// to it, because the add that completes the round owes the caller a
+    /// wake.
     done: AtomicU32,
+    /// Where the caller sleeps when a round outlasts its spin.
+    caller: Parker,
+    /// **The caller is asleep on `caller`, or about to be.** Raised by the
+    /// caller, and taken down by whoever wakes it, so that a round it did
+    /// not sleep through costs nobody a system call. See [`Barrier`].
+    asleep: AtomicBool,
     /// Set once at teardown; a parked worker wakes, sees it and returns.
     stop: AtomicBool,
     /// How many workers are real-time and joined. See [`RtReady`].
@@ -596,6 +606,61 @@ struct Gate {
     /// The current job. Written by the caller before the round is bumped and
     /// read by workers after it, so the mutex orders the two.
     job: Mutex<Job>,
+    /// How often the caller slept past the end of a round: see
+    /// [`LanePool::lost_wakes`].
+    #[cfg(test)]
+    lost: AtomicU32,
+}
+
+impl Gate {
+    /// **Count `count` lanes finished, and wake the caller if that was the
+    /// last of them and it is asleep.**
+    ///
+    /// The add comes before the look at the flag, and the caller raises the
+    /// flag before it looks at the count, both sequentially consistent. So
+    /// one of the two always sees the other: either the caller finds the
+    /// round finished and does not lie down, or this finds the flag up.
+    ///
+    /// After the add the caller may leave and dispatch again, so the flag
+    /// taken here can be the next round's. That caller is then woken for
+    /// nothing, looks, and raises the flag again before it sleeps.
+    fn finish(&self, count: u32, len: u32) {
+        if self.done.fetch_add(count, Ordering::SeqCst).wrapping_add(count) == len
+            && self.asleep.swap(false, Ordering::SeqCst)
+        {
+            self.caller.wake();
+        }
+    }
+}
+
+/// **What the caller's waits came to since they were last asked for**, for
+/// the log: [`LanePool::take_tally`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[allow(dead_code, reason = "read by the overload log, which arrives on its own branch")]
+pub struct PoolTally {
+    /// Rounds that went to the workers.
+    pub forks: u32,
+    /// Rounds in which the caller slept.
+    pub parks: u32,
+    /// Sleeps that ran out before the round was finished. Each one only
+    /// looked again: see [`Barrier`].
+    pub timeouts: u32,
+    /// From the caller running out of lanes to the last lane finished, over
+    /// every fork.
+    pub wait_ns: u64,
+    /// The longest one of those.
+    pub longest_wait_ns: u64,
+}
+
+/// [`PoolTally`] as it is counted: written by the caller's thread alone, so
+/// relaxed throughout.
+#[derive(Default)]
+struct Tally {
+    forks: AtomicU32,
+    parks: AtomicU32,
+    timeouts: AtomicU32,
+    wait_ns: AtomicU64,
+    longest_wait_ns: AtomicU64,
 }
 
 /// **The most workers one pool starts**, whatever the machine offers.
@@ -635,6 +700,7 @@ pub struct LanePool {
     gate: Arc<Gate>,
     hands: Vec<std::thread::JoinHandle<()>>,
     width: usize,
+    tally: Tally,
 }
 
 impl LanePool {
@@ -652,16 +718,26 @@ impl LanePool {
     /// [`Self::ready`] unconditionally, because there is no grant that can
     /// fail - which is also why an offline fan-out works on the platforms
     /// where the live one cannot get a real-time grant at all.
+    ///
+    /// **Everything a wait needs is made here**, off the audio thread. Where
+    /// the system will not give the caller a place to sleep there are no
+    /// workers at all, and every lane renders on the caller: a caller that
+    /// could only spin can starve the worker it is waiting for.
     pub fn new(width: usize, wg: Option<Arc<Workgroup>>, plan: Option<RtPlan>) -> Self {
-        let width = width.clamp(1, MAX_WORKERS);
+        let caller = Parker::new();
+        let width = if caller.works() { width.clamp(1, MAX_WORKERS) } else { 0 };
         let gate = Arc::new(Gate {
             round: Mutex::new(0),
             wake: Condvar::new(),
             owed: AtomicU64::new(0),
             done: AtomicU32::new(0),
+            caller,
+            asleep: AtomicBool::new(false),
             stop: AtomicBool::new(false),
             ready: RtReady::default(),
             job: Mutex::new(Job::default()),
+            #[cfg(test)]
+            lost: AtomicU32::new(0),
         });
         let mut hands = Vec::with_capacity(width);
         // The test binary's counting allocator counts a pool's hands for the
@@ -691,7 +767,29 @@ impl LanePool {
                 hands.push(h);
             }
         }
-        Self { gate, hands, width }
+        Self { gate, hands, width, tally: Tally::default() }
+    }
+
+    /// **What the caller's waits came to since the last call**, which clears
+    /// it. For the thread that calls [`Self::run_list`], between rounds: a
+    /// few relaxed swaps, no lock and no allocation.
+    #[cfg_attr(not(test), allow(dead_code, reason = "read by the overload log, which arrives on its own branch"))]
+    pub fn take_tally(&self) -> PoolTally {
+        PoolTally {
+            forks: self.tally.forks.swap(0, Ordering::Relaxed),
+            parks: self.tally.parks.swap(0, Ordering::Relaxed),
+            timeouts: self.tally.timeouts.swap(0, Ordering::Relaxed),
+            wait_ns: self.tally.wait_ns.swap(0, Ordering::Relaxed),
+            longest_wait_ns: self.tally.longest_wait_ns.swap(0, Ordering::Relaxed),
+        }
+    }
+
+    /// **How often a sleep ran out with the round already finished and
+    /// nobody having come to say so.** That is what a lost wake looks like:
+    /// it never hangs, it is only as late as the sleep is long.
+    #[cfg(test)]
+    pub(crate) fn lost_wakes(&self) -> u32 {
+        self.gate.lost.load(Ordering::Relaxed)
     }
 
     /// How many workers are real-time AND in the device's workgroup.
@@ -821,11 +919,11 @@ impl LanePool {
         // Armed before the caller's first lane, so that the wait below runs
         // on an unwind out of `work` as well as on the way out. See
         // `Barrier`.
-        let barrier = Barrier { gate: &self.gate, round, len, hands };
+        let barrier = Barrier { gate: &self.gate, tally: &self.tally, round, len, hands };
         // **The caller works too**, rather than waiting on four threads to do
         // what five could: the real-time thread is one of the cores.
         while let Some(batch) = claim(&self.gate.owed, round, len, hands) {
-            let _mark = MarkDone { done: &self.gate.done, count: batch.end - batch.start };
+            let _mark = MarkDone { gate: &self.gate, count: batch.end - batch.start, len };
             for i in batch {
                 work(list[i as usize] as usize, 0);
             }
@@ -862,6 +960,7 @@ impl Drop for LanePool {
 /// nothing, which is the same answer a lane that panicked itself gets.
 struct Barrier<'a> {
     gate: &'a Gate,
+    tally: &'a Tally,
     round: u64,
     len: u32,
     hands: u32,
@@ -872,14 +971,13 @@ impl Drop for Barrier<'_> {
         // Finds nothing on the plain path: the caller's loop only ends when
         // the cursor has passed the end.
         while let Some(batch) = claim(&self.gate.owed, self.round, self.len, self.hands) {
-            self.gate.done.fetch_add(batch.end - batch.start, Ordering::AcqRel);
+            self.gate.finish(batch.end - batch.start, self.len);
         }
-        // ── the wait, and why it is not a bare spin ─────────────────────
+        // ── the wait: a short spin, then a sleep ────────────────────────
         //
         // What is left at this point is a worker finishing a batch it
-        // already holds, which is microseconds, so a few hundred spins is
-        // the right first answer and a condvar would cost more than it
-        // saves.
+        // already holds, which is microseconds, so a short spin is the right
+        // first answer: a sleep and a wake cost more than it saves.
         //
         // **But a real-time thread that only spins can starve the very
         // worker it is waiting for.** That is not hypothetical: the first
@@ -888,22 +986,69 @@ impl Drop for Barrier<'_> {
         // wedged a whole test binary at 99% of one core for nine minutes,
         // with its four workers parked at priority 97 and unable to get the
         // CPU to finish. On a machine with a game or a browser on it, that
-        // is the same shape as a hang.
+        // is the same shape as a hang. So the caller has to give its core
+        // up once the spin has not been enough.
         //
-        // So the spin is bounded and then the thread yields. Yielding from
-        // an audio callback is ordinarily forbidden; here it is the
-        // opposite, because everything this thread is waiting for is another
-        // thread in the same workgroup with the same deadline, and giving
-        // one of them the core IS the progress this thread wants.
-        let mut spins = 0u32;
-        while self.gate.done.load(Ordering::Acquire) < self.len {
-            spins = spins.saturating_add(1);
-            if spins < SPINS_BEFORE_YIELD {
-                std::hint::spin_loop();
-            } else {
-                std::thread::yield_now();
+        // **It used to give it up by asking the scheduler to run somebody
+        // else, and that was the wrong way to serve the right reason.** On
+        // macOS the thread that asks is dropped to the lowest priority for
+        // up to 10 ms whenever anything at all is queued, a browser's thread
+        // as much as a worker's, and being real-time does not protect it. An
+        // audio block of 256 frames is 5.3 ms. So one late worker could cost
+        // the callback its core for longer than the block it was finishing,
+        // with every lane already rendered.
+        //
+        // **Asleep, the core is free just the same**, for the worker or for
+        // anybody, so the first reason is served as well as it was. And
+        // nothing is given away: the last hand to finish wakes the caller
+        // (`Gate::finish`), and it comes back as the real-time thread it is.
+        //
+        // The order is the whole of it. Raise the flag, look at the count
+        // again, and only then sleep: a hand that finished before the flag
+        // was up is seen by the second look, and one that finished after it
+        // sees the flag. Without the second look that wake is lost, and the
+        // block is late by the whole of `CALLER_NAP`.
+        //
+        // **The sleep has a limit and the wait has none.** Running out only
+        // looks again. The workers are running through this thread's own
+        // stack frame, so leaving before the count is full, however late the
+        // block already is, would be memory corruption.
+        let out_of_lanes = Instant::now();
+        let finished = || self.gate.done.load(Ordering::SeqCst) >= self.len;
+        let mut lain_down = false;
+        while !finished() {
+            if !lain_down {
+                if out_of_lanes.elapsed() < CALLER_SPIN {
+                    std::hint::spin_loop();
+                    continue;
+                }
+                // A wake left over from an earlier round, whose caller found
+                // the count full just as it was being woken. Taken now, so
+                // that they cannot pile up; one that is still on its way
+                // costs this round one more look.
+                while self.gate.caller.wait(Duration::ZERO) {}
+            }
+            self.gate.asleep.store(true, Ordering::SeqCst);
+            if finished() {
+                break;
+            }
+            if !lain_down {
+                lain_down = true;
+                self.tally.parks.fetch_add(1, Ordering::Relaxed);
+            }
+            if !self.gate.caller.wait(CALLER_NAP) {
+                self.tally.timeouts.fetch_add(1, Ordering::Relaxed);
+                #[cfg(test)]
+                if finished() && self.gate.asleep.load(Ordering::SeqCst) {
+                    self.gate.lost.fetch_add(1, Ordering::Relaxed);
+                }
             }
         }
+        self.gate.asleep.store(false, Ordering::SeqCst);
+        let waited = u64::try_from(out_of_lanes.elapsed().as_nanos()).unwrap_or(u64::MAX);
+        self.tally.forks.fetch_add(1, Ordering::Relaxed);
+        self.tally.wait_ns.fetch_add(waited, Ordering::Relaxed);
+        self.tally.longest_wait_ns.fetch_max(waited, Ordering::Relaxed);
     }
 }
 
@@ -913,8 +1058,8 @@ impl Drop for Barrier<'_> {
 /// and no exit, and the thread waiting is the audio callback. A worker holds
 /// no lock while it calls the work closure, so a panic in there poisons
 /// nothing and is simply an unwind: it skips the line that marks the batch,
-/// and the callback then spins and yields for ever. That is not a dropout, it
-/// is the audio thread never returning again.
+/// and the callback then waits for ever. That is not a dropout, it is the
+/// audio thread never returning again.
 ///
 /// A plugin is the obvious way in, but so is any `unwrap` on the render path,
 /// and this file's own note says a panic crossing the cpal boundary is
@@ -926,14 +1071,20 @@ impl Drop for Barrier<'_> {
 /// one were claimed by this hand and no other hand can ever claim them, so
 /// counting only what ran would leave the barrier one batch short for good.
 /// They do not run: a lane that did not render folds nothing that block.
+///
+/// The wake is in the same destructor as the count ([`Gate::finish`]), so a
+/// panicking lane that was the last one out wakes the caller too.
 struct MarkDone<'a> {
-    done: &'a AtomicU32,
+    gate: &'a Gate,
     count: u32,
+    /// The list's length in the round this batch was claimed from: what the
+    /// count has to reach.
+    len: u32,
 }
 
 impl Drop for MarkDone<'_> {
     fn drop(&mut self) {
-        self.done.fetch_add(self.count, Ordering::AcqRel);
+        self.gate.finish(self.count, self.len);
     }
 }
 
@@ -952,12 +1103,19 @@ impl Drop for MarkGone<'_> {
     }
 }
 
-/// How long the barrier spins before it starts yielding the core.
+/// **How long the barrier spins before the caller lies down**, by the clock
+/// and not by a count, so that it means the same on every core.
 ///
-/// A few microseconds on this machine, which covers a worker that is nearly
-/// done, and short enough that a worker which has not been scheduled at all
-/// gets the core rather than the spinner. See [`Barrier`].
-const SPINS_BEFORE_YIELD: u32 = 2_000;
+/// Enough for a worker that is nearly done, and several times what a sleep
+/// and its wake cost, so a round that ends inside it is never slower for the
+/// sleep existing. Short enough that a worker which has not been scheduled
+/// at all gets the core rather than the spinner. See [`Barrier`].
+pub(crate) const CALLER_SPIN: Duration = Duration::from_micros(30);
+
+/// How long the caller sleeps before it looks for itself. A net and not a
+/// schedule: the last hand to finish wakes it, and running out only looks
+/// again.
+const CALLER_NAP: Duration = Duration::from_millis(2);
 
 /// **How many indices one claim takes: half of an even share of what is
 /// left**, and never fewer than one.
@@ -1083,7 +1241,7 @@ fn worker(gate: &Arc<Gate>, wg: Option<&Arc<Workgroup>>, plan: Option<RtPlan>, h
         while let Some(batch) = claim(&gate.owed, round, job.len, job.hands) {
             // The batch is marked when this guard drops, which is on every
             // path out of `work` including an unwind. See `MarkDone`.
-            let _mark = MarkDone { done: &gate.done, count: batch.end - batch.start };
+            let _mark = MarkDone { gate, count: batch.end - batch.start, len: job.len };
             // **Made into references only now**, inside a claim that proved
             // the round is the caller's and that the caller cannot finish
             // its barrier before `_mark` drops. Built any earlier, they
@@ -1167,8 +1325,8 @@ mod tests {
     /// The barrier has no timeout and no exit, and the thread waiting on it
     /// is the callback. A worker holds no lock while it calls the work
     /// closure, so an unwind poisons nothing; it used to simply skip the
-    /// line that marks the lane, leaving the callback spinning and yielding
-    /// with nothing that could ever satisfy it.
+    /// line that marks the lane, leaving the callback waiting with nothing
+    /// that could ever satisfy it.
     ///
     /// The guard now marks a BATCH, and the whole of it: the lanes after the
     /// one that panicked belong to this hand and no other can claim them.
@@ -1176,17 +1334,17 @@ mod tests {
     fn a_panic_in_one_lane_still_finishes_the_block() {
         // Asserted on the guard here, and through a running pool in
         // `a_panic_mid_batch_still_releases_the_barrier`.
-        let marked = AtomicU32::new(0);
+        let pool = LanePool::new(1, None, None);
         let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            let _mark = MarkDone { done: &marked, count: 5 };
+            let _mark = MarkDone { gate: &pool.gate, count: 5, len: 5 };
             panic!("inside the work");
         }));
         assert!(unwound.is_err());
         assert_eq!(
-            marked.load(Ordering::Relaxed),
+            pool.gate.done.load(Ordering::Relaxed),
             5,
             "a batch that panicked was not counted whole, so the callback \
-             would spin on the barrier for ever"
+             would wait on the barrier for ever"
         );
     }
 
@@ -1450,7 +1608,7 @@ mod tests {
             });
             let _ = tx.send((none_left, first.is_err(), all.load(Ordering::Relaxed)));
         });
-        match rx.recv_timeout(std::time::Duration::from_secs(60)) {
+        match rx.recv_timeout(Duration::from_secs(60)) {
             Ok((none_left, unwound, all)) => {
                 assert!(none_left, "the workers would not die, so the drain was never needed");
                 assert!(unwound, "the caller's panic did not reach its caller");
@@ -1480,17 +1638,17 @@ mod tests {
                 let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                     pool.run_list(&list, &|_, hand| {
                         if hand == 0 {
-                            let t = std::time::Instant::now();
+                            let t = Instant::now();
                             while inside.load(Ordering::SeqCst) == 0
-                                && t.elapsed() < std::time::Duration::from_secs(1)
+                                && t.elapsed() < Duration::from_secs(1)
                             {
                                 std::hint::spin_loop();
                             }
                             panic!("the caller, with a worker mid-lane");
                         }
                         inside.fetch_add(1, Ordering::SeqCst);
-                        let t = std::time::Instant::now();
-                        while t.elapsed() < std::time::Duration::from_millis(3) {
+                        let t = Instant::now();
+                        while t.elapsed() < Duration::from_millis(3) {
                             std::hint::spin_loop();
                         }
                         inside.fetch_sub(1, Ordering::SeqCst);
@@ -1505,7 +1663,7 @@ mod tests {
             }
             let _ = tx.send((caught_mid, left_early));
         });
-        match rx.recv_timeout(std::time::Duration::from_secs(60)) {
+        match rx.recv_timeout(Duration::from_secs(60)) {
             Ok((caught_mid, left_early)) => {
                 assert!(caught_mid > 0, "the caller never died mid-round, so nothing was tested");
                 assert_eq!(left_early, 0, "run_list unwound while a worker was still in the work");

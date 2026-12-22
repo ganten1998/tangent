@@ -46,6 +46,10 @@ mod outpath;
 /// measurement that makes the join mandatory rather than an optimisation.
 #[cfg(feature = "recorder")]
 mod rtwork;
+/// Where the pool's threads sleep: a wait with a limit that keeps an early
+/// wake, and never costs a real-time thread its priority.
+#[cfg(feature = "recorder")]
+mod parker;
 /// Six-operator FM, and real DX7 cartridges to feed it. The default patch is
 /// written in the source: no samples, no data, no licence questions.
 #[cfg(feature = "recorder")]

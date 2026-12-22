@@ -527,6 +527,13 @@ W7 may move each lane's fader, pan, peak and stem-column work into its own hand,
 - The pool forks only for 2 or more lanes (a join measures 6 us).
 - The uncontended mutex in `LanePool::run` is out of scope.
 
+Since 2026-12-22:
+
+- The caller waits for the last lane with a 30 us spin and then asleep
+  (`parker.rs`), woken by the hand that finishes last. It never yields: on
+  macOS a yield drops a real-time thread to the lowest priority for up to
+  10 ms.
+
 ### 7.11 Masks and clamps
 
 - Every u32/u64 lane mask in the walks becomes a `LaneSet` or a per-lane flag.

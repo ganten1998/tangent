@@ -361,6 +361,14 @@ Versions 1.x are the original Python/Qt app; 2.x is the Rust rewrite.
 
 ### Changed
 
+- **The audio thread no longer gives its core away while it waits.** When
+  the tracks of a song are shared between cores, the audio thread does its
+  part and then waits for the last of the others. On a Mac that wait could
+  hand the core to any other program for up to ten milliseconds, which is
+  longer than a whole block at most buffer sizes. It sleeps now, and is woken
+  the moment the last track is done. That closes one way for a busy Mac to
+  hold a block up. It is not known to have been behind any dropout you have
+  heard.
 - **The transport buttons are moulded, like the knobs beside them.** Record,
   play, stop, pause, the cassette, the folder, the gear and TAP were flat
   signs. They are small parts now, standing on the panel under one light,
