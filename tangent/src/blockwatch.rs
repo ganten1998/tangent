@@ -118,27 +118,53 @@ pub struct Split {
     pub cycles: u64,
 }
 
-impl Processor {
-    /// What was spent between `earlier` and this reading.
-    fn since(self, earlier: Self) -> Self {
-        let split = match (self.split, earlier.split) {
-            (Some(b), Some(a)) => Some(Split {
-                user_ns: b.user_ns.saturating_sub(a.user_ns),
-                kernel_ns: b.kernel_ns.saturating_sub(a.kernel_ns),
-                slow_ns: b.slow_ns.saturating_sub(a.slow_ns),
-                cycles: b.cycles.saturating_sub(a.cycles),
+/// **A thread's counters as they are read**, in whatever they count in. They
+/// become times in [`Counts::since`] and not before: the difference of two
+/// figures already rounded to nanoseconds can make a part a nanosecond longer
+/// than the whole.
+#[derive(Clone, Copy, Debug)]
+struct Counts {
+    /// All the time on a processor: ticks when there is a split, and
+    /// nanoseconds when there is not.
+    total: u64,
+    split: Option<CountsSplit>,
+}
+
+/// The parts, in [`ticks`], and the cycles.
+#[derive(Clone, Copy, Debug)]
+struct CountsSplit {
+    user: u64,
+    kernel: u64,
+    slow: u64,
+    cycles: u64,
+}
+
+impl Counts {
+    /// What was spent between `earlier` and this reading. `None` when only one
+    /// of them has a split, because the two then count in different things.
+    fn since(self, earlier: Self) -> Option<Processor> {
+        let total = self.total.saturating_sub(earlier.total);
+        match (self.split, earlier.split) {
+            (Some(b), Some(a)) => Some(Processor {
+                total_ns: ns_of(total),
+                split: Some(Split {
+                    user_ns: ns_of(b.user.saturating_sub(a.user)),
+                    kernel_ns: ns_of(b.kernel.saturating_sub(a.kernel)),
+                    slow_ns: ns_of(b.slow.saturating_sub(a.slow)),
+                    cycles: b.cycles.saturating_sub(a.cycles),
+                }),
             }),
+            (None, None) => Some(Processor { total_ns: total, split: None }),
             _ => None,
-        };
-        Self { total_ns: self.total_ns.saturating_sub(earlier.total_ns), split }
+        }
     }
 
     /// The calling thread's counters now. Audio-thread safe once
     /// [`prepare`] has run on some other thread.
     fn now() -> Option<Self> {
         #[cfg(target_os = "macos")]
-        if let Some(p) = mac::selfcounts() {
-            return Some(p);
+        if let Some(c) = mac::selfcounts() {
+            return Some(c);
         }
         #[cfg(unix)]
         {
@@ -147,7 +173,7 @@ impl Processor {
             // nothing else; the clock is this thread's own.
             let ok = unsafe { libc::clock_gettime(libc::CLOCK_THREAD_CPUTIME_ID, &mut ts) } == 0;
             ok.then(|| Self {
-                total_ns: (ts.tv_sec as u64).saturating_mul(1_000_000_000).saturating_add(ts.tv_nsec as u64),
+                total: (ts.tv_sec as u64).saturating_mul(1_000_000_000).saturating_add(ts.tv_nsec as u64),
                 split: None,
             })
         }
@@ -167,7 +193,7 @@ fn prepare() {
 
 #[cfg(target_os = "macos")]
 mod mac {
-    use super::{Processor, Split};
+    use super::{Counts, CountsSplit};
     use std::ffi::{c_int, c_void};
     use std::sync::OnceLock;
 
@@ -222,7 +248,7 @@ mod mac {
         });
     }
 
-    pub fn selfcounts() -> Option<Processor> {
+    pub fn selfcounts() -> Option<Counts> {
         let call = (*SELFCOUNTS.get()?)?;
         let mut n = [0u64; 8];
         // SAFETY: the buffer is the length it is said to be, and the call
@@ -230,17 +256,14 @@ mod mac {
         if unsafe { call(BY_KIND_OF_CORE, n.as_mut_ptr().cast(), size_of_val(&n)) } != 0 {
             return None;
         }
-        let user_ns = super::ns_of(n[2] + n[6]);
-        let kernel_ns = super::ns_of(n[3] + n[7]);
-        Some(Processor {
-            total_ns: user_ns + kernel_ns,
-            split: Some(Split {
-                user_ns,
-                kernel_ns,
-                slow_ns: super::ns_of(n[6] + n[7]),
-                cycles: n[1] + n[5],
-            }),
-        })
+        Some(counts(&n))
+    }
+
+    pub fn counts(n: &[u64; 8]) -> Counts {
+        Counts {
+            total: n[2] + n[3] + n[6] + n[7],
+            split: Some(CountsSplit { user: n[2] + n[6], kernel: n[3] + n[7], slow: n[6] + n[7], cycles: n[1] + n[5] }),
+        }
     }
 
     /// `kern.memorystatus_level`: how much memory the system calls free,
@@ -697,7 +720,7 @@ pub struct CallbackWatch {
     late: rtrb::Producer<LateBlock>,
     /// The entry being timed, in [`ticks`], and the thread's counters at it.
     entered: u64,
-    counts: Option<Processor>,
+    counts: Option<Counts>,
     now: Block,
     before: Block,
     frames: usize,
@@ -743,9 +766,9 @@ impl CallbackWatch {
             shared.callback.store(me, Ordering::Relaxed);
             self.counts = None;
         }
-        let counts = Processor::now();
+        let counts = Counts::now();
         if let (Some(b), Some(a)) = (counts, self.counts) {
-            self.before.processor = Some(b.since(a));
+            self.before.processor = b.since(a);
         }
         self.counts = counts;
         // One frame either way is one size, converted: the system resamples a
@@ -784,8 +807,8 @@ impl CallbackWatch {
         raise(&shared.longest_callback_ns, self.now.callback_ns());
         raise(&shared.longest_gap_ns, self.now.gap_ns);
         if self.now.is_late(&self.before) {
-            if let (Some(b), Some(a)) = (Processor::now(), self.counts) {
-                self.now.processor = Some(b.since(a));
+            if let (Some(b), Some(a)) = (Counts::now(), self.counts) {
+                self.now.processor = b.since(a);
             }
             let entered_ns = ns_of(self.entered);
             let block = LateBlock {
@@ -1566,9 +1589,9 @@ mod tests {
         use std::io::Read;
         prepare();
         let measure = |work: &mut dyn FnMut()| {
-            let (from, a) = (now_ns(), Processor::now().expect("the thread's counters"));
+            let (from, a) = (now_ns(), Counts::now().expect("the thread's counters"));
             work();
-            let spent = Processor::now().expect("the thread's counters").since(a);
+            let spent = Counts::now().and_then(|b| b.since(a)).expect("the thread's counters");
             let passed = now_ns() - from;
             assert!(spent.total_ns > 0 && spent.total_ns <= passed + 50 * US, "{spent:?} in {passed} ns");
             let split = spent.split.expect("the split");
@@ -1581,6 +1604,33 @@ mod tests {
         let mut buf = vec![0u8; 1 << 20];
         let kernels = measure(&mut || (0..64).for_each(|_| zeroes.read_exact(&mut buf).expect("zeroes")));
         assert!(kernels.kernel_ns > kernels.user_ns, "a read was our own time: {kernels:?}");
+    }
+
+    /// **No part of a thread's time is longer than the whole**, however the
+    /// ticks round and wherever the first reading stood. A thread moved to the
+    /// slow cores for good is where it showed: 1,899,083 ns there out of
+    /// 1,899,082. Revert check: with the readings turned into nanoseconds
+    /// before they are subtracted, some pair here has the same nanosecond too
+    /// many.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn no_part_of_a_threads_time_is_longer_than_the_whole() {
+        for before in 0..12 {
+            for user in 0..24 {
+                for kernel in 0..24 {
+                    let a = mac::counts(&[0, 0, before, 0, 0, 0, 1, 1]);
+                    let b = mac::counts(&[0, 0, before, 0, 0, 0, 1 + user, 1 + kernel]);
+                    let p = b.since(a).expect("two readings of a kind");
+                    let s = p.split.expect("the split");
+                    let whole = p.total_ns;
+                    assert!(s.slow_ns <= whole && s.user_ns + s.kernel_ns <= whole, "{before}, {user} and {kernel} ticks: {p:?}");
+                }
+            }
+        }
+        // A reading of each kind has no difference.
+        let bare = Counts { total: 900, split: None };
+        assert_eq!(mac::counts(&[9; 8]).since(bare), None);
+        assert_eq!(bare.since(Counts { total: 300, ..bare }), Some(Processor { total_ns: 600, split: None }));
     }
 
     /// **The machine is read, and a dropout is compared with a reading from
