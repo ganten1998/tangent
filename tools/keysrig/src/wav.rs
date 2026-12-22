@@ -43,3 +43,26 @@ pub fn write24(path: impl AsRef<Path>, rate: u32, channels: u16, samples: &[f32]
     }
     w.flush()
 }
+
+/// The same in 16 bits, for a file somebody will listen to rather than
+/// measure: every player and every phone opens one.
+pub fn write16(path: impl AsRef<Path>, rate: u32, channels: u16, samples: &[f32]) -> Result<()> {
+    let bytes = samples.len() / usize::from(channels).max(1) * usize::from(channels) * 2;
+    let mut w = BufWriter::new(File::create(path)?);
+    w.write_all(b"RIFF")?;
+    le32(&mut w, (36 + bytes) as u32)?;
+    w.write_all(b"WAVEfmt ")?;
+    le32(&mut w, 16)?;
+    le16(&mut w, 1)?; // PCM
+    le16(&mut w, channels)?;
+    le32(&mut w, rate)?;
+    le32(&mut w, rate * u32::from(channels) * 2)?;
+    le16(&mut w, channels * 2)?;
+    le16(&mut w, 16)?;
+    w.write_all(b"data")?;
+    le32(&mut w, bytes as u32)?;
+    for &s in samples {
+        le16(&mut w, ((s.clamp(-1.0, 1.0) * 32_767.0).round() as i16) as u16)?;
+    }
+    w.flush()
+}
