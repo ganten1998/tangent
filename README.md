@@ -154,7 +154,7 @@ FreeBSD 15 on amd64.
 
 ### Everything else
 
-- **Thirty-two themes** (`T` cycles them), half of them drawn from nature,
+- **Thirty-two themes** (`T` cycles them), fifteen of them drawn from nature,
   each with its own palette of track colours, and three bundled typefaces
   (`F` cycles them).
 - **Stream to OBS**, the menu's name for a sender that streams the master

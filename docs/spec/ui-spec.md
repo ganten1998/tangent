@@ -346,10 +346,14 @@ Custom key colors replace the defaults everywhere they're referenced, including 
 The Rust app paints every role above, and more, from a named theme
 (`tangent-ui/src/theme.rs`, `factory()`). The list is an index: a saved desk
 persists the theme's position as `palette_choice`, so a theme is replaced in
-its slot and never removed or reordered. Thirty-two ship: rows 0 to 18,
+its slot and never removed or reordered. The number decides only for a set of
+track colours picked by hand: one that follows the theme (`palette_auto`) is
+read as that theme's own, wherever it stands today. Thirty-two ship: rows 0 to 18,
 and thirteen appended on 2026-10-08 as rows 19 to 31. On 2026-12-21 sixteen
 of them (rows 5, 8, 9, 11, 14, 17, 20, 21, 22, 24, 25, 26, 28, 29, 30, 31)
-were replaced in their slots by themes drawn from nature. The page is the
+were replaced in their slots by themes drawn from nature. The next day one of
+the sixteen, Centennial, took its own row 8 back: Stillwater moved from it to
+row 5, and Moorland, which had row 5 for that day, left. The page is the
 light-mode ground and the naturals; the band is the recorder; the desk is
 the insert strips. Every theme passes the sweeps in `every_theme_*` tests
 across tangent-ui, in both modes, before it ships; the designs and the
@@ -357,7 +361,8 @@ gates they answer to are `scripts/palgen.py --themes` and `--redo`. A word
 printed on a role takes its ink from that role and not from the surface
 round it: the mixer's input, folder, bus and click chips are measured on
 the chip. The sixteen track-colour runs of 2026-12-21 also stand 8 dE off
-every lane of their own theme, so an unpainted clip shows on any row.
+every lane of their own theme, so an unpainted clip shows on any row. The
+older runs are frozen and were never asked; Centennial's stand 20 dE off its.
 
 | # | Theme | Page (light) | Band | Desk | Sounds / held | Identity |
 |---|---|---|---|---|---|---|
@@ -366,10 +371,10 @@ every lane of their own theme, so an unpainted clip shows on any row.
 | 2 | Hydra | `#d6e8e4` | `#1d4a4e` | `#1c383c` | `#3fd9b8` / `#e8845c` | the owner's routing TUI, teal depths |
 | 3 | Navi | `#e0f0ff` | `#26426a` | `#192e48` | `#7f9bff` / `#40e8ff` | the owner's graph viewer, night blues |
 | 4 | Mono | `#d8d8d8` | `#3c3c3c` | `#262626` | `#888888` / `#525252` | greys, one red |
-| 5 | Moorland | `#dfe3da` | `#494e40` | `#3a463c` | `#c9b878` / `#9d7f9b` | hills behind hills in fog: grey-green in layers, dry grass, heather |
+| 5 | Stillwater | `#e9e6e2` | `#d4d6dc` | `#3a4b57` | `#35628a` / `#d0a189` | light desk, a snow-capped mountain over a flat grey lake; slate blue and autumn russet |
 | 6 | Reed | `#f3efdc` | `#424c22` | `#262b14` | `#ff8468` / `#cfe0a8` | the reed piano the app models, in avocado |
 | 7 | Sandstone | `#e0cfa8` | `#ded1b2` | `#c3ae82` | `#9a4925` / `#3a4a24` | light desk, sand (the page darkened 2026-09-18) |
-| 8 | Stillwater | `#e9e6e2` | `#d4d6dc` | `#3a4b57` | `#35628a` / `#d0a189` | light desk, a snow-capped mountain over a flat grey lake; slate blue and autumn russet |
+| 8 | Centennial | `#f2f1ee` | `#b6b6bc` | `#d5d5da` | `#6f5515` / `#3f4a55` | light desk, a synthesizer's anniversary edition in silver and gold |
 | 9 | Afterglow | `#ede0e6` | `#4b4867` | `#27304e` | `#f0949c` / `#589cd4` | the sea just after sunset: slate indigo and one coral horizon |
 | 10 | Celadon | `#e2ebe6` | `#c3d4c8` | `#d2dfd5` | `#7e3a6c` / `#1e3c2e` | light desk, the glaze; plum and pine |
 | 11 | Fern | `#dfe4d6` | `#1c3826` | `#27372c` | `#96a374` / `#d8b465` | fronds in deep shade: green leaf, dusty sage, one straw frond |
@@ -398,10 +403,10 @@ Retired by name, bytes kept in the strip table: Carbon (2026-09-02), and
 Studio, Aurora, Blueprint, Porcelain, Dusk, Iris, Nocturne (2026-09-18). A
 saved `theme_name` of any of them falls back to Default.
 
-Retired on 2026-12-21, bytes kept in the strip table: Ochre, Centennial,
-Zinc, Moss, Prism, Phosphor, Paperback, Malachite, Sodium, Lapis, Chartres,
-Overprint, Toffee, Confetti, Lamplight, Ditto. These are not in the menu or in
-the `T` cycle, but the app still knows them (`theme::retired`): a session or a
+Retired on 2026-12-21, bytes kept in the strip table: Ochre, Zinc, Moss,
+Prism, Phosphor, Paperback, Malachite, Sodium, Lapis, Chartres, Overprint,
+Toffee, Confetti, Lamplight, Ditto; and Moorland the day after. These are not
+in the menu or in the `T` cycle, but the app still knows them (`theme::retired`): a session or a
 settings file that names one opens in it. Each is also a theme file in
 `docs/retired-themes`, which puts it back in the menu when copied into the
 `user themes` folder.

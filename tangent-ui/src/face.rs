@@ -194,8 +194,8 @@ const QUIET_FLOOR: f32 = 3.0;
 /// it clears its floor there by construction and nowhere else. A raised
 /// button is a step back toward the ink — that step is what makes it read as
 /// raised — so every point of relief it gains costs the quiet ink contrast.
-/// On Ember a `faint` word on `raised` measures 2.95:1, which is under the
-/// floor, and Causeway, Moorland and Stillwater do the same thing.
+/// On Ember and on Mono a `faint` word on `raised` measures 2.95:1, which is
+/// under the floor, and Stillwater does the same thing.
 ///
 /// The dead-zone law says the SURFACE moves when the ink cannot clear it, and
 /// where the surface is free to move that is still the answer: the IR

@@ -3942,10 +3942,10 @@ const TAPE_AMBER: Color32 = Color32::from_rgb(0xC9, 0x8B, 0x3D);
 
 /// **How far the LIT amber must stand off the band.** TAPE_AMBER measures
 /// 3.4:1 on the stock wine band and more on every dark factory band, so it is
-/// used unchanged there; on the light bands (Sandstone, Stillwater, Celadon,
-/// Squall, Meltwater) it sits near the band's own lightness, and "lit" is carried by depth
-/// instead - `distinct_surface_at`, the palette's own way of deriving a
-/// surface that has to read.
+/// used unchanged there; on the light bands (Stillwater, Sandstone,
+/// Centennial, Celadon, Squall, Meltwater) it sits near the band's own
+/// lightness, and "lit" is carried by depth instead - `distinct_surface_at`,
+/// the palette's own way of deriving a surface that has to read.
 const CASSETTE_LIT_FLOOR: f32 = 2.5;
 
 /// The cassette's lamp colour on this band. See [`CASSETTE_LIT_FLOOR`].
