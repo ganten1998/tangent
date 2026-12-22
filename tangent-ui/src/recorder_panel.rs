@@ -11846,8 +11846,8 @@ mod tests {
     /// that is still told from its other state, lit from resting and resting
     /// from lit, by brightness alone. TAP is as easy to read held down as not.
     ///
-    /// Proof it bites: `DOWN_LAMP` at `DOWN`, and Dune's cassette is the first
-    /// of a list; `LIP` at 1.5, and every band is.
+    /// Proof it bites: `DOWN_LAMP` at `DOWN`, and it names the record, play and
+    /// cassette of one theme after another; `LIP` at 1.5, and every band.
     #[test]
     fn a_touched_button_is_seen_and_still_says_what_it_is() {
         let mut bad = std::collections::BTreeSet::new();
@@ -12594,10 +12594,7 @@ mod tests {
             let look = crate::face::FaceStyle::new(p.bg, p.lcd, p.lcd_face);
             let window = size + Vec2::new(0.0, crate::shell::CHROME_BAR_H);
             let ctx = fit::a_ctx(fonts::FontChoice::default());
-            let all = Rect::from_min_size(Pos2::ZERO, size);
-            let (w, h, rgba) = fit::shoot_at(&ctx, scale, window, "", &look.s, &mut |ui| {
-                body(&ui.painter().with_clip_rect(all));
-            });
+            let (w, h, rgba) = fit::shoot_at(&ctx, scale, window, "", &look.s, &mut |ui| body(ui.painter()));
             let out = dir.join(name);
             fit::write_png(&out, &rgba, w, h);
             println!("wrote {}", out.display());
@@ -12668,7 +12665,9 @@ mod tests {
             (2.0, "Default", "stop-press", RecorderView { touch: Some(RowTouch { on: Hit::Stop, down: true }), ..idle() }),
         ] {
             let set = dressed(theme);
-            shot(format!("band-{scale}x-{theme}-{what}.png"), scale, r.size(), &set, &|p| draw(p, r, &view, &set));
+            // To the picture's corner: `band` stands a way down the window.
+            let at = r.translate(-r.min.to_vec2());
+            shot(format!("band-{scale}x-{theme}-{what}.png"), scale, r.size(), &set, &|p| draw(p, at, &view, &set));
         }
     }
 
