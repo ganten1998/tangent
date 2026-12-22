@@ -27,7 +27,7 @@ use serde_json::Value;
 
 use tangent_melody::analysis::Analysis;
 use tangent_melody::model::{ClipEdits, GridSnap, MelodyDoc, TrackMacros};
-use tangent_melody::plan::{self, Plan, TimeMap};
+use tangent_melody::plan::{self, Drifts, Plan, TimeMap};
 
 use crate::arrangement::{ArrClip, Arrangement, ClipKind, STRETCH_RATIO};
 use crate::desk_id::{Node, SeatBay, TrackId};
@@ -258,8 +258,21 @@ pub fn grid(snap: &GridSnap, tempo: &TempoMap, meter: &MeterMap) -> Option<Grid>
 /// seated, or bypassed), and the answer then is the plan that changes
 /// nothing: the entries wait in the document. Frames are the analysis's; a
 /// decode at another rate takes [`Plan::at_rate`].
+///
+/// `drifts` is the caller's, one per clip, kept from call to call: with it a
+/// plan is a fraction of a millisecond, and without it one with correction on
+/// measures every note of the clip again, a millisecond or more for each. The
+/// first call after a listen pays for them all, so the host makes that one on
+/// its crew.
 #[must_use]
-pub fn plan(clip: &ArrClip, analysis: &Analysis, track: Option<&TrackMacros>, tempo: &TempoMap, meter: &MeterMap) -> Plan {
+pub fn plan(
+    drifts: &mut Drifts,
+    clip: &ArrClip,
+    analysis: &Analysis,
+    track: Option<&TrackMacros>,
+    tempo: &TempoMap,
+    meter: &MeterMap,
+) -> Plan {
     let Some(track) = track.filter(|_| clip.kind == ClipKind::Audio) else {
         return Plan::default();
     };
@@ -269,7 +282,7 @@ pub fn plan(clip: &ArrClip, analysis: &Analysis, track: Option<&TrackMacros>, te
     }
     let map = ClipMap::new(clip, analysis.rate, analysis.frames);
     let lines = grid(&track.grid, tempo, meter);
-    plan::compose(analysis, edits.as_ref(), Some(track), &map, &|t| lines.as_ref().map_or(t, |g| g.nearest(t)))
+    plan::compose_with(drifts, analysis, edits.as_ref(), Some(track), &map, &|t| lines.as_ref().map_or(t, |g| g.nearest(t)))
 }
 
 /// **The clip's quantize with a plan's time edit under it**, as the pairs
@@ -454,7 +467,7 @@ mod tests {
         assert!(is_newer(c.extra.get(KEY), edits(&c).is_some()));
         let track = TrackMacros { correct: 1.0, ..TrackMacros::default() };
         let analysis = Analysis::empty(RATE, FRAMES, 0);
-        let p = plan(&c, &analysis, Some(&track), &TempoMap::default(), &MeterMap::default());
+        let p = plan(&mut Drifts::default(), &c, &analysis, Some(&track), &TempoMap::default(), &MeterMap::default());
         assert!(p.is_identity());
     }
 }

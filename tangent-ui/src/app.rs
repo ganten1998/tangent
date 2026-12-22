@@ -15479,15 +15479,17 @@ fn matches_stock(d: &crate::arrangement::DeskSnap, shipped: &[(usize, &str)]) ->
     }
 
     /// **What one clip sounds like now**, over what the host heard in it: the
-    /// plan the host renders and the window draws.
+    /// plan the host renders and the window draws. `drifts` is the caller's to
+    /// keep, one per clip: see [`crate::melody::plan`].
     pub fn melody_plan(
         &self,
+        drifts: &mut tangent_melody::plan::Drifts,
         clip: &crate::arrangement::ArrClip,
         track: crate::desk_id::TrackId,
         analysis: &tangent_melody::analysis::Analysis,
     ) -> tangent_melody::plan::Plan {
         let macros = crate::melody::macros(&crate::melody::doc(&self.arrangement), track);
-        crate::melody::plan(clip, analysis, Some(&macros), &self.live_tempo_map(), &self.live_meter_map())
+        crate::melody::plan(drifts, clip, analysis, Some(&macros), &self.live_tempo_map(), &self.live_meter_map())
     }
 
     /// What the host heard in each clip a Melody reaches. The whole set, so a
