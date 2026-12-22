@@ -457,12 +457,15 @@ after the tempo knob and TAP. `recorder_panel.rs`, `draw_row`.
   and a half device pixels, and it never meets the next button's paint either.
   Only a window at its narrowest that is then zoomed in lets the two share a
   third of a pixel, where both are fading out.
-- **What lights is what a press would work.** `TangentApp::band_press` says what
+- **What lights is what would take a press.** `TangentApp::band_press` says what
   a press at a point takes, for the press handler and for the light both, and
   `band_refuses` which buttons turn a press down (TAP while the tempo is held).
   So nothing lights under a dialog, a menu, the drum pads or one of the band's
   own panels; nor while a mouse button is down from a press that began anywhere
-  else, nor with another window of ours over the band.
+  else, nor with another window of ours over the band. What the host will make
+  of the press is not asked: Play lights while the song rolls and Pause while it
+  is stopped, though there is nothing left for either to do, because a button
+  that lay dead under the hand would look broken.
 - The buttons act on the press, and go down on that frame. A press is shown
   until the button is let go, wherever the hand has slid to, and for 100 ms at
   the least; one frame is asked for, at the end of that. It ends by itself when

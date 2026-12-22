@@ -4,7 +4,7 @@
 //! The band only draws what it is told (`RecorderView::touch`). What is told
 //! is worked out here once a frame, before the band is drawn, from the one
 //! function the press handler acts on too ([`TangentApp::band_press`]): a
-//! button that lights under the hand is a button a press would work.
+//! button lights under the hand where it would take a press.
 
 use super::*;
 use recorder_panel::{Hit, RowTouch};
@@ -83,7 +83,10 @@ impl TangentApp {
         (tempo && self.recorder.tempo_held()) || (transport && !self.caps.capture_devices)
     }
 
-    /// The row's button that a press at `pos` would work.
+    /// The row's button that would take a press at `pos`. Whether the host
+    /// then finds anything left to do is not asked: Play lights while the song
+    /// rolls and Pause while it is stopped, because a button that lies dead
+    /// under the hand looks broken.
     fn row_button_at(&self, ctx: &egui::Context, pos: Pos2) -> Option<Hit> {
         match self.band_press(ctx, self.last_band, pos)? {
             BandPress::Control(Some(hit)) if hit.is_row_button() && !self.band_refuses(hit) => Some(hit),
@@ -136,8 +139,8 @@ impl TangentApp {
         };
     }
 
-    /// The button the hand rests on: one a press would work, with nothing else
-    /// going on under that hand.
+    /// The button the hand rests on: one that would take a press, with nothing
+    /// else going on under that hand.
     fn row_button_under_hand(&self, ctx: &egui::Context) -> Option<Hit> {
         let at = self.band_pointer?;
         // A button that is down belongs to whatever it was pressed on: a knob,

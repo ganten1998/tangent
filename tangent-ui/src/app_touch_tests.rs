@@ -1,5 +1,5 @@
-//! The hand on the transport row, in the app: a button lights where a press
-//! would work it and nowhere else, a press is shown from its own frame to the
+//! The hand on the transport row, in the app: a button lights where it would
+//! take a press and nowhere else, a press is shown from its own frame to the
 //! release, and nothing leaves one showing.
 //!
 //! Nothing here reaches a real home, on the terms `app_arrange_tests.rs`
@@ -133,8 +133,7 @@ impl Bench {
 }
 
 /// **Every button of the row lights under the hand, goes down on the frame of
-/// the press and does its work then**, and what lights is what works. Off the
-/// row nothing lights.
+/// the press and does its work then.** Off the row nothing lights.
 ///
 /// Proof it bites: `sense_row` called after the band is painted, and Tap is
 /// painted down a frame late; the gear left out of `is_row_button`, and it
@@ -185,15 +184,15 @@ fn every_button_lights_and_goes_down_on_the_frame_it_acts() {
     assert!(others > 20, "the band had only {others} other places on it");
 }
 
-/// **Where a press would do nothing, nothing lights**, hovered or pressed:
-/// under a question, the drum pads, a menu, the input menu and the band's own
-/// panels, under the cover over a long job, on a TAP a held tempo refuses, and
-/// in a host with no transport.
+/// **Where a button would not take the press, nothing lights**, hovered or
+/// pressed: under a question, the drum pads, a menu, the input menu and the
+/// band's own panels, under the cover over a long job, on a TAP a held tempo
+/// refuses, and in a host with no transport.
 ///
 /// Proof it bites: with the conditions out of `band_press`, `band_refuses` and
 /// the hover, every one of these states is named.
 #[test]
-fn nothing_lights_where_a_press_would_do_nothing() {
+fn nothing_lights_where_a_press_would_not_be_taken() {
     type Setup = fn(&mut Bench);
     let refusals: [(&str, &[Hit], Setup); 10] = [
         ("a question", &ROW, |b| b.app.dialog = Some(Dialog::About { supporter: false })),
@@ -244,6 +243,41 @@ fn nothing_lights_where_a_press_would_do_nothing() {
             if (b.acted() && !panel) != want {
                 bad.push(format!("{on:?} pressed under {what}: it acted ({})", !want));
             }
+        }
+    }
+    assert!(bad.is_empty(), "{}", bad.join("\n"));
+}
+
+/// **Play and Pause answer the hand whatever the song is doing.** A press that
+/// finds nothing left to do, Pause with the song stopped or Play while it
+/// rolls, still lands on a button that is there and takes it, and one that lay
+/// dead under the hand would look broken. The spec says so (16.1).
+///
+/// Proof it bites: have `row_button_at` turn Play down while the song rolls and
+/// Pause while it does not, and all four states are named.
+#[test]
+fn play_and_pause_light_whatever_the_song_is_doing() {
+    type Setup = fn(&mut recorder::RecorderState);
+    let states: [(&str, Setup); 4] = [
+        ("stopped", |_| {}),
+        ("rolling", |r| r.playing = true),
+        ("waiting on a count", |r| r.play_pending = true),
+        ("recording", |r| (r.playing, r.arr_recording) = (true, true)),
+    ];
+    let mut bad = Vec::new();
+    for (what, set) in states {
+        for on in [Hit::Play, Hit::Pause] {
+            let mut b = Bench::new("row-rolls");
+            set(&mut b.app.recorder);
+            b.frame(vec![]);
+            let at = b.at(on);
+            b.go(at);
+            let over = b.shown();
+            b.press(at);
+            if (over, b.shown()) != (Some((on, false)), Some((on, true))) {
+                bad.push(format!("{on:?} with the song {what}: {over:?}, then {:?}", b.shown()));
+            }
+            assert!(b.acted(), "{on:?} with the song {what}: the host was not asked");
         }
     }
     assert!(bad.is_empty(), "{}", bad.join("\n"));

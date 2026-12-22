@@ -376,7 +376,8 @@ Versions 1.x are the original Python/Qt app; 2.x is the Rust rewrite.
   key in the tempo knob's orange, and in a small window the detail goes and
   the signs stay. They answer the hand as well: a thin lip lights round the one
   the pointer is on, and a pressed one goes down into its well and darkens
-  until you let go. Only a button that would do something lights up, and a
+  until you let go. Nothing lights where a click would not get to the button,
+  as under a window or a menu, or on TAP while the tempo is held, and a
   recorded video never shows it.
 - **The theory band's elements are framed.** The circle of fifths, the
   Tonnetz, the harmonic triangles and the sheet music each stand in a frame of
