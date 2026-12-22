@@ -4024,7 +4024,7 @@ mod tests {
     /// **A run of repeats does not pile the bar up**: sixteen hard strikes
     /// 90 ms apart with Reed at 1 leave the bar's modes no more than 3 dB
     /// over what one leaves (each lands in whatever phase it meets, and tops
-    /// the energy up). Seen to fail with every strike added whole: 7.4 dB.
+    /// the energy up). Seen to fail with every strike added whole: 7.1 dB.
     #[test]
     fn repeats_do_not_pile_the_metal_up() {
         for (name, base) in BASES {
@@ -4075,7 +4075,7 @@ mod tests {
 
     /// **With Reed at its middle the bar's modes are not even running**, and
     /// turned up they stop when they have rung down, so a voice pays for them
-    /// only while they sound.
+    /// only while they sound. Seen to fail with no [`METAL_FLOOR`].
     #[test]
     fn the_metal_runs_only_while_it_rings() {
         for (name, base) in BASES {
