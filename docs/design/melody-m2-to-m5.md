@@ -137,8 +137,8 @@ and mark the result `baked`.
 
 **The host.** The render is a stage in front of the warp:
 
-    decode -> melody pitch render -> warp (the plan's time anchors composed
-    with the clip's own map) -> stretch
+    decode -> melody pitch render -> melody time render (the plan's time
+    anchors composed with the clip's own map) -> stretch
 
 in both roads that resolve a clip's audio (`clip_audio` for the live path
 and the pictures, `stretched_clip_audio` for export, glue, freeze and
@@ -148,6 +148,52 @@ content, the range and `ALGO` (analysis) and by `Plan::pitch_sig` on top
 (render). While a render is owed the clip plays what it played last, and the
 window draws the plan at once. Rapid changes render only what the hand
 stopped on (`stretch_step`'s rule).
+
+**The time stage as built (2026-12-22)**, `render::time`. The first build put
+a voice's moves through the warp, which cuts a take at every anchor, stretches
+each piece alone and butts them together. That is right for a hit. In a voice
+two or three anchors a note stand in the middle of a vowel. Five real takes
+at TIME 100 %, six minutes with 1,085 anchors, had 570 clicks in them that the
+takes had not: 264 on an anchor, 301 at 8 to 10 ms after one, where the stretch
+of the next piece begins with silence, and 5 elsewhere. The dial at 25 % had
+471. This stage has 2 and none, and the 2 are sharp sounds of the singers' own
+that come out half as sharp again.
+
+- **Nothing is cut at an anchor.** The render plays the take, sample for
+  sample, and where it has to gain or lose time it crosses over, within a
+  period, to the same waveform a whole number of periods away. What runs at its
+  own speed (a note nobody moved, a consonant, the first 40 ms of a vowel) is a
+  copy to the bit, and a move's two ends are the take's own samples on the way
+  into the copies beside it.
+- **Where the time goes**: into the vowels, three times as freely into a
+  silence, a third as freely into a breath or a consonant.
+- **What is left over**, half a period at most, goes where it is heard least: a
+  crossing in the quietest place of the move, or the take read a few cents off
+  its speed, in the glides first, and by no more than a fifth where anything
+  sounds. Whichever costs less.
+- **Nothing outside the take is read.** One that was cut off in the middle of a
+  note stops as sharply as any click.
+- **Every channel is read at the same places**, so the image stands still.
+- **A sound inside a note is heard once.** A crossing repeats or leaves out
+  what it jumps over, so it waits for a place where that holds no burst.
+- **What it costs**, three minutes and 300 notes in stereo, in millions of
+  instructions for the whole chain: a turn of the dial 1,100 to 2,000 where the
+  warp took 24,000 to 64,000, one note moved under the dial 180 to 280 where it
+  took the same again. Drawing the result is 100 either way.
+- **The laws**, `tests/m4_time.rs`, each at 44.1, 48 and 96 kHz: T1 no click
+  the take does not have, at any stop of the dial and with the vowels at half to
+  twice their length, and no level more than 1.5 dB off; T2 the pitch within 5
+  cents at the median; T3 F1 and F2 within 3 %; T4 every onset within 2 ms of
+  the plan; T5 a note nobody moved keeps its bits; T6 the same bits from any
+  order; T7 the stereo image. The clicks are heard by `clicks`, which knows a
+  glottis from a splice and is asked only for what the take does not have in
+  the same place.
+
+**A new render takes over, it is not cut to.** A turn of a dial while the song
+plays puts another render of the clip under the playhead. The engine changed
+lists at a block's edge, which was a step in the middle of whatever was being
+sung, once a turn. It now plays the old render 22 ms longer (a lane may be that
+far ahead of the song) and crosses into the new one over 10 (`Takeover`).
 
 **The host as built (2026-12-21)**, where the words above left a choice. All
 of it is `tangent/src/melody_host.rs`; the desktop asks it per clip.
@@ -162,6 +208,10 @@ of it is `tangent/src/melody_host.rs`; the desktop asks it per clip.
   "Loading audio" cover while it works and takes its jobs in line, and a note
   let go must do neither. One thread never listens, and a render the hand is
   waiting for goes to the head of the line.
+- **By region, in time too.** What `render::time` works out for a move, its
+  `Path`, is a few numbers, so all of them are kept, under the same key as the
+  patches with `Move::key` for the region. A turn of the dial is the paths that
+  changed, on up to four threads, and the copying of the rest.
 - **By region.** `render::region`'s patches are kept under the content hash of
   the samples they were made of, that of the samples the notes were heard in,
   both rates, the range and `region_key`, in 256 MB at most, the one longest
@@ -175,8 +225,10 @@ of it is `tangent/src/melody_host.rs`; the desktop asks it per clip.
   no pitch in it adds nothing; a plan with no move in time leaves the clip's
   own map alone; a plan with neither is no `Sung` at all, and the clip plays
   the decoded `Arc`.
-- **Moves in time are always stretched, never sliced**: a slice leaves a hole
-  where a note got longer.
+- **A clip whose notes moved in time never meets the warp**: its map, the
+  clip's own quantize composed in, goes to the voice's own time stage (below).
+  A clip whose notes moved in pitch alone keeps its own quantize and the warp
+  that renders it.
 - **Listening** is once per content, rate and range. The answer is kept in
   the project's `state/melody-<hash>-<rate>-<range>-<algo>-<attacks>.bin`,
   about 250 KB for three minutes, checked by a sum and dropped when the file it

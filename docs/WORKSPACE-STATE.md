@@ -53,9 +53,11 @@ try is in the last column. The files to listen to are in
    a second copy of every master plugin, one for the speakers and one for the
    take: twice the cost of the master and two states to keep alike. Not begun.
    `ARRANGEMENT.md` says how to keep a take tight meanwhile.
-3. **Moving one note of a Melody clip that is also stretched** renders the
-   whole file again: five seconds on a three minute take. The last render
-   plays until it is done. It wants the stretch by region, as the pitch is.
+3. **Moving one note of a Melody clip that has a stretch of its own** (the
+   clip pulled longer or shorter by its edge, or played at a rate) runs the
+   whole file through that stretch again: five seconds on a three minute take.
+   The last render plays until it is done. A note moved in time, and the TIME
+   dial, are rendered by region and no longer pay this.
    What Melody hears has its own weak spots, known since the first milestone
    (`design/melody-m1-hears.md`): syllables under 100 ms are dropped, and a
    glide breaks into short notes.
