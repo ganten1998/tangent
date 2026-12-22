@@ -2018,7 +2018,8 @@ mod tests {
     /// standing beside a group with nothing in it.
     ///
     /// Revert check, performed: lay the strip out from `GROUPS` whole and the
-    /// first prefix fails with a gap where the bass should be.
+    /// shortest prefix fails with a cell kept for every control it was not
+    /// given.
     #[test]
     fn any_prefix_of_the_table_is_a_whole_panel() {
         let every: Vec<Ctl> = GROUPS.iter().flat_map(|g| g.iter().copied()).collect();
@@ -2026,6 +2027,13 @@ mod tests {
             let live = an_amp(n);
             let at = Rect::from_min_size(Pos2::ZERO, Vec2::new(722.0, STRIP_H));
             let strip = Strip::new(at, |id| param(&live, id).is_some());
+            // A cell for each control that is there and for no other, and the
+            // cells side by side from one end of the strip to the other.
+            assert_eq!(
+                strip.cells.iter().map(|(c, _)| c.id).collect::<Vec<_>>(),
+                every.iter().map(|c| c.id).filter(|id| (*id as usize) < n).collect::<Vec<_>>(),
+                "with {n} pushed the strip has cells for these"
+            );
             let mut x = at.left() + 5.0;
             for (c, r) in strip.cells.iter().map(|(c, r)| (c.name, *r)).chain([("lamp", strip.lamp)]) {
                 let gap = r.left() - x;
@@ -2050,6 +2058,41 @@ mod tests {
             // No cabinet to choose is a cloth with no cabinet behind it.
             assert_eq!(words.iter().any(|(w, _)| w == NO_CAB), n <= P_CAB as usize, "with {n} pushed");
         }
+    }
+
+    /// **The ids on the panel are the engine's.** This crate cannot see the
+    /// engine's table, so the table is read as text: every row the engine
+    /// pushes is the control this panel draws under that id, by symbol and by
+    /// name, whether it has appended the last of them yet or not.
+    ///
+    /// Revert check, performed: trade the ids of the treble and the bass and
+    /// both are named.
+    #[test]
+    fn the_panels_ids_are_the_engines() {
+        let source = include_str!("../../tangent/src/builtin_fx.rs");
+        let table = source.split("const AMP_FACE_PARAMS: &[ParamSpec] = &[").nth(1).expect("the engine's amp table");
+        let table = table.split("\n];").next().expect("its end");
+        let ours = an_amp(ID_CEILING);
+        let mut bad = Vec::new();
+        let mut rows = 0;
+        for (i, row) in table.split("ParamSpec {").skip(1).enumerate() {
+            rows += 1;
+            let word = |key: &str| row.split(key).nth(1).and_then(|r| r.split('"').next()).unwrap_or("nothing");
+            let (symbol, name) = (word("symbol: \""), word("name: \""));
+            let Some(p) = ours.face.params.get(i) else {
+                bad.push(format!("{i} {symbol} is not on the panel"));
+                continue;
+            };
+            // What the panel engraves over it, where it engraves the name.
+            let engraved = GROUPS.iter().flat_map(|g| g.iter()).find(|c| c.id as usize == i).map(|c| c.name);
+            if (p.symbol.as_str(), p.name.as_str()) != (symbol, name)
+                || engraved.is_some_and(|e| e != name.to_uppercase())
+            {
+                bad.push(format!("{i} is {symbol} {name:?} to the engine and {engraved:?} here"));
+            }
+        }
+        assert!(rows >= 9, "the engine's table was not found: {rows} rows");
+        assert!(bad.is_empty(), "{}", bad.join("\n"));
     }
 
     /// Every word the last frame painted, and where.
@@ -2315,7 +2358,7 @@ mod tests {
     /// the same colour, which is what the hues are for.
     ///
     /// Revert check, performed: paint the raw hue and leave the panel's own
-    /// ink on it, and forty-odd theme and pedal pairs are named.
+    /// ink on it, and most of the pairs of theme and pedal are named.
     #[test]
     fn a_pedal_reads_on_every_theme() {
         use crate::recorder_panel::contrast_ratio;

@@ -77243,16 +77243,24 @@ mod tests {").expect("the tests module")];
     }
 
     /// **The footswitch is one undo moment**, as a shift-click on a rack bay
-    /// is: one press, and one Ctrl+Z puts the pedal back in circuit with
+    /// is: each press is its own, and one Ctrl+Z takes back one press with
     /// everything before it still standing.
+    ///
+    /// Revert check, performed: without the commit in `toggle_bay_bypass` the
+    /// two presses are one moment and the first undo changes nothing.
     #[test]
     fn a_footswitch_is_one_undo_moment() {
         let seat = crate::desk_legacy::amp_pedal_seat(0, 2);
         let (_ctx, mut app) = a_desk_with_an_amp_face();
         app.commit_view_change();
         let bay = bay_at(&app, 0, 0);
-        app.apply_dialog_action(DialogAction::OpenPedalFace { bay, pedal: 2, alt: false, shift: true });
+        let press = || DialogAction::OpenPedalFace { bay, pedal: 2, alt: false, shift: true };
+        app.apply_dialog_action(press());
         assert!(app.insert_bypassed(seat, 0), "the footswitch did not take the pedal out");
+        app.apply_dialog_action(press());
+        assert!(!app.insert_bypassed(seat, 0), "the second press did not put it back");
+        app.undo();
+        assert!(app.insert_bypassed(seat, 0), "one undo did not take back the one press");
         app.undo();
         assert!(!app.insert_bypassed(seat, 0), "one undo did not put the pedal back in circuit");
         assert_eq!(app.insert(seat, 0), Some("@tangent-drive"), "that undo took more than the footswitch back");
