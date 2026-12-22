@@ -211,6 +211,40 @@ impl Desk {
         self.host.patches.made.load(Ordering::Relaxed)
     }
 
+    /// The project's file `name`, written over.
+    fn overwrite(&self, name: &str, samples: &[f32]) {
+        write(&self.dir.join("media").join(name), RATE, samples);
+    }
+
+    /// What a device that reopens does to the desk: every decode and render
+    /// is dropped, and the next frame finds new ones.
+    fn restart(&mut self) {
+        self.host.stop_listening();
+        self.decodes.clear();
+        self.renders.clear();
+    }
+
+    /// The first track plays a file of its own, or its clips again.
+    fn freeze(&mut self, on: bool) {
+        let file = tangent_ui::desk_model::Frozen { path: "media/take.wav".to_owned(), len_s: 1.0 };
+        self.settings.rows[0].frozen = on.then_some(file);
+        self.reopen();
+    }
+
+    /// The listenings nobody has begun, and whether each one's decode is one
+    /// the desk still holds.
+    fn in_line(&self) -> Vec<bool> {
+        let held = |c: &Arc<Clip>| self.decodes.values().any(|d| Arc::ptr_eq(d.audio(), c));
+        let jobs = locked(&self.host.crew.board.jobs);
+        jobs.listens.iter().map(|j| matches!(j, Job::Listen { source, .. } if held(source))).collect()
+    }
+
+    /// A crew that is there and never takes a job, so that what is in line
+    /// can be looked at.
+    fn idle_crew(&mut self) {
+        self.host.crew.hired = Crew::workers();
+    }
+
     /// The clips as an export at `rate` places them.
     fn export(&mut self, rate: u32) -> Vec<Placed> {
         let book = self.host.songbook(&self.app, None, &self.decodes, RATE);
@@ -230,6 +264,11 @@ fn on_take(at: f64) -> ArrClip {
 
 fn centred(pct: f32) -> TrackMacros {
     TrackMacros { center: pct, ..TrackMacros::default() }
+}
+
+/// How many samples of an export can be heard.
+fn loud(placed: &[Placed]) -> usize {
+    placed.iter().flat_map(|p| &p.clip.samples).filter(|s| s.abs() > 0.01).count()
 }
 
 /// Where two buffers of one length differ, first and last frame.
@@ -376,7 +415,7 @@ fn regions_assembled_are_the_whole_render() {
 #[test]
 fn the_kept_regions_stay_inside_their_bytes() {
     let region = |n: usize| Arc::new(vec![Patch { start: 0, end: 1_000, samples: vec![n as f32; 2_000] }]);
-    let key = |n: u64| PatchKey { content: 1, heard_at: RATE, rate: RATE, range: Range::Voice, region: n };
+    let key = |n: u64| PatchKey { content: 1, heard: 1, heard_at: RATE, rate: RATE, range: Range::Voice, region: n };
     let one = Patches::size(&region(0));
     let kept = Patches::with_room(one * 4 + one / 2);
     for n in 0..40 {
@@ -874,6 +913,17 @@ fn a_render_that_fails_plays_the_take_and_says_so() {
     desk.edit(id, |e| assert!(e.shift(&[1], 1)));
     assert!(desk.rest()[&id].settled);
     assert_eq!(desk.hearing(id), Hearing::Ready);
+    // One that fails after others were heard is drawn as it plays, too.
+    desk.idle_crew();
+    desk.edit(id, |e| assert!(e.shift(&[1], 1)));
+    desk.frame();
+    let key = desk.host.pending.keys().next().expect("a render asked for").clone();
+    desk.host.crew.board.post(Done::Rendered { key, audio: None, failed: Some("no".to_owned()) });
+    let played = desk.frame().remove(&id).expect("the clip");
+    let (path, decoded) = desk.source(&on_take(0.0));
+    assert!(Arc::ptr_eq(played.audio.audio(), decoded.audio()));
+    let clip = &desk.app.arrangement().clips[0];
+    assert!(desk.host.shown(clip, &path, decoded.audio()).is_none(), "the picture is of a render nobody hears");
 }
 
 // ── listening ─────────────────────────────────────────────────────────────
@@ -934,7 +984,7 @@ fn a_project_without_a_folder_is_not_given_one() {
     let source = Clip { samples, rate: RATE, source: PathBuf::from("tone.wav") };
     let nowhere = std::env::temp_dir().join(format!("tangent-melody-{}-nowhere", std::process::id()));
     let shelf = disk::Shelf { project: nowhere.clone(), file: "media/tone.wav".to_owned() };
-    let heard = listen(&source, Range::Voice, None, Some(&shelf));
+    let heard = listen(&source, Range::Voice, None, Some(&shelf), &|| true).expect("an answer");
     assert_eq!(heard.analysis.notes.len(), 1);
     assert!(!nowhere.exists(), "listening made a project folder");
 }
@@ -952,6 +1002,7 @@ fn a_render_never_waits_for_a_listening() {
         known: None,
         shelf: None,
         edited: Vec::new(),
+        stop: Arc::default(),
     };
     {
         let mut jobs = locked(&board.jobs);
@@ -1004,8 +1055,8 @@ fn a_render_called_off_makes_nothing() {
     desk.edit(id, |e| assert!(e.shift(&[1], 100)));
     desk.rest();
     let made = desk.made();
-    let sung = desk.host.singers[&id].sung.clone().expect("an edit").job();
     let (path, decoded) = desk.source(&on_take(0.0));
+    let sung = desk.host.singers[&id].sung.clone().expect("an edit").job(decoded.audio());
     sung.stop.store(true, Ordering::Relaxed);
     let clip = desk.app.arrangement().clips[0].clone();
     let source = Arc::clone(decoded.audio());
@@ -1013,7 +1064,7 @@ fn a_render_called_off_makes_nothing() {
     let left = stretched_clip_audio(&clip, Arc::clone(&source), &path, &mut renders, Some(&sung));
     assert_eq!(left.frames(), source.frames(), "it was stretched for nobody");
     let job = Job::Render { key: (path.clone(), 0, String::new()), clip, path, source, sung };
-    assert!(matches!(work(job), Done::Rendered { audio: None, failed: None, .. }));
+    assert!(matches!(work(job), Some(Done::Rendered { audio: None, failed: None, .. })));
     assert_eq!(desk.made(), made);
 }
 
@@ -1028,6 +1079,520 @@ fn clips_with_the_same_edit_share_the_audio() {
     let first = played.values().next().expect("a clip").audio.audio();
     assert!(played.values().all(|p| p.settled && Arc::ptr_eq(p.audio.audio(), first)));
     assert_eq!(desk.renders.len(), 1);
+}
+
+// ── a file, a device or a project that changes under the desk ─────────────
+
+/// **An export of a file that was written over holds the new file**: at the
+/// desk's rate, at another, and when the new one is longer. The desk still
+/// holds the old recording and its regions, and none of them is in it.
+/// Undone (`render` keying a region by what was listened to), the old note is
+/// laid over the silence.
+#[test]
+fn an_export_never_lays_an_old_recording_over_a_new_file() {
+    let mut desk = Desk::new("written-over", vec![on_take(0.0)]);
+    let id = desk.id();
+    desk.rest();
+    desk.edit(id, |e| assert!(e.shift(&[1], 300)));
+    assert!(desk.rest()[&id].settled);
+    let made = desk.made();
+    assert!(loud(&desk.export(RATE)) > 10_000, "the take cannot be heard");
+    assert_eq!(desk.made(), made, "the desk's own regions were not used for its own file");
+    for silence in [vec![0.0f32; take().len()], vec![0.0f32; take().len() * 2]] {
+        desk.overwrite("take.wav", &silence);
+        for rate in [RATE, 44_100] {
+            assert_eq!(loud(&desk.export(rate)), 0, "{} samples of silence at {rate}", silence.len());
+        }
+    }
+}
+
+/// **And the desk never plays a region an export made of the new file.**
+/// Undone (a region kept under what was listened to), the desk has a hole
+/// where the note is.
+#[test]
+fn the_desk_never_plays_what_an_export_made_of_another_file() {
+    let mut desk = Desk::new("poisoned", vec![on_take(0.0)]);
+    let id = desk.id();
+    desk.rest();
+    desk.edit(id, |e| assert!(e.shift(&[1], 300)));
+    desk.overwrite("take.wav", &vec![0.0f32; take().len()]);
+    assert_eq!(loud(&desk.export(RATE)), 0);
+    let played = desk.rest().remove(&id).expect("the clip");
+    assert!(played.settled);
+    let (_, decoded) = desk.source(&on_take(0.0));
+    let sung = desk.host.singers[&id].sung.clone().expect("an edit");
+    let whole =
+        render::render(&decoded.audio().samples, STEREO, RATE, &sung.heard.analysis, &sung.plan, Backend::default())
+            .expect("a moved voice");
+    assert_eq!(differ(&whole, &played.audio.audio().samples), None);
+}
+
+/// **An export at another rate leaves the desk's regions alone**: what it
+/// renders is kept for its own length, where twenty clips cut from one take
+/// share it, and not where the next edit's regions are.
+/// Undone (one store for both), the desk holds the export's regions too.
+#[test]
+fn an_exports_regions_are_not_kept_among_the_desks() {
+    let part = |at: f64, offset_s: f64| ArrClip { offset_s, len_s: 0.8, ..on_take(at) };
+    let mut desk = Desk::new("stores", vec![part(0.0, 0.0), part(1.0, 0.8)]);
+    desk.turn(centred(1.0));
+    desk.rest();
+    let ids: Vec<u64> = desk.doc.clips.iter().map(|c| c.id).collect();
+    desk.edit(ids[1], |e| assert!(e.shift(&[4], 100)));
+    desk.rest();
+    let held = |desk: &Desk| (desk.made(), locked(&desk.host.patches.kept).bytes);
+    let before = held(&desk);
+    let book = desk.host.songbook(&desk.app, None, &desk.decodes, RATE);
+    let doc = desk.app.clip_doc().expect("a document");
+    let resolve = |rel: &str| Arrangement::resolve(&doc, rel);
+    for rate in [44_100, 96_000] {
+        let _ = export_clip_placement(desk.app.arrangement(), &[], rate, &book, resolve);
+    }
+    assert_eq!(held(&desk), before, "the desk keeps audio it never plays");
+    // The two clips differ in one note, so the second renders one region.
+    let elsewhere = book.of(ids[0]).and_then(|s| s.elsewhere.clone()).expect("a store of the book's own");
+    assert_eq!(elsewhere.made.load(Ordering::Relaxed), 2 * (5 + 1), "at two rates");
+}
+
+/// **A device that reopens at the same rate changes nothing that is heard**:
+/// the clip goes on with its last render and its notes stay on the page while
+/// the new decode is read, and nothing is rendered again.
+/// Undone (`Sound::like` asking for the very decode), it falls back to the
+/// take as recorded, with an empty page.
+#[test]
+fn a_device_that_reopens_at_the_same_rate_is_not_heard() {
+    let mut desk = Desk::new("reopened", vec![on_take(0.0)]);
+    let id = desk.id();
+    desk.rest();
+    desk.edit(id, |e| assert!(e.shift(&[1], 100)));
+    let on = desk.rest().remove(&id).expect("the clip");
+    let notes = desk.host.told[&id].analysis.clone().expect("heard");
+    let made = desk.made();
+    let on_the_page = |desk: &Desk| desk.host.told[&id].analysis.as_ref().is_some_and(|a| Arc::ptr_eq(a, &notes));
+    for bypassed in [false, true] {
+        desk.bypass(bypassed);
+        desk.frame();
+        desk.restart();
+        // A reload before the file is decoded again asks nothing about it.
+        let pass = desk.host.open(&desk.app, &desk.ctx, desk.now);
+        assert!(pass.heard[&id].analysis.as_ref().is_some_and(|a| Arc::ptr_eq(a, &notes)));
+        assert_eq!(pass.owing.contains(&id), !bypassed, "nobody has looked at the clip");
+        let first = desk.frame().remove(&id).expect("the clip");
+        assert!(on_the_page(&desk), "the page went blank (bypassed: {bypassed})");
+        if bypassed {
+            assert!(Arc::ptr_eq(first.audio.audio(), desk.source(&on_take(0.0)).1.audio()));
+            continue;
+        }
+        assert!(Arc::ptr_eq(first.audio.audio(), on.audio.audio()), "it fell back to the take as recorded");
+        assert!(!first.settled && desk.host.owes() && desk.host.pending.is_empty(), "nobody has read the decode yet");
+        let then = desk.rest().remove(&id).expect("the clip");
+        assert!(then.settled && Arc::ptr_eq(then.audio.audio(), on.audio.audio()), "it was rendered again");
+        assert!(!desk.host.owes() && desk.made() == made && on_the_page(&desk));
+    }
+}
+
+/// **What stands in is never another take's**, however alike the two files
+/// are: one that shows is not stood in for at all, and one that hides between
+/// the samples that are compared is found out when the crew has read it, with
+/// nothing rendered from it on the old take's notes.
+/// Undone (a render handed out before the listening is back), one is begun
+/// from the new file on the old one's notes.
+#[test]
+fn another_take_under_the_same_name_is_not_stood_in_for() {
+    let mut desk = Desk::new("alike", vec![on_take(0.0)]);
+    let id = desk.id();
+    desk.rest();
+    desk.edit(id, |e| assert!(e.shift(&[1], 100)));
+    let on = desk.rest().remove(&id).expect("the clip");
+    let old = desk.host.told[&id].analysis.clone().expect("heard").content;
+
+    // Quieter between two of the samples the print reads, in the note that is
+    // moved, and nowhere else. A render is owed while nobody has read it.
+    let mut hidden = take();
+    let step = (hidden.len() / 512) | 1;
+    let at = step * (hidden.len() / step / 3);
+    hidden[at + 1..at + step].iter_mut().for_each(|s| *s *= 0.5);
+    desk.overwrite("take.wav", &hidden);
+    desk.restart();
+    desk.edit(id, |e| assert!(e.shift(&[1], 10)));
+    let first = desk.frame().remove(&id).expect("the clip");
+    assert!(Arc::ptr_eq(first.audio.audio(), on.audio.audio()), "the change was meant to hide");
+    assert!(desk.host.pending.is_empty(), "it is rendered on the notes of another take");
+    // What is heard in the end is each file's own, the first one's again too.
+    for content_is_old in [false, true] {
+        if content_is_old {
+            desk.overwrite("take.wav", &take());
+            desk.restart();
+        }
+        let (_, decoded) = desk.source(&on_take(0.0));
+        let then = desk.rest().remove(&id).expect("the clip");
+        let sung = desk.host.singers[&id].sung.clone().expect("an edit");
+        assert_eq!(sung.heard.analysis.content == old, content_is_old);
+        let whole =
+            render::render(&decoded.audio().samples, STEREO, RATE, &sung.heard.analysis, &sung.plan, Backend::default())
+                .expect("a moved voice");
+        assert_eq!(differ(&whole, &then.audio.audio().samples), None);
+    }
+
+    let other: Vec<f32> = take().iter().map(|s| s * 0.5).collect();
+    desk.overwrite("take.wav", &other);
+    desk.restart();
+    let first = desk.frame().remove(&id).expect("the clip");
+    let (_, decoded) = desk.source(&on_take(0.0));
+    assert!(Arc::ptr_eq(first.audio.audio(), decoded.audio()), "another take was played for this one");
+}
+
+/// **A listening nobody waits for any more is not done**: not when the device
+/// went and took the decodes with it, not when the clip was deleted, and not
+/// when the project was left. The decodes it held go with it, and one that has
+/// begun stops where it is.
+/// Undone (`withdraw` taking nothing out of the line), the new decodes stand
+/// behind the old ones.
+#[test]
+fn a_listening_nobody_waits_for_leaves_the_line() {
+    let named = |n: usize| ArrClip { path: format!("media/take-{n}.wav"), ..on_take(n as f64 * 4.0) };
+    let mut desk = Desk::new("line", (0..6).map(named).collect());
+    (0..6).for_each(|n| desk.overwrite(&format!("take-{n}.wav"), &take()[..RATE as usize]));
+    desk.idle_crew();
+    let held = |desk: &Desk| desk.decodes.values().map(|d| Arc::downgrade(d.audio())).collect::<Vec<_>>();
+    let gone = |was: &[Weak<Clip>]| was.iter().all(|w| w.upgrade().is_none());
+
+    desk.frame();
+    assert_eq!(desk.in_line(), [true; 6]);
+    let was = held(&desk);
+    desk.restart();
+    assert!(desk.in_line().is_empty() && gone(&was), "the old decodes are still held");
+    // And with nobody to say so: decoded again under the same names.
+    desk.frame();
+    desk.decodes.clear();
+    desk.frame();
+    assert_eq!(desk.in_line(), [true; 6], "a decode nobody holds is still in line");
+
+    desk.doc.clips.truncate(3);
+    desk.reopen();
+    desk.frame();
+    assert_eq!(desk.in_line(), [true; 3], "a deleted clip's file is still in line");
+
+    // One is begun, and the project is left while it is.
+    let begun = desk.host.crew.board.next(true).expect("a listening");
+    assert!(desk.host.forget().is_empty());
+    assert!(desk.in_line().is_empty());
+    assert!(work(begun).is_none(), "it was listened to for nobody");
+}
+
+/// **A listening called off stops within a second of audio**, wherever it
+/// is, and keeps nothing of a take it has not heard to the end.
+/// Undone (nobody asked while the audio is read), a take of half a minute is
+/// asked about three times.
+#[test]
+fn a_listening_called_off_midway_stops() {
+    let project = std::env::temp_dir().join(format!("tangent-melody-{}-midway", std::process::id()));
+    std::fs::create_dir_all(project.join("media")).expect("a project");
+    write(&project.join("media/take.wav"), RATE, &take());
+    let shelf = disk::Shelf { project: project.clone(), file: "media/take.wav".to_owned() };
+    let source = Clip { samples: take().repeat(10), rate: RATE, source: PathBuf::new() };
+    let looks = std::cell::Cell::new(0usize);
+    let hear = |until: usize| {
+        looks.set(0);
+        let wanted = || {
+            looks.set(looks.get() + 1);
+            looks.get() <= until
+        };
+        let kept = |p: &Path| std::fs::read_dir(p.join("state")).map_or(0, |d| d.count());
+        (listen(&source, Range::Voice, None, Some(&shelf), &wanted).is_some(), kept(&project))
+    };
+    let seconds = source.seconds() as usize;
+    for until in [0, 1, 2, seconds / 2, seconds] {
+        assert_eq!(hear(until), (false, 0), "called off at look {until}");
+        assert_eq!(looks.get(), until + 1, "it went on");
+    }
+    assert_eq!(hear(usize::MAX), (true, 1));
+    assert!(looks.get() > seconds, "{} looks at {seconds} s of audio", looks.get());
+    let _ = std::fs::remove_dir_all(&project);
+}
+
+/// **An answer about a decode that was replaced is not taken in**, however
+/// late it comes.
+/// Undone (`land` taking any answer for the file), the tuned clip drops back
+/// to the take as recorded and is rendered again.
+#[test]
+fn an_old_decodes_answer_changes_nothing() {
+    let mut desk = Desk::new("late", vec![on_take(0.0)]);
+    let id = desk.id();
+    desk.rest();
+    desk.edit(id, |e| assert!(e.shift(&[1], 100)));
+    let on = desk.rest().remove(&id).expect("the clip");
+    let (path, decoded) = desk.source(&on_take(0.0));
+    let old = Arc::new(Clip { samples: decoded.audio().samples.clone(), rate: RATE, source: path.clone() });
+    let heard = Arc::clone(desk.host.singers[&id].heard.as_ref().expect("heard"));
+    desk.host.crew.board.post(Done::Listened {
+        ear: (path, Range::Voice),
+        sound: Sound::of(&old),
+        heard: Ok(Arc::new(Listened {
+            analysis: Arc::new(Analysis::empty(RATE, old.frames() as u64, 7)),
+            range: Range::Voice,
+            drifts: heard.drifts.clone(),
+        })),
+        learned: HashMap::new(),
+    });
+    let played = desk.frame().remove(&id).expect("the clip");
+    assert!(played.settled && Arc::ptr_eq(played.audio.audio(), on.audio.audio()));
+    assert!(desk.host.ears.values().all(|e| e.asked.is_none()), "it is listened to again");
+}
+
+/// **A clip is planned on the range its own track asks for**, and on no other
+/// that happened to be heard first in the same file.
+/// Undone (a landing handing its analysis to every edited clip of the file),
+/// the second track's clip is planned on the first one's range.
+#[test]
+fn a_file_on_two_tracks_is_heard_for_each_ones_range() {
+    let mut desk = Desk::new("ranges", vec![on_take(0.0), ArrClip { lane: 1, ..on_take(0.0) }]);
+    desk.settings.rows[1].kind = desk.settings.rows[0].kind.clone();
+    let tracks: Vec<TrackId> = desk.settings.desk_ids()[..2].to_vec();
+    let bay = SeatBay::new(Node::Track(tracks[1]), Rack::Chain(0), 0);
+    desk.settings.plugins.insert(bay, melody::UNIT.to_owned());
+    let mut doc = melody::doc(&desk.doc);
+    doc.tracks.insert(tracks[1].to_string(), TrackMacros { range: Range::Instrument, ..TrackMacros::default() });
+    melody::set_doc(&mut desk.doc, &doc);
+    desk.reopen();
+    desk.rest();
+    let wants: HashMap<u64, Range> =
+        desk.doc.clips.iter().map(|c| (c.id, [Range::Voice, Range::Instrument][c.lane])).collect();
+    assert_eq!(desk.host.told.len(), 2, "both tracks have a Melody");
+    for id in wants.keys() {
+        desk.edit(*id, |e| assert!(e.shift(&[1], 100)));
+    }
+    desk.rest();
+    // The next session, with nothing kept.
+    std::fs::remove_dir_all(desk.dir.join("state")).expect("the kept answers");
+    desk.host = MelodyHost::default();
+    desk.idle_crew();
+    desk.frame();
+    let jobs: Vec<Job> = std::mem::take(&mut locked(&desk.host.crew.board.jobs).listens).into();
+    assert_eq!(jobs.len(), 2);
+    let mut read: Vec<(Range, Vec<Range>)> = Vec::new();
+    // One at a time, in either order, with a frame after each.
+    for job in jobs {
+        let Job::Listen { ear: (_, range), edited, .. } = &job else { panic!("a render before a listening") };
+        read.push((*range, edited.iter().map(|(clip, _)| wants[clip]).collect()));
+        desk.host.crew.board.post(work(job).expect("an answer"));
+        desk.frame();
+        for (id, want) in &wants {
+            let on = desk.host.singers.get(id).and_then(|s| s.heard.as_ref()).map(|h| h.range);
+            assert!(on.is_none_or(|r| r == *want), "a clip that asks for {want:?} is planned on {on:?}");
+        }
+    }
+    assert!(wants.keys().all(|id| desk.host.singers[id].heard.is_some()));
+    assert!(read.iter().all(|(range, edits)| edits == &[*range]), "edits are read for a range nobody asked: {read:?}");
+}
+
+/// **Nothing of one project is left standing in the next**, whose clips have
+/// the same ids: not its notes in the window, and not its renders in the
+/// cache.
+/// Undone (`rest` keeping whatever the id had), the bypassed clip shows the
+/// last song's notes.
+#[test]
+fn another_project_begins_with_nothing_of_the_last_one() {
+    for told in [true, false] {
+        let mut a = Desk::new("left", vec![on_take(0.0)]);
+        a.rest();
+        let id = a.id();
+        a.edit(id, |e| assert!(e.shift(&[1], 100)));
+        a.rest();
+        let notes = a.host.told[&id].analysis.clone().expect("heard");
+        let mut b = Desk::new("entered", vec![on_take(0.0)]);
+        assert_eq!(b.id(), id, "ids begin again in every document");
+        b.overwrite("take.wav", &take()[..RATE as usize]);
+        (b.host, b.renders) = (std::mem::take(&mut a.host), std::mem::take(&mut a.renders));
+        // Forgotten as the desk forgets it, and by the paths alone.
+        if told {
+            assert!(b.host.forget().is_empty(), "what the window is told at once");
+            assert!(b.host.singers.is_empty() && b.host.ears.is_empty());
+        }
+        b.bypass(true);
+        b.frame();
+        let shown = b.host.told.get(&id).and_then(|h| h.analysis.clone());
+        assert!(shown.is_none_or(|a| !Arc::ptr_eq(&a, &notes)), "the window was given another song's notes");
+        assert!(b.renders.is_empty(), "the last song's audio is kept for this one's clip");
+        b.bypass(false);
+        b.rest();
+        assert_ne!(b.host.told[&id].analysis.as_ref().expect("heard").content, notes.content);
+    }
+}
+
+/// **A bypassed Melody acts on nothing**: a quantize finds the attacks where
+/// they were sung, and a zoom draws the take that plays.
+/// Undone (both asking what the window was told, which a bypass keeps), the
+/// quantize is off by the note's move and the zoom draws the edited render.
+#[test]
+fn a_bypassed_melody_moves_no_attack_and_draws_no_render() {
+    let mut desk = Desk::new("resting", vec![on_take(0.0)]);
+    let id = desk.id();
+    desk.rest();
+    let note = desk.host.told[&id].analysis.as_ref().expect("heard").notes[2];
+    let (path, decoded) = desk.source(&on_take(0.0));
+    desk.edit(id, |e| assert!(e.move_notes(&[2], 1_000)));
+    desk.rest();
+    let ask = |desk: &Desk| {
+        let clip = &desk.app.arrangement().clips[0];
+        let hits = vec![Transient { at: note.vowel as usize, strength: 1.0 }];
+        let at = desk.host.where_moved(clip, &path, decoded.audio(), hits)[0].at;
+        (at, desk.host.shown(clip, &path, decoded.audio()).is_some())
+    };
+    let sung = note.vowel as usize;
+    assert_eq!(ask(&desk), (sung + 1_000, true));
+    desk.bypass(true);
+    desk.rest();
+    assert_eq!(ask(&desk), (sung, false));
+    desk.bypass(false);
+    desk.rest();
+    assert_eq!(ask(&desk), (sung + 1_000, true));
+}
+
+// ── a frozen lane, and a measure ──────────────────────────────────────────
+
+/// **A frozen lane owes nothing and leaves nothing out**: a realtime export
+/// does not wait for a render nobody would hear, and a normalize of one of its
+/// clips measures it as it will play when the lane is thawed, which it does at
+/// once.
+/// Undone (`owe` not asking about the lane, and the songbook passing its clips
+/// over whoever asks), the export is refused and the clip is measured as it
+/// was recorded.
+#[test]
+fn a_frozen_lane_owes_nothing_and_is_measured_as_it_will_play() {
+    let mut desk = Desk::new("frozen", vec![on_take(0.0)]);
+    let id = desk.id();
+    desk.rest();
+    desk.freeze(true);
+    desk.edit(id, |e| assert!(e.shift(&[1], 100)));
+    desk.frame();
+    assert!(!desk.host.owes(), "a realtime export waits for a clip nobody hears");
+    assert!(!desk.host.ready(&desk.app, &[id]), "and a normalize would render it with nothing on screen");
+    desk.rest();
+    assert!(desk.host.ready(&desk.app, &[id]));
+    let of = |desk: &mut Desk, only: Option<&[u64]>| {
+        desk.host.songbook(&desk.app, only, &desk.decodes, RATE).of(id).is_some()
+    };
+    assert!(of(&mut desk, Some(&[id])), "the clip was measured as it was recorded");
+    assert!(!of(&mut desk, None), "an export plays the lane's file and not its clips");
+    desk.freeze(false);
+    assert!(desk.frame()[&id].settled, "a thaw is not heard at once");
+}
+
+/// **A measure waits for the crew instead of doing its work again**, whether
+/// the listening is still in line or under way, and says beforehand that there
+/// is something to wait for.
+/// Undone (the songbook listening for itself), the crew's own is still out
+/// when the answer is there, and (the answer not passed on) the clip goes on
+/// playing as recorded until something else asks for it.
+#[test]
+fn a_measure_does_not_listen_to_what_the_crew_is_listening_to() {
+    for idle in [true, false] {
+        let mut desk = Desk::new(if idle { "in-line" } else { "under-way" }, vec![on_take(0.0)]);
+        let id = desk.id();
+        desk.overwrite("take.wav", &take().repeat(4));
+        desk.turn(centred(1.0));
+        assert!(!desk.host.ready(&desk.app, &[id]), "a clip nobody has looked at");
+        if idle {
+            desk.idle_crew();
+        }
+        assert!(!desk.frame()[&id].settled, "its length would be written down before anybody knows it");
+        assert!(!desk.host.ready(&desk.app, &[id]), "a clip that is being listened to");
+        assert!(desk.host.ready(&desk.app, &[id + 1]), "a clip no Melody reaches waits for nobody");
+        let book = desk.host.songbook(&desk.app, Some(&[id]), &desk.decodes, RATE);
+        assert!(book.of(id).is_some());
+        assert!(desk.host.ears.values().all(|e| e.asked.is_none()), "the crew is still at it (idle: {idle})");
+        assert!(desk.in_line().is_empty() && locked(&desk.host.crew.board.done).is_empty());
+        assert!(desk.host.tick(&desk.app, &mut desk.renders, desk.now), "the desk was not told what it waited for");
+        if !idle {
+            desk.rest();
+            assert!(desk.host.ready(&desk.app, &[id]));
+        }
+    }
+}
+
+/// **A time edit that has to be left out says so** on a clip with nothing
+/// else to render, where there is no key to look a render up by.
+/// Undone (the length asked after the key), the clip says it is ready.
+///
+/// The file is as long as a file may be: four gigabytes of silence that no
+/// system maps until it is read, but one that counts them when they are asked
+/// for would have to have them.
+#[cfg(not(windows))]
+#[test]
+fn a_move_past_the_longest_clip_says_so() {
+    let frames = tangent_record::decode::MAX_FRAMES;
+    let mut desk = Desk::new("ceiling", vec![on_take(0.0)]);
+    let id = desk.id();
+    let short = desk.source(&on_take(0.0)).1;
+    let path = desk.dir.join("media/take.wav");
+    let source = Arc::new(Clip { samples: vec![0.0; frames * STEREO], rate: RATE, source: path.clone() });
+    let last = frames as u64 - 48_000;
+    let note = analysis::Detected { start: last, vowel: last + 10, end: last + 24_000, centre_c: 6_000.0, confidence: 1.0 };
+    let analysis = Analysis { notes: Arc::from([note]), ..Analysis::empty(RATE, frames as u64, 1) };
+    let mut edits = ClipEdits::snapshot_from(&analysis);
+    assert!(edits.move_notes(&[0], 40_000));
+    melody::set_edits(&mut desk.doc.clips[0], Some(&edits));
+    desk.reopen();
+    let heard = Arc::new(Listened { analysis: Arc::new(analysis), range: Range::Voice, drifts: Drifts::default() });
+    let ear = Ear { sound: Sound::of(&source), heard: Some(heard), ..Ear::default() };
+    desk.host.ears.insert((path.clone(), Range::Voice), ear);
+    desk.host.tick(&desk.app, &mut desk.renders, desk.now);
+    let mut pass = desk.host.open(&desk.app, &desk.ctx, desk.now);
+    let clip = &desk.app.arrangement().clips[0];
+    let plain = Played { audio: short, stand_in: None, settled: true };
+    desk.host.play(&mut pass, clip, &path, &source, plain, &desk.renders);
+    let sung = desk.host.singers[&id].sung.clone().expect("a move in time");
+    assert!(sung.too_long(clip, RATE, frames) && sung.key(clip, &path, RATE, frames).is_none(), "fixture");
+    assert!(matches!(&pass.heard[&id].hearing, Hearing::Refused(why) if why.contains("longest")), "{:?}", pass.heard[&id].hearing);
+}
+
+/// **A tempo an export saw first is still news to the desk.**
+/// Undone (the songbook writing the maps the tick compares), nobody asks for
+/// the clips, and the desk stays on the old grid.
+#[test]
+fn a_tempo_seen_by_an_export_first_still_reaches_the_desk() {
+    let mut desk = Desk::new("tempo-seen", vec![on_take(0.0)]);
+    let grid = GridSnap { exp: 0, ..GridSnap::default() };
+    desk.turn(TrackMacros { quantize: 1.0, grid, ..TrackMacros::default() });
+    desk.rest();
+    let id = desk.id();
+    let old = desk.host.singers[&id].sung.clone().expect("a quantized voice").plan.clone();
+    desk.doc.tempo = TempoMap::constant(97.0);
+    desk.settings.record_export.tempo_bpm = 97.0;
+    desk.reopen();
+    let book = desk.host.songbook(&desk.app, None, &desk.decodes, RATE);
+    assert_ne!(book.of(id).expect("a quantized voice").plan, old, "the export is on the old grid");
+    assert!(desk.host.tick(&desk.app, &mut desk.renders, desk.now), "a new tempo did not ask for the clips");
+    assert!(!desk.host.tick(&desk.app, &mut desk.renders, desk.now), "and it asks once");
+}
+
+/// **What was kept was split at the attacks the detector finds today.** The
+/// detector is not in the crate whose version the name carries, and an answer
+/// split at others is another analysis.
+/// Undone (the attacks not in the name), the kept answer is read whatever it
+/// was split at.
+#[test]
+fn a_kept_answer_split_at_other_attacks_is_not_read() {
+    let project = std::env::temp_dir().join(format!("tangent-melody-{}-split-at", std::process::id()));
+    std::fs::create_dir_all(project.join("media")).expect("a project");
+    write(&project.join("media/take.wav"), RATE, &take());
+    let source = Clip { samples: take(), rate: RATE, source: project.join("media/take.wav") };
+    let shelf = disk::Shelf { project: project.clone(), file: "media/take.wav".to_owned() };
+    let hear = || listen(&source, Range::Voice, None, Some(&shelf), &|| true).expect("an answer");
+    let first = hear();
+    let attacks = crate::transient::pick(&crate::transient::analyse(&source).expect("a take"), ONSET_SENSITIVITY);
+    let onsets = fold(attacks.iter().map(|t| t.at as u64));
+    let content = first.analysis.content;
+    let name = |onsets: u64| disk::Name { content, rate: RATE, range: Range::Voice, onsets };
+    // An answer that can be told from a fresh one, kept under other attacks
+    // and then under these.
+    let marked = Analysis { notes: Arc::from([]), ..(*first.analysis).clone() };
+    assert!(shelf.write(name(onsets ^ 1), &marked));
+    assert_eq!(hear().analysis.notes, first.analysis.notes, "an answer split at other attacks was read");
+    assert!(shelf.write(name(onsets), &marked));
+    assert!(hear().analysis.notes.is_empty(), "the kept answer was not read at all");
+    let _ = std::fs::remove_dir_all(&project);
 }
 
 // ── every road ────────────────────────────────────────────────────────────
@@ -1053,12 +1618,26 @@ fn the_desk_asks_melody_on_every_road() {
         ("    fn glue_audio_clips(", "melody: crate::melody_host::baked(&picked, &book, rate)"),
         ("    fn start_offline_render(", "melody: Some(book)"),
         ("    fn start_bounce(", "self.melody.owes()"),
+        // Every road to another session, and the one that empties the decodes
+        // under this one.
+        ("    fn switch_project(", "if self.app.project_doc() != left.as_deref() {\n            self.app.set_melody_heard(self.melody.forget());"),
+        ("    fn adopt_fresh_from_template(", "self.app.set_melody_heard(self.melody.forget());"),
+        ("            | tangent_ui::ports::ProjectRequest::NewDiscarding => {", "self.app.set_melody_heard(self.melody.forget());"),
+        ("    fn start_engine(", "self.melody.stop_listening();"),
     ] {
         assert!(body(road).contains(asks), "{road} no longer asks `{asks}`");
     }
     // The tick stands in front of the reload it owes.
     let tick = src.find("self.melody.tick(&self.app, &mut self.stretch_cache").expect("the tick");
     assert!(tick < src.find("self.run_warm(ctx);").expect("the reload's own door"));
+    // A measure that has to listen or render first says so on the screen.
+    for arm in [
+        "R::NormalizeClips(ids) if self.melody.ready(&self.app, &ids) => self.normalize_clips(&ids),",
+        "self.announce(ctx, \"Normalising clips\", Some(detail), Chore::NormalizeClips(ids));",
+        "Chore::NormalizeClips(ids) => self.normalize_clips(&ids),",
+    ] {
+        assert!(src.contains(arm), "a normalize that waits for Melody no longer goes through `{arm}`");
+    }
     // Nothing hands the chain a clip without saying what Melody did to it.
     let bare = src.matches("stretched_clip_audio(").count();
     assert_eq!(bare, 4, "a new caller of the chain: does it ask Melody?");

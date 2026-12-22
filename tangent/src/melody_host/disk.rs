@@ -36,6 +36,10 @@ pub(super) struct Name {
     pub content: u64,
     pub rate: u32,
     pub range: Range,
+    /// The attacks its notes were split at, folded. They come from a detector
+    /// with a version of its own, which nobody would think to count in
+    /// [`tangent_melody::ALGO`]: another answer from it is another analysis.
+    pub onsets: u64,
 }
 
 /// A range as the file's name and header spell it.
@@ -53,8 +57,9 @@ impl Shelf {
     }
 
     fn at(&self, name: Name) -> PathBuf {
-        let Name { content, rate, range } = name;
-        self.state().join(format!("melody-{content:016x}-{rate}-{}-{}.bin", word(range), tangent_melody::ALGO))
+        let Name { content, rate, range, onsets } = name;
+        let (range, algo) = (word(range), tangent_melody::ALGO);
+        self.state().join(format!("melody-{content:016x}-{rate}-{range}-{algo}-{onsets:016x}.bin"))
     }
 
     /// The analysis kept under `name`, if there is one and all of it reads.
@@ -64,8 +69,8 @@ impl Shelf {
     }
 
     /// **Keep it, whole or not at all**, and drop what it replaces: an entry
-    /// for the same file, rate and range with other sound in it, and one for
-    /// a file that is no longer there.
+    /// for the same file, rate and range with other sound in it or split at
+    /// other attacks, and one for a file that is no longer there.
     ///
     /// Never for a project that has no folder yet: making one here would be a
     /// project nobody asked to keep.
@@ -308,7 +313,7 @@ mod tests {
             std::fs::write(project.join("media").join(f), b"x").expect("a file");
         }
         let shelf = |file: &str| Shelf { project: project.clone(), file: format!("media/{file}") };
-        let name = |content: u64, range: Range| Name { content, rate: 48_000, range };
+        let name = |content: u64, range: Range| Name { content, rate: 48_000, range, onsets: 1 };
         let foreign = project.join("state/pstate-keep.bin");
         std::fs::create_dir_all(project.join("state")).expect("its state");
         std::fs::write(&foreign, b"not ours").expect("a foreign file");

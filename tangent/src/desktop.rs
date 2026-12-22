@@ -7927,7 +7927,16 @@ impl DesktopApp {
                         e.clear_clip();
                     }
                 }
-                R::NormalizeClips(ids) => self.normalize_clips(&ids),
+                // At once, the way a quantize with its attacks known is: the
+                // renders are there and a peak is a walk of each. Behind the
+                // cover when a Melody still has a clip to listen to or to
+                // render, which this thread would then do itself: seconds of
+                // a long take, with nothing on screen to say so.
+                R::NormalizeClips(ids) if self.melody.ready(&self.app, &ids) => self.normalize_clips(&ids),
+                R::NormalizeClips(ids) => {
+                    let detail = format!("{} clip(s)", ids.len());
+                    self.announce(ctx, "Normalising clips", Some(detail), Chore::NormalizeClips(ids));
+                }
                 // Behind the cover: a weld decodes, can render a pending warp
                 // or stretch, mixes and writes a file, all on this thread.
                 R::GlueAudio(ids) => {
@@ -10496,6 +10505,7 @@ impl DesktopApp {
         // And the displaced-state shelf goes with the session it was filled
         // in - New's reason, for Reset Template, which comes this way.
         self.displaced_states.clear();
+        self.app.set_melody_heard(self.melody.forget());
     }
 
     /// What to do with a chosen folder, whichever picker chose it.
@@ -13323,6 +13333,9 @@ impl DesktopApp {
                 // Whatever the crew is still decoding belongs to the old
                 // project; so does whatever is queued for it.
                 self.pool.invalidate();
+                // So does everything Melody kept, by clip ids that start at 1
+                // again here.
+                self.app.set_melody_heard(self.melody.forget());
                 self.warm.clear();
                 self.stretch_seen.clear();
                 self.clips_owed = true;
@@ -13784,7 +13797,14 @@ impl DesktopApp {
         // volume was away at the launch that should have paid it comes back
         // with the knobs its last save wrote down, not the ones before them.
         log_owed_payment(&crate::shelf::pay_kept_mirrors(&crate::shelf::global_dir()));
+        let left = self.app.project_doc().map(std::path::Path::to_path_buf);
         self.app.open_project(doc);
+        // **What Melody kept is that session's, by clip id**, and ids start at
+        // 1 in every document. A project that was refused left the session
+        // where it was, tuned clips and all.
+        if self.app.project_doc() != left.as_deref() {
+            self.app.set_melody_heard(self.melody.forget());
+        }
         // **The shelf belongs to the session it was filled in.** A bay
         // holding the same bundle in the NEW project would otherwise be
         // seated with the old project's knobs. See `displaced_states`.
@@ -17065,6 +17085,8 @@ impl DesktopApp {
                 self.refused_why.clear();
                 // Anything the crew is still decoding is at the OLD rate.
                 self.pool.invalidate();
+                // And what Melody's crew is listening to is the old decodes.
+                self.melody.stop_listening();
                 self.warm.clear();
                 self.stretch_seen.clear();
                 // **Owed, not done here.** Both caches were just emptied, so
@@ -23969,6 +23991,9 @@ enum Chore {
     /// Weld audio clips into one - see `glue_audio_clips`. A decode, perhaps
     /// a warp or stretch render, a mix and a file write, all on this thread.
     GlueAudio(Vec<u64>),
+    /// Measure clips a Melody is still working on, which listens to them and
+    /// renders them first. See `normalize_clips`.
+    NormalizeClips(Vec<u64>),
     /// The realtime pass landed: copy it out, run the format pass, say where.
     /// `landed` is where each of its stems is now (`land_stems`), and
     /// `delivery` the pass's own (`Bounce::delivery`).
@@ -24858,6 +24883,7 @@ impl DesktopApp {
             }
             Chore::WriteExport => self.write_export(),
             Chore::GlueAudio(ids) => self.glue_audio_clips(&ids),
+            Chore::NormalizeClips(ids) => self.normalize_clips(&ids),
             Chore::FinishFreeze => self.finish_freeze(),
             Chore::RescanPlugins => self.rescan_plugins(),
             Chore::SaveCopy(path) => {
