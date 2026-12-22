@@ -468,6 +468,23 @@ mod tests {
         assert!(s.lost <= 5, "{} wakes were lost in {} rounds", s.lost, s.rounds);
     }
 
+    /// **A hand late out of one round leaves the next round's flag alone.**
+    /// It has counted the last lane of round 7 and is held up before it looks
+    /// at the flag; the caller leaves, dispatches round 8 and lies down in
+    /// it. The wake belongs to round 8's own last hand. No running pool can be
+    /// made to stop there, so the two hands are played one after the other.
+    /// Undone (the flag taken by whoever finds it up): round 7's hand woke
+    /// the caller, and round 8's would have found nobody to wake.
+    #[test]
+    fn a_hand_late_out_of_a_round_leaves_the_next_ones_flag_up() {
+        let pool = LanePool::new(1, None, None);
+        assert!(!pool.last_hand_out_of(6), "a caller that was awake was woken");
+        pool.lie_down_in(8);
+        assert!(!pool.last_hand_out_of(7), "a hand of round 7 woke the caller asleep in round 8");
+        assert!(pool.last_hand_out_of(8), "round 8's last hand did not wake its caller");
+        assert!(!pool.last_hand_out_of(8), "one sleep was woken twice");
+    }
+
     /// **A worker on its way to lie down hears the next round.** One worker,
     /// two lanes, and a caller that will not finish without it, dispatching
     /// again a different moment later each time, so that some rounds land

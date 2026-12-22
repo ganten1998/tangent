@@ -594,10 +594,12 @@ struct Gate {
     done: AtomicU32,
     /// Where the caller sleeps when a round outlasts its spin.
     caller: Parker,
-    /// **The caller is asleep on `caller`, or about to be.** Raised by the
-    /// caller, and taken down by whoever wakes it, so that a round it did
-    /// not sleep through costs nobody a system call. See [`Barrier`].
-    asleep: AtomicBool,
+    /// **The round the caller is asleep in, or about to be**, and [`AWAKE`]
+    /// the rest of the time. Raised by the caller, and taken down by whoever
+    /// wakes it, so that a round it did not sleep through costs nobody a
+    /// system call. The round and not a bare flag, because a hand can be late
+    /// out of the round before: see [`Gate::finish`].
+    asleep: AtomicU64,
     /// Set once at teardown; a parked worker wakes, sees it and returns.
     stop: AtomicBool,
     /// How many workers are real-time and joined. See [`RtReady`].
@@ -616,20 +618,30 @@ struct Gate {
 }
 
 impl Gate {
-    /// **Count `count` lanes finished, and wake the caller if that was the
-    /// last of them and it is asleep.**
+    /// **Count `count` lanes of round `round` finished, and wake the caller
+    /// if that was the last of them and it is asleep.**
     ///
     /// The add comes before the look at the flag, and the caller raises the
     /// flag before it looks at the count, both sequentially consistent. So
     /// one of the two always sees the other: either the caller finds the
     /// round finished and does not lie down, or this finds the flag up.
     ///
-    /// After the add the caller may leave and dispatch again, so the flag
-    /// taken here can be the next round's. That caller is then woken for
-    /// nothing, looks, and raises the flag again before it sleeps.
-    fn finish(&self, count: u32, len: u32) {
+    /// **Only this round's flag is taken.** After the add the caller may
+    /// leave, dispatch again and lie down in the next round before this hand
+    /// gets to its look. Were that flag taken here, the hand that finishes
+    /// the next round would find it down and send nothing, and the caller
+    /// would sleep until this hand got its core back to send the wake, or
+    /// until `CALLER_NAP` ran out.
+    ///
+    /// A wake can still come late, from a hand that took its own round's flag
+    /// and was held up before it sent it. That one costs the caller one more
+    /// look, and it raises the flag again before it sleeps.
+    fn finish(&self, count: u32, len: u32, round: u64) {
         if self.done.fetch_add(count, Ordering::SeqCst).wrapping_add(count) == len
-            && self.asleep.swap(false, Ordering::SeqCst)
+            && self
+                .asleep
+                .compare_exchange(round & ROUND_MASK, AWAKE, Ordering::SeqCst, Ordering::SeqCst)
+                .is_ok()
         {
             self.caller.wake();
         }
@@ -828,7 +840,7 @@ impl LanePool {
             owed: AtomicU64::new(owed_word(0, CLOSED)),
             done: AtomicU32::new(0),
             caller,
-            asleep: AtomicBool::new(false),
+            asleep: AtomicU64::new(AWAKE),
             stop: AtomicBool::new(false),
             ready: RtReady::default(),
             work: [AtomicPtr::new(std::ptr::null_mut()), AtomicPtr::new(std::ptr::null_mut())],
@@ -889,6 +901,22 @@ impl LanePool {
     #[cfg(test)]
     pub(crate) fn lost_wakes(&self) -> u32 {
         self.gate.lost.load(Ordering::Relaxed)
+    }
+
+    /// **A test's door to the seam between two rounds**, which no running
+    /// pool can be made to stand in: the caller lies down in `round`.
+    #[cfg(test)]
+    pub(crate) fn lie_down_in(&self, round: u64) {
+        self.gate.asleep.store(round & ROUND_MASK, Ordering::SeqCst);
+    }
+
+    /// And a hand counts the last lane of `round`. Whether that woke the
+    /// caller.
+    #[cfg(test)]
+    pub(crate) fn last_hand_out_of(&self, round: u64) -> bool {
+        self.gate.done.store(0, Ordering::SeqCst);
+        self.gate.finish(1, 1, round);
+        self.gate.caller.wait(Duration::ZERO)
     }
 
     /// How many workers are real-time AND in the device's workgroup.
@@ -996,7 +1024,7 @@ impl LanePool {
         // **The caller works too**, rather than waiting on four threads to do
         // what five could: the real-time thread is one of the cores.
         while let Some(batch) = claim(&self.gate.owed, round, len, hands) {
-            let _mark = MarkDone { gate: &self.gate, count: batch.end - batch.start, len };
+            let _mark = MarkDone { gate: &self.gate, count: batch.end - batch.start, len, round };
             for i in batch {
                 work(list[i as usize] as usize, 0);
             }
@@ -1045,7 +1073,7 @@ impl Drop for Barrier<'_> {
         // Finds nothing on the plain path: the caller's loop only ends when
         // the cursor has passed the end.
         while let Some(batch) = claim(&self.gate.owed, self.round, self.len, self.hands) {
-            self.gate.finish(batch.end - batch.start, self.len);
+            self.gate.finish(batch.end - batch.start, self.len, self.round);
         }
         // ── the wait: a short spin, then a sleep ────────────────────────
         //
@@ -1102,7 +1130,7 @@ impl Drop for Barrier<'_> {
                 // costs this round one more look.
                 while self.gate.caller.wait(Duration::ZERO) {}
             }
-            self.gate.asleep.store(true, Ordering::SeqCst);
+            self.gate.asleep.store(self.round & ROUND_MASK, Ordering::SeqCst);
             if finished() {
                 break;
             }
@@ -1113,12 +1141,12 @@ impl Drop for Barrier<'_> {
             if !self.gate.caller.wait(CALLER_NAP) {
                 self.tally.timeouts.fetch_add(1, Ordering::Relaxed);
                 #[cfg(test)]
-                if finished() && self.gate.asleep.load(Ordering::SeqCst) {
+                if finished() && self.gate.asleep.load(Ordering::SeqCst) != AWAKE {
                     self.gate.lost.fetch_add(1, Ordering::Relaxed);
                 }
             }
         }
-        self.gate.asleep.store(false, Ordering::SeqCst);
+        self.gate.asleep.store(AWAKE, Ordering::SeqCst);
         let waited = u64::try_from(out_of_lanes.elapsed().as_nanos()).unwrap_or(u64::MAX);
         self.tally.forks.fetch_add(1, Ordering::Relaxed);
         self.tally.wait_ns.fetch_add(waited, Ordering::Relaxed);
@@ -1151,14 +1179,15 @@ impl Drop for Barrier<'_> {
 struct MarkDone<'a> {
     gate: &'a Gate,
     count: u32,
-    /// The list's length in the round this batch was claimed from: what the
-    /// count has to reach.
+    /// The round this batch was claimed from, and its list's length, which is
+    /// what the count has to reach.
+    round: u64,
     len: u32,
 }
 
 impl Drop for MarkDone<'_> {
     fn drop(&mut self) {
-        self.gate.finish(self.count, self.len);
+        self.gate.finish(self.count, self.len, self.round);
     }
 }
 
@@ -1253,6 +1282,10 @@ const ROUND_MASK: u64 = u64::MAX >> CURSOR_BITS;
 /// [`claim`] refuses it with no case of its own. See [`Gate::publish`].
 const CLOSED: u32 = u32::MAX;
 
+/// [`Gate::asleep`] while the caller is not. A round as the workers see it is
+/// at most [`ROUND_MASK`], so no round is ever mistaken for this.
+const AWAKE: u64 = u64::MAX;
+
 /// How long a worker sleeps before it looks for itself. Only a net: a wake is
 /// never lost, and a worker that did miss one would cost its share of one
 /// round and not the round.
@@ -1305,7 +1338,7 @@ fn worker(gate: &Gate, berth: &Berth, wg: Option<&Arc<Workgroup>>, plan: Option<
         while let Some(batch) = claim(&gate.owed, round, job.len, job.hands) {
             // The batch is marked when this guard drops, which is on every
             // path out of `work` including an unwind. See `MarkDone`.
-            let _mark = MarkDone { gate, count: batch.end - batch.start, len: job.len };
+            let _mark = MarkDone { gate, count: batch.end - batch.start, len: job.len, round };
             // **Made into references only now**, inside a claim that proved
             // the round is the caller's and that the caller cannot finish
             // its barrier before `_mark` drops. Built any earlier, they
@@ -1405,7 +1438,7 @@ mod tests {
         // `a_panic_mid_batch_still_releases_the_barrier`.
         let pool = LanePool::new(1, None, None);
         let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            let _mark = MarkDone { gate: &pool.gate, count: 5, len: 5 };
+            let _mark = MarkDone { gate: &pool.gate, count: 5, len: 5, round: 1 };
             panic!("inside the work");
         }));
         assert!(unwound.is_err());
