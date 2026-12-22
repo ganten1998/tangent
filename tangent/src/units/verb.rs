@@ -22,7 +22,7 @@
 //! The dry sound is never delayed, filtered or multiplied by anything but
 //! MIX. The wet is one chunk of 32 inner frames late, whatever the buffer.
 
-use std::f64::consts::{PI, TAU};
+use std::f64::consts::{PI, SQRT_2, TAU};
 use std::sync::LazyLock;
 
 // ── the settings ────────────────────────────────────────────────────────────
@@ -222,8 +222,9 @@ pub fn mix_share(v: f32) -> f32 {
 /// The reverb is this much late and nothing else is: the dry sound is not.
 const C: usize = 32;
 /// Frames in front of every ring that mirror its end, so that no read wraps.
-const G: usize = C + 8;
+const FRONT: usize = C + 8;
 const LINES: usize = 16;
+/// Channels of the diffuser: 0 to 3 are left, 4 to 7 right.
 const CH: usize = 8;
 const TAPS: usize = 192;
 /// Fours of taps: every channel may have one that is not full.
@@ -231,9 +232,11 @@ const FOURS: usize = TAPS / 4 + CH;
 /// Chunks a change of places (sizes, taps, category) takes: 32 ms at 48 kHz.
 const FADE: usize = 48;
 
+/// One chunk of one channel.
 type Row = [f32; C];
-type Win = [f32; C + 8];
-static NOTHING: Win = [0.0; C + 8];
+/// A chunk as it is read from a ring, with room for a reader between frames.
+type Win = [f32; FRONT];
+static NOTHING: Win = [0.0; FRONT];
 /// How far through a chunk each of its frames is.
 static RAMP: Row = {
     let mut r = [0.0; C];
@@ -249,12 +252,9 @@ static RAMP: Row = {
 fn row(w: &[f32]) -> &Row {
     w[..C].try_into().unwrap()
 }
-/// `a` fading into `b`, from `w0` on.
-#[inline(always)]
-fn fade_to(a: &Row, b: &Row, w0: f32) -> Row {
-    std::array::from_fn(|t| a[t] + (b[t] - a[t]) * (w0 + (1.0 / FADE as f32) * RAMP[t]))
-}
 
+/// `a b + c`, in one step where the machine has it. Where it has not, the two
+/// steps are taken: the library's stand-in would cost a hundred.
 #[inline(always)]
 fn mla(a: f32, b: f32, c: f32) -> f32 {
     if cfg!(any(target_arch = "aarch64", target_feature = "fma")) {
@@ -262,6 +262,12 @@ fn mla(a: f32, b: f32, c: f32) -> f32 {
     } else {
         a * b + c
     }
+}
+
+/// `a` fading into `b`, `w0` of the way there at the chunk's start.
+#[inline(always)]
+fn fade_to(a: &Row, b: &Row, w0: f32) -> Row {
+    std::array::from_fn(|t| a[t] + (b[t] - a[t]) * (w0 + (1.0 / FADE as f32) * RAMP[t]))
 }
 
 /// A delay line written a chunk at a time. Emptying it is a few hundred
@@ -277,21 +283,23 @@ struct Ring {
 impl Ring {
     fn new(longest: usize) -> Self {
         let len = (longest + 2 * C).div_ceil(C) * C;
-        let mut buf = vec![0.0; G + len + 8];
+        let mut buf = vec![0.0; FRONT + len + 8];
         // Fresh memory is only a promise until it is written to. Kept here,
         // where nobody is waiting, and not on the audio thread.
         std::hint::black_box(&mut buf[..]).fill(0.0);
         Self { buf, len, head: 0, lap: false }
     }
+
     #[inline(always)]
     fn put(&mut self, x: &Row) {
-        let at = G + self.head;
+        let at = FRONT + self.head;
         self.buf[at..at + C].copy_from_slice(x);
         if self.head + C == self.len {
             let len = self.len;
-            self.buf.copy_within(len..len + G, 0);
+            self.buf.copy_within(len..len + FRONT, 0);
         }
     }
+
     #[inline(always)]
     fn step(&mut self) {
         self.head += C;
@@ -300,10 +308,11 @@ impl Ring {
             self.lap = true;
         }
     }
+
     /// The window that starts `back` frames before this chunk's first.
     #[inline(always)]
     fn win(&self, back: usize) -> &Win {
-        let s = self.head + G;
+        let s = self.head + FRONT;
         let at = if back <= s {
             s - back
         } else if self.lap {
@@ -311,20 +320,21 @@ impl Ring {
         } else {
             return &NOTHING;
         };
-        self.buf[at..at + C + 8].try_into().unwrap()
+        self.buf[at..at + FRONT].try_into().unwrap()
     }
+
     fn clear(&mut self) {
         self.head = 0;
         self.lap = false;
-        self.buf[..G].fill(0.0);
+        self.buf[..FRONT].fill(0.0);
     }
 }
 
-/// Six point Lagrange, nodes at delays -2..=3 round the whole part.
+/// Six point Lagrange, nodes at delays -2 to 3 round the whole part, in the
+/// order a window is read: the oldest first.
 #[inline]
 fn six(mu: f32) -> [f32; 6] {
     let (a, b, c, d, e, f) = (mu + 2.0, mu + 1.0, mu, mu - 1.0, mu - 2.0, mu - 3.0);
-    // In the order the window is read: oldest (node 3) first.
     [
         a * b * c * d * e / 120.0,
         a * b * c * d * f / -24.0,
@@ -354,19 +364,21 @@ fn drift(r: &Ring, d0: f32, d1: f32, out: &mut Row) {
     }
 }
 
+/// Eight numbers through a Hadamard matrix, not scaled.
 #[inline(always)]
 fn butterfly(a: [f32; 8]) -> [f32; 8] {
     let b = [a[0] + a[1], a[0] - a[1], a[2] + a[3], a[2] - a[3], a[4] + a[5], a[4] - a[5], a[6] + a[7], a[6] - a[7]];
     let c = [b[0] + b[2], b[1] + b[3], b[0] - b[2], b[1] - b[3], b[4] + b[6], b[5] + b[7], b[4] - b[6], b[5] - b[7]];
     [c[0] + c[4], c[1] + c[5], c[2] + c[6], c[3] + c[7], c[0] - c[4], c[1] - c[5], c[2] - c[6], c[3] - c[7]]
 }
+/// One over the root of eight: what makes it keep the energy.
 const EIGHTH: f32 = 0.353_553_39;
 
 /// Eight rows through a Hadamard matrix, scaled to keep their energy.
 #[inline(always)]
 fn h8(x: &[&Row; 8], out: &mut [Row; 8]) {
     for t in 0..C {
-        let y = butterfly([x[0][t], x[1][t], x[2][t], x[3][t], x[4][t], x[5][t], x[6][t], x[7][t]]);
+        let y = butterfly(std::array::from_fn(|i| x[i][t]));
         for i in 0..8 {
             out[i][t] = y[i] * EIGHTH;
         }
@@ -390,13 +402,19 @@ fn h4x2(x: &[&Row; 8], out: &mut [Row; 8]) {
 
 /// Four rows of four frames turned into four frames of four rows, or back.
 #[inline(always)]
-fn turn(a: [f32; 4], b: [f32; 4], c: [f32; 4], d: [f32; 4]) -> [[f32; 4]; 4] {
+fn turn4(a: [f32; 4], b: [f32; 4], c: [f32; 4], d: [f32; 4]) -> [[f32; 4]; 4] {
     let (p, q) = ([a[0], b[0], a[1], b[1]], [a[2], b[2], a[3], b[3]]);
     let (r, s) = ([c[0], d[0], c[1], d[1]], [c[2], d[2], c[3], d[3]]);
     [[p[0], p[1], r[0], r[1]], [p[2], p[3], r[2], r[3]], [q[0], q[1], s[0], s[1]], [q[2], q[3], s[2], s[3]]]
 }
 
-/// A coefficient at the chunk's start and what it gains each frame.
+/// Four frames of a row.
+#[inline(always)]
+fn four(r: &Row, t: usize) -> [f32; 4] {
+    [r[t], r[t + 1], r[t + 2], r[t + 3]]
+}
+
+/// Four settings at the chunk's start, and what each gains a frame.
 #[inline(always)]
 fn way(from: &[f32], to: &[f32]) -> ([f32; 4], [f32; 4]) {
     let a: [f32; 4] = from.try_into().unwrap();
@@ -404,20 +422,22 @@ fn way(from: &[f32], to: &[f32]) -> ([f32; 4], [f32; 4]) {
     (a, std::array::from_fn(|i| (b[i] - a[i]) * (1.0 / C as f32)))
 }
 
+/// Where a setting stands at a chunk's start and at its end.
+type Span<'a> = (&'a [f32], &'a [f32]);
+
 /// `y = k0 h + k1 l`, where `h` is a one pole of the input and `l` a one pole
 /// of `h`: four lines side by side. `M`: the settings are on their way, and
 /// are drawn across the chunk instead of stepping at its edge.
 #[inline(always)]
-fn poles4<const M: bool>(x: [&Row; 4], out: &mut [Row], ah: (&[f32], &[f32]), al: f32, k0: (&[f32], &[f32]), k1: (&[f32], &[f32]), h: &mut [f32], l: &mut [f32]) {
+fn poles4<const M: bool>(x: [&Row; 4], out: &mut [Row], [ah, k0, k1]: [Span<'_>; 3], al: f32, h: &mut [f32], l: &mut [f32]) {
     let out: &mut [Row; 4] = out.try_into().unwrap();
     let ((mut ah, da), (mut k0, d0), (mut k1, d1)) = (way(ah.0, ah.1), way(k0.0, k0.1), way(k1.0, k1.1));
     let mut hs: [f32; 4] = (&*h).try_into().unwrap();
     let mut ls: [f32; 4] = (&*l).try_into().unwrap();
-    let four = |r: &Row, t: usize| -> [f32; 4] { [r[t], r[t + 1], r[t + 2], r[t + 3]] };
     let mut t = 0;
     while t < C {
-        let mut f = turn(four(x[0], t), four(x[1], t), four(x[2], t), four(x[3], t));
-        for v in f.iter_mut() {
+        let mut f = turn4(four(x[0], t), four(x[1], t), four(x[2], t), four(x[3], t));
+        for v in &mut f {
             for i in 0..4 {
                 if M {
                     ah[i] += da[i];
@@ -429,9 +449,9 @@ fn poles4<const M: bool>(x: [&Row; 4], out: &mut [Row], ah: (&[f32], &[f32]), al
                 v[i] = mla(k1[i], ls[i], k0[i] * hs[i]);
             }
         }
-        let b = turn(f[0], f[1], f[2], f[3]);
+        let f = turn4(f[0], f[1], f[2], f[3]);
         for i in 0..4 {
-            out[i][t..t + 4].copy_from_slice(&b[i]);
+            out[i][t..t + 4].copy_from_slice(&f[i]);
         }
         t += 4;
     }
@@ -439,49 +459,129 @@ fn poles4<const M: bool>(x: [&Row; 4], out: &mut [Row], ah: (&[f32], &[f32]), al
     l.copy_from_slice(&ls);
 }
 
-// ── the settings and the seven categories ──
-
-/// What a category is, in numbers. Times in seconds, places at SIZE noon.
-#[derive(Clone, Copy)]
-struct Kind {
-    /// How much longer the bottom rings than the middle with BASS at noon.
-    bass: f64,
-    /// Shortest and longest line.
-    lines: (f64, f64),
-    /// The three stages of the diffuser: the longest wait in each.
-    diff: [f64; 3],
-    /// SIZE moves lines and diffuser by 8^(this * (v - 0.5)).
-    grow: f64,
-    /// The last butterfly between the two halves of the tank: 45 degrees is
-    /// one tank, a few are two that leak.
-    couple: f64,
-    /// The top of the wet sound, and the shelf under 300 Hz, in dB.
-    top: f64,
-    warm: f64,
-    /// Deepest drift of a line with MOTION full, seconds.
-    drift: f64,
-    /// Seed of the lengths and their order, the least coloured of a few dozen tried.
-    seed: u64,
-    /// Measured with pink noise so that every category is as loud, dB.
-    trim: f64,
+/// `y = c0 x + c1 lp(x)` on four channels side by side.
+#[inline(always)]
+fn tones4<const M: bool>(x: &mut [Row], [a, c0, c1]: [Span<'_>; 3], z: &mut [f32]) {
+    let x: &mut [Row; 4] = x.try_into().unwrap();
+    let ((mut a, da), (mut c0, d0), (mut c1, d1)) = (way(a.0, a.1), way(c0.0, c0.1), way(c1.0, c1.1));
+    let mut s: [f32; 4] = (&*z).try_into().unwrap();
+    let mut t = 0;
+    while t < C {
+        let mut f = turn4(four(&x[0], t), four(&x[1], t), four(&x[2], t), four(&x[3], t));
+        for v in &mut f {
+            for i in 0..4 {
+                if M {
+                    a[i] += da[i];
+                    c0[i] += d0[i];
+                    c1[i] += d1[i];
+                }
+                s[i] = mla(a[i], v[i] - s[i], s[i]);
+                v[i] = mla(c1[i], s[i], c0[i] * v[i]);
+            }
+        }
+        let f = turn4(f[0], f[1], f[2], f[3]);
+        for i in 0..4 {
+            x[i][t..t + 4].copy_from_slice(&f[i]);
+        }
+        t += 4;
+    }
+    z.copy_from_slice(&s);
 }
 
-const KINDS: [Kind; 7] = [
-    Kind { bass: 1.00, lines: (0.0290, 0.0730), diff: [0.0023, 0.0067, 0.0170], grow: 0.45, couple: 45.0, top: 12000.0, warm: 1.0, drift: 0.00055, seed: 6, trim: 1.5 },
-    Kind { bass: 1.12, lines: (0.0670, 0.1630), diff: [0.0037, 0.0127, 0.0350], grow: 0.45, couple: 45.0, top: 10000.0, warm: 1.5, drift: 0.00080, seed: 30, trim: 2.0 },
-    Kind { bass: 0.92, lines: (0.0730, 0.1990), diff: [0.0043, 0.0150, 0.0430], grow: 0.45, couple: 14.0, top: 9000.0, warm: 1.0, drift: 0.00080, seed: 1, trim: 2.3 },
-    Kind { bass: 1.25, lines: (0.0470, 0.1270), diff: [0.0019, 0.0067, 0.0190], grow: 0.45, couple: 45.0, top: 10500.0, warm: 0.5, drift: 0.00075, seed: 2, trim: 0.6 },
-    Kind { bass: 1.00, lines: (0.0230, 0.0610), diff: [0.0013, 0.0041, 0.0097], grow: 0.45, couple: 45.0, top: 9000.0, warm: 0.0, drift: 0.00075, seed: 1, trim: 3.6 },
-    Kind { bass: 1.00, lines: (0.0230, 0.0610), diff: [0.0, 0.0, 0.0], grow: 0.50, couple: 45.0, top: 12000.0, warm: 1.0, drift: 0.0, seed: 1, trim: 0.2 },
-    Kind { bass: 1.00, lines: (0.0230, 0.0610), diff: [0.0, 0.0, 0.0], grow: 0.50, couple: 45.0, top: 12000.0, warm: 0.5, drift: 0.0, seed: 1, trim: 0.6 },
-];
-/// Gain of a tap of each of the plate's three clusters: 1, 0.7 and 0.4 of the
-/// first, and all of them together one unit of power a side.
-const PLATE_CLUSTER: [f64; 3] = [0.38925, 0.27247, 0.15570];
+/// Two second order sections for two channels in one register: lanes 0 and 1
+/// are the first section, lanes 2 and 3 the second, which takes what the first
+/// gave a frame ago. Coefficients are drawn across the chunk when they move.
+#[derive(Clone, Copy, Default)]
+struct Pair {
+    s0: [f32; 4],
+    s1: [f32; 4],
+    y: [f32; 4],
+}
+/// b0 b1 b2 -a1 -a2, each for the four lanes.
+type Coefs = [[f32; 4]; 5];
 
-/// The longest wait each stage of the diffuser may have, seconds.
-const DIFF_MAX: [f64; 3] = [0.011, 0.030, 0.076];
-const SEND_MAX_S: f64 = 2.75;
+impl Pair {
+    #[inline(never)]
+    fn run<const M: bool>(&mut self, x: &mut [Row; 2], from: &Coefs, to: &Coefs) {
+        let mut c = *from;
+        let d: Coefs = std::array::from_fn(|k| std::array::from_fn(|i| (to[k][i] - from[k][i]) * (1.0 / C as f32)));
+        let (mut s0, mut s1, mut y) = (self.s0, self.s1, self.y);
+        let [l, r] = x;
+        for t in 0..C {
+            if M {
+                for (c, d) in c.as_flattened_mut().iter_mut().zip(d.as_flattened()) {
+                    *c += d;
+                }
+            }
+            let v = [l[t], r[t], y[0], y[1]];
+            for i in 0..4 {
+                y[i] = mla(v[i], c[0][i], s0[i]);
+            }
+            for i in 0..4 {
+                s0[i] = mla(v[i], c[1][i], mla(y[i], c[3][i], s1[i]));
+            }
+            for i in 0..4 {
+                s1[i] = mla(v[i], c[2][i], y[i] * c[4][i]);
+            }
+            l[t] = y[2];
+            r[t] = y[3];
+        }
+        settle_down(&mut s0);
+        settle_down(&mut s1);
+        settle_down(&mut y);
+        (self.s0, self.s1, self.y) = (s0, s1, y);
+    }
+}
+
+/// A state that has died away is nothing, and not a denormal.
+#[inline(always)]
+fn settle_down(z: &mut [f32]) {
+    for v in z {
+        if v.abs() < 1.0e-20 {
+            *v = 0.0;
+        }
+    }
+}
+
+/// Second order Butterworth, low or high pass, `g = tan(pi f / fs)`.
+fn butter(g: f64, high: bool) -> [f64; 5] {
+    let n = 1.0 / (1.0 + SQRT_2 * g + g * g);
+    let (a1, a2) = (2.0 * (g * g - 1.0) * n, (1.0 - SQRT_2 * g + g * g) * n);
+    if high {
+        [n, -2.0 * n, n, -a1, -a2]
+    } else {
+        [g * g * n, 2.0 * g * g * n, g * g * n, -a1, -a2]
+    }
+}
+
+/// `1 + w lp(a) + v lp(b)`, one poles, as one second order section.
+fn lifts(w: f64, a: f64, v: f64, b: f64) -> [f64; 5] {
+    let (p, q) = (1.0 - a, 1.0 - b);
+    [1.0 + w * a + v * b, -(p + q) - w * a * q - v * b * p, p * q, p + q, -p * q]
+}
+
+fn lanes(first: [[f64; 5]; 2], second: [[f64; 5]; 2]) -> Coefs {
+    std::array::from_fn(|k| [first[0][k] as f32, first[1][k] as f32, second[0][k] as f32, second[1][k] as f32])
+}
+
+/// The coefficient of a one pole at `hz`.
+fn pole(hz: f64, fs: f64) -> f64 {
+    1.0 - (-TAU * hz.min(0.48 * fs) / fs).exp()
+}
+
+/// Kaiser's window, point `i` of `n`.
+fn kaiser(i: usize, n: usize, beta: f64) -> f64 {
+    let i0 = |x: f64| {
+        let (mut s, mut t) = (1.0, 1.0);
+        for k in 1..40 {
+            t *= (x / 2.0 / f64::from(k)).powi(2);
+            s += t;
+        }
+        s
+    };
+    let r = 2.0 * i as f64 / (n as f64 - 1.0) - 1.0;
+    i0(beta * (1.0 - r * r).max(0.0).sqrt()) / i0(beta)
+}
 
 /// Two to the `x`, to about one part in ten million: what a moving dial costs
 /// is mostly this, so it is not the library's.
@@ -493,15 +593,148 @@ fn two_to(x: f64) -> f64 {
     let p = 1.0 + f * (1.0 + f * (0.5 + f * (1.0 / 6.0 + f * (1.0 / 24.0 + f * (1.0 / 120.0 + f * (1.0 / 720.0))))));
     p * f64::from_bits(((n as i64 + 1023) as u64) << 52)
 }
+
 /// Ten to the `x`.
 #[inline(always)]
 fn ten_to(x: f64) -> f64 {
     two_to(x * std::f64::consts::LOG2_10)
 }
 
-/// A small generator for the tables, which are worked out once, when the unit is built.
-#[derive(Clone)]
+// ── what a category is ──────────────────────────────────────────────────────
+
+/// What a category is, in numbers. Times in seconds, at SIZE's noon.
+#[derive(Clone, Copy)]
+struct Kind {
+    /// How much longer the bottom lasts than the middle, with BASS at noon.
+    bass: f64,
+    /// The shortest and the longest line. Not used where there is no tank.
+    lines: (f64, f64),
+    /// The longest wait of each stage of the diffuser. Gated and Reverse work
+    /// theirs out from how long they stand open.
+    diff: [f64; 3],
+    /// SIZE moves lines and diffuser by `8^(this x (v - 0.5))`.
+    grow: f64,
+    /// How far the two halves of the tank are turned into each other: at 45
+    /// degrees they are one tank, at a few they are two with a door between.
+    join: f64,
+    /// Where the wet sound's top ends, Hz, and the shelf under 300 Hz, dB.
+    top: f64,
+    warm: f64,
+    /// The deepest drift of a line, MOTION full.
+    drift: f64,
+    /// Where its tables start: the least coloured and most even of 400 tried.
+    seed: u64,
+    /// What pink noise still found between the categories, dB.
+    trim: f64,
+}
+
+const KINDS: [Kind; 7] = [
+    Kind {
+        bass: 1.00,
+        lines: (0.0464, 0.1168),
+        diff: [0.0023, 0.0067, 0.0170],
+        grow: 0.45,
+        join: 45.0,
+        top: 12_000.0,
+        warm: 1.0,
+        drift: 0.000_55,
+        seed: 142,
+        trim: 1.1,
+    },
+    Kind {
+        bass: 1.12,
+        lines: (0.0840, 0.2040),
+        diff: [0.0037, 0.0127, 0.0350],
+        grow: 0.45,
+        join: 45.0,
+        top: 10_000.0,
+        warm: 1.5,
+        drift: 0.000_80,
+        seed: 188,
+        trim: 1.6,
+    },
+    Kind {
+        bass: 0.92,
+        lines: (0.0880, 0.2390),
+        diff: [0.0043, 0.0150, 0.0430],
+        grow: 0.45,
+        join: 14.0,
+        top: 9_000.0,
+        warm: 1.0,
+        drift: 0.000_80,
+        seed: 292,
+        trim: 2.5,
+    },
+    Kind {
+        bass: 1.25,
+        lines: (0.0700, 0.1900),
+        diff: [0.0019, 0.0067, 0.0190],
+        grow: 0.45,
+        join: 45.0,
+        top: 10_500.0,
+        warm: 0.5,
+        drift: 0.000_75,
+        seed: 256,
+        trim: 0.6,
+    },
+    Kind {
+        bass: 1.00,
+        lines: (0.0, 0.0),
+        diff: [0.0013, 0.0041, 0.0097],
+        grow: 0.45,
+        join: 45.0,
+        top: 9_000.0,
+        warm: 0.0,
+        drift: 0.000_75,
+        seed: 1,
+        trim: 3.5,
+    },
+    Kind {
+        bass: 1.00,
+        lines: (0.0, 0.0),
+        diff: [0.0; 3],
+        grow: 0.50,
+        join: 45.0,
+        top: 12_000.0,
+        warm: 1.0,
+        drift: 0.0,
+        seed: 1,
+        trim: 0.2,
+    },
+    Kind {
+        bass: 1.00,
+        lines: (0.0, 0.0),
+        diff: [0.0; 3],
+        grow: 0.50,
+        join: 45.0,
+        top: 12_000.0,
+        warm: 0.5,
+        drift: 0.0,
+        seed: 1,
+        trim: 0.9,
+    },
+];
+
+/// The longest wait each stage of the diffuser may have, seconds.
+const DIFF_MAX: [f64; 3] = [0.011, 0.030, 0.076];
+/// The longest swell, edge and pre-delay together, and room.
+const SEND_MAX_S: f64 = 2.75;
+/// Under this the losses of a line are BASS's, Hz.
+const LOW_HZ: f64 = 160.0;
+/// The shelf that warms the wet sound, and where its two sides become one.
+const WARM_HZ: f64 = 300.0;
+const SIDE_HZ: f64 = 180.0;
+/// How much of the difference of the ears is taken out at the bottom.
+const NARROW: f64 = 0.6;
+
+/// The signs the lines are written with. They cost nothing, and they keep the
+/// ears' pickups from lining up with the rows of the matrix. One set for every
+/// category: a sign cannot slide, so a set each would tick when they change.
+const SIGN: [f32; LINES] = [1.0, -1.0, 1.0, 1.0, -1.0, 1.0, 1.0, 1.0, -1.0, 1.0, 1.0, -1.0, 1.0, 1.0, 1.0, -1.0];
+
+/// A small generator for the tables, which are worked out when a unit is built.
 struct Rng(u64);
+
 impl Rng {
     fn next(&mut self) -> u64 {
         self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
@@ -510,172 +743,428 @@ impl Rng {
         z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
         z ^ (z >> 31)
     }
-    fn unit(&mut self) -> f64 { (self.next() >> 11) as f64 / (1u64 << 53) as f64 }
-    fn shuffle(&mut self, v: &mut [usize]) {
-        for i in (1..v.len()).rev() {
+    /// From 0 up to 1.
+    fn unit(&mut self) -> f64 {
+        (self.next() >> 11) as f64 / (1u64 << 53) as f64
+    }
+    /// From half under nothing to half over it.
+    fn about(&mut self) -> f64 {
+        self.unit() - 0.5
+    }
+    fn shuffled<const N: usize>(&mut self) -> [usize; N] {
+        let mut v = std::array::from_fn(|i| i);
+        for i in (1..N).rev() {
             v.swap(i, (self.next() % (i as u64 + 1)) as usize);
         }
+        v
     }
-    fn normal(&mut self) -> f64 { (-2.0 * self.unit().max(1e-300).ln()).sqrt() * (TAU * self.unit()).cos() }
 }
 
-/// The signs the lines are written with. They cost nothing, and they keep the
-/// ears' pickups from lining up with the rows of the matrix. One set for every
-/// category: a sign cannot slide, so a set each would tick when they change.
-const SIGN: [f32; LINES] = [1.0, -1.0, 1.0, 1.0, -1.0, 1.0, 1.0, 1.0, -1.0, 1.0, 1.0, -1.0, 1.0, 1.0, 1.0, -1.0];
-
-/// A tank's constants. Which lines each ear hears, and with what sign, is the
-/// same for all: odd lines on the way, even ones at their ends, and right is
-/// left with lines 4 to 7 of each half turned over.
-#[derive(Clone)]
+/// Where a category's lines, waits and pickups stand, as shares. Which ear
+/// hears which line, and with what sign, is the same for all: even lines at
+/// their ends, odd ones on the way there, and the right ear is the left with
+/// lines 4 to 7 of each half turned over.
 struct Tables {
     /// Where each line sits between the shortest and the longest.
     place: [f64; LINES],
+    /// Each stage's waits, as shares of its longest.
     diff: [[f64; CH]; 3],
-    /// How far along its line the pickup sits: 1 is the far end.
+    /// How far along its line a pickup sits: 1 is the far end.
     heard: [f64; LINES],
 }
 
-fn tables(kind: usize, seed: u64) -> Tables {
-    let mut r = Rng(seed.wrapping_mul(0x51ED_270B) ^ (kind as u64) << 40);
-    let mut order: Vec<usize> = (0..LINES).collect();
-    r.shuffle(&mut order);
-    let place = std::array::from_fn(|i| {
-        if kind == DOME {
-            // Two tanks: the main space short, the one that answers long.
-            let j = (i % 8) as f64;
-            (j + 0.5 + 0.7 * (r.unit() - 0.5)) / 8.0
-        } else {
-            (order[i] as f64 + 0.5 + 0.7 * (r.unit() - 0.5)) / LINES as f64
-        }
-    });
-    let diff = std::array::from_fn(|_| {
-        let mut v: Vec<usize> = (0..CH).collect();
-        r.shuffle(&mut v);
-        std::array::from_fn(|i| (v[i] as f64 + if v[i] == 0 { 0.0 } else { 0.8 * (r.unit() - 0.5) }) / 7.4)
-    });
-    let mut spots: Vec<usize> = (0..8).collect();
-    r.shuffle(&mut spots);
-    let heard = std::array::from_fn(|i| if i % 2 == 0 { 1.0 } else { 0.10 + 0.75 * (spots[i / 2] as f64 + 0.8 * (r.unit() - 0.5)) / 7.5 });
-    Tables { place, diff, heard }
+impl Tables {
+    fn new(kind: usize, seed: u64) -> Self {
+        let mut r = Rng(seed.wrapping_mul(0x51ED_270B) ^ ((kind as u64) << 40));
+        let order = r.shuffled::<LINES>();
+        let place = std::array::from_fn(|i| {
+            if kind == DOME {
+                // Two spaces, each with its own eight, shortest first.
+                ((i % 8) as f64 + 0.5 + 0.7 * r.about()) / 8.0
+            } else {
+                (order[i] as f64 + 0.5 + 0.7 * r.about()) / LINES as f64
+            }
+        });
+        let diff = std::array::from_fn(|_| {
+            let v = r.shuffled::<CH>();
+            v.map(|v| (v as f64 + if v == 0 { 0.0 } else { 0.8 * r.about() }) / 7.4)
+        });
+        let spots = r.shuffled::<8>();
+        let heard = std::array::from_fn(|i| {
+            if i % 2 == 0 {
+                1.0
+            } else {
+                0.10 + 0.75 * (spots[i / 2] as f64 + 0.8 * r.about()) / 7.5
+            }
+        });
+        Self { place, diff, heard }
+    }
 }
 
 /// One reflection of a box: how long after the straight sound, how loud, from
 /// the left or not, and off how many walls.
 #[derive(Clone, Copy)]
-struct Bounce { t: f64, g: f64, left: bool, order: usize }
+struct Bounce {
+    t: f64,
+    g: f64,
+    left: bool,
+    walls: usize,
+}
 
-/// The strongest reflections in a box, by its mirror images: worked out once.
-fn bounces(dim: [f64; 3], src: [f64; 3], ear: [f64; 3], keep: usize, first: f64, gap: f64, seed: u64) -> Vec<Bounce> {
+/// The strongest reflections of a box from a source left of the middle and
+/// from one right of it.
+struct Walls {
+    left: Vec<Bounce>,
+    right: Vec<Bounce>,
+}
+
+/// The boxes of Room, Hall and Dome, by their mirror images. Worked out when
+/// the first unit is built, on the thread that loads it.
+static WALLS: LazyLock<[Walls; 3]> = LazyLock::new(|| {
+    [
+        // Width, depth and height; how far off the middle the sources stand,
+        // how deep they and the listener; at what height; how many are kept,
+        // the first no sooner than, and no two nearer than, seconds.
+        Walls::new([5.6, 7.0, 2.9], 0.17, (0.72, 0.36), 0.43, 12, (0.0, 0.000_45), 7),
+        Walls::new([19.0, 40.0, 14.0], 0.20, (0.80, 0.40), 0.18, 12, (0.008, 0.001_6), 11),
+        Walls::new([25.0, 25.0, 31.0], 0.18, (0.70, 0.33), 0.06, 8, (0.012, 0.004_0), 17),
+    ]
+});
+
+impl Walls {
+    fn new(room: [f64; 3], off: f64, deep: (f64, f64), high: f64, keep: usize, apart: (f64, f64), seed: u64) -> Self {
+        let ear = [room[0] * 0.47, room[1] * deep.1, room[2] * high];
+        let source = |x: f64| [room[0] * (0.5 + x), room[1] * deep.0, room[2] * high * 1.07];
+        Self {
+            left: bounces(room, source(-off), ear, keep, apart, seed),
+            right: bounces(room, source(1.05 * off), ear, keep, apart, seed + 1),
+        }
+    }
+}
+
+fn bounces(room: [f64; 3], from: [f64; 3], ear: [f64; 3], keep: usize, apart: (f64, f64), seed: u64) -> Vec<Bounce> {
     let mut r = Rng(seed);
-    let dist = |p: [f64; 3]| (0..3).map(|i| (p[i] - ear[i]).powi(2)).sum::<f64>().sqrt();
-    let straight = dist(src);
+    let far = |p: [f64; 3]| (0..3).map(|i| (p[i] - ear[i]).powi(2)).sum::<f64>().sqrt();
+    let straight = far(from);
+    let image = |n: i32, i: usize| {
+        if n % 2 == 0 {
+            f64::from(n) * room[i] + from[i]
+        } else {
+            f64::from(n + 1) * room[i] - from[i]
+        }
+    };
     let mut all = vec![];
     for a in -2i32..=2 {
         for b in -2i32..=2 {
             for c in -2i32..=2 {
-                let order = (a.abs() + b.abs() + c.abs()) as usize;
-                if order == 0 || order > 3 {
+                let walls = a.abs() + b.abs() + c.abs();
+                if walls == 0 || walls > 3 {
                     continue;
                 }
-                let m = |n: i32, d: f64, s: f64| if n.rem_euclid(2) == 0 { f64::from(n) * d + s } else { f64::from(n + 1) * d - s };
-                let p = [m(a, dim[0], src[0]), m(b, dim[1], src[1]), m(c, dim[2], src[2])];
-                let far = dist(p);
-                all.push(Bounce { t: (far - straight) / 343.0 * (1.0 + 0.05 * (r.unit() - 0.5)), g: straight.max(1.0) / far * 0.82f64.powi(order as i32), left: p[0] < ear[0], order });
+                let p = [image(a, 0), image(b, 1), image(c, 2)];
+                all.push(Bounce {
+                    // No wall stands quite where a box would have it.
+                    t: (far(p) - straight) / 343.0 * (1.0 + 0.05 * r.about()),
+                    g: straight.max(1.0) / far(p) * 0.82f64.powi(walls),
+                    left: p[0] < ear[0],
+                    walls: walls as usize,
+                });
             }
         }
     }
     all.sort_by(|x, y| y.g.total_cmp(&x.g));
     let mut out: Vec<Bounce> = vec![];
     for b in all {
-        if b.t > first && out.len() < keep && out.iter().all(|o| (o.t - b.t).abs() > gap) {
+        if b.t > apart.0 && out.len() < keep && out.iter().all(|o| (o.t - b.t).abs() > apart.1) {
             out.push(b);
         }
     }
     out
 }
 
-/// The taps as they are thought of, before they are put in fours.
-struct Taps {
-    n: usize,
-    ch: [u8; TAPS],
-    src: [u8; TAPS],
-    at: [u32; TAPS],
-    gain: [f32; TAPS],
+/// One walk round the Dome's wall, seconds, at this share of SIZE's noon.
+fn dome_round_s(metres: f64) -> f64 {
+    PI * f64::from(SIZE_NOON[DOME]) * metres / 343.0
+}
+/// After how many walks the Dome's sound comes back, and how loud.
+const DOME_RETURNS: [(f64, f64); 3] = [(1.0, 1.0), (2.0, 0.5), (3.0, 0.22)];
+
+/// The Plate's four clusters of eight taps, one a channel: when each begins,
+/// how far apart its channels stand and how much later the right side is, all
+/// in seconds, and how loud it is before the sheet's own decay. The first is
+/// the blow; the others carry the sheet until its lines have come round, or
+/// there is a hole 45 ms in.
+const PLATE_CLUSTERS: [(f64, f64, f64, f64); 4] = [
+    (0.0, 0.0009, 0.0002, 1.0),
+    (0.0200, 0.0017, 0.0006, 0.70),
+    (0.0420, 0.0019, 0.0007, 0.40),
+    (0.0660, 0.0021, 0.0005, 0.25),
+];
+/// Which channel takes which tap of a cluster: a different way through the
+/// diffuser for each.
+const PLATE_WAYS: [[usize; CH]; 4] = [
+    [0, 1, 2, 3, 4, 5, 6, 7],
+    [2, 7, 0, 5, 6, 3, 4, 1],
+    [5, 4, 7, 6, 1, 0, 3, 2],
+    [3, 6, 5, 0, 7, 2, 1, 4],
+];
+
+/// Taps of a tail that has an end.
+const CELLS: usize = 160;
+/// One of them: where in the whole it stands, its sign, and its channel.
+#[derive(Clone, Copy)]
+struct Cell {
+    x: f64,
+    sign: f64,
+    ch: usize,
+}
+/// The channels in the order a finite tail runs through them: the later ones
+/// are the darker in a gate and the brighter in a reverse.
+const RUN: [usize; CH] = [0, 4, 1, 5, 2, 6, 3, 7];
+
+fn cells(kind: usize) -> [Cell; CELLS] {
+    let mut r = Rng(0xA5A5_1234 + kind as u64);
+    std::array::from_fn(|i| {
+        let x = (i as f64 + 0.5 + 0.85 * r.about()) / CELLS as f64;
+        let sign = if r.next() & 1 == 0 { -1.0 } else { 1.0 };
+        // Four channels carry any one stretch of time, a sliding set of the
+        // eight.
+        let at = (x * 5.0 + r.unit() * 4.0) as usize;
+        Cell { x, sign, ch: RUN[at.min(CH - 1)] }
+    })
 }
 
-/// Every place sound is read from. Places cannot slide, so they are faded.
+/// Sections in each of the eight parts of a trip down a spring.
+const PART: usize = 17;
+const PARTS: usize = 8;
+/// Three coils, there and back, each in eight parts: all side by side.
+const COIL_LANES: usize = 6 * PARTS;
+/// The coils' trips against SIZE's.
+const TRIPS: [f64; 3] = [0.917, 1.0, 1.127];
+/// Samples a coil's plain wait may take, at its own rate.
+const COIL_WAIT: usize = 1024;
+/// What each coil takes from each side, and gives to it.
+const COIL_IN: [[f32; 3]; 2] = [[0.80, 0.25, 0.54], [0.25, 0.80, 0.54]];
+const COIL_OUT: [[f32; 3]; 2] = [[0.86, 0.28, 0.42], [0.28, 0.86, 0.42]];
+
+/// One trip of the wire, seconds.
+fn trip_s(size: f32) -> f64 {
+    0.001 * f64::from(size_at(SPRING, size))
+}
+
+/// Frames of the engine to one of the coils', about 9.6 kHz.
+fn coil_every(fs: f64) -> usize {
+    (fs / 9_600.0).round() as usize
+}
+
+/// The coefficient of the coils' allpasses: nothing at 0, the real wire at
+/// noon, too much of it at 1. The dial is laid out at 9.6 kHz. At another rate
+/// it is the one that parts 3 kHz from the bottom by the same time, or a
+/// session at 44.1 kHz would have a longer wire: with the same coefficient the
+/// octave at 4 kHz lasted 12 % longer there, and now 5 % less.
+fn coil_bend(v: f32, fs: f64) -> f64 {
+    let v = f64::from(v);
+    let a = if v < 0.5 { 0.92 * v } else { 0.46 + 0.5 * (v - 0.5) };
+    let parts = |a: f64, fs: f64| {
+        let c = (TAU * 3_000.0 / fs).cos();
+        (1.0 - a) * a * (1.0 - c) / ((1.0 + a) * (1.0 + 2.0 * a * c + a * a) * fs)
+    };
+    let want = parts(a, 9_600.0);
+    if (fs - 9_600.0).abs() < 1.0 {
+        return a;
+    }
+    let (mut lo, mut hi) = (0.0, a);
+    for _ in 0..24 {
+        let mid = 0.5 * (lo + hi);
+        if parts(mid, fs) < want {
+            lo = mid;
+        } else {
+            hi = mid;
+        }
+    }
+    0.5 * (lo + hi)
+}
+
+// ── settings into places and goals ──────────────────────────────────────────
+
+/// Every place sound is read from, and the gains that belong to a place. A
+/// place cannot slide without bending the pitch, so it is faded from the old
+/// list to the new one.
 #[derive(Clone)]
-struct Shape {
-    /// Taps in fours that go to one channel, so that four cost less than
-    /// twice what one does.
-    n: usize,
+struct Places {
+    /// Taps in fours that share a channel, so that four cost less than twice
+    /// what one does.
+    fours: usize,
     ch: [u8; FOURS],
-    src: [[u8; 4]; FOURS],
+    side: [[u8; 4]; FOURS],
     at: [[u32; 4]; FOURS],
     gain: [[f32; 4]; FOURS],
     farthest: u32,
     diff: [[u32; CH]; 3],
     line: [u32; LINES],
-    /// Where a line is heard, when that is not its end, and the loss so far.
+    /// Where an odd line is heard, and the loss up to there.
     hear: [u32; LINES],
     part: [f32; LINES],
+    /// The coils' plain waits, at their own rate.
     trip: [u32; 3],
+    /// The pre-delay.
     pre: u32,
 }
 
-/// Everything that can slide.
+impl Places {
+    fn none() -> Self {
+        Self {
+            fours: 0,
+            ch: [0; FOURS],
+            side: [[0; 4]; FOURS],
+            at: [[0; 4]; FOURS],
+            gain: [[0.0; 4]; FOURS],
+            farthest: 0,
+            diff: [[0; CH]; 3],
+            line: [2_000; LINES],
+            hear: [C as u32; LINES],
+            part: [0.0; LINES],
+            trip: [400; 3],
+            pre: 0,
+        }
+    }
+}
+
+/// The taps as they are thought of, before they are put in fours.
+struct Taps {
+    n: usize,
+    ch: [u8; TAPS],
+    side: [u8; TAPS],
+    at: [f64; TAPS],
+    gain: [f64; TAPS],
+}
+
+impl Taps {
+    fn add(&mut self, ch: usize, side: usize, at: f64, gain: f64) {
+        let i = self.n;
+        (self.ch[i], self.side[i], self.at[i], self.gain[i]) = (ch as u8, side as u8, at, gain);
+        self.n += 1;
+    }
+
+    /// Everything so far, as loud as `power` a side.
+    fn scale(&mut self, power: f64) {
+        let sum: f64 = self.gain[..self.n].iter().map(|g| g * g).sum();
+        let g = (2.0 * power / sum).sqrt();
+        self.gain[..self.n].iter_mut().for_each(|v| *v *= g);
+    }
+
+    fn seat(&self, p: &mut Places, fs: f64) {
+        let mut open = [(0usize, 4usize); CH];
+        for i in 0..self.n {
+            let o = &mut open[usize::from(self.ch[i])];
+            if o.1 == 4 {
+                *o = (p.fours, 0);
+                p.ch[p.fours] = self.ch[i];
+                p.fours += 1;
+            }
+            let at = p.pre + (self.at[i] * fs).round() as u32;
+            (p.side[o.0][o.1], p.at[o.0][o.1], p.gain[o.0][o.1]) = (self.side[i], at, self.gain[i] as f32);
+            p.farthest = p.farthest.max(at);
+            o.1 += 1;
+        }
+    }
+}
+
+// The settings that glide one by one, by their place in `Slides::glide`.
+/// The first bounces and the diffuse part, straight to the ears.
 const E1: usize = 0;
 const E3: usize = 1;
+/// What the tank is fed, and what is heard of each half of it.
 const FEED: usize = 2;
 const OUT_A: usize = 3;
 const OUT_B: usize = 4;
-const SPRING_IN: usize = 5;
-const SPRING_OUT: usize = 6;
+const COILS_IN: usize = 5;
+const COILS_OUT: usize = 6;
 const CHIRPED: usize = 7;
 const WIDTH: usize = 8;
-const SEND: usize = 10;
-const DRY: usize = 11;
-const PUSH: usize = 12;
-const HOLD: usize = 13;
-const DEPTH: usize = 14;
-const GLIDES: usize = 16;
+/// MIX: the wet's share on the way in, and the dry's.
+const SEND: usize = 9;
+const DRY: usize = 10;
+/// How hard DRIVE leans on the sound, and what gives it its level back.
+const PUSH: usize = 11;
+const HOLD: usize = 12;
+/// MOTION, frames.
+const DEPTH: usize = 13;
+const GLIDES: usize = 14;
 
+/// Everything that can slide: where the dials want it, and where it is.
 #[derive(Clone)]
-struct Goal {
+struct Slides {
     glide: [f32; GLIDES],
-    couple: (f32, f32),
-    /// What each half of the tank is fed: the Dome's second space, nothing.
+    /// The join of the two halves of the tank: its sine and cosine.
+    join: (f32, f32),
+    /// What each half is fed: the Dome's space behind, nothing.
     door: (f32, f32),
-    /// The tank's losses: top pole, middle gain, what the bottom adds.
-    ah: [f32; LINES],
-    k0: [f32; LINES],
-    k1: [f32; LINES],
+    /// The tank's losses: the top's pole, the middle's gain, and what the
+    /// bottom gets more.
+    top: [f32; LINES],
+    mid: [f32; LINES],
+    low: [f32; LINES],
     /// One pole a channel ahead of the diffuser, and what is made of it.
-    ca: [f32; CH],
-    c0: [f32; CH],
-    c1: [f32; CH],
+    pole: [f32; CH],
+    plain: [f32; CH],
+    dull: [f32; CH],
     /// LOW CUT on both sides; and the way out, on the sum and the difference.
     way_in: Coefs,
     way_out: Coefs,
-    /// The plate's chirp.
+    /// The Plate's chirp.
     bend: [f32; 32],
-    /// The springs' own losses and the coefficient of their chirp.
-    sh: [f32; 3],
-    s0: [f32; 3],
-    s1: [f32; 3],
-    chirp: f32,
+    /// The coils' losses, as the tank's, and the coefficient of their chirp.
+    coil_top: [f32; 3],
+    coil_mid: [f32; 3],
+    coil_low: [f32; 3],
+    coil_bend: f32,
+}
+
+impl Slides {
+    /// Another chunk of the way to `to`: a tenth, and the lines' losses a
+    /// twentieth. The one-by-one glides and, while an old place is kept, the
+    /// poles ahead of the diffuser are not moved here.
+    fn ease(&mut self, to: &Self, poles: bool) {
+        fn go(l: &mut [f32], g: &[f32], k: f32) {
+            for (l, g) in l.iter_mut().zip(g) {
+                *l += k * (*g - *l);
+            }
+        }
+        go(&mut self.top, &to.top, 0.5 * EASE);
+        go(&mut self.mid, &to.mid, 0.5 * EASE);
+        go(&mut self.low, &to.low, 0.5 * EASE);
+        if poles {
+            go(&mut self.pole, &to.pole, EASE);
+            go(&mut self.plain, &to.plain, EASE);
+            go(&mut self.dull, &to.dull, EASE);
+        }
+        go(&mut self.bend, &to.bend, EASE);
+        go(&mut self.coil_top, &to.coil_top, EASE);
+        go(&mut self.coil_mid, &to.coil_mid, EASE);
+        go(&mut self.coil_low, &to.coil_low, EASE);
+        go(self.way_in.as_flattened_mut(), to.way_in.as_flattened(), EASE);
+        go(self.way_out.as_flattened_mut(), to.way_out.as_flattened(), EASE);
+        self.coil_bend += EASE * (to.coil_bend - self.coil_bend);
+        // One of each pair moves and the other follows, so that the matrix
+        // loses nothing on the way.
+        self.join.0 += EASE * (to.join.0 - self.join.0);
+        self.join.1 = (1.0 - self.join.0 * self.join.0).sqrt();
+        self.door.1 += EASE * (to.door.1 - self.door.1);
+        self.door.0 = (1.0 - self.door.1 * self.door.1).sqrt();
+    }
 }
 
 /// The part of a line's losses that every line shares.
 struct Loss {
-    /// Cosines of the frequency where the decay is half as long, and of 700 Hz.
+    /// Cosines of the pitch that lasts half as long, and of 700 Hz.
     half: f64,
     mid: f64,
-    /// The bottom's one pole, as it is at 700 Hz.
-    lr: f64,
-    ll: f64,
-    a: f64,
+    /// The bottom's one pole as it is at 700 Hz: its real part, its power, and
+    /// the power of what it leaves.
+    re: f64,
+    power: f64,
+    rest: f64,
     /// 3 log2(10) over the decay, in the middle and at the bottom.
     rate: f64,
     low: f64,
@@ -688,12 +1177,23 @@ impl Loss {
         // L = al / (1 - (1 - al) e^-jw)
         let (re, im) = (1.0 - (1.0 - al) * mid, (1.0 - al) * sin);
         let d = re * re + im * im;
-        let (lr, li) = (al * re / d, -al * im / d);
+        let (re, im) = (al * re / d, -al * im / d);
         let k = 3.0 * std::f64::consts::LOG2_10;
-        Self { half: (TAU * half.min(0.47 * fs) / fs).cos(), mid, lr, ll: lr * lr + li * li, a: (1.0 - lr).powi(2) + li * li, rate: k / t60, low: k / low }
+        Self {
+            half: (TAU * half.min(0.47 * fs) / fs).cos(),
+            mid,
+            re,
+            power: re * re + im * im,
+            rest: (1.0 - re).powi(2) + im * im,
+            rate: k / t60,
+            low: k / low,
+        }
     }
-    /// What a line of `m` seconds must lose: exact at the half-decay
-    /// frequency (where it may take `m_half`), at 700 Hz, and at the bottom.
+
+    /// What a line of `m` seconds must lose, exact at the pitch that lasts
+    /// half as long (where a pass may take `m_half`), at 700 Hz, and at the
+    /// bottom: the pole of its top, its middle's gain, and what the bottom
+    /// gets more.
     #[inline(always)]
     fn of(&self, m: f64, m_half: f64) -> (f64, f64, f64) {
         let g2 = two_to(-2.0 * self.rate * (2.0 * m_half - m)).min(0.999_999_9);
@@ -701,379 +1201,667 @@ impl Loss {
         let p = ((b - (b * b - (1.0 - g2).powi(2)).max(0.0).sqrt()) / (1.0 - g2)).clamp(0.0, 0.9995);
         let q2 = two_to(-2.0 * self.rate * m) * (1.0 - 2.0 * p * self.mid + p * p) / (1.0 - p).powi(2);
         let gl = two_to(-self.low * m).min(0.99995);
-        let bb = gl * (self.lr - self.ll);
-        let cc = gl * gl * self.ll - q2;
-        let gm = ((-bb + (bb * bb - self.a * cc).max(0.0).sqrt()) / self.a).min(0.99995);
+        let bb = gl * (self.re - self.power);
+        let cc = gl * gl * self.power - q2;
+        let gm = ((-bb + (bb * bb - self.rest * cc).max(0.0).sqrt()) / self.rest).min(0.99995);
         (1.0 - p, gm, gl - gm)
     }
 }
 
-const LOW_HZ: f64 = 160.0;
-
-struct Bounced { left: Vec<Bounce>, right: Vec<Bounce> }
-
-/// The boxes of Room, Hall and Dome: worked out when the first unit is
-/// built, on the thread that loads it.
-static WALLS: LazyLock<[Bounced; 3]> = LazyLock::new(|| {
-    let b = |dim: [f64; 3], sx: f64, sy: f64, ey: f64, h: f64, keep, first, gap, seed| {
-        let ear = [dim[0] * 0.47, dim[1] * ey, dim[2] * h];
-        let l = [dim[0] * (0.5 - sx), dim[1] * sy, dim[2] * h * 1.07];
-        let r = [dim[0] * (0.5 + sx * 1.05), dim[1] * sy, dim[2] * h * 1.07];
-        Bounced { left: bounces(dim, l, ear, keep, first, gap, seed), right: bounces(dim, r, ear, keep, first, gap, seed + 1) }
-    };
-    [
-        b([5.6, 7.0, 2.9], 0.17, 0.72, 0.36, 0.43, 12, 0.0, 0.00045, 7),
-        b([19.0, 40.0, 14.0], 0.20, 0.80, 0.40, 0.18, 12, 0.008, 0.0016, 11),
-        b([25.0, 25.0, 31.0], 0.18, 0.70, 0.33, 0.06, 8, 0.012, 0.0040, 17),
-    ]
-});
-
-/// One walk round the Dome's wall, seconds, at this share of SIZE's noon.
-fn dome_round_s(metres: f64) -> f64 { PI * f64::from(SIZE_NOON[DOME]) * metres / 343.0 }
-/// The walks after which the Dome's sound comes back, and how loud.
-const DOME_RETURNS: [(f64, f64); 3] = [(1.0, 1.0), (2.0, 0.5), (3.0, 0.22)];
-
-/// Sections in each of the eight parts of a trip down a spring.
-const PART: usize = 17;
-const PARTS: usize = 8;
-const SPRING_LANES: usize = 6 * PARTS;
-const TRIPS: [f64; 3] = [0.917, 1.0, 1.127];
-const SPRING_LINE: usize = 1024;
-
-/// One tap of a finite tail: where in the whole it stands, its sign, and the
-/// channel that carries it.
-#[derive(Clone, Copy)]
-struct Cell { x: f64, sign: f64, ch: usize }
-const CELLS: usize = 160;
-fn cells(kind: usize) -> [Cell; CELLS] {
-    let mut r = Rng(0xA5A5_1234 + kind as u64);
-    std::array::from_fn(|i| {
-        let x = (i as f64 + 0.5 + 0.85 * (r.unit() - 0.5)) / CELLS as f64;
-        let sign = if r.next() & 1 == 0 { -1.0 } else { 1.0 };
-        // Four channels carry any one stretch of time, a sliding set of the
-        // eight; the later ones are the brighter in reverse and the darker in
-        // a gate.
-        let base = (x * 5.0 + r.unit() * 4.0) as usize;
-        Cell { x, sign, ch: [0, 4, 1, 5, 2, 6, 3, 7][base.min(7)] }
-    })
-}
-
+/// What is worked out once: the tables of every category at this rate.
 struct Plan {
     fs: f64,
-    cells: [[Cell; CELLS]; 2],
     kinds: [Kind; 7],
-    tab: [Tables; 7],
+    tables: [Tables; 7],
+    cells: [[Cell; CELLS]; 2],
+}
+
+/// What every part of [`Plan::make`] wants to know.
+struct Ask<'a> {
+    p: &'a VerbParams,
+    k: usize,
+    /// TIME and TONE, seconds and Hz.
+    t60: f64,
+    half: f64,
+    /// SIZE for lines and diffuser, and by its full law.
+    grow: f64,
+    metres: f64,
+    /// How much of the top TONE leaves on what is not in the tank.
+    bright: f64,
 }
 
 impl Plan {
     fn new(fs: f64) -> Self {
+        LazyLock::force(&WALLS);
         Self {
             fs,
-            cells: [cells(GATED), cells(REVERSE)],
             kinds: KINDS,
-            tab: std::array::from_fn(|k| tables(k, KINDS[k].seed)),
+            tables: std::array::from_fn(|k| Tables::new(k, KINDS[k].seed)),
+            cells: [cells(GATED), cells(REVERSE)],
         }
     }
 
-    /// Settings in, places and goals out. Runs on the audio thread when a
+    /// Settings in, places and goals out. It runs on the audio thread when a
     /// dial has moved, so it is arithmetic only.
-    fn make(&self, p: &VerbParams) -> (Shape, Goal) {
-        let fs = self.fs;
-        let k = kind_of(p.kind);
-        let kd = &self.kinds[k];
-        let tab = &self.tab[k];
-        let t60 = f64::from(time_s(k, p.time));
-        let half = f64::from(tone_hz(k, p.tone));
-        let grow = 8f64.powf(kd.grow * (f64::from(p.size) - 0.5));
-        let metres = 8f64.powf(f64::from(p.size) - 0.5);
-        let pre = (f64::from(predelay_s(p.predelay)) * fs).round();
-        let at = |s: f64| (pre + s * fs).round().max(0.0) as u32;
-        let bright = 16f64.powf(0.6 * (f64::from(p.tone) - 0.5));
-
-        let mut list = Taps { n: 0, ch: [0; TAPS], src: [0; TAPS], at: [0; TAPS], gain: [0.0; TAPS] };
-        let mut s = Shape { n: 0, ch: [0; FOURS], src: [[0; 4]; FOURS], at: [[0; 4]; FOURS], gain: [[0.0; 4]; FOURS], farthest: 0, diff: [[0; CH]; 3], line: [2000; LINES], hear: [0; LINES], part: [0.0; LINES], trip: [400; 3], pre: 0 };
-        let mut g = Goal {
-            glide: [0.0; GLIDES], couple: (0.0, 1.0), door: (1.0, 0.0), ah: [1.0; LINES], k0: [0.0; LINES], k1: [0.0; LINES],
-            ca: [1.0; CH], c0: [1.0; CH], c1: [0.0; CH], way_in: [[0.0; 4]; 5], way_out: [[0.0; 4]; 5], bend: [0.0; 32], sh: [1.0; 3], s0: [0.0; 3], s1: [0.0; 3], chirp: 0.0,
+    fn make(&self, p: &VerbParams) -> (Places, Slides) {
+        let (fs, k) = (self.fs, kind_of(p.kind));
+        let kind = &self.kinds[k];
+        let ask = Ask {
+            p,
+            k,
+            t60: f64::from(time_s(k, p.time)),
+            half: f64::from(tone_hz(k, p.tone)),
+            grow: 8f64.powf(kind.grow * (f64::from(p.size) - 0.5)),
+            metres: 8f64.powf(f64::from(p.size) - 0.5),
+            bright: 16f64.powf(0.6 * (f64::from(p.tone) - 0.5)),
         };
-        let tap = |s: &mut Taps, ch: usize, src: usize, t: f64, gain: f64| {
-            let i = s.n;
-            (s.ch[i], s.src[i], s.at[i], s.gain[i]) = (ch as u8, src as u8, at(t), gain as f32);
-            s.n += 1;
+        let mut s = Places::none();
+        s.pre = (f64::from(predelay_s(p.predelay)) * fs).round() as u32;
+        let mut g = Slides {
+            glide: [0.0; GLIDES],
+            join: (0.0, 1.0),
+            door: (1.0, 0.0),
+            top: [1.0; LINES],
+            mid: [0.0; LINES],
+            low: [0.0; LINES],
+            pole: [1.0; CH],
+            plain: [1.0; CH],
+            dull: [0.0; CH],
+            way_in: [[0.0; 4]; 5],
+            way_out: [[0.0; 4]; 5],
+            bend: chirp_coefs(if k == PLATE { p.chirp } else { 0.5 }, fs),
+            coil_top: [1.0; 3],
+            coil_mid: [0.0; 3],
+            coil_low: [0.0; 3],
+            coil_bend: 0.0,
         };
-
-        // ── the taps ──
-        let mut spans = kd.diff.map(|d| d * grow);
+        let mut taps = Taps { n: 0, ch: [0; TAPS], side: [0; TAPS], at: [0.0; TAPS], gain: [0.0; TAPS] };
+        let mut spans = kind.diff.map(|d| d * ask.grow);
         match k {
-            ROOM | HALL | DOME => {
-                for (src, walls) in [&WALLS[k].left, &WALLS[k].right].into_iter().enumerate() {
-                    let sum: f64 = walls.iter().map(|b| b.g * b.g).sum::<f64>().sqrt();
-                    let mut count = [0usize; 2];
-                    for b in walls {
-                        let side = usize::from(!b.left);
-                        let late = usize::from(b.order > 1);
-                        let ch = side * 4 + late * 2 + count[side] % 2;
-                        count[side] += 1;
-                        let sgn = if (count[side] * 7 + src * 3 + b.order) % 4 < 2 { 1.0 } else { -1.0 };
-                        tap(&mut list, ch, src, b.t * metres, sgn * b.g / sum);
-                    }
-                }
-                if k == DOME {
-                    // Sound that has been round the wall comes back late,
-                    // bright and in one piece, then again, fainter.
-                    let round = dome_round_s(metres);
-                    let e = f64::from(p.echo);
-                    for (n, fall) in DOME_RETURNS {
-                        let fall = fall * ten_to(-3.0 * round * n / t60 + 0.14);
-                        for src in 0..2 {
-                            let side = 3 + 4 * src;
-                            tap(&mut list, side, src, round * n * (1.0 + 0.011 * n), 1.5 * e * e * fall);
-                            tap(&mut list, 7 - 4 * src, src, round * n * (1.0 + 0.029 * n), -1.1 * e * e * fall);
-                        }
-                    }
-                }
-                let wall = if k == ROOM { [9500.0, 6000.0] } else { [8000.0, 4800.0] };
-                for ch in 0..CH {
-                    g.ca[ch] = pole((wall[(ch % 4) / 2] * bright).min(20_000.0), fs);
-                    (g.c0[ch], g.c1[ch]) = (0.0, 1.0);
-                }
-                if k == DOME {
-                    for ch in [3, 7] {
-                        g.ca[ch] = pole(900.0, fs);
-                        (g.c0[ch], g.c1[ch]) = (0.8, -0.6);
-                    }
+            ROOM | HALL | DOME => self.walls(&ask, &mut taps, &mut g),
+            PLATE => blows(&ask, &mut taps),
+            SPRING => self.splash(&ask, &mut taps, &mut g),
+            _ => spans = self.finite(&ask, &mut taps, &mut g),
+        }
+        taps.seat(&mut s, fs);
+        for (st, (waits, span)) in s.diff.iter_mut().zip(spans).enumerate() {
+            *waits = self.tables[k].diff[st].map(|d| (d * span.min(DIFF_MAX[st]) * fs).round() as u32);
+        }
+        match k {
+            ROOM..=PLATE => self.tank(&ask, &mut s, &mut g),
+            SPRING => self.coils(&ask, &mut s, &mut g),
+            _ => g.glide[E3] = (ten_to(kind.trim / 20.0) * 0.5f64.sqrt()) as f32,
+        }
+        self.ways(&ask, &mut g);
+        (s, g)
+    }
+
+    /// Room, Hall and Dome: the first bounces, and the Dome's returns.
+    fn walls(&self, ask: &Ask<'_>, taps: &mut Taps, g: &mut Slides) {
+        for (from, walls) in [&WALLS[ask.k].left, &WALLS[ask.k].right].into_iter().enumerate() {
+            let whole = walls.iter().map(|b| b.g * b.g).sum::<f64>().sqrt();
+            let mut count = [0usize; 2];
+            for b in walls {
+                let side = usize::from(!b.left);
+                let ch = side * 4 + usize::from(b.walls > 1) * 2 + count[side] % 2;
+                count[side] += 1;
+                let sign = if (count[side] * 7 + from * 3 + b.walls) % 4 < 2 { 1.0 } else { -1.0 };
+                taps.add(ch, from, b.t * ask.metres, sign * b.g / whole);
+            }
+        }
+        // One wall takes a little of the top, more walls more.
+        let wall = if ask.k == ROOM { [9_500.0, 6_000.0] } else { [8_000.0, 4_800.0] };
+        for ch in 0..CH {
+            g.pole[ch] = pole((wall[(ch % 4) / 2] * ask.bright).min(20_000.0), self.fs) as f32;
+            (g.plain[ch], g.dull[ch]) = (0.0, 1.0);
+        }
+        if ask.k == DOME {
+            // Sound that has been round the wall comes back late, bright and
+            // in one piece, on a channel of its own, then again, fainter.
+            let round = dome_round_s(ask.metres);
+            let e = f64::from(ask.p.echo).powi(2);
+            for (n, fall) in DOME_RETURNS {
+                let e = e * fall * ten_to(-3.0 * round * n / ask.t60 + 0.14);
+                for side in 0..2 {
+                    taps.add(3 + 4 * side, side, round * n * (1.0 + 0.011 * n), 1.5 * e);
+                    taps.add(7 - 4 * side, side, round * n * (1.0 + 0.029 * n), -1.1 * e);
                 }
             }
-            PLATE => {
-                // Three clusters: the blow itself, and two that carry the sheet
-                // until its lines have come round, or there is a hole at 40 ms.
-                for ch in 0..CH {
-                    let (q, side) = (ch % 4, ch / 4);
-                    tap(&mut list, ch, side, [0.0, 0.0011, 0.0019, 0.0026][q] * grow, PLATE_CLUSTER[0]);
-                    let (a, b) = ([2, 7, 0, 5, 6, 3, 4, 1][ch], [5, 4, 7, 6, 1, 0, 3, 2][ch]);
-                    tap(&mut list, a, side, (0.0200 + 0.0017 * q as f64 + 0.0006 * side as f64) * grow, if ch % 3 == 0 { PLATE_CLUSTER[1] } else { -PLATE_CLUSTER[1] });
-                    tap(&mut list, b, side, (0.0420 + 0.0019 * q as f64 + 0.0007 * side as f64) * grow, if ch % 3 == 1 { PLATE_CLUSTER[2] } else { -PLATE_CLUSTER[2] });
+            for ch in [3, 7] {
+                g.pole[ch] = pole(900.0, self.fs) as f32;
+                (g.plain[ch], g.dull[ch]) = (0.8, -0.6);
+            }
+        }
+    }
+
+    /// The Spring's faint second family: the top that the coil cannot carry
+    /// in its slow way, which crosses about twice as fast.
+    fn splash(&self, ask: &Ask<'_>, taps: &mut Taps, g: &mut Slides) {
+        let trip = trip_s(ask.p.size);
+        for n in 0..8 {
+            for (j, m) in TRIPS.iter().enumerate() {
+                let t = trip * m * (0.47 * (2 * n + 1) as f64 + 0.013 * n as f64);
+                let a = ten_to(-3.0 * t / (0.42 * ask.t60)) * if n % 2 == 0 { 1.0 } else { -1.0 };
+                for side in 0..2 {
+                    let near = if j == 2 { 0.7 } else if j == side { 1.0 } else { 0.4 };
+                    taps.add((n * 3 + j + side * 5) % CH, side, t, a * near);
                 }
             }
-            SPRING => {
-                // The faint second family: the top the coil cannot carry in
-                // its slow way, which crosses about twice as fast.
-                let trip = 0.001 * f64::from(size_at(SPRING, p.size));
-                let fall = t60 * 0.42;
-                let mut sum = 0.0;
-                for n in 0..8 {
-                    for (j, m) in TRIPS.iter().enumerate() {
-                        let t = trip * m * (0.47 * (2 * n + 1) as f64 + 0.013 * n as f64);
-                        let a = ten_to(-3.0 * t / fall);
-                        sum += a * a;
-                        for src in 0..2 {
-                            let near = if j == 2 { 0.7 } else if j == src { 1.0 } else { 0.4 };
-                            tap(&mut list, (n * 3 + j + src * 5) % 8, src, t, if n % 2 == 0 { a * near } else { -a * near });
-                        }
-                    }
-                }
-                let n = 1.0 / f64::sqrt(sum);
-                list.gain.iter_mut().for_each(|g| *g *= n as f32);
-                for ch in 0..CH {
-                    g.ca[ch] = pole(4800.0, fs);
-                    (g.c0[ch], g.c1[ch]) = (1.0, -1.0);
-                }
+        }
+        // Together a side has what one coil of full gain would.
+        taps.scale(0.55);
+        for ch in 0..CH {
+            g.pole[ch] = pole(4_800.0, self.fs) as f32;
+            (g.plain[ch], g.dull[ch]) = (1.0, -1.0);
+        }
+    }
+
+    /// Gated and Reverse: a tail with an end, taps under any envelope we
+    /// like. The envelope is straight in dB, and shuts by a squared cosine.
+    /// Answers with the diffuser's longest waits, so that the grain follows.
+    fn finite(&self, ask: &Ask<'_>, taps: &mut Taps, g: &mut Slides) -> [f64; 3] {
+        let (t60, edge) = (ask.t60, f64::from(edge_s(ask.p.edge)));
+        let whole = t60 + edge;
+        let smear = (0.10 * t60).min(3.0 * edge + 0.004).max(1.8 * whole / CELLS as f64).min(0.050) * ask.grow;
+        let lean = f64::from(shape_db(ask.k, ask.p.shape));
+        let span = (whole - 0.45 * smear).max(0.6 * whole);
+        let shut = (t60 - 0.45 * smear).max(0.5 * span);
+        let mut sum = 0.0;
+        for (i, cell) in self.cells[ask.k - GATED].iter().enumerate() {
+            let t = cell.x * span;
+            let mut a = cell.sign * ten_to(lean * (t / t60 - if ask.k == REVERSE { 1.0 } else { 0.5 }) / 20.0);
+            if t > shut {
+                a *= (0.5 * PI * ((t - shut) / (span - shut)).min(1.0)).cos().powi(2);
+            }
+            sum += a * a;
+            taps.add(cell.ch, i & 1, t, a);
+        }
+        let g_all = (2.0 / sum).sqrt();
+        // The smear fades the start in over its own length. A gate gets four
+        // taps at the very start, worth what is missing, that make it flat.
+        if ask.k == GATED {
+            let lack = 0.42 * smear / span * sum * ten_to(-lean * 0.5 / 10.0).min(4.0);
+            for (ch, side, t, part) in [(0, 0, 0.0, 0.6), (4, 1, 0.0002, 0.6), (5, 0, 0.0021, 0.4), (1, 1, 0.0026, 0.4)] {
+                taps.add(ch, side, t, (0.5 * part * lack).sqrt());
+            }
+        }
+        taps.gain[..taps.n].iter_mut().for_each(|v| *v *= g_all);
+        for (i, ch) in RUN.into_iter().enumerate() {
+            let x = i as f64 / 7.0;
+            let hz = ask.half * if ask.k == REVERSE { 2f64.powf(2.4 * x - 1.0) } else { 2f64.powf(0.9 - 0.9 * x) };
+            g.pole[ch] = pole(hz.min(20_000.0), self.fs) as f32;
+            (g.plain[ch], g.dull[ch]) = (0.0, 1.0);
+        }
+        [0.13 * smear, 0.31 * smear, 0.56 * smear]
+    }
+
+    /// The tank's lines, losses and pickups, and how loud everything is.
+    fn tank(&self, ask: &Ask<'_>, s: &mut Places, g: &mut Slides) {
+        let (fs, k, t60, grow) = (self.fs, ask.k, ask.t60, ask.grow);
+        let (kind, tab) = (&self.kinds[k], &self.tables[k]);
+        let low = f64::from(bass_at(ask.p.bass)) * kind.bass;
+        let near = f64::from(ask.p.distance);
+        let al = pole(LOW_HZ, fs);
+        let (lo, hi) = (kind.lines.0 * grow, kind.lines.1 * grow);
+        // The Dome's space in front is shorter than the one behind it.
+        let spans = if k == DOME { [(lo, hi * 0.8), (lo * 1.27, hi)] } else { [(lo, hi); 2] };
+        let spans = spans.map(|(lo, hi)| (lo.log2(), (hi / lo).log2()));
+        // It dies in 0.60 of TIME, and the one behind in 1.05. But where one
+        // pass is a seventh of TIME or more there are too few of them for
+        // that, and the front is asked for more.
+        let front = 0.60 + 1.4 * (hi / t60 - 0.15).max(0.0);
+        let lasts = if k == DOME { [front, 1.05] } else { [1.0; 2] };
+        let laws = lasts.map(|x| Loss::new(t60 * x, t60 * x * low, ask.half, al, fs));
+        // How much faster than 700 Hz three pitches die, and what each weighs.
+        let hues = [(250.0, 0.35), (700.0, 0.35), (2_200.0, 0.30)].map(|(hz, w)| {
+            let bottom = if hz < 300.0 { 1.0 / (0.55 + 0.45 * low) } else { 1.0 };
+            (2.0 * (1.0 + (hz / ask.half).powi(2)) * bottom, w / 8.0)
+        });
+        // The leak between the Dome's two spaces is so much a second and not
+        // so much a pass: so the bend between its slopes stays where it is,
+        // however long the tail and the lines are.
+        let leak = if k == DOME { (5.0 * grow.max(1.0) / t60).sqrt().min(2.0) } else { 1.0 };
+        let (sin, cos) = (kind.join * leak).to_radians().sin_cos();
+        let mut energy = [0.0f64; 2];
+        for i in 0..LINES {
+            let b = usize::from(i >= 8);
+            let n = (two_to(spans[b].0 + spans[b].1 * tab.place[i]) * fs).round();
+            let m = n / fs;
+            let law = &laws[b];
+            let (top, mut mid, mut bottom) = law.of(m, m);
+            if k == DOME && b == 1 {
+                // What leaks away is not lost twice.
+                let back = (1.0 / cos).min(0.5 + 0.5 / (mid + bottom.max(0.0)));
+                (mid, bottom) = (mid * back, bottom * back);
+            }
+            s.line[i] = n as u32;
+            if tab.heard[i] < 1.0 {
+                s.hear[i] = (n * tab.heard[i]).round().max(C as f64) as u32;
+                s.part[i] = two_to(-law.rate * m * tab.heard[i]) as f32;
+            }
+            (g.top[i], g.mid[i], g.low[i]) = (top as f32, mid as f32, bottom as f32);
+            // A line that keeps the power G a pass gives G^heard / (1 - G).
+            for (fast, w) in hues {
+                let e = -law.rate * m * fast;
+                energy[b] += w * two_to(e * tab.heard[i]) / (1.0 - two_to(e));
+            }
+        }
+        g.join = (sin as f32, cos as f32);
+        g.door = if k == DOME { (1.0, 0.0) } else { (0.5f32.sqrt(), 0.5f32.sqrt()) };
+        // One unit of power in and half a unit out at each ear, shared between
+        // the first bounces and the rest; and the diffuse part against the
+        // tail, by its amplitude.
+        let (outs, tail, diffuse, first) = match k {
+            DOME => {
+                let behind = sin * sin * energy[0] * (1.0 + energy[1]);
+                let (a, b) = (1.0 - 0.5 * near, 0.9 + near);
+                let tail = a * a * energy[0] + b * b * behind;
+                ([a, b], tail, 0.75 * (1.0 - 0.6 * near), 0.40 * (1.0 - near).powf(1.3) + 0.01)
             }
             _ => {
-                // A response with an end: taps under any envelope we like.
-                let n = 160usize;
-                let edge = f64::from(edge_s(p.edge));
-                let whole = t60 + edge;
-                let smear = (t60 * 0.10).min(3.0 * edge + 0.004).max(1.8 * whole / n as f64).min(0.050) * grow;
-                spans = [0.13 * smear, 0.31 * smear, 0.56 * smear];
-                let rise = f64::from(shape_db(k, p.shape));
-                let span = (whole - 0.45 * smear).max(0.6 * whole);
-                let shut = (t60 - 0.45 * smear).max(0.5 * span);
-                let mut sum = 0.0;
-                for (i, cell) in self.cells[k - GATED].iter().enumerate() {
-                    let t = cell.x * span;
-                    let mut a = ten_to(rise * (t / t60 - if k == REVERSE { 1.0 } else { 0.5 }) / 20.0);
-                    if t > shut {
-                        a *= (0.5 * PI * ((t - shut) / (span - shut)).min(1.0)).cos().powi(2);
-                    }
-                    a *= cell.sign;
-                    sum += a * a;
-                    tap(&mut list, cell.ch, i & 1, t, a);
-                }
-                // The smear fades the start in over its own length. One tap at
-                // the very start, worth what is missing, makes it start flat.
-                if k == GATED {
-                    let lack = 0.42 * smear / span * sum * 10f64.powf(-rise * 0.5 / 10.0).min(4.0);
-                    for (ch, src, t, part) in [(0, 0, 0.0, 0.6), (4, 1, 0.0002, 0.6), (5, 0, 0.0021, 0.4), (1, 1, 0.0026, 0.4)] {
-                        tap(&mut list, ch, src, t, (0.5 * part * lack).sqrt());
-                    }
-                }
-                let m = (2.0 / sum).sqrt() as f32;
-                list.gain.iter_mut().for_each(|g| *g *= m);
-                for pos in 0..CH {
-                    let ch = [0, 4, 1, 5, 2, 6, 3, 7][pos];
-                    let x = pos as f64 / 7.0;
-                    let hz = if k == REVERSE { half * 2f64.powf(2.4 * x - 1.0) } else { half * 2f64.powf(0.9 - 0.9 * x) };
-                    g.ca[ch] = pole(hz.min(20_000.0), fs);
-                    (g.c0[ch], g.c1[ch]) = (0.0, 1.0);
-                }
+                let (diffuse, first) = match k {
+                    ROOM => (0.55 * (1.0 - 0.6 * near), 0.62 * (1.0 - near).powf(1.3) + 0.02),
+                    HALL => (0.60 * (1.0 - 0.5 * near), 0.62 * (1.0 - near).powf(1.3) + 0.02),
+                    _ => (1.10, 0.0),
+                };
+                ([1.0; 2], 0.5 * (energy[0] + energy[1]), diffuse, first)
             }
-        }
-        for (st, span) in spans.iter().enumerate() {
-            let span = span.min(DIFF_MAX[st]);
-            s.diff[st] = tab.diff[st].map(|d| (d * span * fs).round() as u32);
-        }
+        };
+        let all = (0.5 * (1.0 - first) / (tail + diffuse * diffuse)).sqrt();
+        let trim = ten_to(kind.trim / 20.0);
+        g.glide[FEED] = 1.0;
+        g.glide[OUT_A] = (trim * all * outs[0]) as f32;
+        g.glide[OUT_B] = (trim * all * outs[1]) as f32;
+        g.glide[E3] = (trim * all * diffuse) as f32;
+        g.glide[E1] = (trim * (0.5 * first).sqrt()) as f32;
+    }
 
-        let mut open = [(0usize, 4usize); CH];
-        for i in 0..list.n {
-            let o = &mut open[list.ch[i] as usize];
-            if o.1 == 4 {
-                *o = (s.n, 0);
-                s.ch[s.n] = list.ch[i];
-                s.n += 1;
-            }
-            (s.src[o.0][o.1], s.at[o.0][o.1], s.gain[o.0][o.1]) = (list.src[i], list.at[i], list.gain[i]);
-            s.farthest = s.farthest.max(list.at[i]);
-            o.1 += 1;
+    /// The Spring's waits, losses and chirp.
+    fn coils(&self, ask: &Ask<'_>, s: &mut Places, g: &mut Slides) {
+        let fs = self.fs / coil_every(self.fs) as f64;
+        let a = coil_bend(ask.p.chirp, fs);
+        // What the allpasses of a trip make a pitch wait, and the joints
+        // between their eight parts, a sample each.
+        let sections = (PART * PARTS) as f64;
+        let wait = |hz: f64| sections * (1.0 - a * a) / (1.0 + 2.0 * a * (TAU * hz / fs).cos() + a * a) + PARTS as f64;
+        let hz = ask.half.min(0.44 * fs);
+        let low = f64::from(bass_at(ask.p.bass)) * self.kinds[SPRING].bass;
+        let law = Loss::new(ask.t60, ask.t60 * low, hz, pole(LOW_HZ, fs), fs);
+        let mut energy = 0.0;
+        for (j, m) in TRIPS.iter().enumerate() {
+            let n = (trip_s(ask.p.size) * m * fs - wait(0.0)).round().clamp(1.0, (COIL_WAIT - 2) as f64);
+            let round = |hz: f64| 2.0 * (n + wait(hz)) / fs;
+            let (top, mid, bottom) = law.of(round(700.0), round(hz));
+            s.trip[j] = n as u32;
+            (g.coil_top[j], g.coil_mid[j], g.coil_low[j]) = (top as f32, mid as f32, bottom as f32);
+            energy += 1.0 / (1.0 - ten_to(-6.0 * round(700.0) * 1.15 / ask.t60)) / 3.0;
         }
-        s.pre = pre as u32;
+        let trim = ten_to(self.kinds[SPRING].trim / 20.0);
+        g.coil_bend = a as f32;
+        g.glide[COILS_IN] = 1.0;
+        g.glide[COILS_OUT] = (trim * (0.5 / energy).sqrt()) as f32;
+        // The second family is 21 dB under the coils.
+        g.glide[E3] = (trim * 0.062 * ask.bright) as f32;
+    }
 
-        // ── the tank ──
-        let low = f64::from(bass_at(p.bass)) * kd.bass;
-        let al = 1.0 - (-TAU * LOW_HZ / fs).exp();
-        let near = f64::from(p.distance);
-        if k <= PLATE {
-            let (lo, hi) = (kd.lines.0 * grow, kd.lines.1 * grow);
-            let span = if k == DOME { [(lo, hi * 0.8), (lo * 1.27, hi)] } else { [(lo, hi); 2] }.map(|(lo, hi)| (lo.log2(), (hi / lo).log2()));
-            let mut energy = [0.0f64; 2];
-            let laws = [if k == DOME { 0.60 } else { 1.0 }, if k == DOME { 1.05 } else { 1.0 }].map(|x| Loss::new(t60 * x, t60 * x * low, half, al, fs));
-            // How much faster than the middle three pitches die.
-            let hues = [(250.0, 0.35), (700.0, 0.35), (2200.0, 0.30)].map(|(hz, w)| (2.0 * (1.0 + f64::powi(hz / half, 2)) * if hz < 300.0 { 1.0 / (0.55 + 0.45 * low) } else { 1.0 }, w / 8.0));
-            // The leak between the Dome's two spaces shrinks as the tail
-            // grows, so that the bend between its slopes stays where it is.
-            let angle = if k == DOME { kd.couple * (5.0 / t60).sqrt().min(2.0) } else { kd.couple }.to_radians();
-            for i in 0..LINES {
-                let b = usize::from(i >= 8);
-                let n = (two_to(span[b].0 + span[b].1 * tab.place[i]) * fs).round();
-                s.line[i] = n as u32;
-                let m = n / fs;
-                // The Dome's main space dies in 0.58 of the time the space
-                // behind it takes.
-                let law = &laws[b];
-                let (ah, mut k0, mut k1) = law.of(m, m);
-                if k == DOME && b == 1 {
-                    // What leaks away is not lost twice.
-                    let back = (1.0 / angle.cos()).min(0.5 + 0.5 / (k0 + k1.max(0.0)));
-                    (k0, k1) = (k0 * back, k1 * back);
-                }
-                if tab.heard[i] < 1.0 {
-                    s.hear[i] = (n * tab.heard[i]).round().max(C as f64) as u32;
-                    s.part[i] = two_to(-law.rate * m * tab.heard[i]) as f32;
-                }
-                (g.ah[i], g.k0[i], g.k1[i]) = (ah as f32, k0 as f32, k1 as f32);
-                // Energy of the line's part of the tail for a sound with
-                // equal weight in each octave from 200 Hz to 3 kHz.
-                for (fast, w) in hues {
-                    let e = -law.rate * m * fast;
-                    energy[b] += w * two_to(e * tab.heard[i]) / (1.0 - two_to(e));
-                }
-            }
-            let a = angle;
-            g.couple = (a.sin() as f32, a.cos() as f32);
-            g.door = if k == DOME || kd.couple == 0.0 { (1.0, 0.0) } else { (0.5f32.sqrt(), 0.5f32.sqrt()) };
-            // One unit of energy in, half a unit out at each ear, shared
-            // between the first bounces and the tail.
-            let (tail, oa, ob, e3);
-            if k == DOME {
-                let leak = a.sin().powi(2);
-                let eb = leak * energy[0] * (1.0 + energy[1]);
-                
-                (oa, ob) = (1.0 - 0.5 * near, 0.9 + 1.0 * near);
-                tail = oa * oa * energy[0] + ob * ob * eb;
-                e3 = 0.75 * (1.0 - 0.6 * near);
-            } else {
-                (oa, ob) = (1.0, 1.0);
-                tail = 0.5 * (energy[0] + energy[1]);
-                e3 = match k { PLATE => 1.10, ROOM => 0.55 * (1.0 - 0.6 * near), _ => 0.60 * (1.0 - 0.5 * near) };
-            }
-            let early = match k { PLATE => 0.0, DOME => 0.40 * (1.0 - near).powf(1.3) + 0.01, _ => 0.62 * (1.0 - near).powf(1.3) + 0.02 };
-            let tail_part = 1.0 - early;
-            let gt = (0.5 * tail_part / (tail + e3 * e3)).sqrt();
-            g.glide[FEED] = 1.0;
-            g.glide[OUT_A] = (gt * oa) as f32;
-            g.glide[OUT_B] = (gt * ob) as f32;
-            g.glide[E3] = (gt * e3) as f32;
-            g.glide[E1] = (0.5 * early).sqrt() as f32;
-        } else if k == SPRING {
-            // The bright family alone comes this way, 21 dB under the coils.
-            g.glide[E3] = (0.062 * bright) as f32;
-            let trip = 0.001 * f64::from(size_at(SPRING, p.size));
-            let sfs = fs / spring_every(fs) as f64;
-            let a = spring_chirp(p.chirp);
-            g.chirp = a as f32;
-            let sec = (PART * PARTS) as f64;
-            let wait = |hz: f64| {
-                let w = TAU * hz / sfs;
-                sec * (1.0 - a * a) / (1.0 + 2.0 * a * w.cos() + a * a)
-            };
-            let al = 1.0 - (-TAU * LOW_HZ / sfs).exp();
-            let hz = half.min(0.44 * sfs);
-            let mut energy = 0.0;
-            let law = Loss::new(t60, t60 * low, hz, al, sfs);
-            for (j, m) in TRIPS.iter().enumerate() {
-                let fixed = wait(0.0) + (PARTS - 1) as f64 + 1.0;
-                let n = (trip * m * sfs - fixed).round().clamp(1.0, (SPRING_LINE - 2) as f64);
-                s.trip[j] = n as u32;
-                let round = |hz: f64| 2.0 * (n + (PARTS - 1) as f64 + 1.0 + wait(hz)) / sfs;
-                let (ah, k0, k1) = law.of(round(700.0), round(hz));
-                (g.sh[j], g.s0[j], g.s1[j]) = (ah as f32, k0 as f32, k1 as f32);
-                let gg = 10f64.powf(-6.0 * round(700.0) * 1.15 / t60);
-                energy += 1.0 / (1.0 - gg) / 3.0;
-            }
-            g.glide[SPRING_IN] = 1.0;
-            g.glide[SPRING_OUT] = (0.5 / energy).sqrt() as f32;
-        } else {
-            g.glide[E3] = std::f32::consts::FRAC_1_SQRT_2;
-        }
-        let trim = 10f64.powf(kd.trim / 20.0) as f32;
-        for i in [E1, E3, OUT_A, OUT_B, SPRING_OUT] {
-            g.glide[i] *= trim;
-        }
+    /// The way in and the way out, and MIX, DRIVE, MOTION and WIDTH.
+    fn ways(&self, ask: &Ask<'_>, g: &mut Slides) {
+        let (fs, p, k, kind) = (self.fs, ask.p, ask.k, &self.kinds[ask.k]);
         g.glide[CHIRPED] = if k == PLATE { 1.0 } else { 0.0 };
-        g.bend = chirp_coefs(if k == PLATE { p.chirp } else { 0.5 }, fs);
         g.glide[WIDTH] = p.width;
-        // Where there is no decay to lengthen, BASS is a plain shelf.
-        let warm = ten_to((kd.warm + if k >= GATED { f64::from(bass_db(p.bass)) } else { 0.0 }) / 20.0) - 1.0;
-        let (dry, wet) = mix_gains(p.mix);
-        g.glide[DRY] = dry;
-        g.glide[SEND] = wet;
+        (g.glide[DRY], g.glide[SEND]) = mix_gains(p.mix);
+        // At 0 the stage is out of circuit; over it a level of 0.2 comes out
+        // as 0.2 however hard it is pushed.
         let push = 1.0 + 15.0 * p.drive * p.drive;
         g.glide[PUSH] = if p.drive > 0.0 { push } else { 0.0 };
-        let level = 0.2 * push;
-        g.glide[HOLD] = 0.2 / (level / (1.0 + level * level).sqrt());
+        g.glide[HOLD] = (1.0 + (0.2 * push).powi(2)).sqrt() / push;
         // Long tails gather more bend, so they get less of it a pass.
-        let calm = (2.0 / t60.max(2.0)).sqrt();
-        g.glide[DEPTH] = (kd.drift * f64::from(p.motion).powi(2) * calm * fs) as f32;
-        let top = butter((PI * (kd.top * bright).clamp(1500.0, 0.42 * fs) / fs).tan(), false);
-        let cut = butter((PI * f64::from(low_cut_hz(p.low_cut).unwrap_or(5.0)) / fs).tan(), true);
-        let one = |hz: f64| 1.0 - (-TAU * hz / fs).exp();
+        let calm = (2.0 / ask.t60.max(2.0)).sqrt();
+        g.glide[DEPTH] = (kind.drift * f64::from(p.motion).powi(2) * calm * fs) as f32;
+        let cut = f64::from(low_cut_hz(p.low_cut).unwrap_or(5.0));
+        let cut = butter((PI * cut / fs).tan(), true);
+        let top = (kind.top * ask.bright).clamp(1_500.0, 0.42 * fs);
+        let top = butter((PI * top / fs).tan(), false);
+        // Where there is no decay to lengthen, BASS is a plain shelf.
+        let bass = if k >= GATED { f64::from(bass_db(p.bass)) } else { 0.0 };
+        let warm = ten_to((kind.warm + bass) / 20.0) - 1.0;
+        let (a, b) = (pole(WARM_HZ, fs), pole(SIDE_HZ, fs));
         g.way_in = lanes([cut; 2], [[1.0, 0.0, 0.0, 0.0, 0.0]; 2]);
-        g.way_out = lanes([top; 2], [lifts(warm, one(WARM_HZ), 0.0, one(SIDE_HZ)), lifts(warm, one(WARM_HZ), -NARROW, one(SIDE_HZ))]);
-        (s, g)
+        g.way_out = lanes([top; 2], [lifts(warm, a, 0.0, b), lifts(warm, a, -NARROW, b)]);
     }
 }
 
-fn pole(hz: f64, fs: f64) -> f32 { (1.0 - (-TAU * hz.min(0.48 * fs) / fs).exp()) as f32 }
-fn spring_every(fs: f64) -> usize { (fs / 9_600.0).round() as usize }
-/// Nothing at 0, the real wire at noon, too much of it at 1.
-fn spring_chirp(v: f32) -> f64 { let v = f64::from(v); if v < 0.5 { 0.92 * v } else { 0.46 + 0.5 * (v - 0.5) } }
+/// The Plate: four clusters, one unit of power a side whatever TIME is.
+fn blows(ask: &Ask<'_>, taps: &mut Taps) {
+    for (c, (from, apart, right, gain)) in PLATE_CLUSTERS.into_iter().enumerate() {
+        let gain = gain * ten_to(-3.0 * from * ask.grow / ask.t60);
+        for (i, &ch) in PLATE_WAYS[c].iter().enumerate() {
+            let (q, side) = (i % 4, i / 4);
+            let sign = if c == 0 || i % 3 == c % 3 { 1.0 } else { -1.0 };
+            taps.add(ch, side, (from + apart * q as f64 + right * side as f64) * ask.grow, sign * gain);
+        }
+    }
+    taps.scale(1.0);
+}
 
-// ── the springs ──
+// ── the parts that sound ────────────────────────────────────────────────────
+
+/// What a chunk is worked out from: every setting at its start and at its
+/// end, and the places, with the new ones while a fade to them runs.
+#[derive(Clone, Copy)]
+struct Turn<'a> {
+    from: &'a Slides,
+    to: &'a Slides,
+    /// Whether anything slides: if not, `from` is `to`.
+    moving: bool,
+    here: &'a Places,
+    /// The places faded to, and how far the fade is at the chunk's start.
+    there: Option<(&'a Places, f32)>,
+    /// MOTION's sines, if it is not at 0.
+    sines: Option<[Sine; LINES / 2]>,
+}
+
+impl Turn<'_> {
+    /// One of the glides, a frame of the chunk.
+    #[inline(always)]
+    fn at(&self, i: usize, t: usize) -> f32 {
+        let from = self.from.glide[i];
+        mla(self.to.glide[i] - from, RAMP[t], from)
+    }
+
+    #[inline(always)]
+    fn over(&self, i: usize) -> Row {
+        std::array::from_fn(|t| self.at(i, t))
+    }
+
+    /// Whether a glide has been anything but `v` in this chunk.
+    #[inline(always)]
+    fn strays(&self, i: usize, v: f32) -> bool {
+        self.from.glide[i] != v || self.to.glide[i] != v
+    }
+}
+
+/// Two seconds and three quarters of everything that went in, both sides.
+type Send = [Ring; 2];
+
+/// The taps' eight channels, a pole on each, and three stages of waits and
+/// matrices. It has no feedback and cannot ring.
+struct Diffuser {
+    rings: Vec<Ring>,
+    poles: [f32; CH],
+}
+
+impl Diffuser {
+    fn new(fs: f64) -> Self {
+        let longest = |st: usize| (DIFF_MAX[st] * 1.05 * fs) as usize + 8;
+        Self { rings: (0..3 * CH).map(|i| Ring::new(longest(i / CH))).collect(), poles: [0.0; CH] }
+    }
+
+    #[inline(always)]
+    fn taps(send: &Send, p: &Places, a: &mut [Row; CH]) {
+        for i in 0..p.fours {
+            let w: [&Row; 4] = std::array::from_fn(|j| row(send[usize::from(p.side[i][j] & 1)].win(p.at[i][j] as usize)));
+            let (g, a) = (p.gain[i], &mut a[usize::from(p.ch[i] & 7)]);
+            for t in 0..C {
+                a[t] = mla(g[3], w[3][t], mla(g[2], w[2][t], mla(g[1], w[1][t], mla(g[0], w[0][t], a[t]))));
+            }
+        }
+    }
+
+    /// The first bounces and the diffuse part are added to the ears; what
+    /// comes back is what the tank is fed.
+    #[inline(always)]
+    fn chunk(&mut self, send: &Send, turn: &Turn<'_>, ears: &mut [Row; 2]) -> [Row; CH] {
+        let mut a = [[0.0f32; C]; CH];
+        Self::taps(send, turn.here, &mut a);
+        if let Some((there, w0)) = turn.there {
+            let mut b = [[0.0f32; C]; CH];
+            Self::taps(send, there, &mut b);
+            for (a, b) in a.iter_mut().zip(&b) {
+                *a = fade_to(a, b, w0);
+            }
+        }
+        // The Plate has no poles here.
+        let plain = !turn.moving && turn.to.dull.iter().zip(&turn.to.plain).all(|(a, b)| a.abs() < 1.0e-5 && (b - 1.0).abs() < 1.0e-5);
+        for h in 0..if plain { 0 } else { 2 } {
+            let r = h * 4..h * 4 + 4;
+            let (from, to) = (turn.from, turn.to);
+            let set = [
+                (&from.pole[r.clone()], &to.pole[r.clone()]),
+                (&from.plain[r.clone()], &to.plain[r.clone()]),
+                (&from.dull[r.clone()], &to.dull[r.clone()]),
+            ];
+            let z = &mut self.poles[r.clone()];
+            if turn.moving {
+                tones4::<true>(&mut a[r], set, z);
+            } else {
+                tones4::<false>(&mut a[r], set, z);
+            }
+        }
+        settle_down(&mut self.poles);
+        let (first, late) = (turn.over(E1), turn.over(E3));
+        for st in 0..3 {
+            let rings = &mut self.rings[st * CH..st * CH + CH];
+            for (r, a) in rings.iter_mut().zip(&a) {
+                r.put(a);
+            }
+            let n = &turn.here.diff[st];
+            let mut held = [[0.0f32; C]; CH];
+            if let Some((there, w0)) = turn.there {
+                for (i, held) in held.iter_mut().enumerate() {
+                    *held = fade_to(row(rings[i].win(n[i] as usize)), row(rings[i].win(there.diff[st][i] as usize)), w0);
+                }
+            }
+            let x: [&Row; CH] = std::array::from_fn(|i| if turn.there.is_some() { &held[i] } else { row(rings[i].win(n[i] as usize)) });
+            match st {
+                0 => {
+                    h4x2(&x, &mut a);
+                    for t in 0..C {
+                        let l = a[0][t] + a[1][t] - a[2][t] + a[3][t];
+                        let r = a[4][t] - a[5][t] + a[6][t] + a[7][t];
+                        ears[0][t] += first[t] * (0.95 * l + 0.31 * r);
+                        ears[1][t] += first[t] * (0.31 * l + 0.95 * r);
+                    }
+                }
+                1 => h8(&x, &mut a),
+                _ => {
+                    // Heard before the last matrix, so that every wait of the
+                    // last stage reaches both ears alike.
+                    for t in 0..C {
+                        let p = x[0][t] - x[1][t] + x[2][t] + x[3][t];
+                        let q = x[4][t] + x[5][t] - x[6][t] + x[7][t];
+                        ears[0][t] += late[t] * (p + q);
+                        ears[1][t] += late[t] * (p - q);
+                    }
+                    h8(&x, &mut a);
+                }
+            }
+            rings.iter_mut().for_each(Ring::step);
+        }
+        a
+    }
+
+    fn clear(&mut self) {
+        self.rings.iter_mut().for_each(Ring::clear);
+        self.poles = [0.0; CH];
+    }
+}
+
+/// Sixteen lines round one matrix, or in the Dome eight and eight round two
+/// that lean into each other.
+struct Tank {
+    lines: Vec<Ring>,
+    /// The losses' two poles.
+    top: [f32; LINES],
+    low: [f32; LINES],
+    al: f32,
+    on: bool,
+}
+
+/// What the join and the feed do to each line: own half, other half, feed, for
+/// the first eight and then for the second.
+type Joints = [[[f32; 8]; 3]; 2];
+
+fn joints(l: &Slides) -> Joints {
+    let (s, c) = (l.join.0 * EIGHTH, l.join.1 * EIGHTH);
+    let near = |k: f32| std::array::from_fn(|i| SIGN[i] * k);
+    let far = |k: f32| std::array::from_fn(|i| SIGN[i + 8] * k);
+    [[near(c), near(s), near(l.door.0)], [far(s), far(-c), far(l.door.1)]]
+}
+
+/// Eight and eight through their matrices, then the two halves turned into
+/// each other, and what is fed added.
+#[inline(always)]
+fn join<const M: bool>(r: &mut [Row; LINES], a: &[Row; CH], from: &Joints, to: &Joints) {
+    let mut j = *from;
+    let d: Joints = std::array::from_fn(|h| std::array::from_fn(|k| std::array::from_fn(|i| (to[h][k][i] - from[h][k][i]) * (1.0 / C as f32))));
+    for t in 0..C {
+        if M {
+            for (j, d) in j.as_flattened_mut().as_flattened_mut().iter_mut().zip(d.as_flattened().as_flattened()) {
+                *j += d;
+            }
+        }
+        let u = butterfly([r[0][t], r[1][t], r[2][t], r[3][t], r[4][t], r[5][t], r[6][t], r[7][t]]);
+        let v = butterfly([r[8][t], r[9][t], r[10][t], r[11][t], r[12][t], r[13][t], r[14][t], r[15][t]]);
+        for i in 0..8 {
+            r[i][t] = mla(j[0][2][i], a[i][t], mla(j[0][1][i], v[i], j[0][0][i] * u[i]));
+            r[i + 8][t] = mla(j[1][2][i], a[i][t], mla(j[1][1][i], v[i], j[1][0][i] * u[i]));
+        }
+    }
+}
+
+impl Tank {
+    fn new(plan: &Plan) -> Self {
+        // SIZE full, in the category whose line is the longest.
+        let longest = |i: usize| {
+            let far = (ROOM..=PLATE).map(|k| {
+                let (kind, half) = (&plan.kinds[k], i / 8);
+                let (lo, hi) = kind.lines;
+                let (lo, hi) = if k == DOME { [(lo, 0.8 * hi), (1.27 * lo, hi)][half] } else { (lo, hi) };
+                lo * (hi / lo).powf(plan.tables[k].place[i]) * 8f64.powf(0.5 * kind.grow)
+            });
+            (far.fold(0.0, f64::max) * plan.fs) as usize + 48
+        };
+        Self {
+            lines: (0..LINES).map(|i| Ring::new(longest(i))).collect(),
+            top: [0.0; LINES],
+            low: [0.0; LINES],
+            al: pole(LOW_HZ, plan.fs) as f32,
+            on: true,
+        }
+    }
+
+    /// Once round. The loudest of one line comes back when `listen` is a
+    /// line's number.
+    #[inline(always)]
+    fn chunk(&mut self, a: &mut [Row; CH], turn: &Turn<'_>, listen: Option<usize>, ears: &mut [Row; 2]) -> f32 {
+        let (from, to, here) = (turn.from, turn.to, turn.here);
+        // Half the lines drift, those that are heard at their ends.
+        let still = turn.sines.is_none();
+        let mut held = [[0.0f32; C]; LINES];
+        if let Some(sines) = turn.sines {
+            for i in (0..LINES).step_by(2) {
+                let (s0, s1) = sines[i / 2];
+                let (d0, d1) = (from.glide[DEPTH] * s0, to.glide[DEPTH] * s1);
+                let n = here.line[i] as f32;
+                drift(&self.lines[i], n + d0, n + d1, &mut held[i]);
+                if let Some((there, w0)) = turn.there {
+                    let mut b = [0.0f32; C];
+                    let n = there.line[i] as f32;
+                    drift(&self.lines[i], n + d0, n + d1, &mut b);
+                    held[i] = fade_to(&held[i], &b, w0);
+                }
+            }
+        }
+        if let Some((there, w0)) = turn.there {
+            for i in (usize::from(!still)..LINES).step_by(2 - usize::from(still)) {
+                let line = &self.lines[i];
+                held[i] = fade_to(row(line.win(here.line[i] as usize)), row(line.win(there.line[i] as usize)), w0);
+            }
+        }
+        // The far ends, through their losses.
+        let mut r = [[0.0f32; C]; LINES];
+        for q in 0..4 {
+            let q = q * 4..q * 4 + 4;
+            let x: [&Row; 4] = std::array::from_fn(|j| {
+                let i = q.start + j;
+                if turn.there.is_some() || (!still && i % 2 == 0) {
+                    &held[i]
+                } else {
+                    row(self.lines[i].win(here.line[i] as usize))
+                }
+            });
+            let set = [
+                (&from.top[q.clone()], &to.top[q.clone()]),
+                (&from.mid[q.clone()], &to.mid[q.clone()]),
+                (&from.low[q.clone()], &to.low[q.clone()]),
+            ];
+            let (h, l) = (&mut self.top[q.clone()], &mut self.low[q.clone()]);
+            if turn.moving {
+                poles4::<true>(x, &mut r[q], set, self.al, h, l);
+            } else {
+                poles4::<false>(x, &mut r[q], set, self.al, h, l);
+            }
+        }
+        // The ears hear half the lines at their ends, and half on the way
+        // there, so that the tail begins before the shortest line is up.
+        for half in 0..2 {
+            let odd = |j: usize| half * 8 + 2 * j + 1;
+            let mut mid = [[0.0f32; C]; 4];
+            if let Some((there, w0)) = turn.there {
+                for (j, m) in mid.iter_mut().enumerate() {
+                    let line = &self.lines[odd(j)];
+                    let (p, q) = (row(line.win(here.hear[odd(j)] as usize)), row(line.win(there.hear[odd(j)] as usize)));
+                    let (gp, gq) = (here.part[odd(j)], there.part[odd(j)]);
+                    for t in 0..C {
+                        m[t] = gp * p[t] + (gq * q[t] - gp * p[t]) * (w0 + (1.0 / FADE as f32) * RAMP[t]);
+                    }
+                }
+            }
+            let fading = turn.there.is_some();
+            let w: [&Row; 4] = std::array::from_fn(|j| if fading { &mid[j] } else { row(self.lines[odd(j)].win(here.hear[odd(j)] as usize)) });
+            let p: [f32; 4] = std::array::from_fn(|j| if fading { 1.0 } else { here.part[odd(j)] });
+            let e: &[Row; 8] = r[half * 8..half * 8 + 8].try_into().unwrap();
+            let g = turn.over(OUT_A + half);
+            let [left, right] = &mut *ears;
+            for t in 0..C {
+                let same = mla(p[1], w[1][t], mla(p[0], w[0][t], e[0][t] + e[2][t]));
+                let turned = mla(p[3], w[3][t], mla(p[2], w[2][t], e[4][t] + e[6][t]));
+                left[t] = mla(g[t], same + turned, left[t]);
+                right[t] = mla(g[t], same - turned, right[t]);
+            }
+        }
+        let loud = listen.map_or(0.0, |i| r[i].iter().fold(0.0, |m: f32, v| m.max(v.abs())));
+        if turn.strays(FEED, 1.0) {
+            let f = turn.over(FEED);
+            for a in a.iter_mut() {
+                for (a, f) in a.iter_mut().zip(&f) {
+                    *a *= f;
+                }
+            }
+        }
+        if from.join != to.join || from.door != to.door {
+            join::<true>(&mut r, a, &joints(from), &joints(to));
+        } else {
+            join::<false>(&mut r, a, &joints(to), &joints(to));
+        }
+        for (l, r) in self.lines.iter_mut().zip(&r) {
+            l.put(r);
+            l.step();
+        }
+        loud
+    }
+
+    fn clear(&mut self) {
+        self.lines.iter_mut().for_each(Ring::clear);
+        (self.top, self.low) = ([0.0; LINES], [0.0; LINES]);
+    }
+}
 
 /// Three coils, each a loop of two trips. A trip is a plain wait and 136 first
 /// order allpasses at about 9.6 kHz, cut into eight parts so that all of them
-/// run side by side.
-struct Springs {
+/// run side by side. In and out go through one linear phase filter.
+struct Coils {
     every: usize,
     phase: usize,
     fir: Vec<f32>,
@@ -1081,68 +1869,73 @@ struct Springs {
     out: [Vec<f32>; 2],
     /// What stood at each joint of the chains one sample ago, sixteen parts
     /// at a time, so that a section fits the machine's registers.
-    joints: Vec<[[f32; 16]; PART + 1]>,
-    between: [f32; SPRING_LANES],
-    lines: Vec<[f32; SPRING_LINE]>,
+    chains: Vec<[[f32; 16]; PART + 1]>,
+    between: [f32; COIL_LANES],
+    /// The way there and then the way back, coil by coil.
+    waits: Vec<[f32; COIL_WAIT]>,
     head: usize,
-    h: [f32; 3],
-    l: [f32; 3],
+    top: [f32; 3],
+    low: [f32; 3],
     al: f32,
+    on: bool,
 }
 
-const COIL_IN: [[f32; 3]; 2] = [[0.80, 0.25, 0.54], [0.25, 0.80, 0.54]];
-const COIL_OUT: [[f32; 3]; 2] = [[0.86, 0.28, 0.42], [0.28, 0.86, 0.42]];
-
-impl Springs {
+impl Coils {
     fn new(fs: f64) -> Self {
-        let every = spring_every(fs);
-        // The band the coils work in, as one linear phase filter for both ways.
+        let every = coil_every(fs);
         let n = 112usize;
         let cut = 4_250.0 / fs;
-        let mut fir: Vec<f32> = (0..n)
-            .map(|i| {
-                let x = i as f64 - (n as f64 - 1.0) / 2.0;
-                let s = if x.abs() < 1e-9 { 2.0 * cut } else { (TAU * cut * x).sin() / (PI * x) };
-                (s * kaiser(i, n, 5.6)) as f32
-            })
-            .collect();
-        let sum: f32 = fir.iter().sum();
-        fir.iter_mut().for_each(|h| *h /= sum);
+        let fir = |i: usize| {
+            let x = i as f64 - (n as f64 - 1.0) / 2.0;
+            (TAU * cut * x).sin() / (PI * x) * kaiser(i, n, 5.6)
+        };
+        let whole: f64 = (0..n).map(fir).sum();
         Self {
-            every, phase: 0, inp: [vec![0.0; n + C], vec![0.0; n + C]], out: [vec![0.0; n + C], vec![0.0; n + C]], fir,
-            joints: vec![[[0.0; 16]; PART + 1]; SPRING_LANES / 16], between: [0.0; SPRING_LANES],
-            lines: vec![[0.0; SPRING_LINE]; 6], head: 0, h: [0.0; 3], l: [0.0; 3],
-            al: (1.0 - (-TAU * LOW_HZ / (fs / every as f64)).exp()) as f32,
+            every,
+            phase: 0,
+            fir: (0..n).map(|i| (fir(i) / whole) as f32).collect(),
+            inp: [vec![0.0; n + C], vec![0.0; n + C]],
+            out: [vec![0.0; n + C], vec![0.0; n + C]],
+            chains: vec![[[0.0; 16]; PART + 1]; COIL_LANES / 16],
+            between: [0.0; COIL_LANES],
+            waits: vec![[0.0; COIL_WAIT]; 6],
+            head: 0,
+            top: [0.0; 3],
+            low: [0.0; 3],
+            al: pole(LOW_HZ, fs / every as f64) as f32,
+            on: false,
         }
     }
 
     fn clear(&mut self) {
         self.phase = 0;
-        self.inp.iter_mut().chain(self.out.iter_mut()).for_each(|v| v.fill(0.0));
-        self.joints.fill([[0.0; 16]; PART + 1]);
-        self.between = [0.0; SPRING_LANES];
-        self.lines.fill([0.0; SPRING_LINE]);
-        (self.h, self.l) = ([0.0; 3], [0.0; 3]);
+        self.inp.iter_mut().chain(&mut self.out).for_each(|v| v.fill(0.0));
+        self.chains.fill([[0.0; 16]; PART + 1]);
+        self.between = [0.0; COIL_LANES];
+        self.waits.fill([0.0; COIL_WAIT]);
+        (self.top, self.low) = ([0.0; 3], [0.0; 3]);
     }
 
-    /// One sample of the coils' own time.
+    /// One sample of the coils' own time: what goes in, and what has crossed.
+    /// `trips` are the waits, those faded to, and how far the fade is.
     #[inline(always)]
-    fn sample(&mut self, x: [f32; 3], now: &[u32; 3], next: &[u32; 3], w: f32, wob: [f32; 3], g: &Live) -> [f32; 3] {
-        self.head = (self.head + 1) % SPRING_LINE;
-        let mut v = [0.0f32; SPRING_LANES];
-        v[6..].copy_from_slice(&self.between[..SPRING_LANES - 6]);
+    fn sample(&mut self, x: [f32; 3], trips: (&[u32; 3], &[u32; 3], f32), bend: [f32; 3], g: &Slides) -> [f32; 3] {
+        let (here, there, w) = trips;
+        self.head = (self.head + 1) % COIL_WAIT;
+        let mut v = [0.0f32; COIL_LANES];
+        v[6..].copy_from_slice(&self.between[..COIL_LANES - 6]);
         for way in 0..2 {
             for j in 0..3 {
-                let line = &self.lines[way * 3 + j];
-                let read = |n: u32| line[(self.head + SPRING_LINE - n as usize) % SPRING_LINE];
-                v[way * 3 + j] = if w > 0.0 { (1.0 - w) * read(now[j]) + w * read(next[j]) } else { read(now[j]) };
+                let wait = &self.waits[way * 3 + j];
+                let read = |n: u32| wait[(self.head + COIL_WAIT - n as usize) % COIL_WAIT];
+                v[way * 3 + j] = if w > 0.0 { (1.0 - w) * read(here[j]) + w * read(there[j]) } else { read(here[j]) };
             }
         }
-        // A coil drifts by its allpasses and not by its wait: their gain is one
-        // whatever their coefficient, where reading a slow line between its
-        // samples would take the top off every trip.
-        for (group, (v, joints)) in v.chunks_exact_mut(16).zip(&mut self.joints).enumerate() {
-            let a: [f32; 16] = std::array::from_fn(|l| wob[(group * 16 + l) % 3]);
+        // A coil drifts by its allpasses and not by its wait: their gain is
+        // one whatever their coefficient, where reading a slow line between
+        // its samples would take the top off every trip.
+        for (group, (v, joints)) in v.chunks_exact_mut(16).zip(&mut self.chains).enumerate() {
+            let a: [f32; 16] = std::array::from_fn(|l| bend[(group * 16 + l) % 3]);
             let mut x: [f32; 16] = (&*v).try_into().unwrap();
             let mut z = joints[0];
             for s in 0..PART {
@@ -1157,30 +1950,36 @@ impl Springs {
             v.copy_from_slice(&x);
         }
         self.between = v;
-        let end = SPRING_LANES - 6;
-        let mut far = [0.0f32; 3];
+        let end = COIL_LANES - 6;
+        let far: [f32; 3] = std::array::from_fn(|j| v[end + j]);
         for j in 0..3 {
-            far[j] = v[end + j];
-            let near = v[end + 3 + j];
-            self.h[j] = mla(g.sh[j], near - self.h[j], self.h[j]);
-            self.l[j] = mla(self.al, self.h[j] - self.l[j], self.l[j]);
-            self.lines[j][self.head] = x[j] - (g.s0[j] * self.h[j] + g.s1[j] * self.l[j]);
-            self.lines[3 + j][self.head] = far[j];
+            let back = v[end + 3 + j];
+            self.top[j] = mla(g.coil_top[j], back - self.top[j], self.top[j]);
+            self.low[j] = mla(self.al, self.top[j] - self.low[j], self.low[j]);
+            // The end is clamped, so the sound comes back turned over.
+            self.waits[j][self.head] = x[j] - (g.coil_mid[j] * self.top[j] + g.coil_low[j] * self.low[j]);
+            self.waits[3 + j][self.head] = far[j];
         }
         far
     }
 
-    fn chunk(&mut self, x: &[Row; 2], shapes: (&Shape, Option<&Shape>), w0: f32, wob: [f32; 3], g: &Live) -> [Row; 2] {
+    /// A chunk of the engine's time, added to the ears.
+    #[inline(always)]
+    fn chunk(&mut self, x: &[Row; 2], turn: &Turn<'_>, ears: &mut [Row; 2]) {
         let n = self.fir.len();
         for (b, x) in self.inp.iter_mut().zip(x) {
             b.copy_within(C.., 0);
             b[n..].copy_from_slice(x);
         }
-        let next = shapes.1.unwrap_or(shapes.0);
+        let a = turn.to.coil_bend;
+        // How much coefficient bends a trip by one frame of the engine's.
+        let lean = (1.0 + a) * (1.0 + a) / (2.0 * (PART * PARTS) as f32 * self.every as f32);
+        let deep = (turn.to.glide[DEPTH] * lean).min(0.04);
+        let bend = std::array::from_fn(|j| (a + deep * turn.sines.map_or(0.0, |s| s[j].0)).clamp(0.0, 0.78));
         let mut t = self.phase;
         while t < C {
-            let mut in2 = [0.0f32; 2];
-            for (s, b) in in2.iter_mut().zip(&self.inp) {
+            let mut ears = [0.0f32; 2];
+            for (s, b) in ears.iter_mut().zip(&self.inp) {
                 let b = &b[t + 1..t + 1 + n];
                 let mut acc = [0.0f32; 8];
                 for (h, x) in self.fir.chunks_exact(8).zip(b.chunks_exact(8)) {
@@ -1190,12 +1989,12 @@ impl Springs {
                 }
                 *s = acc.iter().sum();
             }
-            let sends = std::array::from_fn(|j| COIL_IN[0][j] * in2[0] + COIL_IN[1][j] * in2[1]);
-            let w = if shapes.1.is_some() { w0 + t as f32 / (C * FADE) as f32 } else { 0.0 };
-            let far = self.sample(sends, &shapes.0.trip, &next.trip, w, wob, g);
-            let up = self.every as f32;
+            let into = std::array::from_fn(|j| COIL_IN[0][j] * ears[0] + COIL_IN[1][j] * ears[1]);
+            let here = &turn.here.trip;
+            let trips = turn.there.map_or((here, here, 0.0), |(p, w0)| (here, &p.trip, w0 + t as f32 / (C * FADE) as f32));
+            let far = self.sample(into, trips, bend, turn.to);
             for (o, pan) in self.out.iter_mut().zip(&COIL_OUT) {
-                let y = up * (pan[0] * far[0] + pan[1] * far[1] + pan[2] * far[2]);
+                let y = self.every as f32 * (pan[0] * far[0] + pan[1] * far[1] + pan[2] * far[2]);
                 for (o, h) in o[t..t + n].iter_mut().zip(&self.fir) {
                     *o = mla(*h, y, *o);
                 }
@@ -1203,43 +2002,39 @@ impl Springs {
             t += self.every;
         }
         self.phase = t - C;
-        std::array::from_fn(|e| {
-            let o = &mut self.out[e];
-            let y: Row = o[..C].try_into().unwrap();
+        for (o, ear) in self.out.iter_mut().zip(ears) {
+            for t in 0..C {
+                ear[t] += o[t] * turn.at(COILS_OUT, t);
+            }
             o.copy_within(C.., 0);
             o[n..].fill(0.0);
-            y
-        })
+        }
+    }
+
+    /// The loudest of what is under way: with the waits as long as they are,
+    /// a loop passes here whole in one trip.
+    fn loud(&self) -> f32 {
+        let new = self.waits.iter().map(|w| w[self.head]);
+        new.chain(self.between).fold(0.0, |m, v| m.max(v.abs()))
     }
 }
 
-fn kaiser(i: usize, n: usize, beta: f64) -> f64 {
-    let i0 = |x: f64| {
-        let (mut s, mut t) = (1.0, 1.0);
-        for k in 1..40 {
-            t *= (x / 2.0 / f64::from(k)).powi(2);
-            s += t;
-        }
-        s
-    };
-    let r = 2.0 * i as f64 / (n as f64 - 1.0) - 1.0;
-    i0(beta * (1.0 - r * r).max(0.0).sqrt()) / i0(beta)
-}
-
-// ── the plate's own first moment ──
-
-/// In a sheet the high notes cross first. Sixteen first order allpasses a
-/// side, their corners spread so that the wait goes as one over the root of
-/// the frequency, as a bending wave's does, and past noon sixteen more just
-/// like them, which is the same as hanging the pickup twice as far off. The
-/// dial brings each set down from above hearing so that the wait of a low note
-/// follows it evenly. Only coefficients move, so it cannot comb.
+/// The Plate's own first moment. In a sheet the high notes cross first:
+/// sixteen first order allpasses a side, their corners spread so that the wait
+/// goes as one over the root of the pitch, as a bending wave's does, and past
+/// noon sixteen more just like them, which is the same as hanging the pickup
+/// twice as far off. The dial brings each set down from above hearing, so that
+/// the wait of a low note follows it evenly. Only coefficients move, so it
+/// cannot comb.
 struct Chirp {
     z: [[f32; 8]; 9],
     hand: [[f32; 3]; 2],
 }
 /// Corners in Hz with the dial at noon.
-const CHIRP_HZ: [f64; 16] = [108.0, 178.0, 267.0, 379.0, 516.0, 681.0, 876.0, 1106.0, 1381.0, 1700.0, 2078.0, 2528.0, 3069.0, 3724.0, 4546.0, 5634.0];
+const CHIRP_HZ: [f64; 16] = [
+    108.0, 178.0, 267.0, 379.0, 516.0, 681.0, 876.0, 1106.0, 1381.0, 1700.0, 2078.0, 2528.0, 3069.0, 3724.0, 4546.0,
+    5634.0,
+];
 
 /// A set that is not wanted has the coefficient 1, which is a plain wire.
 fn chirp_coefs(v: f32, fs: f64) -> [f32; 32] {
@@ -1250,8 +2045,7 @@ fn chirp_coefs(v: f32, fs: f64) -> [f32; 32] {
         if w <= 0.0 {
             return 1.0;
         }
-        let x = PI * (CHIRP_HZ[i % 16] / w).min(0.4995 * fs) / fs;
-        let t = x.tan();
+        let t = (PI * (CHIRP_HZ[i % 16] / w).min(0.4995 * fs) / fs).tan();
         ((t - 1.0) / (t + 1.0)) as f32
     })
 }
@@ -1260,22 +2054,35 @@ impl Chirp {
     fn new() -> Self {
         Self { z: [[0.0; 8]; 9], hand: [[0.0; 3]; 2] }
     }
+
+    #[inline(always)]
+    fn chunk(&mut self, x: &mut [Row; 2], turn: &Turn<'_>) {
+        // At noon and under the second set is a wire, and is not run.
+        let both = turn.from.bend[16] != 1.0 || turn.to.bend[16] != 1.0;
+        match (both, turn.moving) {
+            (false, false) => self.run::<4, false>(x, turn),
+            (false, true) => self.run::<4, true>(x, turn),
+            (true, false) => self.run::<8, false>(x, turn),
+            (true, true) => self.run::<8, true>(x, turn),
+        }
+    }
+
     /// `R` rows of eight: 4 is one set, 8 is both.
     #[inline(never)]
-    fn chunk<const R: usize, const M: bool>(&mut self, x: &mut [Row; 2], from: &[f32; 32], to: &[f32; 32], mix: (f32, f32)) {
+    fn run<const R: usize, const M: bool>(&mut self, x: &mut [Row; 2], turn: &Turn<'_>) {
         let lay = |c: &[f32; 32]| -> [[f32; 8]; R] { std::array::from_fn(|r| std::array::from_fn(|l| c[r * 4 + l % 4])) };
-        let mut c = lay(from);
-        let e = lay(to);
+        let (mut c, e) = (lay(&turn.from.bend), lay(&turn.to.bend));
         let d: [[f32; 8]; R] = std::array::from_fn(|r| std::array::from_fn(|l| (e[r][l] - c[r][l]) * (1.0 / C as f32)));
-        let mut z = self.z;
-        let mut h = self.hand;
+        let (mut z, mut h) = (self.z, self.hand);
         for t in 0..C {
             let (a, b) = (x[0][t], x[1][t]);
             let mut v = [a, h[0][0], h[0][1], h[0][2], b, h[1][0], h[1][1], h[1][2]];
             for r in 0..R {
                 let mut y = [0.0f32; 8];
                 for l in 0..8 {
-                    if M { c[r][l] += d[r][l]; }
+                    if M {
+                        c[r][l] += d[r][l];
+                    }
                     y[l] = mla(c[r][l], v[l] - z[r + 1][l], z[r][l]);
                 }
                 z[r] = v;
@@ -1284,571 +2091,417 @@ impl Chirp {
             z[R] = v;
             h = [[v[0], v[1], v[2]], [v[4], v[5], v[6]]];
             // Only a change of category ever rests between the two.
-            let m = mla(mix.1 - mix.0, RAMP[t], mix.0);
+            let m = turn.at(CHIRPED, t);
             x[0][t] = a + m * (v[3] - a);
             x[1][t] = b + m * (v[7] - b);
         }
         // What a wire would hold, for when the second set comes back.
-        for r in R + 1..9 { z[r] = z[R]; }
-        for v in z.as_flattened_mut() { if v.abs() < 1.0e-20 { *v = 0.0; } }
+        for r in R + 1..9 {
+            z[r] = z[R];
+        }
+        settle_down(z.as_flattened_mut());
         (self.z, self.hand) = (z, h);
     }
 }
 
-// ── the engine ──
+/// MOTION's sines, one a line, Hz: none a simple multiple of another. Only the
+/// even lines drift, and the coils take the first three of theirs.
+const WHEEL_HZ: [f64; LINES / 2] = [0.113, 0.171, 0.211, 0.137, 0.307, 0.479, 0.557, 0.353];
+/// A sine at the chunk's start and at its end.
+type Sine = (f32, f32);
 
-/// What the goals have got to.
-#[derive(Clone)]
-struct Live {
-    glide: [f32; GLIDES],
-    couple: (f32, f32),
-    /// What each half of the tank is fed: the Dome's second space, nothing.
-    door: (f32, f32),
-    ah: [f32; LINES],
-    k0: [f32; LINES],
-    k1: [f32; LINES],
-    ca: [f32; CH],
-    c0: [f32; CH],
-    c1: [f32; CH],
-    way_in: Coefs,
-    way_out: Coefs,
-    bend: [f32; 32],
-    sh: [f32; 3],
-    s0: [f32; 3],
-    s1: [f32; 3],
-    chirp: f32,
+/// The sines themselves, each a point carried round a circle.
+struct Wheels {
+    at: [[f32; 2]; LINES / 2],
+    by: [[f32; 2]; LINES / 2],
 }
 
-/// What the last butterfly and the feed do to each line: own half, other
-/// half, feed, for the first eight and then for the second.
-type Joints = [[[f32; 8]; 3]; 2];
-fn joints(l: &Live) -> Joints {
-    let (s, c) = (l.couple.0 * EIGHTH, l.couple.1 * EIGHTH);
-    let (fa, fb) = l.door;
-    let near = |k: f32| std::array::from_fn(|i| SIGN[i] * k);
-    let far = |k: f32| std::array::from_fn(|i| SIGN[i + 8] * k);
-    [[near(c), near(s), near(fa)], [far(s), far(-c), far(fb)]]
-}
-#[inline(always)]
-fn mix<const M: bool>(r: &mut [Row; LINES], a: &[Row; CH], from: &Joints, to: &Joints) {
-    let mut j = *from;
-    let d: Joints = std::array::from_fn(|h| std::array::from_fn(|k| std::array::from_fn(|i| (to[h][k][i] - from[h][k][i]) * (1.0 / C as f32))));
-    for t in 0..C {
-        if M {
-            for (j, d) in j.as_flattened_mut().as_flattened_mut().iter_mut().zip(d.as_flattened().as_flattened()) { *j += d; }
+impl Wheels {
+    fn new(fs: f64) -> Self {
+        Self {
+            at: std::array::from_fn(|i| {
+                let a = 4.799_926 * i as f32;
+                [a.cos(), a.sin()]
+            }),
+            by: WHEEL_HZ.map(|hz| {
+                let a = TAU * hz * C as f64 / fs;
+                [a.cos() as f32, a.sin() as f32]
+            }),
         }
-        let u = butterfly([r[0][t], r[1][t], r[2][t], r[3][t], r[4][t], r[5][t], r[6][t], r[7][t]]);
-        let v = butterfly([r[8][t], r[9][t], r[10][t], r[11][t], r[12][t], r[13][t], r[14][t], r[15][t]]);
-        for i in 0..8 {
-            r[i][t] = mla(j[0][2][i], a[i][t], mla(j[0][1][i], v[i], j[0][0][i] * u[i]));
-            r[i + 8][t] = mla(j[1][2][i], a[i][t], mla(j[1][1][i], v[i], j[1][0][i] * u[i]));
-        }
+    }
+
+    fn turn(&mut self) -> [Sine; LINES / 2] {
+        std::array::from_fn(|i| {
+            let ([c, s], [tc, ts]) = (self.at[i], self.by[i]);
+            let (c1, s1) = (c * tc - s * ts, s * tc + c * ts);
+            // Held to the circle, so that hours do not wind it up.
+            let m = 1.5 - 0.5 * (c1 * c1 + s1 * s1);
+            self.at[i] = [c1 * m, s1 * m];
+            (s, s1 * m)
+        })
     }
 }
 
+// ── the engine ──────────────────────────────────────────────────────────────
+
+/// 120 dB under full scale: a tail under this is over.
+const FLOOR: f32 = 1.0e-6;
+/// How far a glide goes in a chunk.
+const EASE: f32 = 0.10;
+/// Chunks after which a glide of a twentieth a chunk is within 1e-5 of its
+/// goal, and is set to it.
+const LANDING: usize = 226;
+/// After the longest trip of the coils is over, how long until what they say
+/// is worth more than what the old place does, seconds.
+const SPEAK_S: f64 = 0.012;
+/// How long a gate or a swell is still heard after another key was pressed.
+const FILL_S: f64 = 0.060;
+/// How long a tank or a set of coils is still heard after it was last fed.
+const RING_S: f64 = 0.100;
+
 struct Engine {
     plan: Plan,
+    /// The dials as they were last set. They are taken up on every fourth
+    /// chunk of the count, whatever the host's blocks are.
+    asked: VerbParams,
     want: VerbParams,
-    goal: Goal,
-    live: Live,
+    goal: Slides,
+    live: Slides,
     /// `live` as it was at the start of this chunk, while anything moves.
-    was: Box<Live>,
-    shape: Box<Shape>,
-    next: Box<Shape>,
-    waiting: Box<Shape>,
-    has_waiting: bool,
+    was: Box<Slides>,
+    here: Box<Places>,
+    there: Box<Places>,
+    /// The newest wish, while a fade runs or an old place is kept.
+    waiting: Box<Places>,
+    waits: bool,
+    /// Chunks into the fade from `here` to `there`; 0 when none runs.
     fade: usize,
-    send: [Ring; 2],
-    diff: Vec<Ring>,
-    lines: Vec<Ring>,
-    cs: ([f32; CH], [f32; CH]),
-    ts: ([f32; LINES], [f32; LINES]),
-    al: f32,
-    lfo: [[f32; 2]; LINES],
-    turn: [[f32; 2]; LINES],
-    springs: Springs,
-    chirp: Chirp,
-    /// Chunks the old sound is kept while the springs' first trip is made.
-    hold: usize,
-    enter: Pair,
-    leave: Pair,
+    /// Chunks an old place is still kept, because the new one says nothing yet.
+    keep: usize,
+    /// Chunks a tank or a set of coils that is fed no more may still be heard.
+    ring: usize,
     /// Chunks until every glide has landed, and a count of chunks.
     moving: usize,
-    tick: usize,
-    /// Set by a dial, taken up on the next fourth chunk.
-    asked: VerbParams,
-    last: ([f32; 2], [f32; 2]),
-    tank_on: bool,
-    spring_on: bool,
-    diff_on: bool,
-    /// Chunks since anything above the floor went in or round.
+    count: usize,
+    send: Send,
+    diffuser: Diffuser,
+    tank: Tank,
+    coils: Coils,
+    chirp: Chirp,
+    wheels: Wheels,
+    enter: Pair,
+    leave: Pair,
+    /// DRIVE's last frame a side, and its root.
+    pushed: [(f32, f32); 2],
+    /// Chunks since anything above the floor went in or round, and how many
+    /// of them make sure that nothing is left on the way.
     still: usize,
     longest: usize,
 }
 
-/// 120 dB under full scale: a tail under this is over.
-const FLOOR: f32 = 1.0e-6;
-/// Chunks after which a glide of a twentieth a chunk is within 1e-5 of its goal.
-const LANDING: usize = 226;
-/// Motion: a rate for each line, Hz, none a simple multiple of another.
-const LFO_HZ: [f64; LINES] = [0.113, 0.397, 0.171, 0.523, 0.211, 0.443, 0.137, 0.601, 0.307, 0.149, 0.479, 0.193, 0.557, 0.239, 0.353, 0.271];
-
 impl Engine {
-    fn new(fs: f64) -> Self {
-        Self::with(Plan::new(fs))
-    }
-    fn with(plan: Plan) -> Self {
+    fn new(plan: Plan) -> Self {
         let fs = plan.fs;
         let want = VerbParams::default();
-        let (shape, goal) = plan.make(&want);
-        let live = Self::landed(&goal);
-        let grow = 8f64.powf(0.225);
-        let longest = |i: usize| (0..=PLATE).map(|k| {
-            let kd = &plan.kinds[k];
-            let top = kd.lines.1 * if k == DOME && i < 8 { 0.8 } else { 1.0 };
-            let lo = kd.lines.0 * if k == DOME && i >= 8 { 1.27 } else { 1.0 };
-            lo * (top / lo).powf(plan.tab[k].place[i])
-        }).fold(0.0, f64::max) * grow;
-        let lines: Vec<Ring> = (0..LINES).map(|i| Ring::new((longest(i) * fs) as usize + 48)).collect();
-        let diff = (0..3 * CH).map(|i| Ring::new((DIFF_MAX[i / CH] * 1.05 * fs) as usize + 8)).collect();
-        let n = (SEND_MAX_S * fs) as usize;
+        let (here, goal) = plan.make(&want);
+        let send = || Ring::new((SEND_MAX_S * fs) as usize);
         Self {
-            want, goal, was: Box::new(live.clone()), live, next: Box::new(shape.clone()), waiting: Box::new(shape.clone()), shape: Box::new(shape), has_waiting: false, fade: 0,
-            send: [Ring::new(n), Ring::new(n)], diff, lines,
-            cs: Default::default(), ts: Default::default(),
-            al: (1.0 - (-TAU * LOW_HZ / fs).exp()) as f32,
-            lfo: std::array::from_fn(|i| { let a = 2.399_963 * i as f32; [a.cos(), a.sin()] }),
-            turn: std::array::from_fn(|i| { let a = TAU * LFO_HZ[i] * C as f64 / fs; [a.cos() as f32, a.sin() as f32] }),
-            springs: Springs::new(fs), chirp: Chirp::new(), hold: 0,
-            enter: Pair::default(), leave: Pair::default(), moving: 0, tick: 0, asked: VerbParams::default(), last: ([0.0; 2], [1.0; 2]),
-            tank_on: true, spring_on: false, diff_on: true, still: 0, longest: 0, plan,
+            asked: want,
+            want,
+            live: goal.clone(),
+            was: Box::new(goal.clone()),
+            goal,
+            there: Box::new(here.clone()),
+            waiting: Box::new(here.clone()),
+            here: Box::new(here),
+            waits: false,
+            fade: 0,
+            keep: 0,
+            ring: 0,
+            moving: 0,
+            count: 0,
+            send: [send(), send()],
+            diffuser: Diffuser::new(fs),
+            tank: Tank::new(&plan),
+            coils: Coils::new(fs),
+            chirp: Chirp::new(),
+            wheels: Wheels::new(fs),
+            enter: Pair::default(),
+            leave: Pair::default(),
+            pushed: [(0.0, 1.0); 2],
+            still: 0,
+            longest: 0,
+            plan,
         }
     }
 
-    fn landed(g: &Goal) -> Live {
-        Live { glide: g.glide, couple: g.couple, door: g.door, ah: g.ah, k0: g.k0, k1: g.k1, ca: g.ca, c0: g.c0, c1: g.c1, way_in: g.way_in, way_out: g.way_out, bend: g.bend, sh: g.sh, s0: g.s0, s1: g.s1, chirp: g.chirp }
-    }
-
-    /// New settings: what can slide starts sliding, what cannot waits its
-    /// turn to be faded to. Only the newest places ever wait.
-    fn set(&mut self, p: &VerbParams) {
-        self.asked = *p;
-    }
+    /// The dials as they stand now: what can slide starts sliding, what cannot
+    /// waits its turn to be faded to. Only the newest places ever wait.
     fn take(&mut self) {
-        let p = &self.asked.clone();
-        if *p == self.want {
+        let p = self.asked;
+        if p == self.want {
             return;
         }
         self.moving = LANDING;
-        let places = |p: &VerbParams| (p.kind, p.size,  p.predelay, p.echo, p.chirp, if kind_of(p.kind) >= SPRING { [p.time, p.shape, p.edge] } else { [0.0; 3] });
-        let moved = places(p) != places(&self.want);
-        let kind = p.kind != self.want.kind;
-        if kind && kind_of(self.want.kind) == SPRING {
-            self.hold = (0.018 * self.plan.fs) as usize / C;
+        // TIME moves no place where there is a tank, but how loud a line is
+        // heard on its way, the Plate's clusters and the Dome's returns all
+        // follow it, and those are kept with the places.
+        let places = |p: &VerbParams| {
+            let finite = if kind_of(p.kind) >= GATED { [p.shape, p.edge] } else { [0.0; 2] };
+            (p.kind, p.time, p.size, p.predelay, p.echo, p.chirp, finite)
+        };
+        let moved = places(&p) != places(&self.want);
+        let (was, now) = (kind_of(self.want.kind), kind_of(p.kind));
+        self.want = p;
+        let (mut s, mut g) = self.plan.make(&p);
+        // A tank or a set of coils that is being left keeps its lines and its
+        // losses, and rings out as it would have.
+        let newest = if self.waits {
+            &self.waiting
+        } else if self.fade > 0 {
+            &self.there
+        } else {
+            &self.here
+        };
+        if now > PLATE && self.tank.on {
+            let old = &self.goal;
+            (g.top, g.mid, g.low, g.join, g.door) = (old.top, old.mid, old.low, old.join, old.door);
+            (s.line, s.hear, s.part) = (newest.line, newest.hear, newest.part);
         }
-        self.want = *p;
-        let (shape, goal) = self.plan.make(p);
-        if kind {
-            // A tank, or a set of coils, that nothing was in is started at
-            // the new place at once and not faded to it.
-            let tank = kind_of(p.kind) <= PLATE;
-            if tank && !self.tank_on {
-                self.shape.line = shape.line;
-                self.next.line = shape.line;
-                (self.live.ah, self.live.k0, self.live.k1, self.live.couple, self.live.door) = (goal.ah, goal.k0, goal.k1, goal.couple, goal.door);
-                self.tank_on = true;
-            }
-            if kind_of(p.kind) == SPRING && !self.spring_on {
-                self.shape.trip = shape.trip;
-                self.next.trip = shape.trip;
-                (self.live.sh, self.live.s0, self.live.s1, self.live.chirp) = (goal.sh, goal.s0, goal.s1, goal.chirp);
-                self.spring_on = true;
-                self.hold = ((0.001 * f64::from(size_at(SPRING, p.size)) * 1.1 + f64::from(predelay_s(p.predelay)) + 0.003) * self.plan.fs) as usize / C;
-            }
+        if now != SPRING && self.coils.on {
+            let old = &self.goal;
+            (g.coil_top, g.coil_mid, g.coil_low) = (old.coil_top, old.coil_mid, old.coil_low);
+            g.coil_bend = old.coil_bend;
+            s.trip = newest.trip;
         }
-        self.goal = goal;
+        if was != now {
+            let chunks = |seconds: f64| (seconds * self.plan.fs) as usize / C;
+            // A gate or a swell has nothing in it that could ring out, so it
+            // is kept until the new place has begun to fill.
+            self.keep = if was >= GATED { chunks(FILL_S) } else { 0 };
+            // What nothing was in is started at the new place at once.
+            if now <= PLATE && !self.tank.on {
+                (self.here.line, self.there.line) = (s.line, s.line);
+                let l = &mut self.live;
+                (l.top, l.mid, l.low, l.join, l.door) = (g.top, g.mid, g.low, g.join, g.door);
+                self.tank.on = true;
+            }
+            if now == SPRING && !self.coils.on {
+                (self.here.trip, self.there.trip) = (s.trip, s.trip);
+                let l = &mut self.live;
+                (l.coil_top, l.coil_mid, l.coil_low) = (g.coil_top, g.coil_mid, g.coil_low);
+                l.coil_bend = g.coil_bend;
+                self.coils.on = true;
+                // The coils say nothing until the sound has crossed them.
+                self.keep = chunks(1.1 * trip_s(p.size) + f64::from(predelay_s(p.predelay)) + SPEAK_S);
+            }
+            let left = self.tank.on && now > PLATE || self.coils.on && now != SPRING;
+            self.ring = if left { self.keep + chunks(RING_S) } else { self.keep };
+        }
+        self.goal = g;
         if moved {
-            *self.waiting = shape;
-            self.has_waiting = true;
+            *self.waiting = s;
+            self.waits = true;
         }
     }
 
     /// While nothing sounds, dials land where they point.
     fn settle(&mut self) {
         self.want = self.asked;
-        self.moving = 0;
-        let (shape, goal) = self.plan.make(&self.want);
-        *self.shape = shape;
-        self.live = Self::landed(&goal);
+        let (here, goal) = self.plan.make(&self.want);
+        *self.here = here;
+        self.live = goal.clone();
         self.goal = goal;
-        (self.fade, self.has_waiting) = (0, false);
-        self.hold = 0;
-        self.tank_on = kind_of(self.want.kind) <= PLATE;
-        self.spring_on = kind_of(self.want.kind) == SPRING;
+        self.waits = false;
+        (self.fade, self.keep, self.ring, self.moving) = (0, 0, 0, 0);
+        self.tank.on = kind_of(self.want.kind) <= PLATE;
+        self.coils.on = kind_of(self.want.kind) == SPRING;
     }
 
     fn clear(&mut self) {
-        self.send.iter_mut().chain(self.diff.iter_mut()).chain(self.lines.iter_mut()).for_each(Ring::clear);
-        (self.cs, self.ts) = Default::default();
-        if self.spring_on {
-            self.springs.clear();
+        self.send.iter_mut().for_each(Ring::clear);
+        self.diffuser.clear();
+        self.tank.clear();
+        // Coils that are not on were emptied when they went off.
+        if self.coils.on {
+            self.coils.clear();
         }
-        self.chirp.z = [[0.0; 8]; 9];
-        self.chirp.hand = [[0.0; 3]; 2];
+        self.chirp = Chirp::new();
         (self.enter, self.leave) = Default::default();
-        self.last = ([0.0; 2], [1.0; 2]);
+        self.pushed = [(0.0, 1.0); 2];
         self.still = 0;
         self.settle();
     }
 
+    /// The glides, another chunk of their way.
+    #[inline(always)]
+    fn glide(&mut self) {
+        let (keeps, rings, now) = (self.keep > 0, self.ring > 0, kind_of(self.want.kind));
+        self.keep = self.keep.saturating_sub(1);
+        self.ring = self.ring.saturating_sub(1);
+        if !rings {
+            self.moving -= 1;
+        }
+        (*self.was).clone_from(&self.live);
+        for (i, (l, g)) in self.live.glide.iter_mut().zip(&self.goal.glide).enumerate() {
+            // What is being left is heard a while longer, and goes slower.
+            let left = match i {
+                OUT_A | OUT_B => now > PLATE,
+                COILS_OUT => now != SPRING,
+                _ => false,
+            };
+            // The old place goes on feeding an old tank, not a new one.
+            let kept = matches!(i, E1 | E3) || i == FEED && now > PLATE;
+            if (left && rings) || (kept && keeps) {
+                continue;
+            }
+            let d = g - *l;
+            *l = if d.abs() < 1.0e-5 { *g } else { *l + if left { 0.5 * EASE } else { EASE } * d };
+        }
+        if self.moving == 0 {
+            let glide = self.live.glide;
+            self.live.clone_from(&self.goal);
+            self.live.glide = glide;
+        } else {
+            self.live.ease(&self.goal, !keeps);
+        }
+    }
+
     /// One chunk in, one chunk of reverb out. True when it is all over.
     fn chunk(&mut self, x: &[Row; 2], out: &mut [Row; 2]) -> bool {
-        if self.tick % 4 == 0 {
+        if self.count % 4 == 0 {
             self.take();
         }
-        self.tick = self.tick.wrapping_add(1);
-        if self.fade == 0 && self.has_waiting {
-            std::mem::swap(&mut self.next, &mut self.waiting);
-            self.has_waiting = false;
+        self.count = self.count.wrapping_add(1);
+        if self.fade == 0 && self.waits && self.keep == 0 {
+            std::mem::swap(&mut self.there, &mut self.waiting);
+            self.waits = false;
             self.fade = 1;
         }
-        let fading = self.fade > 0;
-        let w0 = if fading { (self.fade - 1) as f32 / FADE as f32 } else { 0.0 };
-
-        // ── glides: a tenth of the way every chunk, a straight line inside it ──
-        const K: f32 = 0.10;
-        let from = self.live.glide;
-        let wait = self.hold > 0;
-        self.hold = self.hold.saturating_sub(1);
-        let moving = self.moving > 0 || wait;
+        let moving = self.moving > 0;
         if moving {
-            *self.was = self.live.clone();
-            self.moving = self.moving.saturating_sub(1);
-            for (i, (l, g)) in self.live.glide.iter_mut().zip(&self.goal.glide).enumerate() {
-                if wait && if kind_of(self.want.kind) == SPRING { matches!(i, E1 | E3 | OUT_A | OUT_B | FEED) } else { i == SPRING_OUT } {
-                    continue;
-                }
-                let d = g - *l;
-                *l = if d.abs() < 1.0e-5 { *g } else { *l + K * d };
-            }
-            let (l, g) = (&mut self.live, &self.goal);
-            if self.moving == 0 {
-                let glide = l.glide;
-                *l = Self::landed(g);
-                l.glide = glide;
-            } else {
-                let ease = |l: &mut [f32], g: &[f32], k: f32| for (l, g) in l.iter_mut().zip(g) { *l += k * (*g - *l) };
-                ease(&mut l.ah, &g.ah, 0.05);
-                ease(&mut l.k0, &g.k0, 0.05);
-                ease(&mut l.k1, &g.k1, 0.05);
-                ease(&mut l.ca, &g.ca, K);
-                ease(&mut l.c0, &g.c0, K);
-                ease(&mut l.c1, &g.c1, K);
-                ease(&mut l.bend, &g.bend, K);
-                ease(&mut l.sh, &g.sh, K);
-                ease(&mut l.s0, &g.s0, K);
-                ease(&mut l.s1, &g.s1, K);
-                ease(l.way_in.as_flattened_mut(), g.way_in.as_flattened(), K);
-                ease(l.way_out.as_flattened_mut(), g.way_out.as_flattened(), K);
-                l.chirp += K * (g.chirp - l.chirp);
-                // The angle's sine moves; its cosine follows, so it stays lossless.
-                l.couple.0 += K * (g.couple.0 - l.couple.0);
-                l.couple.1 = (1.0 - l.couple.0 * l.couple.0).sqrt();
-                l.door.1 += K * (g.door.1 - l.door.1);
-                l.door.0 = (1.0 - l.door.1 * l.door.1).sqrt();
-            }
+            self.glide();
         }
-        let was = if moving { &*self.was } else { &self.live };
-        let to = self.live.glide;
-        let slide = |i: usize, t: usize| mla(to[i] - from[i], RAMP[t], from[i]);
-        let level = |i: usize| -> Row { std::array::from_fn(|t| slide(i, t)) };
-        // ── on the way in: MIX's share, LOW CUT, DRIVE ──
+        let from = if moving { &*self.was } else { &self.live };
+        let drifts = from.glide[DEPTH] != 0.0 || self.live.glide[DEPTH] != 0.0;
+        let turn = Turn {
+            from,
+            to: &self.live,
+            moving,
+            here: &self.here,
+            there: (self.fade > 0).then(|| (&*self.there, (self.fade - 1) as f32 / FADE as f32)),
+            sines: drifts.then(|| self.wheels.turn()),
+        };
+
+        // ── the way in: MIX's share, LOW CUT, DRIVE, the Plate's chirp ──
         let mut v = [[0.0f32; C]; 2];
         let mut loud = 0.0f32;
         for (v, x) in v.iter_mut().zip(x) {
             for t in 0..C {
-                // Anything that is not a number, or 36 dB over full scale, would
-                // go round for ever: it is not let in.
-                let u = x[t] * slide(SEND, t);
+                // Anything that is not a number, or 36 dB over full scale,
+                // would go round for ever: it is not let in.
+                let u = x[t] * turn.at(SEND, t);
                 v[t] = if u.abs() <= 64.0 { u } else { 0.0 };
                 loud = loud.max(v[t].abs());
             }
         }
-        if moving { self.enter.run::<true>(&mut v, &was.way_in, &self.live.way_in) } else { self.enter.run::<false>(&mut v, &self.live.way_in, &self.live.way_in) }
-        if from[PUSH] > 0.0 || to[PUSH] > 0.0 {
-            for (e, v) in v.iter_mut().enumerate() {
-                let mut u = [0.0f32; C + 1];
-                let mut r = [0.0f32; C + 1];
-                (u[0], r[0]) = (self.last.0[e], self.last.1[e]);
+        if moving {
+            self.enter.run::<true>(&mut v, &from.way_in, &self.live.way_in);
+        } else {
+            self.enter.run::<false>(&mut v, &from.way_in, &self.live.way_in);
+        }
+        if turn.strays(PUSH, 0.0) {
+            for (v, last) in v.iter_mut().zip(&mut self.pushed) {
+                let mut u = [last.0; C + 1];
+                let mut r = [last.1; C + 1];
                 for t in 0..C {
-                    u[t + 1] = v[t] * slide(PUSH, t);
+                    u[t + 1] = v[t] * turn.at(PUSH, t);
                     r[t + 1] = (1.0 + u[t + 1] * u[t + 1]).sqrt();
                 }
-                // The curve's mean over the frame, which for this curve is
-                // no harder than the curve: it folds back far less.
+                // The curve's mean over the frame, which for this curve is no
+                // harder than the curve: it folds back far less.
                 for t in 0..C {
-                    v[t] = (u[t + 1] + u[t]) / (r[t + 1] + r[t]) * slide(HOLD, t);
+                    v[t] = (u[t + 1] + u[t]) / (r[t + 1] + r[t]) * turn.at(HOLD, t);
                 }
-                (self.last.0[e], self.last.1[e]) = (u[C], r[C]);
+                *last = (u[C], r[C]);
             }
         }
-        if from[CHIRPED] > 0.0 || to[CHIRPED] > 0.0 {
-            let (a, b, m) = (&was.bend, &self.live.bend, (from[CHIRPED], to[CHIRPED]));
-            match (b[16] == 1.0 && a[16] == 1.0, moving) {
-                (true, false) => self.chirp.chunk::<4, false>(&mut v, a, b, m),
-                (true, true) => self.chirp.chunk::<4, true>(&mut v, a, b, m),
-                (false, false) => self.chirp.chunk::<8, false>(&mut v, a, b, m),
-                (false, true) => self.chirp.chunk::<8, true>(&mut v, a, b, m),
-            }
+        if turn.strays(CHIRPED, 0.0) {
+            self.chirp.chunk(&mut v, &turn);
         }
-        self.send[0].put(&v[0]);
-        self.send[1].put(&v[1]);
-        // ── taps into eight channels, a pole on each, then the diffuser ──
-        let mut a = [[0.0f32; C]; CH];
-        self.taps(&self.shape, &mut a);
-        if fading {
-            let mut b = [[0.0f32; C]; CH];
-            self.taps(&self.next, &mut b);
-            for (a, b) in a.iter_mut().zip(&b) {
-                *a = fade_to(a, b, w0);
-            }
+        for (ring, v) in self.send.iter_mut().zip(&v) {
+            ring.put(v);
         }
-        let plain = !moving && self.live.c1.iter().zip(&self.live.c0).all(|(a, b)| a.abs() < 1.0e-5 && (b - 1.0).abs() < 1.0e-5);
-        for h in 0..if plain { 0 } else { 2 } {
-            let r = h * 4..h * 4 + 4;
-            let (l, z) = (&self.live, &mut self.cs.0[r.clone()]);
-            let (p, q, s) = ((&was.ca[r.clone()], &l.ca[r.clone()]), (&was.c0[r.clone()], &l.c0[r.clone()]), (&was.c1[r.clone()], &l.c1[r.clone()]));
-            if moving { tones4::<true>(&mut a[r], p, q, s, z) } else { tones4::<false>(&mut a[r], p, q, s, z) }
-        }
-        let mut first = [[0.0f32; C]; 2];
-        let mut late = [[0.0f32; C]; 2];
-        for st in 0..3 {
-            let rings = &mut self.diff[st * CH..st * CH + CH];
-            for (r, a) in rings.iter_mut().zip(&a) {
-                r.put(a);
-            }
-            let (n, m) = (&self.shape.diff[st], &self.next.diff[st]);
-            let mut held = [[0.0f32; C]; CH];
-            if fading {
-                for i in 0..CH {
-                    held[i] = fade_to(row(rings[i].win(n[i] as usize)), row(rings[i].win(m[i] as usize)), w0);
-                }
-            }
-            let x: [&Row; 8] = std::array::from_fn(|i| if fading { &held[i] } else { row(rings[i].win(n[i] as usize)) });
-            match st {
-                0 => {
-                    h4x2(&x, &mut a);
-                    for t in 0..C {
-                        first[0][t] = a[0][t] + a[1][t] - a[2][t] + a[3][t];
-                        first[1][t] = a[4][t] - a[5][t] + a[6][t] + a[7][t];
-                    }
-                }
-                1 => h8(&x, &mut a),
-                _ => {
-                    // Heard before the last mix, so that every wait of the
-                    // last stage reaches both ears alike.
-                    for t in 0..C {
-                        let p = x[0][t] - x[1][t] + x[2][t] + x[3][t];
-                        let q = x[4][t] + x[5][t] - x[6][t] + x[7][t];
-                        late[0][t] = p + q;
-                        late[1][t] = p - q;
-                    }
-                    h8(&x, &mut a);
-                }
-            }
-            rings.iter_mut().for_each(Ring::step);
-        }
-        self.send[0].step();
-        self.send[1].step();
-        // ── the first bounces and the diffuse part, straight to the ears ──
-        let mut y = [[0.0f32; C]; 2];
-        let (e1, e3) = (level(E1), level(E3));
-        for t in 0..C {
-            y[0][t] = e1[t] * (0.95 * first[0][t] + 0.31 * first[1][t]) + e3[t] * late[0][t];
-            y[1][t] = e1[t] * (0.31 * first[0][t] + 0.95 * first[1][t]) + e3[t] * late[1][t];
-        }
-        // ── the tank ──
-        let mut round = 0.0f32;
+
+        // ── the parts that sound ──
+        let mut ears = [[0.0f32; C]; 2];
+        let mut into = self.diffuser.chunk(&self.send, &turn, &mut ears);
         let quiet = loud < FLOOR;
-        if self.tank_on {
-            // Half the lines drift, those that are heard at their ends.
-            let depth = (from[DEPTH], to[DEPTH]);
-            let still = depth.0 == 0.0 && depth.1 == 0.0;
-            let mut held = [[0.0f32; C]; LINES];
-            let (now, then) = (&self.shape, &self.next);
-            if !still {
-                for i in (0..LINES).step_by(2) {
-                    let [c, s] = self.lfo[i];
-                    let [tc, ts] = self.turn[i];
-                    let c1 = c * tc - s * ts;
-                    let s1 = s * tc + c * ts;
-                    // Held to the circle, so that hours do not wind it up.
-                    let m = 1.5 - 0.5 * (c1 * c1 + s1 * s1);
-                    self.lfo[i] = [c1 * m, s1 * m];
-                    let (d0, d1) = (depth.0 * s, depth.1 * s1 * m);
-                    let n = now.line[i] as f32;
-                    drift(&self.lines[i], n + d0, n + d1, &mut held[i]);
-                    if fading {
-                        let mut b = [0.0f32; C];
-                        let n = then.line[i] as f32;
-                        drift(&self.lines[i], n + d0, n + d1, &mut b);
-                        held[i] = fade_to(&held[i], &b, w0);
-                    }
-                }
-            }
-            if fading {
-                for i in (usize::from(!still)..LINES).step_by(2 - usize::from(still)) {
-                    held[i] = fade_to(row(self.lines[i].win(now.line[i] as usize)), row(self.lines[i].win(then.line[i] as usize)), w0);
-                }
-            }
-            let mut r = [[0.0f32; C]; LINES];
-            {
-                let lines = &self.lines;
-                let end = |i: usize| -> &Row { if fading || (!still && i % 2 == 0) { &held[i] } else { row(lines[i].win(now.line[i] as usize)) } };
-                for h in 0..4 {
-                    let q = h * 4..h * 4 + 4;
-                    let x = [end(h * 4), end(h * 4 + 1), end(h * 4 + 2), end(h * 4 + 3)];
-                    let l = &self.live;
-                    let (a, k0, k1) = ((&was.ah[q.clone()], &l.ah[q.clone()]), (&was.k0[q.clone()], &l.k0[q.clone()]), (&was.k1[q.clone()], &l.k1[q.clone()]));
-                    let (h, z) = (&mut self.ts.0[q.clone()], &mut self.ts.1[q.clone()]);
-                    if moving { poles4::<true>(x, &mut r[q], a, self.al, k0, k1, h, z) } else { poles4::<false>(x, &mut r[q], a, self.al, k0, k1, h, z) }
-                }
-            }
-            // The ears hear half the lines at their ends, and half on the way
-            // there, so that the tail begins before the shortest line is up.
-            for half in 0..2 {
-                let base = half * 8;
-                let mut mid = [[0.0f32; C]; 4];
-                if fading {
-                    for (j, m) in mid.iter_mut().enumerate() {
-                        let i = base + 2 * j + 1;
-                        let (p, q) = (row(self.lines[i].win(now.hear[i] as usize)), row(self.lines[i].win(then.hear[i] as usize)));
-                        let (gp, gq) = (now.part[i], then.part[i]);
-                        for t in 0..C {
-                            m[t] = gp * p[t] + (gq * q[t] - gp * p[t]) * (w0 + (1.0 / FADE as f32) * RAMP[t]);
-                        }
-                    }
-                }
-                let w: [&Row; 4] = std::array::from_fn(|j| if fading { &mid[j] } else { row(self.lines[base + 2 * j + 1].win(now.hear[base + 2 * j + 1] as usize)) });
-                let p: [f32; 4] = std::array::from_fn(|j| if fading { 1.0 } else { now.part[base + 2 * j + 1] });
-                let e: &[Row; 8] = r[base..base + 8].try_into().unwrap();
-                let g = level(OUT_A + half);
-                let (y0, y1) = y.split_at_mut(1);
-                let (y0, y1) = (&mut y0[0], &mut y1[0]);
-                for t in 0..C {
-                    let same = mla(p[1], w[1][t], mla(p[0], w[0][t], e[0][t] + e[2][t]));
-                    let turned = mla(p[3], w[3][t], mla(p[2], w[2][t], e[4][t] + e[6][t]));
-                    y0[t] = mla(g[t], same + turned, y0[t]);
-                    y1[t] = mla(g[t], same - turned, y1[t]);
-                }
-            }
-            // One line a chunk: all of them are looked at many times over before
-            // it may sleep, and a tail costs what the sound itself does.
-            if quiet {
-                round = r[self.tick % LINES].iter().fold(round, |m, v| m.max(v.abs()));
-            }
-            if from[FEED] != 1.0 || to[FEED] != 1.0 {
-                let f = level(FEED);
-                for a in &mut a {
-                    for t in 0..C {
-                        a[t] *= f[t];
-                    }
-                }
-            }
-            // Eight and eight through their matrices, then the two halves
-            // turned into each other: 45 degrees makes one matrix of sixteen,
-            // a few make two rooms with a door between.
-            if was.couple != self.live.couple || was.door != self.live.door {
-                mix::<true>(&mut r, &a, &joints(&was), &joints(&self.live));
-            } else {
-                mix::<false>(&mut r, &a, &joints(&self.live), &joints(&self.live));
-            }
-            for (l, r) in self.lines.iter_mut().zip(&r) {
-                l.put(r);
-                l.step();
-            }
-            if to[OUT_A] == 0.0 && to[FEED] == 0.0 && kind_of(self.want.kind) > PLATE {
-                self.tank_on = false;
-                self.lines.iter_mut().for_each(Ring::clear);
-                self.ts = Default::default();
-            }
+        let mut round = 0.0f32;
+        if self.tank.on {
+            // One line a chunk: all of them are looked at many times over
+            // before the unit may sleep, and a tail costs what the sound does.
+            let listen = quiet.then_some(self.count % LINES);
+            round = self.tank.chunk(&mut into, &turn, listen, &mut ears);
         }
-        // ── the springs ──
-        if self.spring_on {
-            let mut x = [[0.0f32; C]; 2];
-            // The ring has stepped, so its last chunk is one chunk back.
-            for e in 0..2 {
-                let w = row(self.send[e].win(self.shape.pre as usize + C));
-                x[e] = if fading { fade_to(w, row(self.send[e].win(self.next.pre as usize + C)), w0) } else { *w };
-                for t in 0..C {
-                    x[e][t] *= slide(SPRING_IN, t);
+        if self.coils.on {
+            let into: [Row; 2] = std::array::from_fn(|e| {
+                let old = row(self.send[e].win(turn.here.pre as usize));
+                let mut x = turn.there.map_or(*old, |(p, w0)| fade_to(old, row(self.send[e].win(p.pre as usize)), w0));
+                for (t, x) in x.iter_mut().enumerate() {
+                    *x *= turn.at(COILS_IN, t);
                 }
-            }
-            let a = self.live.chirp;
-            // How many samples of wait a trip loses for each part of the
-            // coefficient, turned round.
-            let lean = (1.0 + a) * (1.0 + a) / (2.0 * (PART * PARTS) as f32 * self.springs.every as f32);
-            let wob = std::array::from_fn(|j| {
-                let i = 2 * j;
-                let ([c, s], [tc, ts]) = (self.lfo[i], self.turn[i]);
-                let (c1, s1) = (c * tc - s * ts, s * tc + c * ts);
-                let m = 1.5 - 0.5 * (c1 * c1 + s1 * s1);
-                if !self.tank_on {
-                    self.lfo[i] = [c1 * m, s1 * m];
-                }
-                (a + (to[DEPTH] * lean).min(0.04) * s).clamp(0.0, 0.78)
+                x
             });
-            let s = self.springs.chunk(&x, (&self.shape, fading.then_some(&*self.next)), w0, wob, &self.live);
-            for e in 0..2 {
-                for t in 0..C {
-                    y[e][t] += s[e][t] * slide(SPRING_OUT, t);
-                }
-            }
+            self.coils.chunk(&into, &turn, &mut ears);
             if quiet {
-                for v in self.springs.lines.iter().map(|l| l[self.springs.head]).chain(self.springs.between) {
-                    round = round.max(v.abs());
-                }
-            }
-            if to[SPRING_OUT] == 0.0 && kind_of(self.want.kind) != SPRING {
-                self.spring_on = false;
-                self.springs.clear();
-            }
-        }
-        // ── the way out: the top, the bottom, the width ──
-        // On the sum and the difference. Under 300 Hz a shelf; and low notes
-        // reach both ears alike, as they do in a room.
-        for t in 0..C {
-            let (l, r) = (y[0][t], y[1][t]);
-            y[0][t] = 0.5 * (l + r);
-            y[1][t] = 0.5 * (l - r);
-        }
-        if moving { self.leave.run::<true>(&mut y, &was.way_out, &self.live.way_out) } else { self.leave.run::<false>(&mut y, &self.live.way_out, &self.live.way_out) }
-        let wide = level(WIDTH);
-        for t in 0..C {
-            let (m, s) = (y[0][t], y[1][t] * wide[t]);
-            out[0][t] = m + s;
-            out[1][t] = m - s;
-        }
-        for v in &mut self.cs.0 {
-            if v.abs() < 1.0e-20 {
-                *v = 0.0;
-            }
-        }
-        if fading {
-            self.fade += 1;
-            if self.fade > FADE {
-                self.fade = 0;
-                std::mem::swap(&mut self.shape, &mut self.next);
+                round = round.max(self.coils.loud());
             }
         }
 
-        // ── is it over? judged on what is still inside, not on what is heard ──
+        // ── the way out: the top, the bottom, the width ──
+        // On the sum and the difference of the ears. Under 300 Hz a shelf;
+        // and low notes reach both ears alike, as they do in a room.
+        for t in 0..C {
+            let (l, r) = (ears[0][t], ears[1][t]);
+            (ears[0][t], ears[1][t]) = (0.5 * (l + r), 0.5 * (l - r));
+        }
+        if moving {
+            self.leave.run::<true>(&mut ears, &from.way_out, &self.live.way_out);
+        } else {
+            self.leave.run::<false>(&mut ears, &from.way_out, &self.live.way_out);
+        }
+        for t in 0..C {
+            let (m, s) = (ears[0][t], ears[1][t] * turn.at(WIDTH, t));
+            (out[0][t], out[1][t]) = (m + s, m - s);
+        }
+
+        // ── what is over ──
+        self.send.iter_mut().for_each(Ring::step);
+        let (now, glide) = (kind_of(self.want.kind), &self.live.glide);
+        if self.tank.on && now > PLATE && glide[OUT_A] == 0.0 && glide[OUT_B] == 0.0 && glide[FEED] == 0.0 {
+            self.tank.on = false;
+            self.tank.clear();
+        }
+        if self.coils.on && now != SPRING && glide[COILS_OUT] == 0.0 {
+            self.coils.on = false;
+            self.coils.clear();
+        }
+        if self.fade > 0 {
+            self.fade += 1;
+            if self.fade > FADE {
+                self.fade = 0;
+                std::mem::swap(&mut self.here, &mut self.there);
+            }
+        }
+        // Judged on what is still inside, not on what is heard.
         if quiet && round < FLOOR {
             if self.still == 0 {
-                let taps = self.shape.farthest as usize;
-                let diff: usize = self.shape.diff.iter().map(|d| *d.iter().max().unwrap() as usize).sum();
-                let line = *self.shape.line.iter().max().unwrap() as usize;
-                self.longest = (taps + diff + line) / C + 24;
+                let p = &self.here;
+                let most = |v: &[u32]| v.iter().fold(0, |m, v| m.max(*v)) as usize;
+                let diffuser: usize = p.diff.iter().map(|d| most(d)).sum();
+                let trips = 2 * self.coils.every * (most(&p.trip) + PARTS);
+                self.longest = (p.farthest as usize + diffuser + most(&p.line).max(trips)) / C + 24;
             }
             self.still += 1;
             return self.still > self.longest;
@@ -1856,283 +2509,168 @@ impl Engine {
         self.still = 0;
         false
     }
-
-    #[inline(always)]
-    fn taps(&self, s: &Shape, a: &mut [Row; CH]) {
-        for i in 0..s.n {
-            let w: [&Row; 4] = std::array::from_fn(|j| row(self.send[(s.src[i][j] & 1) as usize].win(s.at[i][j] as usize)));
-            let (g, a) = (s.gain[i], &mut a[s.ch[i] as usize & 7]);
-            for t in 0..C {
-                a[t] = mla(g[3], w[3][t], mla(g[2], w[2][t], mla(g[1], w[1][t], mla(g[0], w[0][t], a[t]))));
-            }
-        }
-    }
 }
 
-const WARM_HZ: f64 = 300.0;
-const SIDE_HZ: f64 = 180.0;
-/// How much of the difference of the ears is taken out at the bottom.
-const NARROW: f64 = 0.6;
+// ── the unit ────────────────────────────────────────────────────────────────
 
-/// `y = c0 x + c1 lp(x)` on four channels side by side.
-#[inline(always)]
-fn tones4<const M: bool>(x: &mut [Row], a: (&[f32], &[f32]), c0: (&[f32], &[f32]), c1: (&[f32], &[f32]), z: &mut [f32]) {
-    let x: &mut [Row; 4] = x.try_into().unwrap();
-    let ((mut a, da), (mut c0, d0), (mut c1, d1)) = (way(a.0, a.1), way(c0.0, c0.1), way(c1.0, c1.1));
-    let mut s: [f32; 4] = (&*z).try_into().unwrap();
-    let four = |r: &Row, t: usize| -> [f32; 4] { [r[t], r[t + 1], r[t + 2], r[t + 3]] };
-    let mut t = 0;
-    while t < C {
-        let mut f = turn(four(&x[0], t), four(&x[1], t), four(&x[2], t), four(&x[3], t));
-        for v in f.iter_mut() {
-            for i in 0..4 {
-                if M {
-                    a[i] += da[i];
-                    c0[i] += d0[i];
-                    c1[i] += d1[i];
-                }
-                s[i] = mla(a[i], v[i] - s[i], s[i]);
-                v[i] = mla(c1[i], s[i], c0[i] * v[i]);
-            }
-        }
-        let b = turn(f[0], f[1], f[2], f[3]);
-        for i in 0..4 {
-            x[i][t..t + 4].copy_from_slice(&b[i]);
-        }
-        t += 4;
-    }
-    z.copy_from_slice(&s);
+/// Half the rate and back: the engine works at 44.1 or 48 kHz whatever the
+/// session. A linear phase half-band filter, whose every other tap is nothing.
+struct Halver {
+    h: Vec<f32>,
+    even: [Vec<f32>; 2],
+    odd: [Vec<f32>; 2],
+    up: [Vec<f32>; 2],
+    /// Frames at the lower rate.
+    n: usize,
 }
-
-/// Two second order sections for two channels in one register: lanes 0 and 1
-/// are the first section, lanes 2 and 3 the second, which takes what the first
-/// gave a frame ago. Coefficients are drawn across the chunk when they move.
-#[derive(Clone, Copy, Default)]
-struct Pair { s0: [f32; 4], s1: [f32; 4], y: [f32; 4] }
-/// b0 b1 b2 -a1 -a2, each for the four lanes.
-type Coefs = [[f32; 4]; 5];
-impl Pair {
-    #[inline(never)]
-    fn run<const M: bool>(&mut self, x: &mut [Row; 2], from: &Coefs, to: &Coefs) {
-        let mut c = *from;
-        let d: Coefs = std::array::from_fn(|k| std::array::from_fn(|i| (to[k][i] - from[k][i]) * (1.0 / C as f32)));
-        let (mut s0, mut s1, mut y) = (self.s0, self.s1, self.y);
-        let [l, r] = x;
-        for t in 0..C {
-            if M {
-                for k in 0..5 { for i in 0..4 { c[k][i] += d[k][i]; } }
-            }
-            let v = [l[t], r[t], y[0], y[1]];
-            for i in 0..4 { y[i] = mla(v[i], c[0][i], s0[i]); }
-            for i in 0..4 { s0[i] = mla(v[i], c[1][i], mla(y[i], c[3][i], s1[i])); }
-            for i in 0..4 { s1[i] = mla(v[i], c[2][i], y[i] * c[4][i]); }
-            l[t] = y[2];
-            r[t] = y[3];
-        }
-        for v in s0.iter_mut().chain(&mut s1).chain(&mut y) {
-            if v.abs() < 1.0e-20 { *v = 0.0; }
-        }
-        (self.s0, self.s1, self.y) = (s0, s1, y);
-    }
-}
-/// Second order Butterworth, low or high pass, `g` = tan(pi f / fs).
-fn butter(g: f64, high: bool) -> [f64; 5] {
-    let n = 1.0 / (1.0 + std::f64::consts::SQRT_2 * g + g * g);
-    let (a1, a2) = (2.0 * (g * g - 1.0) * n, (1.0 - std::f64::consts::SQRT_2 * g + g * g) * n);
-    if high { [n, -2.0 * n, n, -a1, -a2] } else { [g * g * n, 2.0 * g * g * n, g * g * n, -a1, -a2] }
-}
-/// `1 + w lp(a) + v lp(b)`, one poles, as one second order section.
-fn lifts(w: f64, a: f64, v: f64, b: f64) -> [f64; 5] {
-    let (p, q) = (1.0 - a, 1.0 - b);
-    [1.0 + w * a + v * b, -(p + q) - w * a * q - v * b * p, p * q, p + q, -p * q]
-}
-fn lanes(first: [[f64; 5]; 2], second: [[f64; 5]; 2]) -> Coefs {
-    std::array::from_fn(|k| [first[0][k] as f32, first[1][k] as f32, second[0][k] as f32, second[1][k] as f32])
-}
-
-// ── twice the rate, down and up ──
-
-/// Half band filters: the engine works at 44.1 or 48 kHz whatever the session.
-#[derive(Clone)]
-struct Halver { h: Vec<f32>, even: [Vec<f32>; 2], odd: [Vec<f32>; 2], up: [Vec<f32>; 2], n: usize }
 
 impl Halver {
-    /// `k` is a quarter of the length plus one; `n` the frames at the low rate.
+    /// `k` is a quarter of the length plus one.
     fn new(k: usize, beta: f64, n: usize) -> Self {
         let len = 4 * k - 1;
         let mid = (len / 2) as f64;
-        let mut h: Vec<f64> = (0..2 * k).map(|j| { let x = (2 * j) as f64 - mid; (PI * x / 2.0).sin() / (PI * x) * kaiser(2 * j, len, beta) }).collect();
-        let sum: f64 = h.iter().sum();
-        h.iter_mut().for_each(|v| *v *= 0.5 / sum);
+        let tap = |j: usize| {
+            let x = (2 * j) as f64 - mid;
+            (PI * x / 2.0).sin() / (PI * x) * kaiser(2 * j, len, beta)
+        };
+        let whole: f64 = (0..2 * k).map(tap).sum();
         let z = || [vec![0.0; 2 * k + n], vec![0.0; 2 * k + n]];
-        Self { h: h.iter().map(|v| *v as f32).collect(), even: z(), odd: z(), up: z(), n }
+        Self { h: (0..2 * k).map(|j| (tap(j) * 0.5 / whole) as f32).collect(), even: z(), odd: z(), up: z(), n }
     }
+
     fn clear(&mut self) {
         self.even.iter_mut().chain(&mut self.odd).chain(&mut self.up).for_each(|v| v.fill(0.0));
     }
+
+    /// The taps are symmetric, so they are taken in pairs.
     #[inline(always)]
     fn fold(h: &[f32], b: &[f32], out: &mut [f32], g: f32) {
-        // Symmetric, so the taps are taken in pairs.
-        let k = h.len();
-        let n = out.len();
+        let (k, n) = (h.len(), out.len());
         out.fill(0.0);
-        for j in 0..k / 2 {
-            let c = h[j] * g;
+        for (j, h) in h[..k / 2].iter().enumerate() {
+            let c = h * g;
             let (p, q) = (&b[k - j..k - j + n], &b[1 + j..1 + j + n]);
-            for t in 0..n {
-                out[t] = mla(c, p[t] + q[t], out[t]);
+            for ((out, p), q) in out.iter_mut().zip(p).zip(q) {
+                *out = mla(c, p + q, *out);
             }
         }
     }
+
     fn down(&mut self, e: usize, x: &[f32], out: &mut [f32]) {
         let (k, n) = (self.h.len(), self.n);
-        self.even[e].copy_within(n.., 0);
-        self.odd[e].copy_within(n.., 0);
+        let (even, odd) = (&mut self.even[e], &mut self.odd[e]);
+        even.copy_within(n.., 0);
+        odd.copy_within(n.., 0);
         for t in 0..n {
-            self.even[e][k + t] = x[2 * t];
-            self.odd[e][k + t] = x[2 * t + 1];
+            even[k + t] = x[2 * t];
+            odd[k + t] = x[2 * t + 1];
         }
-        Self::fold(&self.h, &self.even[e], out, 1.0);
-        let o = &self.odd[e][k - k / 2..k - k / 2 + n];
-        for t in 0..n {
-            out[t] += 0.5 * o[t];
+        Self::fold(&self.h, even, out, 1.0);
+        for (out, o) in out.iter_mut().zip(&odd[k - k / 2..]) {
+            *out += 0.5 * o;
         }
     }
+
     fn up(&mut self, e: usize, x: &[f32], out: &mut [f32]) {
         let (k, n) = (self.h.len(), self.n);
-        self.up[e].copy_within(n.., 0);
-        self.up[e][k..].copy_from_slice(x);
+        let up = &mut self.up[e];
+        up.copy_within(n.., 0);
+        up[k..].copy_from_slice(x);
         let mut y = [0.0f32; 2 * C];
-        Self::fold(&self.h, &self.up[e], &mut y[..n], 2.0);
-        let o = &self.up[e][k - (k / 2 - 1)..k - (k / 2 - 1) + n];
+        Self::fold(&self.h, up, &mut y[..n], 2.0);
         for t in 0..n {
             out[2 * t] = y[t];
-            out[2 * t + 1] = o[t];
+            out[2 * t + 1] = up[k / 2 + 1 + t];
         }
     }
 }
 
-/// The unit: any block size, any rate, dry straight through.
+/// The unit: any block size, any rate, the dry straight through.
 pub struct Verb {
     engine: Box<Engine>,
+    /// The one between the lowest pair of rates first.
     halves: Vec<Halver>,
+    /// Frames of the host's to one of the engine's.
     over: usize,
+    /// What has come in of the next chunk, and is going out of the last.
     fill: usize,
     inp: [Vec<f32>; 2],
     wet: [Vec<f32>; 2],
-    /// What the dry sound is multiplied by, from this chunk's start to its end.
+    /// What the dry is multiplied by, from this chunk's start to its end.
     dry: (f32, f32),
     asleep: bool,
 }
 
 impl Verb {
-    /// Everything it will ever need, for this rate. The one call that
-    /// allocates, and it is made on the thread that loads.
+    /// Everything it will ever need at this rate: the one call that allocates,
+    /// made on the thread that loads. It stands on a fresh bay's settings.
     pub fn new(sample_rate: f32) -> Self {
         let rate = f64::from(sample_rate);
-        let _ = &*WALLS;
-        let over = if rate > 150_000.0 { 4 } else if rate > 70_000.0 { 2 } else { 1 };
-        let halves = match over { 1 => vec![], 2 => vec![Halver::new(12, 7.0, C)], _ => vec![Halver::new(12, 7.0, C), Halver::new(4, 5.0, 2 * C)] };
+        let halves = match rate {
+            r if r > 150_000.0 => vec![Halver::new(12, 7.0, C), Halver::new(4, 5.0, 2 * C)],
+            r if r > 70_000.0 => vec![Halver::new(12, 7.0, C)],
+            _ => vec![],
+        };
+        let over = 1 << halves.len();
+        let engine = Box::new(Engine::new(Plan::new(rate / over as f64)));
         let z = || [vec![0.0; C * over], vec![0.0; C * over]];
-        let engine = Box::new(Engine::new(rate / over as f64));
-        let d = engine.live.glide[DRY];
-        Self { engine, halves, over, fill: 0, inp: z(), wet: z(), dry: (d, d), asleep: true }
+        let mut unit = Self { engine, halves, over, fill: 0, inp: z(), wet: z(), dry: (1.0, 1.0), asleep: true };
+        unit.clear();
+        unit
     }
-    /// New settings. What can glide starts gliding on the next fourth chunk;
-    /// a sleeping unit takes them at once.
+
+    /// New settings. While it sounds, what can slide starts sliding within
+    /// four chunks and what cannot is faded; asleep, it takes them at once.
     pub fn set(&mut self, p: &VerbParams) {
-        self.engine.set(&p.washed());
+        self.engine.asked = p.washed();
         if self.asleep {
             self.engine.settle();
-            let d = self.engine.live.glide[DRY];
-            self.dry = (d, d);
+            self.dry = [self.engine.live.glide[DRY]; 2].into();
         }
     }
+
     /// Every sound in it let go, and every setting landed.
     pub fn clear(&mut self) {
         self.engine.clear();
         self.halves.iter_mut().for_each(Halver::clear);
         self.inp.iter_mut().chain(&mut self.wet).for_each(|v| v.fill(0.0));
         self.fill = 0;
-        let d = self.engine.live.glide[DRY];
-        self.dry = (d, d);
+        self.dry = [self.engine.live.glide[DRY]; 2].into();
         self.asleep = true;
     }
+
     /// A dial turned while nobody can hear the unit: what was ringing is let
     /// go, and everything stands where it was asked to.
     pub fn land(&mut self) {
         self.clear();
     }
-    fn turn_chunk(&mut self) {
-        let mut x = [[0.0f32; C]; 2];
-        let mut y = [[0.0f32; C]; 2];
-        for e in 0..2 {
-            match self.over {
-                1 => x[e].copy_from_slice(&self.inp[e]),
-                2 => self.halves[0].down(e, &self.inp[e], &mut x[e]),
-                _ => {
-                    let mut m = [0.0f32; 2 * C];
-                    self.halves[1].down(e, &self.inp[e], &mut m);
-                    self.halves[0].down(e, &m, &mut x[e]);
-                }
-            }
-        }
-        let over = self.engine.chunk(&x, &mut y);
-        self.dry = (self.dry.1, self.engine.live.glide[DRY]);
-        for e in 0..2 {
-            match self.over {
-                1 => self.wet[e].copy_from_slice(&y[e]),
-                2 => self.halves[0].up(e, &y[e], &mut self.wet[e]),
-                _ => {
-                    let mut m = [0.0f32; 2 * C];
-                    self.halves[0].up(e, &y[e], &mut m);
-                    self.halves[1].up(e, &m, &mut self.wet[e]);
-                }
-            }
-        }
-        if over {
-            self.clear();
-        }
-    }
-    /// Nothing but the dry gain until something arrives: the frame it does.
-    fn doze(&self, io: &mut [&mut [f32]; 2], from: usize, frames: usize) -> usize {
-        let [l, r] = io;
-        let (l, r) = (&mut l[from..frames], &mut r[from..frames]);
-        let peak = l.iter().chain(&*r).fold(0.0f32, |m, v| m.max(v.abs()));
-        let first = if peak < 1.0e-7 { l.len() } else { l.iter().zip(&*r).position(|(a, b)| a.abs().max(b.abs()) >= 1.0e-7).unwrap_or(l.len()) };
-        if self.dry.1 != 1.0 {
-            l[..first].iter_mut().chain(&mut r[..first]).for_each(|v| *v *= self.dry.1);
-        }
-        from + first
-    }
+
     /// Two ears in place, any number of frames.
     pub fn process(&mut self, left: &mut [f32], right: &mut [f32]) {
         let frames = left.len().min(right.len());
-        let io = &mut [left, right];
-        let mut at = 0;
         let whole = C * self.over;
+        let mut at = 0;
         while at < frames {
             if self.asleep {
-                at = self.doze(io, at, frames);
+                at += self.doze(&mut left[at..frames], &mut right[at..frames]);
                 if at == frames {
                     return;
                 }
                 self.asleep = false;
             }
-            let n = (frames - at).min(whole - self.fill);
             let f = self.fill;
+            let n = (frames - at).min(whole - f);
             let step = (self.dry.1 - self.dry.0) / whole as f32;
-            for e in 0..2 {
-                let io = &mut io[e][at..at + n];
+            for (e, io) in [&mut left[at..at + n], &mut right[at..at + n]].into_iter().enumerate() {
                 self.inp[e][f..f + n].copy_from_slice(io);
                 let wet = &self.wet[e][f..f + n];
                 if self.dry == (1.0, 1.0) {
-                    for t in 0..n {
-                        io[t] += wet[t];
+                    for (io, wet) in io.iter_mut().zip(wet) {
+                        *io += wet;
                     }
                 } else {
-                    for t in 0..n {
-                        io[t] = io[t] * (self.dry.0 + step * (f + t) as f32) + wet[t];
+                    for (t, (io, wet)) in io.iter_mut().zip(wet).enumerate() {
+                        *io = *io * (self.dry.0 + step * (f + t) as f32) + wet;
                     }
                 }
             }
@@ -2140,15 +2678,15 @@ impl Verb {
             at += n;
             if self.fill == whole {
                 self.fill = 0;
-                self.turn_chunk();
+                self.turn();
             }
         }
     }
+
     /// One channel in place: both ears get it, and half their sum comes out.
     pub fn process_mono(&mut self, x: &mut [f32]) {
         for x in x.chunks_mut(64) {
-            let mut ears = [[0.0f32; 64]; 2];
-            let [l, r] = &mut ears;
+            let (mut l, mut r) = ([0.0f32; 64], [0.0f32; 64]);
             let (l, r) = (&mut l[..x.len()], &mut r[..x.len()]);
             l.copy_from_slice(x);
             r.copy_from_slice(x);
@@ -2158,16 +2696,71 @@ impl Verb {
             }
         }
     }
+
+    /// The chunk that has just come in, worked on whole: every block of the
+    /// host's that is a chunk or more costs the same.
+    fn turn(&mut self) {
+        let mut x = [[0.0f32; C]; 2];
+        let mut y = [[0.0f32; C]; 2];
+        let mut m = [0.0f32; 2 * C];
+        for (e, x) in x.iter_mut().enumerate() {
+            match &mut self.halves[..] {
+                [] => x.copy_from_slice(&self.inp[e]),
+                [low] => low.down(e, &self.inp[e], x),
+                [low, high, ..] => {
+                    high.down(e, &self.inp[e], &mut m);
+                    low.down(e, &m, x);
+                }
+            }
+        }
+        let over = self.engine.chunk(&x, &mut y);
+        self.dry = (self.dry.1, self.engine.live.glide[DRY]);
+        for (e, y) in y.iter().enumerate() {
+            match &mut self.halves[..] {
+                [] => self.wet[e].copy_from_slice(y),
+                [low] => low.up(e, y, &mut self.wet[e]),
+                [low, high, ..] => {
+                    low.up(e, y, &mut m);
+                    high.up(e, &m, &mut self.wet[e]);
+                }
+            }
+        }
+        if over {
+            self.clear();
+        }
+    }
+
+    /// Nothing but the dry's gain until something arrives. How many frames
+    /// that took.
+    fn doze(&self, l: &mut [f32], r: &mut [f32]) -> usize {
+        const WAKE: f32 = 1.0e-7;
+        let peak = l.iter().chain(&*r).fold(0.0f32, |m, v| m.max(v.abs()));
+        let arrives = || l.iter().zip(&*r).position(|(a, b)| a.abs().max(b.abs()) >= WAKE);
+        let first = if peak < WAKE { l.len() } else { arrives().unwrap_or(l.len()) };
+        if self.dry.1 != 1.0 {
+            l[..first].iter_mut().chain(&mut r[..first]).for_each(|v| *v *= self.dry.1);
+        }
+        first
+    }
+
     /// What it holds, bytes.
     pub fn bytes(&self) -> usize {
-        let r = |r: &Ring| r.buf.len() * 4;
         let e = &self.engine;
-        let v = |v: &[Vec<f32>; 2]| (v[0].len() + v[1].len()) * 4;
-        size_of::<Self>() + 3 * size_of::<Shape>()
-            + e.send.iter().chain(&e.diff).chain(&e.lines).map(r).sum::<usize>()
-            + e.springs.lines.len() * SPRING_LINE * 4 + (PART + 1) * SPRING_LANES * 4
-            + v(&e.springs.inp) + v(&e.springs.out)
-            + self.halves.iter().map(|h| v(&h.even) + v(&h.odd) + v(&h.up)).sum::<usize>()
+        let two = |v: &[Vec<f32>; 2]| 4 * (v[0].len() + v[1].len());
+        let rings = e.send.iter().chain(&e.diffuser.rings).chain(&e.tank.lines);
+        size_of::<Self>()
+            + size_of::<Engine>()
+            + size_of::<Slides>()
+            + 3 * size_of::<Places>()
+            + rings.map(|r| size_of::<Ring>() + 4 * r.buf.len()).sum::<usize>()
+            + size_of_val(&e.coils.waits[..])
+            + size_of_val(&e.coils.chains[..])
+            + 4 * e.coils.fir.len()
+            + two(&e.coils.inp)
+            + two(&e.coils.out)
+            + self.halves.iter().map(|h| two(&h.even) + two(&h.odd) + two(&h.up)).sum::<usize>()
+            + two(&self.inp)
+            + two(&self.wet)
     }
 }
 
@@ -2213,8 +2806,12 @@ pub fn picture(p: &VerbParams) -> Vec<f32> {
         let line = match k {
             DOME => {
                 let power = |db: f64| 10f64.powf(db / 10.0);
-                let (front, back) = (-60.0 * s / (0.60 * t), -60.0 * s / (1.05 * t) - 10.0 * (1.0 - near));
-                10.0 * (power(front) + power(back)).max(1.0e-30).log10()
+                let both = |a: f64, b: f64| 10.0 * (power(a) + power(b)).max(1.0e-30).log10();
+                // The space behind starts lower, and falls so that the two
+                // together are 60 dB down at TIME.
+                let behind = -10.0 * (1.0 - near);
+                let falls = 60.0 + behind - both(0.0, behind);
+                both(-60.0 * s / (0.60 * t), behind - falls * s / t)
             }
             GATED | REVERSE => {
                 let lean = shape * (s / t - if k == GATED { 0.5 } else { 1.0 });
@@ -2253,7 +2850,7 @@ pub fn picture(p: &VerbParams) -> Vec<f32> {
         }
         PLATE => stroke(0.040 * f64::from(p.chirp), top, 0.0),
         SPRING => {
-            let trip = 0.001 * f64::from(size_at(SPRING, p.size));
+            let trip = trip_s(p.size);
             for n in 0..6 {
                 let s = trip * f64::from(2 * n + 1);
                 stroke(s, top - 60.0 * s / t60 + 3.0, s + 0.6 * trip * f64::from(p.chirp));
@@ -2263,3 +2860,5 @@ pub fn picture(p: &VerbParams) -> Vec<f32> {
     }
     out
 }
+
+
