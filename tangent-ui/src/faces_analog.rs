@@ -27,6 +27,8 @@
 //! themed, so the same knob is on every theme's panel; what is themed is
 //! the ground and the engraved legends. Ink is a property of the surface
 //! it lands on and nothing here inherits one from a role.
+//! It is drawn by the kit (`face::dial`, `face::rocker`, `face::segments`),
+//! which this panel's own became when the amp's wanted the same ones.
 //!
 //! **A stepped dial is a dial**, because a range switch on the original
 //! was a rotary switch and reads as one: it turns in detents, a click
@@ -53,7 +55,7 @@
 use crate::face::{self, FaceStyle};
 use crate::faces::{FaceAction, FaceLive};
 use crate::fonts;
-use egui::{Align2, Color32, FontId, Painter, Pos2, Rect, Sense, Stroke, StrokeKind, Vec2};
+use egui::{Align2, FontId, Painter, Pos2, Rect, Sense, Stroke, Vec2};
 
 /// The sentinel, spelled here as the contract with the engine's
 /// `builtin_fx::ANALOG_PATH`; `dialogs::ANALOG_PATH` is the same string
@@ -322,51 +324,10 @@ const ROW_MIN: f32 = 52.0;
 /// The panel's inset from the window, and the air between the two bands.
 const MARGIN: f32 = 4.0;
 const BAND_AIR: f32 = 6.0;
-/// The name and reading lines around a dial: the words a panel is read
-/// by, so they take the room and the dial takes what is left.
-const NAME_H: f32 = 16.0;
-const READING_H: f32 = 16.0;
-/// The text sizes, nominal; each word fits itself down from here.
-const NAME_PT: f32 = 11.0;
-const READING_PT: f32 = 11.0;
+/// The panel's own two captions; the words round a dial are the kit's
+/// ([`face::NAME_PT`]).
 const CAPTION_PT: f32 = 11.0;
 const TITLE_PT: f32 = 13.0;
-/// How much of the room left between the two words the dial's body takes,
-/// ticks included: small, so the words can grow.
-const DIAL_SHARE: f32 = 0.74;
-/// How far a drag turns a dial per point, and with shift held.
-const DRAG_PER_PT: f32 = 0.006;
-const FINE_PER_PT: f32 = 0.0015;
-/// Points of drag per detent on a stepped dial.
-const STEP_PTS: f32 = 14.0;
-/// The dial's dress, un-themed so it is the same knob on every panel: a
-/// black outline a fifth of the radius wide (the owner's pick, "B", from
-/// a mockup of three), the grey of a spun aluminium face, the darker and
-/// lighter greys of its rings, and the black pointer.
-const OUTLINE: Color32 = Color32::from_rgb(0x10, 0x10, 0x10);
-const OUTLINE_SHARE: f32 = 0.19;
-const FACE: Color32 = Color32::from_rgb(0xb4, 0xb6, 0xba);
-/// **The dark ring is the GROOVE, and it was too shy to be one.** It sat
-/// 1.32:1 off the face against the highlight's 1.28:1 — a pair of nearly
-/// equal whispers either side of the grey, which is why the turning read as
-/// a texture rather than as rings. The owner: "i love the current analog
-/// knobs, just that their rings are a little subtle, if the rings themselves
-/// could have a darker shade, it would be great."
-///
-/// So the groove goes down and the highlight stays where it is. That is the
-/// asymmetry a real spun cap has — a cut catches shadow far harder than its
-/// land catches light — and it is why deepening one of the two reads as
-/// machining where deepening both would just read as a darker knob. At
-/// 1.95:1 the groove is half again the separation the highlight has, and the
-/// face is still the same aluminium the owner picked.
-const RING_DARK: Color32 = Color32::from_rgb(0x7e, 0x80, 0x85);
-const RING_LIGHT: Color32 = Color32::from_rgb(0xcb, 0xcd, 0xd1);
-const POINTER: Color32 = Color32::from_rgb(0x10, 0x10, 0x10);
-/// Rings turned into the face, inward from the outline: nine, fine.
-const RINGS: usize = 9;
-/// The sweep, centred on up: three quarters of a turn.
-const SWEEP: f32 = std::f32::consts::PI * 1.5;
-const TICKS: usize = 11;
 
 /// The rects everything is drawn in, from the body the panel was given.
 struct Layout {
@@ -528,44 +489,21 @@ pub fn draw_analog(ui: &mut egui::Ui, st: &FaceStyle, live: &mut FaceLive) -> Op
         let asked = match c.kind {
             Kind::Knob => knob(ui, &painter, st, c, cell, v, default, reading, dead, None),
             Kind::Stepped(n) => knob(ui, &painter, st, c, cell, v, default, reading, false, Some(n)),
-            Kind::Toggle => toggle(ui, &painter, st, c, cell, v),
-            Kind::Segmented(words) => segmented(ui, &painter, st, c, cell, v, words),
+            Kind::Toggle => {
+                let id = ui.id().with(("analog", c.id));
+                face::rocker(ui, &painter, st, id, c.label, cell, v, default, face::NAME_PT).map(face::SliderAsk::Value)
+            }
+            Kind::Segmented(words) => {
+                segmented(ui, &painter, st, c, cell, v, default, words).map(face::SliderAsk::Value)
+            }
         };
-        face::keep(&mut out, asked.map(|value| FaceAction::Set { id: c.id, value }));
+        face::keep(&mut out, asked.map(|ask| crate::faces::ask_to_action(c.id, ask)));
     }
     ui.data_mut(|d| d.insert_temp(layout_key(), rects));
     out
 }
 
-/// A font size for `text` that fits `width`, from `nominal` down to the
-/// smallest legible; past that the word is cut with an ellipsis by the
-/// caller.
-fn fit(painter: &Painter, width: f32, text: &str, nominal: f32, family: egui::FontFamily) -> f32 {
-    let mut size = nominal;
-    while size > 6.5 {
-        let w = painter
-            .layout_no_wrap(text.to_owned(), FontId::new(size, family.clone()), Color32::WHITE)
-            .size()
-            .x;
-        if w <= width {
-            break;
-        }
-        size -= 0.5;
-    }
-    size.max(6.5)
-}
-
-/// A word at the largest size that fits, cut if it never does.
-fn word(painter: &Painter, at: Pos2, anchor: Align2, width: f32, text: &str, nominal: f32, family: egui::FontFamily, ink: Color32) {
-    let size = fit(painter, width, text, nominal, family.clone());
-    let font = FontId::new(size, family);
-    let shown = crate::drumpad_panel::cut_text(painter, width, text, &font);
-    painter.text(at, anchor, shown, font, ink);
-}
-
-/// One dial: the name above, the reading below, the body between, the
-/// ticks outside, the pointer in the outline. `steps` makes it a rotary
-/// switch: detents, a click to walk, the reading its position's word.
+/// One dial: the kit's, with this panel's words in it.
 #[allow(clippy::too_many_arguments)]
 fn knob(
     ui: &mut egui::Ui,
@@ -578,173 +516,19 @@ fn knob(
     reading: &str,
     dead: bool,
     steps: Option<i32>,
-) -> Option<f32> {
+) -> Option<face::SliderAsk> {
     let id = ui.id().with(("analog", c.id));
-    let resp = if dead {
-        None
-    } else {
-        Some(ui.interact(cell, id, Sense::click_and_drag()))
-    };
-    let turning = resp.as_ref().is_some_and(|r| r.dragged());
-    // The words first: the name on top, the reading at the bottom, and
-    // the dial in what is left between them.
-    let name_h = NAME_H.min(cell.height() * 0.3);
-    let reading_h = READING_H.min(cell.height() * 0.3);
-    let text_w = cell.width() - 4.0;
-    word(
+    face::dial(
+        ui,
         painter,
-        Pos2::new(cell.center().x, cell.top() + 1.0),
-        Align2::CENTER_TOP,
-        text_w,
-        c.label,
-        NAME_PT,
-        fonts::courier_bold(),
-        st.s.faint,
-    );
-    word(
-        painter,
-        Pos2::new(cell.center().x, cell.bottom() - 1.0),
-        Align2::CENTER_BOTTOM,
-        text_w,
-        reading,
-        READING_PT,
-        fonts::courier(),
-        if turning { st.s.ink } else { st.s.faint },
-    );
-    let dial = Rect::from_min_max(
-        Pos2::new(cell.left(), cell.top() + name_h + 1.0),
-        Pos2::new(cell.right(), cell.bottom() - reading_h - 1.0),
-    );
-    // The ticks stand outside the body, so the body is sized to leave
-    // them room inside the dial's box.
-    let rad = (dial.width().min(dial.height()) * 0.5 * DIAL_SHARE / 1.32).max(4.0);
-    let centre = dial.center();
-    let t = v.clamp(0.0, 1.0);
-    if !dead {
-        let tick = Stroke::new((rad * 0.09).max(0.7), st.s.faint);
-        for i in 0..TICKS {
-            let a = (i as f32 / (TICKS - 1) as f32 - 0.5) * SWEEP;
-            let d = Vec2::new(a.sin(), -a.cos());
-            painter.line_segment([centre + d * (rad * 1.09), centre + d * (rad * 1.26)], tick);
-        }
-    }
-    // The face: grey, turned — rings inward from the outline, alternately
-    // a shade darker and lighter, the way a spun cap catches light — and a
-    // thin black outline around it. A dead dial is a well with no face.
-    if dead {
-        painter.circle_filled(centre, rad, st.s.well);
-        painter.circle_stroke(centre, rad, Stroke::new((rad * 0.06).max(1.0), st.s.edge));
-    } else {
-        painter.circle_filled(centre, rad, FACE);
-        let inner = rad * (1.0 - OUTLINE_SHARE);
-        for k in 1..=RINGS {
-            let r = inner * (1.0 - k as f32 / (RINGS as f32 + 1.0));
-            let shade = if k % 2 == 1 { RING_LIGHT } else { RING_DARK };
-            painter.circle_stroke(centre, r, Stroke::new((rad * 0.035).max(0.5), shade));
-        }
-        let outline_w = (rad * OUTLINE_SHARE).max(1.5);
-        painter.circle_stroke(centre, rad - outline_w * 0.5, Stroke::new(outline_w, OUTLINE));
-        // The pointer: in the outline, pointing at the level. A stepped
-        // dial sits on its detent; a continuous one wherever it was left.
-        let shown = match steps {
-            Some(n) => step_of(t, n) as f32 / (n.max(2) - 1) as f32,
-            None => t,
-        };
-        let angle = (shown - 0.5) * SWEEP;
-        let d = Vec2::new(angle.sin(), -angle.cos());
-        painter.line_segment(
-            [centre + d * (rad * 0.55), centre + d * (rad * 1.02)],
-            Stroke::new((rad * 0.17).max(1.5), POINTER),
-        );
-    }
-    let resp = resp?;
-    resp.clone().on_hover_text(match steps {
-        Some(_) => "drag or click to step; right-click steps back; alt-click resets",
-        None => "drag to turn; shift for fine; double-click or alt-click to reset",
-    });
-    match steps {
-        None => {
-            let hand = resp.clone().interact(Sense::click());
-            if face::home_gesture(&hand) {
-                return Some(default);
-            }
-            if resp.dragged() {
-                let fine = ui.input(|i| i.modifiers.shift);
-                let dy = resp.drag_delta().y;
-                if dy != 0.0 {
-                    let per = if fine { FINE_PER_PT } else { DRAG_PER_PT };
-                    return Some((v - dy * per).clamp(0.0, 1.0));
-                }
-            }
-            None
-        }
-        Some(n) => {
-            let n = n.max(2);
-            let at = step_of(t, n) as i32;
-            let to = |k: i32| Some(k.rem_euclid(n) as f32 / (n - 1) as f32);
-            if face::alt_home_gesture(&resp) {
-                return Some(default);
-            }
-            if resp.clicked() {
-                return to(at + 1);
-            }
-            if resp.secondary_clicked() {
-                return to(at - 1);
-            }
-            if resp.dragged() {
-                // Detents: the drag accumulates and every STEP_PTS of it is
-                // one position, remembered across frames in egui's store.
-                let key = id.with("accum");
-                let mut acc: f32 = ui.data(|d| d.get_temp(key)).unwrap_or(0.0);
-                acc -= resp.drag_delta().y;
-                let moved = (acc / STEP_PTS).trunc() as i32;
-                acc -= moved as f32 * STEP_PTS;
-                ui.data_mut(|d| d.insert_temp(key, acc));
-                if moved != 0 {
-                    let k = (at + moved).clamp(0, n - 1);
-                    if k != at {
-                        return to(k);
-                    }
-                }
-            }
-            None
-        }
-    }
+        st,
+        cell,
+        &face::Dial { steps, dead, ..face::Dial::new(id, c.label, reading, v, default) },
+    )
 }
 
-/// The detent a normalised value sits on, out of `n`.
-fn step_of(v: f32, n: i32) -> usize {
-    let last = (n.max(2) - 1) as f32;
-    ((v.clamp(0.0, 1.0) * last).round() as usize).min(n.max(2) as usize - 1)
-}
-
-/// A rocker: the word on a raised plate when on, on the well when off.
-fn toggle(ui: &mut egui::Ui, painter: &Painter, st: &FaceStyle, c: &Ctl, cell: Rect, v: f32) -> Option<f32> {
-    let on = v >= 0.5;
-    let h = (cell.height() * 0.42).clamp(16.0, 26.0);
-    let w = (cell.width() - 8.0).max(20.0);
-    let plate = Rect::from_center_size(cell.center(), Vec2::new(w, h));
-    let ground = if on { st.s.raised } else { st.s.well };
-    painter.rect_filled(plate, 3.0, ground);
-    painter.rect_stroke(plate, 3.0, Stroke::new(1.0_f32, st.s.edge), StrokeKind::Inside);
-    let ink = if on { st.s.ink } else { face::quiet_ink(st, ground) };
-    word(
-        painter,
-        plate.center(),
-        Align2::CENTER_CENTER,
-        w - 6.0,
-        c.label,
-        NAME_PT,
-        fonts::courier_bold(),
-        ink,
-    );
-    let resp = ui.interact(plate, ui.id().with(("analog", c.id)), Sense::click());
-    resp.clone().on_hover_text(if on { "on - click to switch off" } else { "off - click to switch on" });
-    resp.clicked().then_some(if on { 0.0 } else { 1.0 })
-}
-
-/// A segmented switch: the caption above, the words in a row, the chosen
-/// one on the raised plate in the panel's ink, the rest engraved.
+/// A segmented switch: the caption above, the kit's row of cells under it.
+#[allow(clippy::too_many_arguments)]
 fn segmented(
     ui: &mut egui::Ui,
     painter: &Painter,
@@ -752,18 +536,17 @@ fn segmented(
     c: &Ctl,
     cell: Rect,
     v: f32,
+    default: f32,
     words: &[&str],
 ) -> Option<f32> {
-    let n = words.len().max(2);
-    let at = step_of(v, n as i32);
-    let caption_h = NAME_H.min(cell.height() * 0.3);
-    word(
+    let caption_h = face::NAME_H.min(cell.height() * 0.3);
+    face::fitted_word(
         painter,
         Pos2::new(cell.center().x, cell.top() + 1.0),
         Align2::CENTER_TOP,
         cell.width() - 4.0,
         c.label,
-        NAME_PT,
+        face::NAME_PT,
         fonts::courier_bold(),
         st.s.faint,
     );
@@ -772,40 +555,15 @@ fn segmented(
         Pos2::new(cell.left() + 3.0, cell.top() + caption_h + (cell.height() - caption_h - h) * 0.5),
         Vec2::new(cell.width() - 6.0, h),
     );
-    painter.rect_stroke(row, 3.0, Stroke::new(1.0_f32, st.s.edge), StrokeKind::Inside);
-    let seg_w = row.width() / n as f32;
-    let mut asked = None;
-    for (i, w) in words.iter().enumerate() {
-        let seg = Rect::from_min_size(
-            Pos2::new(row.left() + i as f32 * seg_w, row.top()),
-            Vec2::new(seg_w, h),
-        );
-        let chosen = i == at;
-        if chosen {
-            painter.rect_filled(seg.shrink(1.0), 2.0, st.s.raised);
-        }
-        word(
-            painter,
-            seg.center(),
-            Align2::CENTER_CENTER,
-            seg_w - 4.0,
-            w,
-            NAME_PT - 0.5,
-            fonts::courier_bold(),
-            if chosen { st.s.ink } else { st.s.faint },
-        );
-        let resp = ui.interact(seg, ui.id().with(("analog", c.id, i)), Sense::click());
-        if resp.clicked() && asked.is_none() {
-            asked = Some(i as f32 / (n - 1) as f32);
-        }
-    }
-    asked
+    let id = ui.id().with(("analog", c.id));
+    face::segments(ui, painter, st, id, c.label, row, v, default, words)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::recorder_panel::contrast_ratio;
+    use egui::Color32;
     use crate::face::fit;
 
     fn style() -> FaceStyle {
@@ -948,36 +706,6 @@ mod tests {
         assert!(bad.is_empty(), "unreadable on:\n  {}", bad.join("\n  "));
     }
 
-    /// **The pointer reads on the dial's face, and the face on the black
-    /// outline** — the one un-themed picture on the panel, held the same
-    /// way the themed ones are.
-    #[test]
-    fn the_pointer_reads_on_the_dial_face() {
-        assert!(contrast_ratio(POINTER, FACE) >= 4.5, "{}", contrast_ratio(POINTER, FACE));
-        assert!(contrast_ratio(FACE, OUTLINE) >= 4.5);
-        // **The groove is asked for more than the highlight**, which is
-        // the whole of the owner's note about the rings being subtle: both
-        // used to clear 1.05 and both looked like nothing. A cut catches
-        // shadow harder than its land catches light, so the dark ring
-        // carries the reading and the pale one is the glint beside it.
-        assert!(
-            contrast_ratio(RING_DARK, FACE) >= 1.8,
-            "the groove is too shy to read as a ring: {:.2}:1",
-            contrast_ratio(RING_DARK, FACE)
-        );
-        assert!(
-            contrast_ratio(RING_LIGHT, FACE) >= 1.05,
-            "the highlight does not show"
-        );
-        // And the face is still a face: a groove dark enough to be mistaken
-        // for the outline would turn nine rings into nine black lines.
-        assert!(
-            contrast_ratio(RING_DARK, OUTLINE) >= 3.0,
-            "the groove is closing on the outline: {:.2}:1",
-            contrast_ratio(RING_DARK, OUTLINE)
-        );
-    }
-
     /// The badge is the icon's nine numbers: three nodes at the scaled
     /// vertices, three edges, all in the ink it was handed and nothing
     /// else — read off the shapes.
@@ -1084,7 +812,7 @@ mod tests {
         assert!(sets.iter().all(|(id, _)| *id == P_CUTOFF), "{sets:?}");
         let last = sets.last().unwrap().1;
         assert!(last > before, "dragging up turned it down: {before} -> {last}");
-        assert!((last - before - 20.0 * DRAG_PER_PT).abs() < 1e-3, "{before} -> {last}");
+        assert!((last - before - 20.0 * face::DRAG_PER_PT).abs() < 1e-3, "{before} -> {last}");
     }
 
     /// **The Mode dial is dead under the ladder and alive under the SEM.**
@@ -1117,7 +845,7 @@ mod tests {
         // The third cell of VOICE: POLY.
         let cell = rect_of(&ctx, P_VOICE_MODE);
         let inner = Rect::from_min_size(Pos2::new(cell.left() + 3.0, cell.top()), Vec2::new(cell.width() - 6.0, cell.height()));
-        let at = Pos2::new(inner.left() + inner.width() * (2.5 / 3.0), cell.center().y + NAME_H * 0.4);
+        let at = Pos2::new(inner.left() + inner.width() * (2.5 / 3.0), cell.center().y + face::NAME_H * 0.4);
         let click = |ctx: &egui::Context, live: &mut FaceLive, at: Pos2| -> Vec<FaceAction> {
             let mut got = Vec::new();
             for events in [
@@ -1147,5 +875,57 @@ mod tests {
         let hold = rect_of(&ctx, P_ARP_HOLD);
         let asked = click(&ctx, &mut live, hold.center());
         assert!(asked.iter().any(|a| matches!(a, FaceAction::Set { id, value } if *id == P_ARP_HOLD && *value > 0.5)), "HOLD did not flip on");
+    }
+}
+
+#[cfg(test)]
+mod shot {
+    use super::*;
+    use crate::face::fit;
+
+    /// **Render the panel to a file, so a person can look at it**, or so two
+    /// builds can be compared pixel by pixel: the dials this panel draws are
+    /// the kit's, and a change to the kit made for another face must leave
+    /// this one exactly as it was. Not a test of anything on its own; see
+    /// `faces_sampler::shot`.
+    ///
+    ///     TANGENT_SHOT=/tmp/analog.png \
+    ///       cargo test -p tangent-ui --lib faces_analog::shot \
+    ///       -- --ignored --nocapture
+    ///
+    /// `TANGENT_SHOT_THEME=<name>` and `TANGENT_SHOT_LIGHT=1` pick the dress.
+    #[test]
+    #[ignore = "writes a picture for a person to look at"]
+    fn draw_it() {
+        let Ok(out) = std::env::var("TANGENT_SHOT") else {
+            eprintln!("TANGENT_SHOT not set");
+            return;
+        };
+        let mut set = crate::settings::Settings::default();
+        if let Ok(name) = std::env::var("TANGENT_SHOT_THEME") {
+            match crate::theme::factory().into_iter().find(|t| t.name == name) {
+                Some(t) => t.apply(&mut set),
+                None => eprintln!("no theme called {name}"),
+            }
+        }
+        if std::env::var("TANGENT_SHOT_LIGHT").is_ok() {
+            set.dark_mode = false;
+        }
+        let p = crate::recorder_panel::palette(&set);
+        let st = FaceStyle::new(p.bg, p.lcd, p.lcd_face);
+        let ctx = fit::a_ctx(fonts::FontChoice::default());
+        let mut live = fit::a_worst_case_face(ANALOG_PATH, ID_CEILING, STEPPED, false);
+        // Every value its own, so a dial that moved, turned or lost its
+        // detent shows in the comparison.
+        let n = live.face.params.len().max(2) as f32;
+        for p in &mut live.face.params {
+            p.value = p.id as f32 / (n - 1.0);
+            p.reading = format!("{}%", p.id);
+        }
+        let (w, h, rgba) = fit::shoot(&ctx, Vec2::new(900.0, 560.0), ANALOG_ABOUT, &st.s, &mut |ui| {
+            let _ = crate::faces::draw(ui, &st, &mut live);
+        });
+        fit::write_png(std::path::Path::new(&out), &rgba, w, h);
+        println!("wrote {out} ({w}x{h}, {} mode)", if set.dark_mode { "dark" } else { "light" });
     }
 }

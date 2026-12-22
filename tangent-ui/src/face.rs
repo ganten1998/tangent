@@ -56,7 +56,7 @@ pub struct FaceStyle {
 /// A straight-line blend, channel by channel. Used only to place a tier
 /// between the glass and the digits; anything perceptual goes through the
 /// measured laws instead.
-fn lerp(a: Color32, b: Color32, t: f32) -> Color32 {
+pub(crate) fn lerp(a: Color32, b: Color32, t: f32) -> Color32 {
     let t = t.clamp(0.0, 1.0);
     let ch = |x: u8, y: u8| (f32::from(x) + (f32::from(y) - f32::from(x)) * t) as u8;
     Color32::from_rgb(ch(a.r(), b.r()), ch(a.g(), b.g()), ch(a.b(), b.b()))
@@ -241,8 +241,8 @@ const READING_W: f32 = 0.19;
 /// Named rather than spelled three times, because it is not only the number
 /// [`slider_row`] and [`stepped_row`] hand to `add_sized` — it is what a
 /// panel has to know to work out whether its rows will fit the window it
-/// was given. `faces_amp::amp_floor_cost` is the first caller that needs it
-/// from outside, and asking a panel to re-guess this figure is how a layout
+/// was given. `faces_tape::floor_cost` is a caller that needs it from
+/// outside, and asking a panel to re-guess this figure is how a layout
 /// comes to be built out of numbers that were true once.
 ///
 /// A floor rather than a height: `add_sized` takes the LARGER of what it is
@@ -578,16 +578,7 @@ fn reading_field(
             )
             .on_hover_text("click to type a value");
         if label.clicked() {
-            ui.data_mut(|d| d.insert_temp(key, reading.to_owned()));
-            // Selected whole, so the first key replaces the reading rather
-            // than appending to it - what every DAW's field does.
-            let mut state = egui::TextEdit::load_state(ui.ctx(), edit_id).unwrap_or_default();
-            state.cursor.set_char_range(Some(egui::text::CCursorRange::two(
-                egui::text::CCursor::new(0),
-                egui::text::CCursor::new(reading.chars().count()),
-            )));
-            egui::TextEdit::store_state(ui.ctx(), edit_id, state);
-            ui.memory_mut(|m| m.request_focus(edit_id));
+            start_typing(ui, key, edit_id, reading);
         }
         return None;
     };
@@ -597,18 +588,7 @@ fn reading_field(
             .font(font)
             .desired_width(width.max(24.0)),
     );
-    let (commit, abandon) = ui.input(|i| {
-        (
-            i.key_pressed(egui::Key::Enter) || i.key_pressed(egui::Key::Tab),
-            i.key_pressed(egui::Key::Escape),
-        )
-    });
-    if resp.lost_focus() || abandon {
-        ui.data_mut(|d| d.remove::<String>(key));
-        return (commit && !abandon).then_some(text);
-    }
-    ui.data_mut(|d| d.insert_temp(key, text));
-    None
+    settle_typing(ui, key, &resp, text)
 }
 
 /// One continuous parameter as a row: name, slider, reading. Returns what
@@ -842,6 +822,501 @@ pub fn stepped_row(
         }
     });
     out
+}
+
+// ── dials, rockers and choosers ─────────────────────────────────────────────
+//
+// The Analog's panel drew these first, and the amp's is the second panel laid
+// out as a machine rather than as rows, so they are the kit's: one dial, one
+// rocker and one chooser, with one set of manners. A panel places them and
+// says what each one is; nothing here knows a parameter's id.
+
+/// The name and reading lines around a dial: the words a panel is read
+/// by, so they take the room and the dial takes what is left.
+pub const NAME_H: f32 = 16.0;
+pub const READING_H: f32 = 16.0;
+/// The size those words start from; each fits itself down from here.
+pub const NAME_PT: f32 = 11.0;
+/// How much of the room left between the two words the dial's body takes,
+/// ticks included: small, so the words can grow.
+pub const DIAL_SHARE: f32 = 0.74;
+/// How far a drag turns a dial per point, and with shift held.
+pub const DRAG_PER_PT: f32 = 0.006;
+pub const FINE_PER_PT: f32 = DRAG_PER_PT * FINE_RATIO;
+/// Points of drag per detent on a stepped dial.
+const STEP_PTS: f32 = 14.0;
+/// The dial's dress, un-themed so it is the same knob on every panel: a
+/// black outline a fifth of the radius wide (the owner's pick, "B", from
+/// a mockup of three), the grey of a spun aluminium cap, the darker and
+/// lighter greys of its rings, and the black pointer.
+pub const OUTLINE: Color32 = Color32::from_rgb(0x10, 0x10, 0x10);
+const OUTLINE_SHARE: f32 = 0.19;
+pub const CAP: Color32 = Color32::from_rgb(0xb4, 0xb6, 0xba);
+/// **The dark ring is the GROOVE, and it was too shy to be one.** It sat
+/// 1.32:1 off the face against the highlight's 1.28:1, a pair of nearly
+/// equal whispers either side of the grey, which is why the turning read as
+/// a texture rather than as rings. The owner: "i love the current analog
+/// knobs, just that their rings are a little subtle, if the rings themselves
+/// could have a darker shade, it would be great."
+///
+/// So the groove goes down and the highlight stays where it is. That is the
+/// asymmetry a real spun cap has (a cut catches shadow far harder than its
+/// land catches light) and it is why deepening one of the two reads as
+/// machining where deepening both would just read as a darker knob. At
+/// 1.95:1 the groove is half again the separation the highlight has, and the
+/// face is still the same aluminium the owner picked.
+const RING_DARK: Color32 = Color32::from_rgb(0x7e, 0x80, 0x85);
+const RING_LIGHT: Color32 = Color32::from_rgb(0xcb, 0xcd, 0xd1);
+const POINTER: Color32 = Color32::from_rgb(0x10, 0x10, 0x10);
+/// Rings turned into the face, inward from the outline: nine, fine.
+const RINGS: usize = 9;
+/// The sweep, centred on up: three quarters of a turn.
+const SWEEP: f32 = std::f32::consts::PI * 1.5;
+const TICKS: usize = 11;
+
+/// The size `text` fits `width` at, from `nominal` down to the smallest
+/// legible; past that the word is cut with an ellipsis by the caller.
+pub fn fitted_pt(painter: &Painter, width: f32, text: &str, nominal: f32, family: egui::FontFamily) -> f32 {
+    let mut size = nominal;
+    while size > 6.5 {
+        let w = painter
+            .layout_no_wrap(text.to_owned(), FontId::new(size, family.clone()), Color32::WHITE)
+            .size()
+            .x;
+        if w <= width {
+            break;
+        }
+        size -= 0.5;
+    }
+    size.max(6.5)
+}
+
+/// A word at the largest size that fits, cut if it never does.
+#[allow(clippy::too_many_arguments)]
+pub fn fitted_word(
+    painter: &Painter,
+    at: egui::Pos2,
+    anchor: Align2,
+    width: f32,
+    text: &str,
+    nominal: f32,
+    family: egui::FontFamily,
+    ink: Color32,
+) {
+    let size = fitted_pt(painter, width, text, nominal, family.clone());
+    let font = FontId::new(size, family);
+    let shown = crate::drumpad_panel::cut_text(painter, width, text, &font);
+    painter.text(at, anchor, shown, font, ink);
+}
+
+/// The detent a normalised value sits on, out of `n`.
+pub fn step_of(v: f32, n: i32) -> usize {
+    let last = (n.max(2) - 1) as f32;
+    ((v.clamp(0.0, 1.0) * last).round() as usize).min(n.max(2) as usize - 1)
+}
+
+/// One dial, as a panel describes it for a frame. [`Dial::new`] is the
+/// ordinary one; the fields after the value are what a panel changes.
+#[derive(Clone, Copy)]
+pub struct Dial<'a> {
+    pub id: egui::Id,
+    /// The engraved legend over it.
+    pub name: &'a str,
+    /// What the host says it reads, under it.
+    pub reading: &'a str,
+    pub value: f32,
+    /// The DSP's own rest, pushed with the parameter.
+    pub default: f32,
+    /// Positions, for a rotary switch: detents, a click to walk, the reading
+    /// its position's word.
+    pub steps: Option<i32>,
+    /// Drawn dead and answering nothing.
+    pub dead: bool,
+    /// How much of the room between the two words the body takes.
+    pub share: f32,
+    /// The size the two words start from, so a row of dials can agree on one.
+    pub pt: f32,
+    /// A click on the reading opens it as a field, the kit row's gesture.
+    pub typed: bool,
+}
+
+impl<'a> Dial<'a> {
+    pub fn new(id: egui::Id, name: &'a str, reading: &'a str, value: f32, default: f32) -> Self {
+        Self {
+            id,
+            name,
+            reading,
+            value,
+            default,
+            steps: None,
+            dead: false,
+            share: DIAL_SHARE,
+            pt: NAME_PT,
+            typed: false,
+        }
+    }
+}
+
+/// **What the keys ask of a focused control**, with the arrows kept for it.
+///
+/// egui walks the focus with the arrows unless the focused widget claims
+/// them, so a control that is turned by them has to say so on every frame it
+/// holds the focus. `None` when it does not hold it.
+pub(crate) fn focused_gesture(ui: &egui::Ui, resp: &egui::Response) -> Option<crate::a11y::Gesture> {
+    if !resp.has_focus() {
+        return None;
+    }
+    ui.memory_mut(|m| {
+        m.set_focus_lock_filter(
+            resp.id,
+            egui::EventFilter { horizontal_arrows: true, vertical_arrows: true, ..Default::default() },
+        );
+    });
+    ui.input(crate::a11y::Gesture::read)
+}
+
+/// The ring round a control the keyboard is on, held inside `cell` so it
+/// never crosses into the control beside it. Nothing when it is not focused,
+/// so a panel at rest is not a pixel different for having it.
+pub(crate) fn focus_ring(painter: &Painter, st: &FaceStyle, resp: &egui::Response, cell: Rect) {
+    if resp.has_focus() {
+        crate::a11y::draw_focus_ring(painter, cell.shrink(4.0), st.s.edge);
+    }
+}
+
+/// One dial: the name above, the reading below, the body between, the
+/// ticks outside, the pointer in the outline. `steps` makes it a rotary
+/// switch: detents, a click to walk, the reading its position's word.
+///
+/// The arrows turn it when the keyboard is on it (Shift for a fine step,
+/// Home and End for its ends), and it says its name and its reading to a
+/// screen reader.
+pub fn dial(ui: &mut egui::Ui, painter: &Painter, st: &FaceStyle, cell: Rect, d: &Dial<'_>) -> Option<SliderAsk> {
+    let resp = if d.dead {
+        None
+    } else {
+        Some(ui.interact(cell, d.id, egui::Sense::click_and_drag()))
+    };
+    let turning = resp.as_ref().is_some_and(|r| r.dragged());
+    // The words first: the name on top, the reading at the bottom, and
+    // the dial in what is left between them.
+    let name_h = NAME_H.min(cell.height() * 0.3);
+    let reading_h = READING_H.min(cell.height() * 0.3);
+    let text_w = cell.width() - 4.0;
+    fitted_word(
+        painter,
+        egui::Pos2::new(cell.center().x, cell.top() + 1.0),
+        Align2::CENTER_TOP,
+        text_w,
+        d.name,
+        d.pt,
+        fonts::courier_bold(),
+        st.s.faint,
+    );
+    let print = || {
+        fitted_word(
+            painter,
+            egui::Pos2::new(cell.center().x, cell.bottom() - 1.0),
+            Align2::CENTER_BOTTOM,
+            text_w,
+            d.reading,
+            d.pt,
+            fonts::courier(),
+            if turning { st.s.ink } else { st.s.faint },
+        );
+    };
+    let typed = if d.typed && !d.dead {
+        let at = Rect::from_min_max(egui::Pos2::new(cell.left(), cell.bottom() - reading_h), cell.max);
+        reading_at(ui, d.id.with("reading"), at, d.name, d.reading, print)
+    } else {
+        print();
+        None
+    };
+    let body = Rect::from_min_max(
+        egui::Pos2::new(cell.left(), cell.top() + name_h + 1.0),
+        egui::Pos2::new(cell.right(), cell.bottom() - reading_h - 1.0),
+    );
+    // The ticks stand outside the body, so the body is sized to leave
+    // them room inside the dial's box.
+    let rad = (body.width().min(body.height()) * 0.5 * d.share / 1.32).max(4.0);
+    let centre = body.center();
+    let t = d.value.clamp(0.0, 1.0);
+    if !d.dead {
+        let tick = Stroke::new((rad * 0.09).max(0.7), st.s.faint);
+        for i in 0..TICKS {
+            let a = (i as f32 / (TICKS - 1) as f32 - 0.5) * SWEEP;
+            let v = Vec2::new(a.sin(), -a.cos());
+            painter.line_segment([centre + v * (rad * 1.09), centre + v * (rad * 1.26)], tick);
+        }
+    }
+    // The cap: grey, turned (rings inward from the outline, alternately a
+    // shade darker and lighter, the way a spun cap catches light) and a
+    // thin black outline around it. A dead dial is a well with no cap.
+    if d.dead {
+        painter.circle_filled(centre, rad, st.s.well);
+        painter.circle_stroke(centre, rad, Stroke::new((rad * 0.06).max(1.0), st.s.edge));
+    } else {
+        painter.circle_filled(centre, rad, CAP);
+        let inner = rad * (1.0 - OUTLINE_SHARE);
+        for k in 1..=RINGS {
+            let r = inner * (1.0 - k as f32 / (RINGS as f32 + 1.0));
+            let shade = if k % 2 == 1 { RING_LIGHT } else { RING_DARK };
+            painter.circle_stroke(centre, r, Stroke::new((rad * 0.035).max(0.5), shade));
+        }
+        let outline_w = (rad * OUTLINE_SHARE).max(1.5);
+        painter.circle_stroke(centre, rad - outline_w * 0.5, Stroke::new(outline_w, OUTLINE));
+        // The pointer: in the outline, pointing at the level. A stepped
+        // dial sits on its detent; a continuous one wherever it was left.
+        let shown = match d.steps {
+            Some(n) => step_of(t, n) as f32 / (n.max(2) - 1) as f32,
+            None => t,
+        };
+        let angle = (shown - 0.5) * SWEEP;
+        let v = Vec2::new(angle.sin(), -angle.cos());
+        painter.line_segment(
+            [centre + v * (rad * 0.55), centre + v * (rad * 1.02)],
+            Stroke::new((rad * 0.17).max(1.5), POINTER),
+        );
+    }
+    let resp = resp?;
+    resp.widget_info(|| egui::WidgetInfo::slider(true, f64::from(t), format!("{}, {}", d.name, d.reading)));
+    focus_ring(painter, st, &resp, cell);
+    if typed.is_some() {
+        return typed.map(SliderAsk::Type);
+    }
+    let keys = focused_gesture(ui, &resp);
+    resp.clone().on_hover_text(match (d.steps, d.typed) {
+        (Some(_), _) => "drag or click to step; right-click steps back; alt-click resets",
+        (None, true) => "drag to turn; shift for fine; double-click or alt-click to reset; click the reading to type",
+        (None, false) => "drag to turn; shift for fine; double-click or alt-click to reset",
+    });
+    match d.steps {
+        None => {
+            // The response itself and not a second `interact` on it, which the
+            // kit's slider needs and this does not: it senses clicks already,
+            // and a widget registered again after its own reading takes the
+            // focus back from it, so Tab went round the two of them for ever.
+            if home_gesture(&resp) {
+                return Some(SliderAsk::Value(d.default));
+            }
+            if resp.dragged() {
+                let fine = ui.input(|i| i.modifiers.shift);
+                let dy = resp.drag_delta().y;
+                if dy != 0.0 {
+                    let per = if fine { FINE_PER_PT } else { DRAG_PER_PT };
+                    return Some(SliderAsk::Value((d.value - dy * per).clamp(0.0, 1.0)));
+                }
+            }
+            let next = keys.map(|g| g.nudged(t)).filter(|n| (n - t).abs() > 1.0e-6);
+            next.map(SliderAsk::Value)
+        }
+        Some(n) => {
+            let n = n.max(2);
+            let at = step_of(t, n) as i32;
+            let to = |k: i32| Some(SliderAsk::Value(k.rem_euclid(n) as f32 / (n - 1) as f32));
+            if alt_home_gesture(&resp) {
+                return Some(SliderAsk::Value(d.default));
+            }
+            if resp.clicked() {
+                return to(at + 1);
+            }
+            if resp.secondary_clicked() {
+                return to(at - 1);
+            }
+            if resp.dragged() {
+                // Detents: the drag accumulates and every STEP_PTS of it is
+                // one position, remembered across frames in egui's store.
+                let key = d.id.with("accum");
+                let mut acc: f32 = ui.data(|m| m.get_temp(key)).unwrap_or(0.0);
+                acc -= resp.drag_delta().y;
+                let moved = (acc / STEP_PTS).trunc() as i32;
+                acc -= moved as f32 * STEP_PTS;
+                ui.data_mut(|m| m.insert_temp(key, acc));
+                if moved != 0 {
+                    let k = (at + moved).clamp(0, n - 1);
+                    if k != at {
+                        return to(k);
+                    }
+                }
+            }
+            use crate::a11y::Gesture as G;
+            let k = match keys? {
+                G::Increase { .. } => (at + 1).min(n - 1),
+                G::Decrease { .. } => (at - 1).max(0),
+                G::Least => 0,
+                G::Most => n - 1,
+                // Space and Enter arrive as a click, above.
+                G::Activate => at,
+            };
+            if k == at {
+                return None;
+            }
+            to(k)
+        }
+    }
+}
+
+/// A rocker: the word on a raised plate when on, on the well when off. A
+/// click flips it and an alt-click puts it back to `default`.
+#[allow(clippy::too_many_arguments)]
+pub fn rocker(
+    ui: &mut egui::Ui,
+    painter: &Painter,
+    st: &FaceStyle,
+    id: egui::Id,
+    name: &str,
+    cell: Rect,
+    v: f32,
+    default: f32,
+    pt: f32,
+) -> Option<f32> {
+    let on = v >= 0.5;
+    let h = (cell.height() * 0.42).clamp(16.0, 26.0);
+    let w = (cell.width() - 8.0).max(20.0);
+    let plate = Rect::from_center_size(cell.center(), Vec2::new(w, h));
+    let ground = if on { st.s.raised } else { st.s.well };
+    painter.rect_filled(plate, 3.0, ground);
+    painter.rect_stroke(plate, 3.0, Stroke::new(1.0_f32, st.s.edge), StrokeKind::Inside);
+    let ink = if on { st.s.ink } else { quiet_ink(st, ground) };
+    fitted_word(painter, plate.center(), Align2::CENTER_CENTER, w - 6.0, name, pt, fonts::courier_bold(), ink);
+    let resp = ui.interact(plate, id, egui::Sense::click());
+    resp.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::Checkbox, true, on, name));
+    focus_ring(painter, st, &resp, plate.expand(4.0).intersect(cell));
+    resp.clone().on_hover_text(if on { "on - click to switch off" } else { "off - click to switch on" });
+    if alt_home_gesture(&resp) {
+        return Some(default);
+    }
+    resp.clicked().then_some(if on { 0.0 } else { 1.0 })
+}
+
+/// A chooser: the words in a row, the chosen one on the raised plate in the
+/// panel's ink, the rest engraved. A click takes a cell and an alt-click puts
+/// the choice back to `default`. `name` is what the row chooses, which only a
+/// screen reader is told: the panel engraves it wherever it likes.
+#[allow(clippy::too_many_arguments)]
+pub fn segments(
+    ui: &mut egui::Ui,
+    painter: &Painter,
+    st: &FaceStyle,
+    id: egui::Id,
+    name: &str,
+    row: Rect,
+    v: f32,
+    default: f32,
+    words: &[&str],
+) -> Option<f32> {
+    let n = words.len().max(2);
+    let at = step_of(v, n as i32);
+    painter.rect_stroke(row, 3.0, Stroke::new(1.0_f32, st.s.edge), StrokeKind::Inside);
+    let seg_w = row.width() / n as f32;
+    let mut asked = None;
+    for (i, w) in words.iter().enumerate() {
+        let seg = Rect::from_min_size(
+            egui::Pos2::new(row.left() + i as f32 * seg_w, row.top()),
+            Vec2::new(seg_w, row.height()),
+        );
+        let chosen = i == at;
+        if chosen {
+            painter.rect_filled(seg.shrink(1.0), 2.0, st.s.raised);
+        }
+        fitted_word(
+            painter,
+            seg.center(),
+            Align2::CENTER_CENTER,
+            seg_w - 4.0,
+            w,
+            NAME_PT - 0.5,
+            fonts::courier_bold(),
+            if chosen { st.s.ink } else { st.s.faint },
+        );
+        let resp = ui.interact(seg, id.with(i), egui::Sense::click());
+        resp.widget_info(|| {
+            egui::WidgetInfo::selected(egui::WidgetType::RadioButton, true, chosen, format!("{name} {w}"))
+        });
+        focus_ring(painter, st, &resp, seg.expand(1.0));
+        if alt_home_gesture(&resp) {
+            asked = asked.or(Some(default));
+        } else if resp.clicked() && asked.is_none() {
+            asked = Some(i as f32 / (n - 1) as f32);
+        }
+    }
+    asked
+}
+
+/// **A reading painted at a place, which is also a field**: what
+/// [`reading_field`] is to a row, for a panel that lays its words out
+/// itself. `print` paints the words at rest; a click on `at` opens them as a
+/// text box over the same place, and Enter or Tab commits what was typed.
+pub fn reading_at(
+    ui: &mut egui::Ui,
+    key: egui::Id,
+    at: Rect,
+    name: &str,
+    reading: &str,
+    print: impl FnOnce(),
+) -> Option<String> {
+    let typing: Option<String> = ui.data(|d| d.get_temp(key));
+    let edit_id = key.with("edit");
+    let Some(mut text) = typing else {
+        print();
+        let resp = ui.interact(at, key.with("open"), egui::Sense::click()).on_hover_text("click to type a value");
+        resp.widget_info(|| {
+            egui::WidgetInfo::labeled(egui::WidgetType::Button, true, format!("type {name}, {reading}"))
+        });
+        if resp.clicked() {
+            note_click(&resp);
+            start_typing(ui, key, edit_id, reading);
+        }
+        return None;
+    };
+    // A child of its own, so the box lands on the words it replaces and the
+    // panel's own cursor does not move for it.
+    let mut inner = ui.new_child(
+        egui::UiBuilder::new()
+            .max_rect(at)
+            .layout(egui::Layout::centered_and_justified(egui::Direction::LeftToRight)),
+    );
+    let resp = inner.add(
+        egui::TextEdit::singleline(&mut text)
+            .id(edit_id)
+            .font(FontId::new(10.0, fonts::courier()))
+            .margin(egui::Margin::symmetric(2, 0))
+            .horizontal_align(egui::Align::Center)
+            .desired_width(at.width()),
+    );
+    settle_typing(ui, key, &resp, text)
+}
+
+/// Open a reading as a field: the words in it selected whole, so the first
+/// key replaces the reading rather than appending to it, which is what every
+/// field of this kind does.
+fn start_typing(ui: &egui::Ui, key: egui::Id, edit_id: egui::Id, reading: &str) {
+    ui.data_mut(|d| d.insert_temp(key, reading.to_owned()));
+    let mut state = egui::TextEdit::load_state(ui.ctx(), edit_id).unwrap_or_default();
+    state.cursor.set_char_range(Some(egui::text::CCursorRange::two(
+        egui::text::CCursor::new(0),
+        egui::text::CCursor::new(reading.chars().count()),
+    )));
+    egui::TextEdit::store_state(ui.ctx(), edit_id, state);
+    ui.memory_mut(|m| m.request_focus(edit_id));
+}
+
+/// What a frame of an open field came to: the committed text on Enter or
+/// Tab, nothing on Escape or when the focus went elsewhere, and otherwise
+/// the text kept for the next frame.
+fn settle_typing(ui: &egui::Ui, key: egui::Id, resp: &egui::Response, text: String) -> Option<String> {
+    let (commit, abandon) = ui.input(|i| {
+        (
+            i.key_pressed(egui::Key::Enter) || i.key_pressed(egui::Key::Tab),
+            i.key_pressed(egui::Key::Escape),
+        )
+    });
+    if resp.lost_focus() || abandon {
+        ui.data_mut(|d| d.remove::<String>(key));
+        return (commit && !abandon).then_some(text);
+    }
+    ui.data_mut(|d| d.insert_temp(key, text));
+    None
 }
 
 /// The hair between [`pointer_row`]'s two lines, so the second reads as the
@@ -2104,7 +2579,14 @@ pub(crate) mod fit {
                         let col = |f: fn(&egui::epaint::Vertex) -> f32| {
                             w0 * f(&v[0]) + w1 * f(&v[1]) + w2 * f(&v[2])
                         };
-                        let (r, g, b, mut a) = (
+                        // Vertex colours are PREMULTIPLIED, as egui's are
+                        // everywhere: the alpha is already in the channels,
+                        // and only a glyph's coverage is still to come.
+                        // Weighing them by the alpha again painted a dark rim
+                        // round every antialiased edge and turned a faint
+                        // warm glow into a grey one.
+                        let mut cover = 1.0_f32;
+                        let (r, g, b, a) = (
                             col(|p| f32::from(p.color.r())),
                             col(|p| f32::from(p.color.g())),
                             col(|p| f32::from(p.color.b())),
@@ -2127,14 +2609,15 @@ pub(crate) mod fit {
                             let at = |x: usize, y: usize| px_a[y * aw + x];
                             let top = at(u0, v0) * (1.0 - tu) + at(u1, v0) * tu;
                             let bot = at(u0, v1) * (1.0 - tu) + at(u1, v1) * tu;
-                            a *= top * (1.0 - tv) + bot * tv;
+                            cover = top * (1.0 - tv) + bot * tv;
                         }
+                        let a = a * cover;
                         if a <= 0.002 {
                             continue;
                         }
                         let d = &mut buf[py * w + px];
                         for (i, c) in [r, g, b].into_iter().enumerate() {
-                            d[i] = (c * a + f32::from(d[i]) * (1.0 - a))
+                            d[i] = (c * cover + f32::from(d[i]) * (1.0 - a))
                                 .round()
                                 .clamp(0.0, 255.0) as u8;
                         }
@@ -2147,6 +2630,28 @@ pub(crate) mod fit {
             rgba.extend_from_slice(&[p[0], p[1], p[2], 255]);
         }
         (w, h, rgba)
+    }
+
+    /// **A shot blends the way the screen does.** A white disc on a white
+    /// panel is a white picture, edge and all, and a faint wash is as light
+    /// as its colour says it is.
+    ///
+    /// Revert check, performed: weigh the premultiplied channels by the alpha
+    /// again and the disc is drawn with a dark ring round it.
+    #[test]
+    fn a_shot_has_no_rim_round_an_antialiased_edge() {
+        let ctx = a_ctx(fonts::FontChoice::default());
+        let s = surface_of(Color32::WHITE);
+        let (w, h, rgba) = shoot(&ctx, Vec2::new(120.0, 120.0), "", &s, &mut |ui| {
+            let at = egui::pos2(60.0, 70.0);
+            ui.painter().circle_filled(at, 20.0, Color32::WHITE);
+            ui.painter().circle_filled(at, 10.0, Color32::from_white_alpha(40));
+        });
+        let darkest = (0..w * h)
+            .filter(|i| i / w > 90)
+            .flat_map(|i| rgba[i * 4..i * 4 + 3].iter().copied())
+            .min();
+        assert!(darkest >= Some(254), "a white disc on white came out as dark as {darkest:?}");
     }
 
     /// A minimal RGBA PNG, so this needs no image crate — `composite.rs`'s
@@ -2212,6 +2717,36 @@ pub(crate) mod fit {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// **The pointer reads on the dial's face, and the face on the black
+    /// outline** — the one un-themed picture on the panel, held the same
+    /// way the themed ones are.
+    #[test]
+    fn the_pointer_reads_on_the_dial_face() {
+        assert!(contrast_ratio(POINTER, CAP) >= 4.5, "{}", contrast_ratio(POINTER, CAP));
+        assert!(contrast_ratio(CAP, OUTLINE) >= 4.5);
+        // **The groove is asked for more than the highlight**, which is
+        // the whole of the owner's note about the rings being subtle: both
+        // used to clear 1.05 and both looked like nothing. A cut catches
+        // shadow harder than its land catches light, so the dark ring
+        // carries the reading and the pale one is the glint beside it.
+        assert!(
+            contrast_ratio(RING_DARK, CAP) >= 1.8,
+            "the groove is too shy to read as a ring: {:.2}:1",
+            contrast_ratio(RING_DARK, CAP)
+        );
+        assert!(
+            contrast_ratio(RING_LIGHT, CAP) >= 1.05,
+            "the highlight does not show"
+        );
+        // And the face is still a face: a groove dark enough to be mistaken
+        // for the outline would turn nine rings into nine black lines.
+        assert!(
+            contrast_ratio(RING_DARK, OUTLINE) >= 3.0,
+            "the groove is closing on the outline: {:.2}:1",
+            contrast_ratio(RING_DARK, OUTLINE)
+        );
+    }
 
     /// **The suite is dressed by every theme or the build fails.** The same
     /// sweep the loudness meter runs: every factory theme, both
