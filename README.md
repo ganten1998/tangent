@@ -124,6 +124,10 @@ FreeBSD 15 on amd64.
   pedal slots), IR (convolution, with a
   wizard that captures impulse responses from your own gear), Denoise (a
   noise reducer that learns the noise you play it) and Bitcrush.
+- **Tangent Melody** hears the notes in a vocal take and opens them in a
+  window: drag a note to another pitch or another beat, cut it, join it, or
+  tune the whole track with three dials and a key. It changes nothing in the
+  recording.
 - **Tangent Insert** puts outboard gear in an insert slot: pick the outputs
   it sends on and the inputs it returns on, press PING to measure the round
   trip, and the rest of the session stays in time with it.

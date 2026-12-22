@@ -861,7 +861,29 @@ fn is_black(key: u8) -> bool {
     matches!(key % 12, 1 | 3 | 6 | 8 | 10)
 }
 
+/// **A key of the pitch column**, here and in the Melody window: a black one is
+/// black and a white one is light, on every theme. A white key used to be the
+/// ink, which on a pale panel is near black, so the column had no white keys.
+pub(crate) fn key_plate(black: bool, face: Color32, ink: Color32) -> Color32 {
+    if black {
+        Color32::from_rgb(0x1A, 0x16, 0x12)
+    } else if crate::recorder_panel::wants_light_ink(face) {
+        blend(face, ink, 0.85)
+    } else {
+        blend(face, Color32::WHITE, 0.6)
+    }
+}
 
+/// The word on a key, in the ink that key can carry. Not the panel's ink or
+/// its face, whichever is nearer right: neither is read well on a sounding
+/// key's amber where the panel is a middle grey.
+pub(crate) fn plate_ink(plate: Color32) -> Color32 {
+    if crate::recorder_panel::wants_light_ink(plate) {
+        crate::recorder_panel::INK_LIGHT
+    } else {
+        crate::recorder_panel::INK_DARK
+    }
+}
 
 /// **The VELOCITY lane's colour for a velocity**: the theme's hot end, its
 /// cool end, and every velocity on the line between them.
@@ -1318,27 +1340,21 @@ pub fn draw(painter: &Painter, rect: Rect, view: &MidiEditView<'_>) {
             // does — the key moves toward the instrument — and it means the
             // highlight reads on both without needing two colours somebody
             // has to keep in step.
-            painter.rect_filled(
-                row_keys,
-                0.0,
-                match (lit, is_black(key)) {
-                    (true, _) => LIT_KEY,
-                    (false, true) => Color32::from_rgb(0x1A, 0x16, 0x12),
-                    (false, false) => ink.gamma_multiply(0.85),
-                },
-            );
+            let plate = if lit { LIT_KEY } else { key_plate(is_black(key), face, ink) };
+            painter.rect_filled(row_keys, 0.0, plate);
+            let word = plate_ink(plate);
             if key % 12 == 0 && kh >= 7.0 {
                 painter.text(
                     Pos2::new(row_keys.right() - 3.0, row_keys.center().y),
                     Align2::RIGHT_CENTER,
                     format!("C{}", i32::from(key / 12) - 1),
                     font((kh * 0.7).min(10.0)),
-                    if lit || !is_black(key) { face } else { ink },
+                    word,
                 );
             }
-            // **The kit's own names on its keys** — inverse ink, so a
-            // white key reads dark and a black key reads light. This is
-            // what makes the drum lane an instrument you can SEE.
+            // **The kit's own names on its keys**, dark on a white key and
+            // light on a black one. This is what makes the drum lane an
+            // instrument you can SEE.
             if let Some(names) = view.pad_names.as_ref() {
                 if kh >= 6.0 {
                     let name = names[usize::from(key.min(127))];
@@ -1348,7 +1364,7 @@ pub fn draw(painter: &Painter, rect: Rect, view: &MidiEditView<'_>) {
                             Align2::LEFT_CENTER,
                             name,
                             font((kh * 0.62).clamp(6.0, 9.5)),
-                            if lit || !is_black(key) { face } else { ink },
+                            word,
                         );
                     }
                 }
@@ -2571,6 +2587,32 @@ mod tests {
             }
         }
         assert!(bad.is_empty(), "the editor does not hold up:\n  {}", bad.join("\n  "));
+    }
+
+    /// **The pitch column is a piano on every theme**: white keys lighter than
+    /// black ones by enough to count them, and the names on both, and on a
+    /// sounding key, read.
+    ///
+    /// Revert check, performed: with a white key drawn in the panel's ink, as
+    /// it was, the two stood at 1.4 to 1 on Sandstone.
+    #[test]
+    fn a_white_key_is_white_on_every_theme() {
+        use crate::recorder_panel::contrast_ratio;
+        for t in crate::theme::factory() {
+            let mut set = crate::settings::Settings::default();
+            t.apply(&mut set);
+            let (strip, well) = (set.fx_strip_color.to_color32(), set.meter_bg_color.to_color32());
+            for dark in [false, true] {
+                let (face, ink) = (roll_face(strip, well, dark), panel_ink(strip, well, dark));
+                let (white, black) = (key_plate(false, face, ink), key_plate(true, face, ink));
+                let apart = contrast_ratio(white, black);
+                assert!(apart >= 6.0 && white.g() > black.g(), "{} dark {dark}: {apart}", t.name);
+                for plate in [white, black, LIT_KEY] {
+                    let read = contrast_ratio(plate_ink(plate), plate);
+                    assert!(read >= 4.5, "{} dark {dark}: a word at {read} on {plate:?}", t.name);
+                }
+            }
+        }
     }
 
     #[test]

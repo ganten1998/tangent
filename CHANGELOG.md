@@ -143,6 +143,10 @@ Versions 1.x are the original Python/Qt app; 2.x is the Rust rewrite.
 
 ### Fixed
 
+- **The MIDI editor's piano column has white keys on the light skins.** They
+  were drawn in the panel's ink, which on a pale panel is near black, so they
+  could hardly be told from the black ones; and a drum's name on a sounding
+  key is written in an ink that key can carry.
 - **Opening a file panel on macOS can no longer take Tangent down.** A
   click, or a change of focus, that landed in the moment a panel was coming
   up (Insert Media, Open, Load Kit) could close the whole program, with

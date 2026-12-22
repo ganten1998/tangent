@@ -6,6 +6,7 @@
 //! each one is and how high is known because the test wrote it.
 
 use super::*;
+use crate::recorder_panel::contrast_ratio;
 use tangent_melody::synth::{sing, to_interleaved_stereo, Onset, SynthNote, Vibrato, VoiceSpec};
 
 const RATE: u32 = 48_000;

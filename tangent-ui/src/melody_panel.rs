@@ -42,10 +42,10 @@ use crate::arrangement::{ArrClip, Arrangement, ClipKind};
 use crate::desk_id::TrackId;
 use crate::face::{self, Dial, FaceStyle, SliderAsk};
 use crate::melody::{self, ClipMap, Heard, Hearing};
-use crate::midi_editor::{panel_ink, roll_face, velocity_hue};
+use crate::midi_editor::{key_plate, panel_ink, plate_ink, roll_face, velocity_hue};
 use crate::ports::ClipInfo;
 use crate::quantize::Grid;
-use crate::recorder_panel::{contrast_ratio, wants_light_ink};
+use crate::recorder_panel::wants_light_ink;
 use crate::tempo::{MeterMap, TempoMap};
 
 /// The strip along the top: the tracks, and the window's own switches.
@@ -1097,9 +1097,6 @@ fn paint_rows(p: &Painter, st: &Stage, key: Option<KeyScale>, song: &Song<'_>) {
     let (face, ink) = (song.dress.face(), song.dress.ink());
     let key = key.filter(|k| k.mode != Mode::Chromatic);
     let shade = Color32::from_black_alpha(if wants_light_ink(face) { 56 } else { 22 });
-    // A white key is light on every theme. It was the ink, which on a pale one
-    // is dark, and the column was a piano in negative.
-    let ivory = if wants_light_ink(face) { ink.gamma_multiply(0.85) } else { face::lerp(face, Color32::WHITE, 0.6) };
     let h = st.row_h();
     let (keys, roll) = (st.at.keys, st.at.roll);
     let top = (st.axis.top + 0.5).ceil() as i32;
@@ -1119,7 +1116,7 @@ fn paint_rows(p: &Painter, st: &Stage, key: Option<KeyScale>, song: &Song<'_>) {
         if home {
             p.rect_filled(row(roll), 0.0, ink.gamma_multiply(0.05));
         }
-        let plate = if is_black(s) { Color32::from_rgb(0x1A, 0x16, 0x12) } else { ivory };
+        let plate = key_plate(is_black(s), face, ink);
         let plate = if on { plate } else { face::lerp(face, plate, 0.45) };
         p.rect_filled(row(keys), 0.0, plate);
         if h >= 3.0 {
@@ -1132,13 +1129,12 @@ fn paint_rows(p: &Painter, st: &Stage, key: Option<KeyScale>, song: &Song<'_>) {
         // from: home, or C.
         if h >= 11.0 || (home && h >= 6.0) {
             let word = pitch_word(f64::from(s) * 100.0, song.flats);
-            let on_plate = if contrast_ratio(ink, plate) >= contrast_ratio(face, plate) { ink } else { face };
             p.text(
                 Pos2::new(keys.right() - 4.0, (y0 + h * 0.5).clamp(a, b)),
                 Align2::RIGHT_CENTER,
                 word,
                 font((h * 0.7).clamp(6.5, 10.0)),
-                on_plate,
+                plate_ink(plate),
             );
         }
     }
