@@ -479,6 +479,40 @@ mod tests {
         );
     }
 
+    /// **A note held down in an editor costs the callback no allocation and no
+    /// free**: not when it arrives, nor when another pitch takes over from it,
+    /// nor when the last of them goes home. What it was made of is freed where
+    /// it was made (`held_note`).
+    ///
+    /// Revert check, performed: with a note dropped by the callback and not
+    /// sent home, the one taking over counts two.
+    #[test]
+    fn a_held_note_allocates_nothing_on_the_callback() {
+        let mut e = baseline_desk();
+        e.set_rolling(false);
+        let mut out = vec![0.0f32; 512 * 2];
+        for _ in 0..64 {
+            e.render_offline(&mut out);
+        }
+        let note = |level: f32| {
+            let sound = tangent_melody::sustain::Held { samples: vec![level; 48_000], wrap: 12_000 };
+            Arc::new(crate::held_note::HeldNote { hold: 1, slot: 3, gen: 1, sound })
+        };
+        let run = |e: &mut Engine, out: &mut Vec<f32>, what: &str| {
+            let (_, counted) = count_allocs(|| (0..8).for_each(|_| e.render_offline(out)));
+            assert_eq!(counted.here, 0, "{what}: {counted:?}");
+        };
+        e.hold(1);
+        assert!(e.hold_note(note(0.1)).is_ok());
+        run(&mut e, &mut out, "a note arriving");
+        assert!(out.iter().any(|s| *s != 0.0), "nothing sounded, so nothing was counted");
+        assert!(e.hold_note(note(0.2)).is_ok());
+        run(&mut e, &mut out, "another taking over");
+        e.hold(0);
+        run(&mut e, &mut out, "the last going home");
+        assert_eq!(e.held_sounds(), 0);
+    }
+
     /// **An input narrower or wider than the desk is stretched under the
     /// dial without allocating**, the first stretched chunk after its ring
     /// arrives included.

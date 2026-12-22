@@ -3819,6 +3819,17 @@ struct Shared {
     /// renders. Read live, a Play or a Stop landing mid-chunk gave every
     /// rack after it the other answer for that chunk.
     transport_rolling: AtomicBool,
+    /// **Which press of an editor's held note stands**, 0 for none: a LEVEL,
+    /// as `LaneShared::audition` is and for its reason. A press's number is
+    /// never used again, so a release is one store and a note made for a
+    /// press that is over can never sound. See `held_note`.
+    held: AtomicU32,
+    /// Moves every time the host says so, which it does once a frame: what
+    /// tells a hold that stands from one whose window has gone quiet.
+    held_said: AtomicU32,
+    /// The press that SOUNDS, as the callback found it, 0 for none: what the
+    /// editor's own sign says, rather than what was asked.
+    held_sounds: AtomicU32,
     /// **Where that frame is in the MUSIC, and how fast the music is going
     /// there** - the beat as the tempo map reckons it, and the map's
     /// instantaneous tempo, both as `f64` bits.
@@ -4963,6 +4974,9 @@ impl Shared {
             transport_pos: AtomicU64::new(0),
             transport_anchor: AtomicU64::new(0),
             transport_rolling: AtomicBool::new(false),
+            held: AtomicU32::new(0),
+            held_said: AtomicU32::new(0),
+            held_sounds: AtomicU32::new(0),
             transport_beat: AtomicU64::new(0.0f64.to_bits()),
             // The same seed `Arp::new` had, so a rack that runs before the
             // first `run_transport` is no worse off than it was.
@@ -11229,6 +11243,9 @@ struct DeskRef<'a> {
     /// The LIVE control list, which the pedalboard takes when the lane is
     /// armed. The lane's own list is `LanePlan::controls`.
     controls: &'a [Control],
+    /// **The held note's sound this chunk, and the lane it is for**
+    /// (`held_note`).
+    held: Option<(usize, &'a [Vec<f32>; 2])>,
 }
 
 /// **One lane, from its source to the end of its delay line.**
@@ -11830,6 +11847,17 @@ fn render_lane(
                     let n = frames.min(dst.len());
                     dst[..n].fill(0.0);
                 }
+            }
+        }
+    }
+    // **The note a hand holds down in an editor joins where a clip does**
+    // (`held_note`), so the rack, the fader, the folder and the sends have it
+    // as they would have the clip. Not where the room has this lane's rack,
+    // for the clip's reason above: `mix_monitor` sums it there.
+    if let Some((_, sound)) = desk.held.filter(|(lane, _)| *lane == ch && !room_owns) {
+        for (dst, src) in io.fx_in.iter_mut().zip(sound) {
+            for (d, s) in dst.iter_mut().zip(src).take(frames) {
+                *d += s;
             }
         }
     }
@@ -13716,6 +13744,9 @@ struct Renderer {
     preview_retiring: Producer<Option<Arc<tangent_record::decode::Clip>>>,
     preview: Option<Arc<tangent_record::decode::Clip>>,
     preview_pos: usize,
+    /// **The note an editor's hand is holding down**, read into its own
+    /// track's lane ahead of the rack: see `held_note`.
+    held: crate::held_note::HeldVoice,
     dx7_incoming: Consumer<(usize, Option<Box<Seated<crate::dx7::Dx7>>>)>,
     dx7_retiring: Producer<(usize, Option<Box<Seated<crate::dx7::Dx7>>>)>,
     keys_incoming: Consumer<(usize, Option<Box<Seated<crate::keys::Keys>>>)>,
@@ -14693,6 +14724,68 @@ impl Renderer {
         }
     }
 
+    /// **The held note's chunk** (`held_note`): the voice agrees with the
+    /// press that stands and writes what it plays, which its lane's render
+    /// reads. Only while the song stands still and nothing is being recorded:
+    /// a take is what was played and never what was tried.
+    fn run_held(&mut self, frames: usize, rolling: bool) {
+        let lanes = &self.spine.lanes;
+        let here = |slot: usize, gen: u32| lanes.get(slot).and_then(Option::as_deref).is_some_and(|l| l.gen == gen);
+        let busy = rolling || !self.spine.capturing.is_empty();
+        let said = self.shared.held_said.load(Ordering::Relaxed);
+        let sounds = self.held.run(frames, busy, &self.shared.held, said, here);
+        self.shared.held_sounds.store(sounds, Ordering::Relaxed);
+    }
+
+    /// **A held note is heard whatever the mutes and the solos say**: it was
+    /// asked for by hand. Its lane is opened for as long as it sounds, and so
+    /// is every folder and bus its own output passes through. Of what else
+    /// stands on those strips a stopped desk plays nothing but live
+    /// instruments, and no input is opened: a microphone asks `heard_flat`,
+    /// which this leaves alone.
+    ///
+    /// Not a lane on its way out, whose fader is being brought down.
+    fn open_for_held(&mut self) {
+        let Some(ch) = self.held.lane() else { return };
+        let ext = &mut self.spine.ext;
+        if self.plan.gen == 0 {
+            let mut at = ch as i32;
+            // As deep as the desk is wide and no deeper: a tree that loops
+            // is a table caught mid-edit.
+            for _ in 0..ext.folders.len() {
+                let Some(h) = usize::try_from(at).ok().and_then(|i| ext.heard.get_mut(i)) else { return };
+                *h = true;
+                at = ext.folders.get(at as usize).copied().unwrap_or(-1);
+            }
+            return;
+        }
+        use crate::desk_plan::LaneFlags as F;
+        let n = self.plan.lanes.len().min(ext.heard_rank.len());
+        let Some(rank) = self.plan.rank_of(Slot(ch as u32)).map(|r| r as usize).filter(|r| *r < n) else { return };
+        if self.plan.lanes[rank].flags.contains(F::RETIRING) {
+            return;
+        }
+        // `heard_rank` has been read out by `fill_heard`: here it holds what
+        // the note passes through. Every rank stands in `pdc_order` after
+        // the ones its output goes to, so one walk back over it finds them.
+        ext.heard_rank[..n].fill(false);
+        ext.heard_rank[rank] = true;
+        for r in self.plan.post.pdc_order.iter().rev() {
+            let r = *r as usize;
+            if ext.heard_rank.get(r) != Some(&true) {
+                continue;
+            }
+            if let Some(h) = self.plan.lanes.get(r).and_then(|l| ext.heard.get_mut(l.slot.0 as usize)) {
+                *h = true;
+            }
+            for to in self.plan.post.pdc_main.row(r) {
+                if let Some(on) = ext.heard_rank.get_mut(*to as usize) {
+                    *on = true;
+                }
+            }
+        }
+    }
+
     /// **A knob edit's seat, and the lane it must still be** (design 7.5).
     /// `None` for a rack no seat answers to, or a lane edit whose slot holds
     /// no lane of the edit's generation.
@@ -15659,8 +15752,12 @@ impl Renderer {
             self.read_folder_tree();
             self.publish_latency();
             let muted = self.muted_now(muted);
+            // **The note a hand holds down in an editor**, before anybody
+            // asks who is heard, because its lane is (`open_for_held`).
+            self.run_held(n, rolling);
             // **Who is heard, once, for every walk below.**
             self.fill_heard(muted, soloed);
+            self.open_for_held();
             if flush && self.live_sounding != 0 {
                 // **Not a lane reading its own part behind the song, while it
                 // listens** (`plan_live_lanes`): its live pitches end through
@@ -17091,7 +17188,8 @@ impl Renderer {
             .preview
             .as_deref()
             .is_some_and(|c| self.preview_pos < c.frames());
-        let live = self.live_struck || preview || self.room_tracking;
+        // A held note is somebody playing (`held_note`).
+        let live = self.live_struck || preview || self.room_tracking || self.held.lane().is_some();
         let peak = if self.motor.holding() {
             out[..n].iter().fold(0.0f32, |m, s| m.max(s.abs()))
         } else {
@@ -18091,11 +18189,16 @@ impl Renderer {
                     &mut self.clip_room,
                 );
             }
+            // **And a note held on it from an editor**, where the clip would
+            // be: the lane pass has stood aside for this rack.
+            let held = self.held.lane().filter(|l| takes_rack && *l == lane).is_some();
             for i in 0..n {
                 self.monitor_fades[input][0] = glide(self.monitor_fades[input][0], target, self.gain_coeff);
                 for c in 0..TAP_CHANNELS {
                     let col = dev_col(c.min(width - 1));
-                    let clip = if merge_clip {
+                    let clip = if held {
+                        self.held.out().get(c.min(1)).and_then(|r| r.get(i)).copied().unwrap_or(0.0)
+                    } else if merge_clip {
                         self.clip_room
                             .get(c.min(1))
                             .and_then(|r| r.get(i))
@@ -18229,7 +18332,13 @@ impl Renderer {
                     // twice over different sums, and a stateful chain run
                     // twice is two INSTANCES of every plugin on the lane.
                     // That is the real price, and it is not worth paying here.
-                    if monitoring || !clip_on_lane {
+                    //
+                    // **Nor for a muted strip while a note is held on it from
+                    // an editor**: the room withholds everything it carries
+                    // with its mute, the note too, and nobody hears its input
+                    // meanwhile. The lane pass plays the note then.
+                    let held_past_the_mute = !audible && self.held.lane() == Some(lane);
+                    if (monitoring || !clip_on_lane) && !held_past_the_mute {
                         self.spine.ext.room_rack.insert(strip.index());
                     }
                     // **Still inside the `!is_folder` arm opened above**, and
@@ -22653,6 +22762,7 @@ impl Renderer {
                     })
                 }))
             || self.shared.lanes.get(ch).audition.load(Ordering::Relaxed) != u32::MAX
+            || self.held.lane() == Some(ch)
             // A window open on one of its bays: a hosted instrument there
             // runs (`hosted_live`), so the lane is visited to say so.
             || self.shared.lanes.get(ch).editors.load(Ordering::Relaxed) != 0
@@ -22981,7 +23091,10 @@ impl Renderer {
                     // reconciled against the playhead once a chunk - the key
                     // is held, not scheduled - and there is no such thing for
                     // a span the playhead has not reached yet.
-                    let held = self.shared.lanes.get(ch).audition.load(Ordering::Relaxed) != u32::MAX;
+                    let held = self.shared.lanes.get(ch).audition.load(Ordering::Relaxed) != u32::MAX
+                        // So does a note held from an editor, which is
+                        // written for this chunk alone.
+                        || self.held.lane() == Some(ch);
                     // A bus renders nothing in the lane walk, ahead or not.
                     if self.spine.ext.buses.contains(ch) {
                         continue;
@@ -23914,7 +24027,11 @@ impl Renderer {
                 // beneath: a lane with a clip on it and an EMPTY bay still has
                 // to walk the fold, or the timeline goes silent the moment the
                 // last plugin is pulled out of the strip.
-                let has_audio = self.spine.ext.clip_lanes.contains(ch);
+                //
+                // A note held on it from an editor is audio like the clip it
+                // was cut from.
+                let holding = self.held.lane() == Some(ch);
+                let has_audio = self.spine.ext.clip_lanes.contains(ch) || holding;
                 // **A HOSTED instrument runs while the song rolls, and while
                 // its window is open** (the owner's ruling, 2026-11-04). A
                 // third-party instrument can play on its own: Superior
@@ -24019,6 +24136,7 @@ impl Renderer {
                         || lane.loud
                         || self.spine.ext.receives.contains(ch)))
                     || auditioning
+                    || holding
                     || !lane_notes.is_empty()
                     || !lane_controls.is_empty()
                     // **A cue wakes it** as a note does: a pedal moved inside
@@ -24201,7 +24319,7 @@ impl Renderer {
                     // `audition_rang` and not the `Shared` cell: the cell is the
                     // key-DOWN level, and the lane keeps rendering through the
                     // release tail.
-                    if auditioning {
+                    if auditioning || holding {
                         self.spine.ext.probe_walk_pins.insert(ch);
                     }
                     // The built-in and Keys seats, kept apart because the fix is
@@ -24334,6 +24452,7 @@ impl Renderer {
                 key_prev_frames: self.spine.desk.key_prev_frames,
                 stride: self.spine.capacity() * 2,
                 controls: &self.controls,
+                held: self.held.lane().map(|ch| (ch, self.held.out())),
             };
             let stems_dry = self.stems_dry;
             let keys_live = self.keys_live;
@@ -28021,6 +28140,8 @@ pub struct Engine {
     inst_rate: f32,
     preview_to_audio: Producer<Option<Arc<tangent_record::decode::Clip>>>,
     preview_from_audio: Consumer<Option<Arc<tangent_record::decode::Clip>>>,
+    /// The held note's door (`hold_note`).
+    held_door: crate::held_note::HeldDoor,
     /// **Each pick's capture ring, as the host knows it**, by `PickId`: built
     /// when the pick's track is armed and sent on the op ring, taken home
     /// when it is not (design 7.12: capture rings are per ARMED pick, not
@@ -29880,6 +30001,7 @@ impl Engine {
             RingBuffer::<Option<Arc<tangent_record::decode::Clip>>>::new(2);
         let (preview_retiring, preview_from_audio) =
             RingBuffer::<Option<Arc<tangent_record::decode::Clip>>>::new(2);
+        let (held_door, held) = crate::held_note::pair(f64::from(rate), MAX_BLOCK as usize);
         // **No capture ring and no stem ring, until something is armed**
         // (design 7.12, memory sized by use). There were thirty-two capture
         // rings of four seconds each, one per input the engine might ever
@@ -30009,6 +30131,7 @@ impl Engine {
             preview_retiring,
             preview: None,
             preview_pos: 0,
+            held,
             dx7_incoming,
             dx7_retiring,
             keys_incoming,
@@ -30250,6 +30373,7 @@ impl Engine {
             inst_rate: rate as f32,
             preview_to_audio,
             preview_from_audio,
+            held_door,
             captures: std::collections::BTreeMap::new(),
             pick_capacity: FIRST_PICKS,
             capturing: RefCell::new(std::collections::BTreeSet::new()),
@@ -31588,6 +31712,41 @@ impl Engine {
         if let Some(cell) = self.shared.lanes.cells(slot.0 as usize).map(|l| &l.audition) {
             cell.store(key.map_or(u32::MAX, u32::from), Ordering::Relaxed);
         }
+    }
+
+    /// **Say which press of an editor's held note stands**, 0 for none
+    /// (`held_note`). A LEVEL, to be said again once a frame for as long as
+    /// it stands: one that goes unsaid ends by itself. A press's number is
+    /// its own and is never used again.
+    pub(crate) fn hold(&self, press: u32) {
+        self.shared.held.store(press, Ordering::Release);
+        self.shared.held_said.fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// The press this engine was last told of: 0 on one just built, which is
+    /// how a host learns that the engine it held a note on has gone.
+    pub(crate) fn held(&self) -> u32 {
+        self.shared.held.load(Ordering::Acquire)
+    }
+
+    /// The press that sounds, as the callback last found it.
+    pub(crate) fn held_sounds(&self) -> u32 {
+        self.shared.held_sounds.load(Ordering::Relaxed)
+    }
+
+    /// **Hand over the note a press holds**, after [`Engine::hold`] has named
+    /// the press; again, for the same press, whenever its sound changes. Back
+    /// with it when the callback has not caught up: offer it again.
+    pub(crate) fn hold_note(
+        &mut self,
+        note: Arc<crate::held_note::HeldNote>,
+    ) -> Result<(), Arc<crate::held_note::HeldNote>> {
+        self.held_door.send(note)
+    }
+
+    /// Free the held notes the callback has finished with.
+    pub(crate) fn sweep_held(&mut self) {
+        self.held_door.sweep();
     }
 
     // ── the instruments' state ──────────────────────────────────────────────
@@ -37748,6 +37907,7 @@ mod tests {
             preview_retiring: RingBuffer::<Option<Arc<tangent_record::decode::Clip>>>::new(2).0,
             preview: None,
             preview_pos: 0,
+            held: crate::held_note::pair(RATE, MAX_BLOCK as usize).1,
             shared,
             timebase: Timebase::new(),
             rate: RATE,
