@@ -120,7 +120,8 @@ FreeBSD 15 on amd64.
   Tangent Analog (an analog-style synth with an arpeggiator), Tangent Sampler,
   and Tangent Drums.
 - **Effects:** EQ, Comp, Tape, Imager, Plate, Echo, Chorus, Trem, Wah,
-  Drive, Amp (a tube amp with seven pedal slots), IR (convolution, with a
+  Drive, Amp (a tube amp with a spring, a cabinet, a microphone and seven
+  pedal slots), IR (convolution, with a
   wizard that captures impulse responses from your own gear), Denoise (a
   noise reducer that learns the noise you play it) and Bitcrush.
 - **Tangent Insert** puts outboard gear in an insert slot: pick the outputs

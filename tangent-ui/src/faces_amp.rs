@@ -1688,7 +1688,7 @@ mod tests {
             let mut live = FaceLive {
                 face: crate::ports::BuiltinFace {
                     path: AMP_PATH.to_owned(),
-                    params: (0..9)
+                    params: (0..ID_CEILING as u32)
                         .map(|i| BuiltinFaceParam {
                             id: i,
                             symbol: format!("p{i}"),
