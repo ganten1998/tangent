@@ -2805,6 +2805,64 @@ fn effect_defaults() -> tangent_ui::ports::EffectDefaults {
     }
 }
 
+/// **The strips with something to play that the mix does not hear**: what a
+/// take under way is going to miss, by row.
+///
+/// `input_names` is the open inputs, by the audio rows' order, and `hosted`
+/// answers whether a row's racks hold a hosted instrument, which only the
+/// engine knows of a plugin.
+#[cfg(feature = "recorder")]
+pub(crate) fn muted_sources(
+    app: &TangentApp,
+    input_names: &[String],
+    hosted: &dyn Fn(usize) -> bool,
+) -> Vec<tangent_ui::recorder::Strip> {
+    use tangent_ui::recorder::{ChannelKind, Strip, StripRef};
+    // One of the house's instruments in any bay: a second instrument on a
+    // track plays, so one standing in its third bay is a loss too.
+    let house = |ch: usize| {
+        [
+            tangent_ui::dialogs::BUILTIN_PATH,
+            tangent_ui::dialogs::KEYS_PATH,
+            tangent_ui::dialogs::DRUMPAD_PATH,
+            crate::builtin_fx::ANALOG_PATH,
+            crate::builtin_fx::SAMPLER_PATH,
+        ]
+        .into_iter()
+        .any(|path| app.row_holds(ch, path))
+    };
+    // Every channel with something ON it, by name: a MIDI channel with an
+    // instrument, an AUDIO channel whose pick is open. An unused channel is
+    // not a loss; a piano that is loaded and muted is.
+    (0..app.desk_extent())
+        .filter(|&ch| match app.channel_kind(ch) {
+            // A plugin in its first bay, or a house instrument in any.
+            Some(ChannelKind::Midi) => crate::engine_bridge::row_instrument(app, ch).is_some() || house(ch),
+            // **Its input, or the part it plays.** An audio track plays no
+            // keyboard, but a MIDI clip on it sounds through the instrument
+            // it holds (`docs/design/arrangement-route-drag-and-any-clip.md`),
+            // so with both on it it is a source as a MIDI track is. Its
+            // first bay is as likely an effect, so the plugin there has to
+            // be an instrument, and with no clip it plays nothing.
+            Some(ChannelKind::Audio) => {
+                app.audio_ordinal(ch).and_then(|k| input_names.get(k)).is_some_and(|n| !n.is_empty())
+                    || (app
+                        .arrangement()
+                        .clips
+                        .iter()
+                        .any(|c| c.lane == ch && c.kind == tangent_ui::arrangement::ClipKind::Midi)
+                        && (house(ch) || hosted(ch)))
+            }
+            // A bus is no source: what it plays is other strips'.
+            Some(ChannelKind::Bus) | None => false,
+        })
+        // Heard by what the strip is (`TangentApp::strip_heard`): its own
+        // mute, its folder's, and the desk's solos.
+        .filter(|&ch| !app.strip_heard(StripRef::Row(ch)))
+        .map(Strip::Channel)
+        .collect()
+}
+
 /// Whether a bay's sentinel names one of the three built-in INSTRUMENTS,
 /// which the engine renders by mask in `mix_channels` and whose bay is
 /// therefore handed nothing.
@@ -17522,43 +17580,17 @@ impl DesktopApp {
         if !self.recorder.session.is_recording() {
             return None;
         }
-        use tangent_ui::recorder::Strip;
-        let mut lost: Vec<Strip> = Vec::new();
-        // Every channel with something ON it, by name: a MIDI channel with an
-        // instrument in bay 1, an AUDIO channel whose pick is open. An unused
-        // channel is not a loss; a piano that is loaded and muted is.
-        for ch in 0..self.app.desk_extent() {
-            let strip = Strip::Channel(ch);
-            let live = match self.app.channel_kind(ch) {
-                // A plugin in its first bay, or one of the house's
-                // instruments in any bay: a second instrument on a track
-                // plays, so one standing in its third bay is a loss too.
-                Some(tangent_ui::recorder::ChannelKind::Midi) => {
-                    crate::engine_bridge::row_instrument(&self.app, ch).is_some()
-                        || [
-                            tangent_ui::dialogs::BUILTIN_PATH,
-                            tangent_ui::dialogs::KEYS_PATH,
-                            tangent_ui::dialogs::DRUMPAD_PATH,
-                            crate::builtin_fx::ANALOG_PATH,
-                            crate::builtin_fx::SAMPLER_PATH,
-                        ]
-                        .into_iter()
-                        .any(|path| self.app.row_holds(ch, path))
-                }
-                Some(tangent_ui::recorder::ChannelKind::Audio) => self
-                    .app
-                    .audio_ordinal(ch)
-                    .and_then(|k| self.recorder.input_names.get(k))
-                    .is_some_and(|n| !n.is_empty()),
-                // A bus is no source: what it plays is other strips'.
-                Some(tangent_ui::recorder::ChannelKind::Bus) | None => false,
+        let engine = self.recorder.engine.as_ref();
+        let hosted = |ch: usize| {
+            let (Some(e), Some(id)) = (engine, self.app.track_at(ch)) else {
+                return false;
             };
-            // Heard by what the strip is (`TangentApp::strip_heard`): its
-            // own mute, its folder's, and the desk's solos.
-            if live && !self.app.strip_heard(tangent_ui::recorder::StripRef::Row(ch)) {
-                lost.push(strip);
-            }
-        }
+            tangent_ui::desk_id::chain_bays().any(|(rack, bay)| {
+                let sb = tangent_ui::desk_id::SeatBay::new(tangent_ui::desk_id::Node::Track(id), rack, bay);
+                self.bridge.engine_bay(sb).and_then(|(rack, bay)| e.insert_at(rack, bay)).is_some_and(|l| l.voice)
+            })
+        };
+        let lost = muted_sources(&self.app, &self.recorder.input_names, &hosted);
         // The backing track has no strip to mute since v13 retired BACKING —
         // it plays whenever it is loaded, so it can never be "lost".
         tangent_ui::recorder::missing_from_take(&lost)

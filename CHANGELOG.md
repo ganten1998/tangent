@@ -167,6 +167,9 @@ Versions 1.x are the original Python/Qt app; 2.x is the Rust rewrite.
 - **Overlapping MIDI clips that start almost together glue as they play.**
   Where two clips with pitch bends started within one sample of each other,
   playback could follow one clip's wheel and glue the other's.
+- **A take says when it is missing a muted audio track that plays an
+  instrument.** The line that names the muted tracks a take is not hearing
+  left out an audio track whose MIDI clip plays through an instrument on it.
 
 ### Changed
 

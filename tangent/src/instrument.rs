@@ -480,6 +480,9 @@ pub struct Loaded {
     /// The rate the plugin was set up for, which is always the device's. Nothing
     /// is resampled.
     pub sample_rate: u32,
+    /// **It is an instrument and not an effect** (`Hosted::voice`): notes on
+    /// its track sound through it.
+    pub voice: bool,
 }
 
 /// The open output device.
@@ -30210,6 +30213,7 @@ impl Engine {
                 vendor: module.vendor().to_owned(),
                 channels: u16::try_from(channels).unwrap_or(u16::MAX),
                 sample_rate: self.output.sample_rate,
+                voice,
             };
         // Asked while the instance is still on this thread — the bus layout
         // crosses to the audio side with it and is never reachable again. A
@@ -30338,6 +30342,7 @@ impl Engine {
                     .to_owned(),
                 channels: u16::try_from(channels).unwrap_or(u16::MAX),
                 sample_rate: self.output.sample_rate,
+                voice,
             },
             editor_handle: None,
             lv2_bay: Some(bay),
@@ -30416,6 +30421,7 @@ impl Engine {
                 vendor: "built in".to_owned(),
                 channels: TAP_CHANNELS as u16,
                 sample_rate: self.output.sample_rate,
+                voice: spec.voice,
             },
             editor_handle: None,
             #[cfg(any(target_os = "linux", target_os = "freebsd"))]

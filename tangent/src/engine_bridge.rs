@@ -5072,6 +5072,11 @@ mod tests {
     /// sound ("an audio channel just doesn't sound them"), which an export
     /// sounded all along.
     fn instrument_on_an_audio_track(unit: &str, tag: &str, edit: impl FnOnce(&mut Settings)) -> (PathBuf, TangentApp) {
+        audio_track_holding(unit, tag, true, edit)
+    }
+
+    /// [`instrument_on_an_audio_track`], its MIDI clip there or not.
+    fn audio_track_holding(unit: &str, tag: &str, clip: bool, edit: impl FnOnce(&mut Settings)) -> (PathBuf, TangentApp) {
         let mut s = blank();
         kind(&mut s, &[0], ChannelKind::Audio);
         bay(&mut s, 0, 0, unit);
@@ -5080,11 +5085,42 @@ mod tests {
         s.rows[0].keys.patch = 2;
         edit(&mut s);
         let mut doc = Arrangement::default();
-        doc.add_clip(midi(0, &[(0.0, 60), (0.4, 64), (0.8, 67)]));
+        if clip {
+            doc.add_clip(midi(0, &[(0.0, 60), (0.4, 64), (0.8, 67)]));
+        }
         let c = Corpus { name: "audio-track-instrument", settings: s, doc, live: vec![], kits: vec![], freeze: vec![] };
         let dir = scratch(tag);
         let app = open(&c, &dir);
         (dir, app)
+    }
+
+    /// **A muted audio track that plays a part is named as a loss**, as a
+    /// muted MIDI track is: one holding an instrument and a MIDI clip, with
+    /// no input open on it. Not one whose clip has no instrument to sound
+    /// through, nor one whose instrument has no clip, nor one that is heard.
+    /// A hosted plugin counts when the engine says it is an instrument.
+    ///
+    /// Revert check, run: the audio arm of `desktop::muted_sources` asking
+    /// its input alone failed "the DX7 and a clip", `left: []`.
+    #[test]
+    fn a_muted_audio_track_that_plays_a_part_is_named_as_a_loss() {
+        use crate::desktop::muted_sources;
+        use tangent_ui::recorder::Strip;
+        let eq = EQ_PATH;
+        let lost = |tag: &str, unit: &str, hosted: bool, inputs: &[String], clip: bool, mute: bool| {
+            let (dir, app) = audio_track_holding(unit, tag, clip, |s| s.rows[0].mute = mute);
+            let out = muted_sources(&app, inputs, &|_| hosted);
+            let _ = std::fs::remove_dir_all(&dir);
+            out
+        };
+        let row = vec![Strip::Channel(0)];
+        assert_eq!(lost("loss-dx7", tangent_ui::dialogs::BUILTIN_PATH, false, &[], true, true), row, "the DX7 and a clip");
+        assert_eq!(lost("loss-analog", crate::builtin_fx::ANALOG_PATH, false, &[], true, true), row, "the Analog and a clip");
+        assert_eq!(lost("loss-hosted", eq, true, &[], true, true), row, "a hosted instrument and a clip");
+        assert_eq!(lost("loss-effect", eq, false, &[], true, true), vec![], "a clip with only an effect to sound through");
+        assert_eq!(lost("loss-empty", tangent_ui::dialogs::BUILTIN_PATH, false, &[], false, true), vec![], "an instrument with no clip");
+        assert_eq!(lost("loss-heard", tangent_ui::dialogs::BUILTIN_PATH, false, &[], true, false), vec![], "a track that is heard");
+        assert_eq!(lost("loss-input", eq, false, &["In 1".to_owned()], false, true), row, "an open input, as before");
     }
 
     /// **The live engine for `app`, as the host drives it**: the bridge's
