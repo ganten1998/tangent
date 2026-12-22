@@ -2005,6 +2005,49 @@ fn every_way_out_ends_a_hold_for_good() {
     assert_eq!(panel.take_held(), None);
 }
 
+/// **A hold is of a note and not of a number.** The cut that made a note
+/// undone under the hand, the note is gone and so is its sound, and nothing
+/// else is marked for it; a cut in front of it undone, it has another number
+/// and sounds on, marked where it is.
+///
+/// Revert check, performed: with the note not looked for in `listen` the half
+/// that was held goes on after the undo has joined it again.
+#[test]
+fn a_note_that_is_gone_is_not_heard_any_more() {
+    for by_key in [false, true] {
+        for (cut, held, stays) in [(1, 2, false), (0, 2, true)] {
+            let mut rig = Rig::new(vec![four()]);
+            let before = rig.arr.to_json();
+            let mid = rig.note(1, cut).center();
+            rig.double_click(mid);
+            assert_eq!(rig.edits(1).expect("a cut").notes.len(), 5);
+            rig.wait(0.5);
+            let at = rig.note(1, held).center();
+            if by_key {
+                rig.click(at);
+                rig.key_is(Key::L, true);
+            } else {
+                rig.button(at, true);
+            }
+            rig.wait(0.2);
+            let first = rig.held.clone().expect("held");
+            rig.sounding = Sounding::Press(first.press);
+            rig.arr = Arrangement::from_json(&before);
+            rig.frame(vec![]);
+            rig.wait(0.1);
+            assert_eq!(rig.held.is_some(), stays, "by key {by_key}: the note is {} the clip", if stays { "in" } else { "not in" });
+            if let Some(h) = rig.held.clone() {
+                let marked = rig.panel().press.as_ref().expect("a press").note;
+                let r = &rig.panel().scenes[&1].edits.notes[marked];
+                assert_eq!((h.press, h.note), (first.press, first.note));
+                assert_eq!([r.start, r.vowel, r.end], h.note, "another note is marked");
+            }
+            rig.arr = Arrangement::from_json(&before);
+            assert_eq!(rig.wait(0.5), stays, "by key {by_key}: it came back");
+        }
+    }
+}
+
 /// **The key hears the picked note for as long as it is down**, however often
 /// the keyboard repeats it, and the arrows are heard on it: what a hand that
 /// uses no pointer has, on the note the keyboard is on.

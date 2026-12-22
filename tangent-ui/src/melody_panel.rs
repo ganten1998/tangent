@@ -2428,8 +2428,8 @@ impl Panel {
     /// Asked anew every frame of everything a hold depends on, so there is no
     /// way out of one that has to be remembered: the button up here or
     /// outside the window, the focus gone, a question raised over it, the
-    /// clip or its Melody gone, the song set rolling. What has ended has
-    /// ended until the next press.
+    /// clip, its Melody or the note itself gone, the song set rolling. What
+    /// has ended has ended until the next press.
     fn listen(&mut self, ctx: &egui::Context, song: &Song<'_>, frame: Frame) {
         let Some(mut press) = self.press.take() else { return };
         let (down, focused, now) = ctx.input(|i| {
@@ -2446,10 +2446,18 @@ impl Panel {
             && self.menu.is_none()
             && !self.spent
             && !song.rolls
-            && self.scenes.contains_key(&press.clip)
             && Self::refusal_of(song, press.held.track).is_none();
         if !stands || (press.sounds && !focused) {
             return;
+        }
+        // **The note is the one with its place in the file, and not the one
+        // with its number**: an undo under the hand joins two notes again, or
+        // cuts one before it, and what stands at the number then is another.
+        let Some(edits) = self.scenes.get(&press.clip).map(|s| &s.edits) else { return };
+        let its = |r: &NoteRow| [r.start, r.vowel, r.end] == press.held.note;
+        if !edits.notes.get(press.note).is_some_and(its) {
+            let Some(at) = edits.notes.iter().position(its) else { return };
+            press.note = at;
         }
         let wait = if press.by == By::Key { 0.0 } else { press.since + HELD_S - now };
         if wait > 0.0 {
