@@ -6440,11 +6440,24 @@ pub(crate) struct Rack {
     wet: [Option<f32>; INSERTS],
 }
 
-/// **How long a unit takes to go into or out of circuit**, in frames: ten
+/// **How long a unit takes to go into or out of circuit**, in frames: twenty
 /// milliseconds at 48 kHz. A bypass was a cut between two different signals
 /// in the middle of a wave, which clicks under anything that is ringing, and
 /// an amp's preset throws up to seven of them at once.
-const SWITCH_FRAMES: f32 = 480.0;
+///
+/// **In two halves.** Going in, the unit is first fed, its input coming up
+/// while nobody hears it, and then crossed to; going out is the same
+/// backwards. An echo that was crossed to at once began to record in the
+/// middle of a wave, and played that edge back as a click one repeat later.
+const SWITCH_FRAMES: f32 = 960.0;
+
+/// How much of its input a unit is fed, and how much of what it answers is
+/// heard, `wet` of the way into circuit ([`SWITCH_FRAMES`]).
+fn switch_gains(wet: f32) -> (f32, f32) {
+    // Eased at both ends, so the crossing has no corner of its own.
+    let ease = |t: f32| t * t * (3.0 - 2.0 * t);
+    (ease((wet * 2.0).min(1.0)), ease((wet * 2.0 - 1.0).max(0.0)))
+}
 
 impl Rack {
     /// How many frames this rack's chain delays its output by.
@@ -13000,11 +13013,29 @@ fn run_rack(
                 }
                 continue;
             }
-        } else if p
-            .backend
-            .process_effect(planar, bay_params, host.as_ref(), frames, out, keyed)
-            .is_err()
-        {
+        } else if {
+            // While its switch is moving the unit is fed less than arrived,
+            // and what arrived is kept for the crossing below.
+            let mut arrived = [[0.0f32; MAX_BLOCK as usize]; TAP_CHANNELS];
+            let moving = from != to;
+            if moving {
+                for (keep, ch) in arrived.iter_mut().zip(planar.iter_mut()) {
+                    for (f, (k, x)) in keep.iter_mut().zip(ch[..frames].iter_mut()).enumerate() {
+                        *k = *x;
+                        *x *= switch_gains(wet_at(f + 1)).0;
+                    }
+                }
+            }
+            let refused = p.backend.process_effect(planar, bay_params, host.as_ref(), frames, out, keyed).is_err();
+            if moving {
+                for (keep, ch) in arrived.iter().zip(planar.iter_mut()) {
+                    for (k, x) in keep.iter().zip(ch[..frames].iter_mut()) {
+                        *x = *k;
+                    }
+                }
+            }
+            refused
+        } {
             // A refused block leaves the audio ALONE rather than replacing it
             // with whatever was in the output buffers: a faulted insert is a
             // channel that stops being processed, not one that starts making
@@ -13126,10 +13157,9 @@ fn run_rack(
             if from == to {
                 dst[..frames].copy_from_slice(&src[..frames]);
             } else {
-                // Its switch was just thrown: `dst` still holds what the
-                // unit was handed.
+                // Its switch was just thrown: `dst` holds what arrived.
                 for (f, (d, s)) in dst[..frames].iter_mut().zip(&src[..frames]).enumerate() {
-                    *d += wet_at(f + 1) * (s - *d);
+                    *d += switch_gains(wet_at(f + 1)).1 * (s - *d);
                 }
             }
         }
@@ -41912,6 +41942,83 @@ mod tests {
         e.set_insert_bypass(&[]);
         let back = play(&mut e, 25);
         assert!((back - squashed).abs() > 0.1, "the comp came back at the setting it left with: {back}");
+    }
+
+    /// **Going down the amp's presets under a held chord does not tick**:
+    /// every knob of the amp and its seven pedals and every footswitch, all
+    /// at once, on what is sounding, seventeen times. Around each change the
+    /// sharpest corner in the wave is of the size of the ones the two tones
+    /// make anyway.
+    ///
+    /// Measured: six times at the most. Seen to fail with the pedals' knobs
+    /// and the switches stepping, as they did (86 times, loading Ticket Gate),
+    /// and with a unit crossed to without being fed first (42 times: Parking
+    /// Level Two's echo playing back where it began to record).
+    #[test]
+    fn going_down_the_amps_presets_under_a_held_chord_does_not_tick() {
+        use tangent_ui::desk_legacy::amp_pedal_seat;
+        const HOLD: usize = 24_000;
+        let sounds = crate::factory::amp_sounds();
+        let mut e = Engine::offline(48_000, Timebase::new()).expect("offline");
+        let seats: Vec<usize> = std::iter::once(0).chain((0..7).map(|p| amp_pedal_seat(0, p))).collect();
+        let board = |s: &crate::factory::Sound| {
+            crate::board::preset_board(&s.state, |_| false).expect("a board").0
+        };
+        for (seat, path) in seats.iter().zip(
+            std::iter::once(crate::builtin_fx::AMP_PATH.to_owned()).chain(board(&sounds[0]).into_iter().map(|s| s.path)),
+        ) {
+            e.load_insert(*seat, 0, Some(Path::new(&path)), None).expect("it loads").expect("the bay reports it");
+        }
+        let chord = (0..2 * HOLD * (sounds.len() + 2))
+            .map(|i| {
+                // Both sides of a frame alike.
+                let t = (i / 2) as f64 / 48_000.0;
+                [110.0, 165.0, 277.0].iter().map(|hz| 0.07 * (std::f64::consts::TAU * hz * t).sin() as f32).sum::<f32>()
+            })
+            .collect::<Vec<f32>>();
+        let mut clip = flat_clip(0, 0.0);
+        clip.len = chord.len() as u64 / 2;
+        clip.clip = Arc::new(tangent_record::decode::Clip { samples: chord, rate: 48_000, source: PathBuf::from("chord.wav") });
+        e.set_clips(vec![clip]);
+        e.set_transport(1, 0);
+        e.set_rolling(true);
+        let mut got: Vec<f32> = Vec::new();
+        let mut hops = Vec::new();
+        for s in &sounds {
+            let board = board(s);
+            let spelled = std::iter::once(&s.values).chain(board.iter().map(|p| &p.values));
+            for (seat, values) in seats.iter().zip(spelled) {
+                let spec = e.builtin_insert(*seat, 0).expect("a unit").0;
+                for (symbol, v) in values {
+                    let id = spec.params.iter().find(|p| p.symbol == symbol).expect("its knob").id;
+                    assert!(e.set_insert_param(*seat, 0, id, *v as f32));
+                }
+            }
+            let off: Vec<(usize, usize)> =
+                seats[1..].iter().zip(&board).filter(|(_, p)| !p.on).map(|(seat, _)| (*seat, 0)).collect();
+            e.set_insert_bypass(&off);
+            hops.push(got.len());
+            let end = got.len() + HOLD;
+            while got.len() < end {
+                let mut out = vec![0.0f32; 160 * 2];
+                e.render_offline(&mut out);
+                got.extend(out.chunks_exact(2).map(|f| f[0]));
+            }
+        }
+        let corner = |r: std::ops::Range<usize>| {
+            got[r].windows(3).map(|w| (w[0] - 2.0 * w[1] + w[2]).abs()).fold(0.0f32, f32::max)
+        };
+        let mut worst = (0.0f32, "");
+        for (at, s) in hops.iter().zip(&sounds).skip(1) {
+            let rest = corner(at - 6_000..at - 8).max(corner(at + HOLD - 6_000..at + HOLD - 8));
+            assert!(rest > 1.0e-5, "nothing was sounding before {}", s.name);
+            let there = corner(at - 8..at + HOLD - 6_000) / rest;
+            println!("to {:<20} {there:.2}", s.name);
+            if there > worst.0 {
+                worst = (there, s.name);
+            }
+        }
+        assert!(worst.0 < 8.0, "loading {} ticked: {:.1} times the chord's own corner", worst.1, worst.0);
     }
 
     // ── the clip and its lane's rack ───────────────────────────────────────

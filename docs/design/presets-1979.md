@@ -45,8 +45,9 @@ not name stands at its default, so files go both ways between builds
   stood when the key was pressed, so a knob turned after the load is still
   turned after an undo and a redo.
 - **Nothing clicks.** The amp's own knobs always travelled; the seven pedals'
-  now do too, over 480 frames, and so does the switch of any of our units
-  that answers its input at once. A pedal that is swapped for another changes
+  now do too, over 480 frames. The switch of any of our units that answers
+  its input at once takes 960: the unit is fed first and heard second, so an
+  echo does not begin to record in the middle of a wave. A pedal that is swapped for another changes
   over as it does by hand.
 - **A preset with no board** (saved before this) turns the amp and leaves the
   pedals alone.

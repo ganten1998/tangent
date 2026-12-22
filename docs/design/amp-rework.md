@@ -195,6 +195,5 @@ to the board and to undo, and the seventeen with their measurements are in
 
 Two things a load asked of the pedals hold for a hand on them too. A pedal's
 knob travels to where it is put over 480 frames instead of stepping there at
-the next block, and its footswitch fades over the same time instead of
-cutting. And a knob turned on a pedal that is off, or on an amp that is
+the next block, and its footswitch fades over 960 instead of cutting. And a knob turned on a pedal that is off, or on an amp that is
 bypassed, is where it was left when it comes back on.
