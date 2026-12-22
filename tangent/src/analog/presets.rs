@@ -116,8 +116,8 @@ const fn voices(n: u32) -> f32 {
     (n - 1) as f32 / 15.0
 }
 
-/// **What a preset folder that keeps no stamp has had already.** Until
-/// 5.3.0 the whole set was written the first time the folder was made and
+/// **What a preset folder that keeps no stamp has had already.** Up to and
+/// with 5.3.0 the whole set was written the first time the folder was made and
 /// nothing noted, so a folder found without a stamp was given these, by
 /// these names, and one that is missing from it was deleted by somebody.
 /// History, not a list to keep up: a preset added below is new to every such
