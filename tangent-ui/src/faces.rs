@@ -5147,7 +5147,7 @@ mod tests {
     fn a_preset_row_says_what_it_is_on_hover_and_loads_as_before() {
         let line = "the two speakers trading every chord";
         let rows = vec![
-            PresetRow { name: "Night Harbour".to_owned(), path: "/p/night".to_owned(), about: line.to_owned() },
+            PresetRow { name: "Night Harbour".to_owned(), path: "/p/night".to_owned(), about: line.to_owned(), ..Default::default() },
             PresetRow { name: "My Own".to_owned(), path: "/p/own".to_owned(), ..Default::default() },
         ];
         for verbs in [FACE_VERBS, KEYS_VERBS] {
