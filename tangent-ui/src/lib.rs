@@ -55,6 +55,9 @@ pub mod keys;
 pub mod melody;
 pub mod menu;
 pub mod midi_event;
+/// Small moulded parts, lit from above: the transport row's buttons and the
+/// theory view's frames.
+mod moulded;
 /// The app's important messages, said in the corner of the window rather than
 /// in a child window that has to win a z-order fight to be seen.
 pub mod notify;
