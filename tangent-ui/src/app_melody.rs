@@ -342,7 +342,6 @@ impl MelodySong {
             tempo: &self.tempo,
             meter: &self.meter,
             at_s: app.recorder.position_s,
-            rolling: app.recorder.playing,
             flats: app.settings.prefer_flats,
             dress: app.melody_dress(dark),
         }

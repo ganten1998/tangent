@@ -68,8 +68,18 @@ pub const WINDOW_SIZE: Vec2 = Vec2::new(980.0, 560.0);
 const ACROSS_S: (f64, f64) = (0.25, 600.0);
 /// The least and the most semitones up it.
 const KEYS_SHOWN: (f32, f32) = (6.0, 72.0);
-/// How far the hand travels before a press is a drag, points.
-const DEAD: f32 = 4.0;
+/// How far the hand travels before a press is a drag, points. As far as egui
+/// lets a click slip and no nearer (`InputOptions::max_click_dist`, which a
+/// test holds it to): with less, one release was the end of a drag and the
+/// second click of a pair, and a double click was a pitch put somewhere and
+/// a cut.
+const DEAD: f32 = 6.0;
+/// How near to where it began a drag has come home, points. Less than
+/// [`DEAD`], or a semitone was out of reach where a row is as low as that.
+const HOME: f32 = 4.0;
+/// How much of a note a clip must play for it to be one of the clip's,
+/// seconds: a cut on a note's edge is a rounding away from it.
+const SLIVER_S: f64 = 1.0e-3;
 /// How much of a note's end is the end and not the note, points.
 const EDGE: f32 = 6.0;
 /// The finest pitch a hand asks for with Alt held, cents.
@@ -168,13 +178,17 @@ fn steps_between(a: f32, b: f32, key: &KeyScale) -> i32 {
 pub struct PitchMove {
     /// How far the note under the hand goes, cents.
     pub cents: i32,
-    /// With a key, how many of its degrees that is: the notes that go along
-    /// go by as many, and stay as far off them as they were sung.
+    /// For a move that snaps, how many degrees that is, or semitones where
+    /// the track has no key: the notes that go along go by as many, and stay
+    /// as far off them as they were sung.
     pub steps: Option<(i32, KeyScale)>,
     /// Put where the hand let go and nowhere rounder, so the pitch macro is
     /// told to leave it there.
     pub free: bool,
 }
+
+/// What a track without a key counts its steps in: every semitone.
+const EVERY_SEMITONE: KeyScale = KeyScale { tonic: 0, mode: Mode::Chromatic };
 
 /// **A drag of a note centred at `from_c`, by `dy_c` cents.** It lands on the
 /// key, or on a semitone without one; `free` puts it wherever the hand is.
@@ -183,11 +197,10 @@ pub fn drag_pitch(from_c: f64, dy_c: f64, key: Option<KeyScale>, free: bool) -> 
     if free {
         return PitchMove { cents: dy_c.round() as i32, steps: None, free: true };
     }
-    let to = scale::target_c((from_c + dy_c) as f32, key.as_ref());
-    let steps = key
-        .filter(|k| k.mode != Mode::Chromatic)
-        .map(|k| (steps_between(scale::target_c(from_c as f32, Some(&k)), to, &k), k));
-    PitchMove { cents: (f64::from(to) - from_c).round() as i32, steps, free: false }
+    let key = key.unwrap_or(EVERY_SEMITONE);
+    let to = scale::target_c((from_c + dy_c) as f32, Some(&key));
+    let steps = steps_between(scale::target_c(from_c as f32, Some(&key)), to, &key);
+    PitchMove { cents: (f64::from(to) - from_c).round() as i32, steps: Some((steps, key)), free: false }
 }
 
 /// How far an arrow sends a note.
@@ -508,6 +521,8 @@ struct Seen {
     /// The draft in the hand, by the panel's count of its changes; 0 for none.
     draft: u64,
     warm: bool,
+    /// The frame of the panel's this was found true on ([`Maps::frame`]).
+    frame: u64,
 }
 
 /// **What is known of one clip**: its edits, what the plan makes of them, and
@@ -568,6 +583,10 @@ struct Maps<'a> {
     tempo: &'a TempoMap,
     meter: &'a MeterMap,
     count: u64,
+    /// The panel's count of its frames. The document cannot change inside one,
+    /// so a clip's entry is compared once in each and not once a refresh: the
+    /// comparison is of every note the clip has.
+    frame: u64,
 }
 
 impl Scene {
@@ -606,37 +625,40 @@ impl Scene {
         let heard = same_curves(&self.analysis, analysis) && Arc::ptr_eq(&self.analysis.notes, &analysis.notes);
         let place = (clip.start_s, clip.offset_s, clip.stretch, clip.warp_rate);
         let count = draft.map_or(0, |d| d.1);
-        let stands = heard
-            && self.seen.as_ref().is_some_and(|s| {
-                s.entry.as_ref() == entry
-                    && s.place == place
-                    && s.warp == clip.warp
-                    && s.macros == *macros
-                    && (s.maps, s.draft, s.warm) == (maps.count, count, self.warm)
-            });
-        if stands {
-            return;
+        let read = heard && self.seen.as_ref().is_some_and(|s| s.frame == maps.frame || s.entry.as_ref() == entry);
+        if let Some(s) = self.seen.as_mut().filter(|_| read) {
+            s.frame = maps.frame;
+            let stands = s.place == place
+                && s.warp == clip.warp
+                && s.macros == *macros
+                && (s.maps, s.draft, s.warm) == (maps.count, count, self.warm);
+            if stands {
+                return;
+            }
         }
         if !heard {
             self.warm &= same_curves(&self.analysis, analysis);
             self.analysis = Arc::clone(analysis);
             self.levels.clear();
-            self.seen = None;
         }
-        if self.seen.as_ref().is_none_or(|s| s.entry.as_ref() != entry) {
+        let entry = if read {
+            self.seen.take().and_then(|s| s.entry)
+        } else {
             let read = melody::edits(clip);
             self.newer = melody::is_newer(entry, read.is_some());
             self.edits = read.unwrap_or_else(|| ClipEdits::snapshot_from(analysis));
-        }
+            entry.cloned()
+        };
         self.map = ClipMap::new(clip, analysis.rate, analysis.frames);
         self.seen = Some(Seen {
-            entry: entry.cloned(),
+            entry,
             place,
             warp: clip.warp.clone(),
             macros: macros.clone(),
             maps: maps.count,
             draft: count,
             warm: self.warm,
+            frame: maps.frame,
         });
         let rows = draft.map_or(&self.edits, |d| d.0);
         self.plan = if self.newer {
@@ -690,6 +712,15 @@ impl Scene {
         let a = self.bars.partition_point(|b| b.sung[2].max(b.to[2]) < from);
         let b = self.bars.partition_point(|b| b.sung[0].min(b.to[0]) <= to);
         a..b.max(a)
+    }
+
+    /// **The notes one pass of the clip plays** between two seconds of the
+    /// song, where the plan has put them. A trim leaves the rest of the file's
+    /// notes in the scene, before the pass and after it, neither drawn nor
+    /// heard.
+    fn played(&self, (by, start, end): (f64, f64, f64), from: f64, to: f64) -> impl Iterator<Item = usize> + '_ {
+        let (t0, t1) = (start.max(from) - by + SLIVER_S, end.min(to) - by - SLIVER_S);
+        self.bars_in(t0, t1).filter(move |i| self.bars[*i].to[2] > t0 && self.bars[*i].to[0] < t1)
     }
 
     /// How far the plan moves the pitch at a hop, cents.
@@ -749,6 +780,21 @@ impl Axis {
         let keys = self.keys.clamp(KEYS_SHOWN.0, KEYS_SHOWN.1);
         Self { top: self.top.clamp(keys, 128.0), keys }
     }
+}
+
+/// **The height of tracks laid over each other**: the picked one's notes, and
+/// any other track's that leave those most of it, the nearest first. Fitted to
+/// the picked one alone, a harmony over it opened half out of sight.
+fn over_each_other(mine: (f64, f64), tracks: &[(TrackId, f64, f64)]) -> Axis {
+    let wide = |(low, high): (f64, f64)| Axis::fit(low, high).keys;
+    let mut all: Vec<(f64, f64)> = tracks.iter().map(|t| (t.1.min(mine.0), t.2.max(mine.1))).collect();
+    all.sort_by(|a, b| wide(*a).total_cmp(&wide(*b)));
+    let fits = |at: &(f64, f64), more: &(f64, f64)| {
+        let both = (at.0.min(more.0), at.1.max(more.1));
+        (wide(both) * 0.6 <= wide(mine)).then_some(both)
+    };
+    let (low, high) = all.iter().fold(mine, |at, more| fits(&at, more).unwrap_or(at));
+    Axis::fit(low, high).held()
 }
 
 /// The part of the song across the window.
@@ -1013,7 +1059,6 @@ pub struct Song<'a> {
     pub tempo: &'a TempoMap,
     pub meter: &'a MeterMap,
     pub at_s: f64,
-    pub rolling: bool,
     pub flats: bool,
     pub dress: Dress,
 }
@@ -1052,6 +1097,9 @@ fn paint_rows(p: &Painter, st: &Stage, key: Option<KeyScale>, song: &Song<'_>) {
     let (face, ink) = (song.dress.face(), song.dress.ink());
     let key = key.filter(|k| k.mode != Mode::Chromatic);
     let shade = Color32::from_black_alpha(if wants_light_ink(face) { 56 } else { 22 });
+    // A white key is light on every theme. It was the ink, which on a pale one
+    // is dark, and the column was a piano in negative.
+    let ivory = if wants_light_ink(face) { ink.gamma_multiply(0.85) } else { face::lerp(face, Color32::WHITE, 0.6) };
     let h = st.row_h();
     let (keys, roll) = (st.at.keys, st.at.roll);
     let top = (st.axis.top + 0.5).ceil() as i32;
@@ -1071,7 +1119,7 @@ fn paint_rows(p: &Painter, st: &Stage, key: Option<KeyScale>, song: &Song<'_>) {
         if home {
             p.rect_filled(row(roll), 0.0, ink.gamma_multiply(0.05));
         }
-        let plate = if is_black(s) { Color32::from_rgb(0x1A, 0x16, 0x12) } else { ink.gamma_multiply(0.85) };
+        let plate = if is_black(s) { Color32::from_rgb(0x1A, 0x16, 0x12) } else { ivory };
         let plate = if on { plate } else { face::lerp(face, plate, 0.45) };
         p.rect_filled(row(keys), 0.0, plate);
         if h >= 3.0 {
@@ -1341,8 +1389,23 @@ fn paint_notes(p: &Painter, st: &Stage, clip: u64, s: &Scene, span: (f64, f64, f
     }
 }
 
-/// The names of the notes with the room for one, over the curves so that a
-/// letter is never under a line.
+/// **How high and how low the curves run** between two points across one pass,
+/// as sung and as planned, in points; `None` where there is none to see.
+fn curves_between(st: &Stage, s: &Scene, by: f64, x0: f32, x1: f32) -> Option<(f32, f32)> {
+    let a = &s.analysis;
+    let (f0, f1) = (s.map.src_frame(st.t_at(x0) - by), s.map.src_frame(st.t_at(x1) - by));
+    let hops = |f0: f64, f1: f64| {
+        let h = |f: f64| (f.max(0.0) / a.hop_frames().max(1.0e-9)) as usize;
+        (h(f0)..(h(f1) + 2).min(a.hops())).filter(|h| a.f0_cents[*h].is_finite())
+    };
+    let sung = hops(f0, f1).map(|h| a.f0_cents[h]);
+    let planned = hops(s.moved.back(f0), s.moved.back(f1)).map(|h| a.f0_cents[h] + s.delta_at(h));
+    let (low, high) = sung.chain(planned).fold((f32::INFINITY, f32::NEG_INFINITY), |(l, h), c| (l.min(c), h.max(c)));
+    (low <= high).then(|| (st.y_of(f64::from(high)), st.y_of(f64::from(low))))
+}
+
+/// The names of the notes with the room for one, over its bar or under it,
+/// whichever is the nearer place that no curve runs through.
 fn paint_names(p: &Painter, st: &Stage, s: &Scene, span: (f64, f64, f64), hand: &Brush<'_>) {
     if !hand.front || st.row_h() < 9.0 {
         return;
@@ -1351,10 +1414,16 @@ fn paint_names(p: &Painter, st: &Stage, s: &Scene, span: (f64, f64, f64), hand: 
     for b in s.bars[s.bars_in(from - by, to - by)].iter().filter(|b| !b.ghost) {
         let r = st.bar(b.to[0], b.to[2], by, b.to_c, b.level);
         let left = st.x_of(b.to[1] + by).max(r.left());
-        if r.right() - left >= 34.0 {
-            let at = Pos2::new(left + 6.0, r.top() - 1.0);
-            p.text(at, Align2::LEFT_BOTTOM, pitch_word(b.to_c, hand.flats), font(8.5), hand.ink.gamma_multiply(0.75));
+        if r.right() - left < 34.0 {
+            continue;
         }
+        let ink = hand.ink.gamma_multiply(0.75);
+        let word = p.layout_no_wrap(pitch_word(b.to_c, hand.flats), font(8.5), ink);
+        let x = left + 6.0;
+        let (high, low) = curves_between(st, s, by, x - 2.0, x + word.size().x + 2.0).unwrap_or((r.top(), r.bottom()));
+        let (over, under) = (r.top().min(high - 1.0) - 1.0, r.bottom().max(low + 1.0) + 1.0);
+        let up = r.top() - over <= under - r.bottom() && over - word.size().y >= st.at.roll.top();
+        p.galley(Pos2::new(x, if up { over - word.size().y } else { under }), word, ink);
     }
 }
 
@@ -1420,6 +1489,10 @@ enum Way {
     Time,
 }
 
+/// Where a drag has the hand, whether it is free of the magnet, and what the
+/// window showed and was set to then.
+type Aim = (Pos2, bool, View, Axis, Prefs);
+
 /// What the hand is on.
 #[derive(Debug, Clone)]
 enum Grab {
@@ -1436,6 +1509,9 @@ enum Grab {
         /// A press on one of several picked notes picks it alone if nothing
         /// is dragged; a drag takes them all.
         alone: bool,
+        /// What the draft was last worked out from. A hand held still asks
+        /// for nothing new, and a new draft is a new plan of the whole clip.
+        aim: Option<Aim>,
     },
     Marquee { lane: usize, t: f64, c: f64, press: Pos2, base: Selection },
     /// Scrubbing, with the line last asked for.
@@ -1447,6 +1523,9 @@ enum Grab {
 #[derive(Debug, Clone, Copy)]
 struct Hand {
     at: Option<Pos2>,
+    /// Where the button went down, which a quick hand may have left within
+    /// the frame.
+    from: Option<Pos2>,
     /// Pressed on this frame.
     first: bool,
     second: bool,
@@ -1460,6 +1539,7 @@ impl Hand {
         use egui::PointerButton as B;
         ctx.input(|i| Self {
             at: i.pointer.interact_pos(),
+            from: i.pointer.press_origin(),
             first: i.pointer.primary_pressed(),
             second: i.pointer.button_pressed(B::Secondary),
             middle: i.pointer.button_pressed(B::Middle),
@@ -1491,9 +1571,12 @@ enum Holder {
 #[derive(Debug, Clone)]
 struct Draft {
     holder: Holder,
+    /// The track it is of, which stands whatever is picked meanwhile.
+    track: TrackId,
     began: BTreeMap<u64, ClipEdits>,
     now: BTreeMap<u64, ClipEdits>,
-    macros: Option<(TrackId, TrackMacros)>,
+    /// The track's macros as they were, and as the hand has them.
+    macros: Option<(TrackMacros, TrackMacros)>,
     /// The macro of the picked notes a dial is turning.
     dial: Option<Macro>,
     /// A count that is new with every change, for the scenes to compare.
@@ -1609,8 +1692,14 @@ pub struct Panel {
     warming: Option<(u64, Arc<Analysis>, mpsc::Receiver<Drifts>)>,
     /// To be fitted to its notes once they are known.
     unfitted: bool,
-    /// The playhead was in view when last looked at.
-    followed: bool,
+    /// The first of the tracks with a lane, when there is not the room for
+    /// all of them. Kept, so the lanes stand still under a press on one.
+    first: usize,
+    /// The gesture in the hand was ended from outside, and the button is
+    /// still down: what it is on answers nothing until it is let go.
+    spent: bool,
+    /// How many frames it has drawn: [`Maps::frame`].
+    frames: u64,
     /// Where the hand was last, for the readout.
     hand: Pos2,
     /// A dial's reading is being typed into, so no key is anybody else's.
@@ -1643,7 +1732,9 @@ impl Panel {
             maps: (song.tempo.clone(), song.meter.clone(), 1),
             warming: None,
             unfitted: true,
-            followed: false,
+            first: 0,
+            spent: false,
+            frames: 0,
             hand: Pos2::ZERO,
             typing: false,
             focused: None,
@@ -1686,6 +1777,12 @@ impl Panel {
         self.grab.is_some()
     }
 
+    /// A gesture of any kind is in the hand.
+    #[cfg(test)]
+    pub(crate) fn holds(&self) -> bool {
+        self.draft.is_some()
+    }
+
     /// The pitches a track is shown at.
     fn axis_of(&self, track: TrackId) -> Axis {
         if self.prefs.stacked { self.axes.get(&track).copied().unwrap_or(self.axis) } else { self.axis }
@@ -1702,15 +1799,16 @@ impl Panel {
         }
     }
 
-    /// Where things are now. Stacked, every track gets a lane, or the ones
-    /// around the picked one when there is not the room for all.
+    /// Where things are now. Stacked, every track gets a lane, or as many as
+    /// there is room for with the picked one among them: the ones that had a
+    /// lane last, moved along no further than that takes.
     fn sight(&self, song: &Song<'_>, rect: Rect) -> Sight {
         let shown = song.tracks.len();
         let stacked = self.prefs.stacked && shown > 1;
         let lanes = if stacked {
             let fit = Layout::lanes_that_fit(rect).min(shown);
             let at = song.tracks.iter().position(|t| t.id == self.track).unwrap_or(0);
-            let first = at.saturating_sub(fit / 2).min(shown - fit);
+            let first = self.first.min(at).max((at + 1).saturating_sub(fit)).min(shown - fit);
             first..first + fit
         } else {
             0..1
@@ -1726,14 +1824,20 @@ impl Panel {
     /// The macros the window draws by: the hand's while a dial is turning.
     fn macros(&self, doc: &MelodyDoc, track: TrackId) -> TrackMacros {
         match &self.draft {
-            Some(Draft { macros: Some((t, m)), .. }) if *t == track => m.clone(),
+            Some(Draft { track: t, macros: Some((_, m)), .. }) if *t == track => m.clone(),
             _ => melody::macros(doc, track),
         }
     }
 
     /// **Why the picked track is not to be edited**, in words, or `None`.
     fn refusal(&self, song: &Song<'_>) -> Option<&'static str> {
-        let t = song.track(self.track)?;
+        Self::refusal_of(song, self.track)
+    }
+
+    /// Why a track is not to be edited. One that has no Melody any more has
+    /// nobody to say it to, and is not to be written either.
+    fn refusal_of(song: &Song<'_>, track: TrackId) -> Option<&'static str> {
+        let Some(t) = song.track(track) else { return Some("") };
         let entry = song.arrangement.extra.get(melody::KEY);
         if melody::is_newer(entry, entry.and_then(MelodyDoc::from_value).is_some()) {
             return Some("A newer Tangent wrote this song's Melody settings. They are kept as they are and cannot be changed here.");
@@ -1760,12 +1864,20 @@ impl Panel {
         let here = |clip: u64| song.arrangement.clips.iter().any(|c| c.id == clip && Some(c.lane) == lane);
         self.selected.0.retain(|clip, _| here(*clip));
         let cold = self.refresh_scenes(song, doc);
-        // A draft is of the rows the document had. When those went (an undo, a
-        // cut on the timeline) there is nothing left to finish.
-        let stale = |d: &Draft| d.began.iter().any(|(id, was)| !here(*id) || self.scenes.get(id).is_none_or(|s| s.edits != *was));
+        // A draft is of the rows and the macros the document had, on a track
+        // that may be edited. When those went (an undo, a cut on the timeline,
+        // a freeze) there is nothing left to finish. A track's draft holds all
+        // of its macros, so one kept past an undo of its key would write the
+        // key again.
+        let stale = |d: &Draft| {
+            d.began.iter().any(|(id, was)| !here(*id) || self.scenes.get(id).is_none_or(|s| s.edits != *was))
+                || d.macros.as_ref().is_some_and(|m| m.0 != melody::macros(doc, d.track))
+                || Self::refusal_of(song, d.track).is_some()
+        };
         if self.draft.as_ref().is_some_and(stale) {
             self.draft = None;
             self.grab = None;
+            self.spent = ctx.input(|i| i.pointer.any_down());
             self.refresh_scenes(song, doc);
         }
         self.warm_up(ctx, cold);
@@ -1796,7 +1908,7 @@ impl Panel {
                     self.scenes.remove(&clip.id);
                     continue;
                 };
-                let maps = Maps { tempo: &self.maps.0, meter: &self.maps.1, count: self.maps.2 };
+                let maps = Maps { tempo: &self.maps.0, meter: &self.maps.1, count: self.maps.2, frame: self.frames };
                 let draft = self.draft.as_ref().and_then(|d| Some((d.now.get(&clip.id)?, d.turn)));
                 let scene = self.scenes.entry(clip.id).or_insert_with(|| Scene::new(clip, a));
                 scene.refresh(clip, a, &macros, maps, draft);
@@ -1858,26 +1970,30 @@ impl Panel {
         }
     }
 
-    /// Fit the height to the picked track's notes in view, and stacked, each
-    /// lane to its own.
+    /// Fit the height to the notes each track plays in view: stacked, each
+    /// lane to its own, and overlaid, to the picked track's and as many of the
+    /// others' as leave those most of the height.
     fn fit_height(&mut self, song: &Song<'_>) {
+        let (from, to) = (self.view.start_s, self.view.end_s());
         let mut lanes = Vec::new();
         for t in song.tracks {
             let (mut low, mut high) = (f64::INFINITY, f64::NEG_INFINITY);
-            for s in song.clips_of(t.lane).filter_map(|c| self.scenes.get(&c.id)) {
-                for b in s.bars.iter().filter(|b| b.to[2] >= self.view.start_s && b.to[0] <= self.view.end_s()) {
+            for clip in song.clips_of(t.lane) {
+                let Some(s) = self.scenes.get(&clip.id) else { continue };
+                for b in passes(clip, from, to).flat_map(|pass| s.played(pass, from, to)).map(|i| &s.bars[i]) {
                     low = low.min(b.sung_c.min(b.to_c));
                     high = high.max(b.sung_c.max(b.to_c));
                 }
             }
             if low <= high {
-                lanes.push((t.id, Axis::fit(low, high).held()));
+                lanes.push((t.id, low, high));
             }
         }
-        for (id, axis) in lanes {
-            self.axes.insert(id, axis);
+        let mine = lanes.iter().find(|l| l.0 == self.track).copied();
+        for &(id, low, high) in &lanes {
+            self.axes.insert(id, Axis::fit(low, high).held());
             if id == self.track {
-                self.axis = axis;
+                self.axis = over_each_other(mine.map_or((low, high), |m| (m.1, m.2)), &lanes);
                 // Until the clip is heard to its end, there may be more.
                 let lane = song.track(id).map_or(usize::MAX, |t| t.lane);
                 self.unfitted = song.clips_of(lane).filter_map(|c| self.scenes.get(&c.id)).any(|s| !s.analysis.done);
@@ -1893,6 +2009,13 @@ impl Panel {
         let clip = song.clips_of(song.track(self.track).expect("a track").lane).next().expect("a clip");
         let b = self.scenes[&clip.id].bars[i];
         (stage.bar(b.to[0], b.to[2], 0.0, b.to_c, b.level), stage.row_h())
+    }
+
+    /// Turn to a track as a press on its tab does.
+    #[cfg(test)]
+    pub(crate) fn go_to_for_test(&mut self, track: TrackId) {
+        (self.track, self.unfitted) = (track, true);
+        self.selected.clear();
     }
 
     /// Nothing is being worked out beside the window, and nothing waits to be.
@@ -1918,9 +2041,9 @@ impl Panel {
     }
 
     /// Take up a new draft, worked out from `began`.
-    fn hold(&mut self, holder: Holder, began: BTreeMap<u64, ClipEdits>, now: BTreeMap<u64, ClipEdits>, macros: Option<(TrackId, TrackMacros)>) {
+    fn hold(&mut self, holder: Holder, began: BTreeMap<u64, ClipEdits>, now: BTreeMap<u64, ClipEdits>, macros: Option<(TrackMacros, TrackMacros)>) {
         self.turns += 1;
-        self.draft = Some(Draft { holder, began, now, macros, dial: None, turn: self.turns });
+        self.draft = Some(Draft { holder, track: self.track, began, now, macros, dial: None, turn: self.turns });
     }
 
     /// What the next key or press goes on from: what the hand has done and not
@@ -1933,23 +2056,27 @@ impl Panel {
         self.begin(song).map(|b| (b.clone(), b))
     }
 
-    /// **The end of a gesture**: what it changed, as one ask, or nothing.
+    /// **The end of a gesture**: what it changed, as one ask, or nothing. And
+    /// nothing on a track that stopped being one to edit while it was held.
     fn let_go(&mut self, song: &Song<'_>, doc: &MelodyDoc) -> Option<Ask> {
         let mut d = self.draft.take()?;
         self.turns += 1;
-        let macros = d.macros.map(|(t, mut m)| {
+        if Self::refusal_of(song, d.track).is_some() {
+            return None;
+        }
+        let macros = d.macros.map(|(was, mut m)| {
             for which in MACROS {
                 let p = percent(&mut m, which);
                 *p = whole(*p);
             }
-            (t, m)
+            (was, m)
         });
         if let Some(which) = d.dial {
             // Whole percents are what is written. The dial's own fraction was
             // kept while it turned, or a slow turn would have been rounded
             // back to where it was on every frame; and a note turned to where
             // its track is follows the track again.
-            let track = macros.as_ref().map_or_else(|| melody::macros(doc, self.track), |m| m.1.clone());
+            let track = macros.as_ref().map_or_else(|| melody::macros(doc, d.track), |m| m.1.clone());
             for (id, e) in &mut d.now {
                 let notes = self.selected.of(*id);
                 let at = notes.first().and_then(|i| e.notes.get(*i)).map(|r| whole(asked(r, &track, which)));
@@ -1960,10 +2087,18 @@ impl Panel {
         for (id, now) in d.now {
             if d.began.get(&id) != Some(&now) {
                 let a = song.analysis(id)?;
-                clips.push((id, melody::kept(&now, a).cloned()));
+                let kept = melody::kept(&now, a).cloned();
+                // What the document will have when this frame is over, which is
+                // what the rest of the frame goes on from: another key in it,
+                // and the drawing, or a note let go of was drawn once more
+                // where it had been. The next frame reads the document again.
+                if let Some(s) = self.scenes.get_mut(&id) {
+                    s.edits = kept.clone().unwrap_or_else(|| ClipEdits::snapshot_from(a));
+                }
+                clips.push((id, kept));
             }
         }
-        let macros = macros.filter(|(t, m)| *m != melody::macros(doc, *t));
+        let macros = macros.filter(|(was, m)| m != was).map(|(_, m)| (d.track, m));
         (!clips.is_empty() || macros.is_some()).then_some(Ask::Write { clips, macros })
     }
 
@@ -1986,7 +2121,11 @@ impl Panel {
 
     /// What a drag of notes has come to with the hand at `p`.
     fn drag_to(&mut self, song: &Song<'_>, doc: &MelodyDoc, stage: &Stage, p: Pos2, free: bool) {
-        let Some(Grab::Notes { clip, note, part, press, t, c, way, .. }) = self.grab.clone() else { return };
+        let Some(Grab::Notes { clip, note, part, press, t, c, way, aim, .. }) = self.grab.clone() else { return };
+        let now = (p, free, self.view, stage.axis, self.prefs);
+        if self.draft.is_some() && aim == Some(now) {
+            return;
+        }
         let (dt, dc) = (stage.t_at(p.x) - t, stage.c_at(p.y) - c);
         // Measured in points of what is on screen now, so a view that moved
         // under the hand counts as the distance it is.
@@ -1995,8 +2134,8 @@ impl Panel {
             ((p - press).length() > DEAD).then_some(if part != Part::Body || dx.abs() > dy.abs() { Way::Time } else { Way::Pitch })
         });
         let Some(way) = way else { return };
-        if let Some(Grab::Notes { way: slot, .. }) = self.grab.as_mut() {
-            *slot = Some(way);
+        if let Some(Grab::Notes { way: slot, aim, .. }) = self.grab.as_mut() {
+            (*slot, *aim) = (Some(way), Some(now));
         }
         let began = match &self.draft {
             Some(d) if d.holder == Holder::Pointer => d.began.clone(),
@@ -2009,7 +2148,7 @@ impl Panel {
         let along = if way == Way::Time { dx } else { dy };
         // Back where it was taken up is not a gesture at all, however far off
         // the grid that was.
-        let home = !free && along.abs() <= DEAD;
+        let home = !free && along.abs() <= HOME;
         let from = began.get(&clip).and_then(|e| Some((e, e.notes.get(note)?)));
         if let (false, Some((e0, r0)), Some(s0)) = (home, from, self.scenes.get(&clip)) {
             let pitch = drag_pitch(centre_c(r0), dc, self.macros(doc, self.track).key, free);
@@ -2057,12 +2196,11 @@ impl Panel {
         let Some(lane) = song.track(self.track).map(|t| t.lane) else { return };
         for clip in song.clips_of(lane) {
             let Some(s) = self.scenes.get(&clip.id) else { continue };
-            for (by, from, to) in passes(clip, t0, t1) {
-                for i in s.bars_in(t0.max(from) - by, t1.min(to) - by) {
+            for pass in passes(clip, t0, t1) {
+                for i in s.played(pass, t0, t1) {
                     let b = &s.bars[i];
                     let half = 50.0 * f64::from(0.34 + 0.5 * b.level);
-                    let touches = b.to[2] + by >= t0 && b.to[0] + by <= t1 && b.to_c + half >= c0 && b.to_c - half <= c1;
-                    if touches {
+                    if b.to_c + half >= c0 && b.to_c - half <= c1 {
                         self.selected.add(clip.id, i);
                     }
                 }
@@ -2119,9 +2257,11 @@ impl Panel {
             None => return,
         };
         if !held {
+            // A click may slip a little. The cut goes where it was aimed.
+            let at = if let Some(Grab::Notes { press, .. }) = &self.grab { *press } else { self.hand };
             self.release(song, doc, m, asks);
             if frame.paired && frame.live {
-                self.slice(song, doc, sight, self.hand, asks);
+                self.slice(song, doc, sight, at, asks);
             }
         }
     }
@@ -2154,6 +2294,7 @@ impl Panel {
     /// Nothing in the hand yet: what a press takes hold of.
     #[allow(clippy::too_many_arguments)]
     fn take_hold(&mut self, ctx: &egui::Context, song: &Song<'_>, doc: &MelodyDoc, sight: &Sight, p: Pos2, hand: Hand, m: Modifiers, asks: &mut Vec<Ask>) {
+        let p = hand.from.filter(|_| hand.first).unwrap_or(p);
         if hand.first && sight.l.ruler.contains(p) {
             if let Some(stage) = self.front(song, sight) {
                 let at = self.line_at(song, stage.t_at(p.x), m.alt);
@@ -2198,7 +2339,7 @@ impl Panel {
                 } else if let Some(stage) = self.front(song, sight) {
                     let (t, c) = (stage.t_at(p.x), stage.c_at(p.y));
                     let alone = had && self.selected.len() > 1;
-                    self.grab = Some(Grab::Notes { clip, note, part, press: p, t, c, way: None, alone });
+                    self.grab = Some(Grab::Notes { clip, note, part, press: p, t, c, way: None, alone, aim: None });
                 }
             }
             None if hand.first => {
@@ -2401,10 +2542,18 @@ impl Panel {
                     let Some(lane) = song.track(self.track).map(|t| t.lane) else { continue };
                     self.selected.clear();
                     // Every clip of it, in view or not: one out of view has no
-                    // scene yet, and gets one by being picked.
+                    // scene yet, and gets one by being picked. Then the notes
+                    // it plays, and none a trim has left out: every pass of a
+                    // loop plays the first one's.
                     for c in song.clips_of(lane) {
-                        let heard = song.analysis(c.id).map_or(0, |a| a.notes.len());
-                        for i in 0..melody::edits(c).map_or(heard, |e| e.notes.len()) {
+                        self.selected.add(c.id, 0);
+                    }
+                    self.frames += 1;
+                    self.refresh_scenes(song, &doc);
+                    self.selected.clear();
+                    for c in song.clips_of(lane) {
+                        let (Some(s), Some(pass)) = (self.scenes.get(&c.id), passes(c, c.start_s, c.start_s).next()) else { continue };
+                        for i in s.played(pass, f64::NEG_INFINITY, f64::INFINITY) {
                             self.selected.add(c.id, i);
                         }
                     }
@@ -2447,14 +2596,18 @@ impl Panel {
         let mut asks = Vec::new();
         let (ctx, prefs) = (ui.ctx().clone(), self.prefs);
         let doc = melody::doc(song.arrangement);
+        self.frames += 1;
+        let down = ctx.input(|i| i.pointer.any_down());
+        self.spent &= down;
         if song.track(self.track).is_none() {
-            // Its Melody was taken off: the window goes on with another's.
+            // Its Melody was taken off: the window goes on with another's, and
+            // a hand still on a dial does not go on to that one's.
+            self.spent = down;
             match song.tracks.first() {
                 Some(t) => self.go_to(t.id, song),
                 None => return vec![Ask::Close],
             }
         }
-        self.follow(song);
         self.refresh(&ctx, song, &doc);
         if frame.keys {
             let acts = self.take_acts(&ctx);
@@ -2465,12 +2618,13 @@ impl Panel {
         self.refresh(&ctx, song, &doc);
         // The hand may have picked another track's lane.
         let sight = self.sight(song, rect);
+        self.first = if sight.stacked { sight.lanes.start } else { self.first };
         let l = &sight.l;
         let p = ui.painter().with_clip_rect(rect.intersect(ui.clip_rect()));
         self.paint(&p, &sight, song, &doc);
         let mut ui = ui.new_child(egui::UiBuilder::new().max_rect(rect));
         ui.set_clip_rect(p.clip_rect());
-        if !frame.live || self.menu.is_some() || self.grab.is_some() {
+        if !frame.live || self.menu.is_some() || self.grab.is_some() || self.spent {
             ui.disable();
         }
         self.strip(&mut ui, &p, l, song, frame, &mut asks);
@@ -2497,16 +2651,6 @@ impl Panel {
         self.grab = None;
         self.menu = None;
         self.let_go(song, &melody::doc(song.arrangement))
-    }
-
-    /// Turn the page when the playhead leaves it, while it is playing and
-    /// nothing is in the hand.
-    fn follow(&mut self, song: &Song<'_>) {
-        let here = (self.view.start_s..=self.view.end_s()).contains(&song.at_s);
-        if song.rolling && self.followed && !here && self.grab.is_none() {
-            self.view.start_s = (song.at_s - self.view.len_s * 0.05).max(0.0);
-        }
-        self.followed = here || (song.rolling && self.followed);
     }
 
     /// Everything but the controls.
@@ -2688,12 +2832,11 @@ impl Panel {
 
     /// Whether TIME is doing anything on the picked track: its grid is the
     /// track's own then, and the window's grid may change without moving it.
+    /// Asked of the document and not of the scenes, which are only of the
+    /// clips that have been in view.
     fn timed(&self, song: &Song<'_>, m: &TrackMacros) -> bool {
         let Some(lane) = song.track(self.track).map(|t| t.lane) else { return false };
-        m.quantize > 0.0
-            || song.clips_of(lane).filter_map(|c| self.scenes.get(&c.id)).any(|s| {
-                s.edits.notes.iter().any(|r| r.ovr.and_then(|o| o.quantize).is_some_and(|q| q > 0.0))
-            })
+        m.quantize > 0.0 || song.clips_of(lane).any(melody::has_timed_notes)
     }
 
     /// **A macro put at `v`**: the picked notes' own, or the track's.
@@ -2702,19 +2845,21 @@ impl Panel {
         let mut m = self.macros(doc, self.track);
         // The grid TIME moves things to is taken when it first leaves zero, so
         // that editing on another grid later does not move what is in time.
-        if which == Macro::Quantize && v > 0.0 && !self.timed(song, &track) {
-            m.grid = self.prefs.grid;
+        // And given back when the same turn goes home: a dial that ended where
+        // it began has changed nothing.
+        if which == Macro::Quantize && !self.timed(song, &track) {
+            m.grid = if whole(v) > 0.0 { self.prefs.grid } else { track.grid };
         }
         if self.selected.is_empty() {
             *percent(&mut m, which) = v;
-            self.hold_track(m);
+            self.hold_track(doc, m);
             return;
         }
         let Some((began, mut now)) = self.take_up(song) else { return };
         for (id, e) in &mut now {
             e.set_override(&self.selected.of(*id), which, Some(v));
         }
-        let macros = (m != track).then_some((self.track, m));
+        let macros = (m != track).then_some((track, m));
         self.hold(Holder::Hand, began, now, macros);
         if let Some(d) = self.draft.as_mut() {
             d.dial = Some(which);
@@ -2725,14 +2870,14 @@ impl Panel {
     fn set_track(&mut self, song: &Song<'_>, doc: &MelodyDoc, f: impl FnOnce(&mut TrackMacros)) -> Option<Ask> {
         let mut m = melody::macros(doc, self.track);
         f(&mut m);
-        self.hold_track(m);
+        self.hold_track(doc, m);
         self.let_go(song, doc)
     }
 
     /// The track's macros in the hand, beside whatever of its notes already is.
-    fn hold_track(&mut self, m: TrackMacros) {
+    fn hold_track(&mut self, doc: &MelodyDoc, m: TrackMacros) {
         let (began, now) = self.draft.take().map(|d| (d.began, d.now)).unwrap_or_default();
-        self.hold(Holder::Hand, began, now, Some((self.track, m)));
+        self.hold(Holder::Hand, began, now, Some((melody::macros(doc, self.track), m)));
     }
 
     /// What a macro reads: the picked notes' own, or the track's; and whether
@@ -2800,7 +2945,7 @@ impl Panel {
             let default = if n > 0 { asked_of_track(&track, which) } else { 0.0 };
             let id = egui::Id::new(("melody dial", i));
             let dial = Dial { dead, typed: true, tip: Some(tip), ..Dial::new(id, name, &reading, value, default) };
-            match face::dial(ui, p, st, cell, &dial) {
+            match face::dial(ui, p, st, cell, &dial).filter(|_| !self.spent) {
                 Some(SliderAsk::Value(v)) => self.turn(song, doc, which, v),
                 Some(SliderAsk::Type(words)) => {
                     let typed = words.trim().trim_end_matches('%').trim().parse::<f32>().ok().filter(|v| v.is_finite());
@@ -2900,8 +3045,13 @@ impl Panel {
         clips.sort_by(|a, b| a.start_s.total_cmp(&b.start_s));
         let heard: Vec<(f32, f32, f32)> = clips
             .iter()
-            .filter_map(|c| song.analysis(c.id))
-            .flat_map(|a| a.notes.iter().map(|n| (n.centre_c, (n.end - n.vowel) as f32 / a.rate.max(1) as f32, n.confidence)))
+            .filter_map(|c| Some((c, song.analysis(c.id)?, passes(c, c.start_s, c.start_s).next()?)))
+            .flat_map(|(c, a, (_, from, to))| {
+                // What a trim has left out is no part of the song's key.
+                let map = ClipMap::new(c, a.rate, a.frames);
+                let played = move |n: &&tangent_melody::analysis::Detected| map.heard_s(n.end as f64) > from && map.heard_s(n.start as f64) < to;
+                a.notes.iter().filter(played).map(|n| (n.centre_c, (n.end - n.vowel) as f32 / a.rate.max(1) as f32, n.confidence))
+            })
             .collect();
         scale::suggest(&heard).into_iter().take(2).map(|(k, _)| k).collect()
     }
@@ -3073,19 +3223,23 @@ impl Panel {
         }
     }
 
-    /// The picked track's notes in view, in the order they are sung.
+    /// The picked track's notes in view, in the order they are sung: the ones
+    /// that are played, and each of them once, where a loop first brings it.
     pub(crate) fn note_nodes(&self, stage: &Stage, song: &Song<'_>) -> Vec<(u64, usize, crate::a11y::Node)> {
         let mut out = Vec::new();
         let Some(lane) = song.track(self.track).map(|t| t.lane) else { return out };
         for clip in song.clips_of(lane) {
             let Some(s) = self.scenes.get(&clip.id) else { continue };
-            for i in s.bars_in(stage.view.start_s, stage.view.end_s()) {
-                let b = &s.bars[i];
-                let r = stage.bar(b.to[0], b.to[2], 0.0, b.to_c, b.level).intersect(stage.at.roll);
-                if !r.is_positive() || out.len() >= NOTES_READ {
+            let (from, to) = (stage.view.start_s, stage.view.end_s());
+            let mut had = BTreeSet::new();
+            for (pass, i) in passes(clip, from, to).flat_map(|pass| s.played(pass, from, to).map(move |i| (pass, i))) {
+                let (b, by) = (&s.bars[i], pass.0);
+                let cut = Rect::from_x_y_ranges(stage.x_of(pass.1)..=stage.x_of(pass.2), stage.at.roll.y_range());
+                let r = stage.bar(b.to[0], b.to[2], by, b.to_c, b.level).intersect(stage.at.roll).intersect(cut);
+                if out.len() >= NOTES_READ || !r.is_positive() || !had.insert(i) {
                     continue;
                 }
-                let (bar, beat) = song.meter.bar_beat_at_quarter(song.tempo.beat_at_seconds(b.to[1].max(0.0)) + 1.0e-6);
+                let (bar, beat) = song.meter.bar_beat_at_quarter(song.tempo.beat_at_seconds((b.to[1] + by).max(0.0)) + 1.0e-6);
                 let what = if b.ghost { "not a note, " } else { "" };
                 let says = format!("{what}{}, bar {} beat {:.0}", spoken_pitch(b.to_c, song.flats), bar + 1, beat.floor() + 1.0);
                 out.push((clip.id, i, crate::a11y::Node::readout(note_id(clip.id, i), r, format!("note {}", i + 1), says)));

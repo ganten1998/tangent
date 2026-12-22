@@ -12,6 +12,8 @@ use crate::desk_model::{RowKind, TrackRow};
 use crate::melody::{Heard, Hearing};
 use egui::{Event, Key, Modifiers};
 use std::sync::Arc;
+use tangent_melody::model::TrackMacros;
+use tangent_melody::scale::{KeyScale, Mode};
 use tangent_melody::synth::{sing, VoiceSpec};
 
 const QUIET: Caps = Caps { persist_global_settings: false, ..Caps::DESKTOP };
@@ -188,7 +190,9 @@ fn a_gesture_is_one_undo_moment() {
     let shifts = |app: &TangentApp| -> Vec<Option<i32>> {
         app.arrangement.clips.iter().filter(|c| c.lane == 0).map(|c| melody::edits(c).map(|e| e.notes[0].shift_c)).collect()
     };
-    assert_eq!(shifts(&app), [Some(180); 2]);
+    // The one in the hand lands on its semitone; the other goes by as many
+    // and is as sharp as it was sung.
+    assert_eq!(shifts(&app), [Some(180), Some(200)]);
     let now = app.arrangement.to_json();
     assert_eq!(crate::arrangement::Arrangement::from_json(&now).to_json(), now, "the document is not a fixed point");
     key(&ctx, &mut app, Key::Z, Modifiers::COMMAND, Look::AWAY);
@@ -436,6 +440,144 @@ fn tab_goes_round_the_panel_and_nothing_under_it() {
     let turned: Vec<_> = e.notes.iter().filter_map(|n| n.ovr.and_then(|o| o.center)).collect();
     assert!(turned.len() == 1 && turned[0] > 0.0, "the PITCH dial is at {turned:?}");
     assert!(e.notes.iter().all(|n| n.shift_c == 0), "the arrow moved a note from a dial");
+}
+
+/// **A double click cuts and does nothing else, however it slips**: up to as
+/// far as a click may, on either press of it, it is one moment, and undoing
+/// that leaves the song untouched. The cut is where it was aimed.
+///
+/// Revert check, performed: with a drag begun at 4 points, a second press that
+/// slipped 5 put the note on its semitone, out from under the hand, and cut
+/// nothing. With the cut made where the button came up, a press that slipped
+/// sideways cut to the right of where it was aimed.
+#[test]
+fn a_double_click_that_slips_is_one_cut() {
+    let (up, on) = (|y: f32| Vec2::new(0.0, -y), |x: f32| Vec2::new(x, 0.0));
+    let mut cuts = Vec::new();
+    for look in [Look::AWAY, Look::FULL] {
+        for (first, second) in [(up(0.0), up(0.0)), (up(0.0), up(3.0)), (up(0.0), up(5.0)), (up(5.0), up(0.0)), (up(0.0), up(5.9)), (up(0.0), on(5.0))] {
+            let (ctx, mut app) = song("melody-slip");
+            app.open_bay_face(bay(0));
+            frame(&ctx, &mut app, vec![], look);
+            frame(&ctx, &mut app, vec![], look);
+            let was = app.hist_at;
+            let (at, _) = note(&mut app, 1);
+            for slip in [first, second] {
+                let to = at + slip;
+                press(&ctx, &mut app, at, true, look);
+                frame(&ctx, &mut app, vec![Event::PointerMoved(to)], look);
+                press(&ctx, &mut app, to, false, look);
+            }
+            frame(&ctx, &mut app, vec![], look);
+            let what = format!("slips {first:?} and {second:?}, fullscreen {}", look.fullscreen);
+            assert_eq!(app.hist_at, was + 1, "{what}");
+            let e = melody::edits(&app.arrangement.clips[0]).expect("a cut");
+            assert_eq!((e.notes.len(), e.notes.iter().map(|n| n.shift_c).collect::<Vec<_>>()), (5, vec![0; 5]), "{what}");
+            cuts.push((look.fullscreen, e.notes[2].start, what.clone()));
+            key(&ctx, &mut app, Key::Z, Modifiers::COMMAND, look);
+            assert_eq!(melody::edits(&app.arrangement.clips[0]), None, "{what}: undone, something is left");
+        }
+    }
+    for (full, at, what) in &cuts {
+        let aimed = cuts.iter().find(|c| c.0 == *full).expect("the one that did not slip").1;
+        assert_eq!(*at, aimed, "{what}: cut somewhere else");
+    }
+}
+
+/// **An undo under a held dial is not put back by letting go**, and neither is
+/// anything written for a track that stopped being one to edit while the dial
+/// was held: frozen, bypassed, or with its Melody taken off.
+///
+/// Revert check, performed: with only the clips' rows asked whether a draft
+/// still stands, the key that was undone came back with the release; with the
+/// hand still turning after it, the dial wrote a PITCH of its own. With the
+/// track asked nowhere, the PITCH of a frozen one was written; not asked in
+/// `refresh`, the window went on showing it; not asked in `let_go`, a window
+/// closed at once wrote it. With the hand kept when the window went on to
+/// another track, a dial pressed and not yet turned was that one's.
+#[test]
+fn a_dial_held_over_a_change_writes_nothing_of_it_back() {
+    let macros = |app: &TangentApp, track| melody::macros(&melody::doc(&app.arrangement), TrackId(track));
+    let held = |tag: &str, turned: &[f32]| {
+        let (ctx, mut app) = song(tag);
+        app.open_bay_face(bay(0));
+        frame(&ctx, &mut app, vec![], Look::AWAY);
+        frame(&ctx, &mut app, vec![], Look::AWAY);
+        let key = KeyScale { tonic: 9, mode: Mode::Major };
+        let ask = Ask::Write { clips: Vec::new(), macros: Some((TrackId(700), TrackMacros { key: Some(key), ..TrackMacros::default() })) };
+        app.melody_answers(vec![ask]);
+        frame(&ctx, &mut app, vec![], Look::AWAY);
+        assert_eq!(macros(&app, 700).key, Some(key), "fixture: the key is not set");
+        let dial = control(&ctx, egui::Id::new(("melody dial", 0_usize)));
+        press(&ctx, &mut app, dial, true, Look::AWAY);
+        for &y in turned {
+            frame(&ctx, &mut app, vec![Event::PointerMoved(dial - Vec2::new(0.0, y))], Look::AWAY);
+        }
+        (ctx, app, dial - Vec2::new(0.0, turned.last().copied().unwrap_or(0.0)))
+    };
+    let (ctx, mut app, at) = held("melody-held-undo", &[10.0, 20.0]);
+    let was = app.hist_at;
+    key(&ctx, &mut app, Key::Z, Modifiers::COMMAND, Look::AWAY);
+    assert_eq!(app.hist_at, was - 1);
+    // The hand goes on, with the dial still under it.
+    let at = at - Vec2::new(0.0, 15.0);
+    frame(&ctx, &mut app, vec![Event::PointerMoved(at)], Look::AWAY);
+    press(&ctx, &mut app, at, false, Look::AWAY);
+    frame(&ctx, &mut app, vec![], Look::AWAY);
+    assert_eq!((macros(&app, 700), app.hist_at), (TrackMacros::default(), was - 1), "letting go put back what was undone");
+    let ends: [(&str, fn(&mut TangentApp)); 3] = [
+        ("frozen", |app| app.settings.rows[0].frozen = Some(crate::desk_model::Frozen { path: "frozen.wav".to_owned(), len_s: 1.0 })),
+        ("bypassed", |app| _ = app.set_bay_bypass(bay(0), true)),
+        ("with its Melody taken off", |app| app.set_plugin(bay(0), None)),
+    ];
+    for (word, end) in ends {
+        for turned in [&[10.0, 20.0][..], &[]] {
+            let (ctx, mut app, at) = held("melody-held-end", turned);
+            end(&mut app);
+            app.undo_reset();
+            let (was, second) = ((macros(&app, 700), app.hist_at), macros(&app, 701));
+            frame(&ctx, &mut app, vec![Event::PointerMoved(at)], Look::AWAY);
+            assert!(!app.melody_ui.panel.as_ref().expect("it is open").holds(), "a track {word} is still in the hand");
+            let at = at - Vec2::new(0.0, 10.0);
+            frame(&ctx, &mut app, vec![Event::PointerMoved(at)], Look::AWAY);
+            press(&ctx, &mut app, at, false, Look::AWAY);
+            frame(&ctx, &mut app, vec![], Look::AWAY);
+            assert_eq!((macros(&app, 700), app.hist_at), was, "a track {word} was written");
+            assert_eq!(macros(&app, 701), second, "a track {word}, and the hand went on to the next one's dial");
+        }
+        // The window closed before it has drawn again.
+        let (_, mut app, _) = held("melody-held-close", &[10.0, 20.0]);
+        end(&mut app);
+        app.undo_reset();
+        let was = (macros(&app, 700), app.hist_at);
+        app.close_melody();
+        assert_eq!((macros(&app, 700), app.hist_at), was, "a track {word} was written by the window closing");
+    }
+}
+
+/// **A note let go of is drawn where it was put, on that very frame.**
+///
+/// Revert check, performed: with the frame of the release drawn from the
+/// document as it was before the write, the note was back where it had begun
+/// for one frame.
+#[test]
+fn a_note_let_go_of_does_not_flash_back() {
+    for look in [Look::AWAY, Look::FULL] {
+        let (ctx, mut app) = song("melody-flash");
+        app.open_bay_face(bay(0));
+        frame(&ctx, &mut app, vec![], look);
+        frame(&ctx, &mut app, vec![], look);
+        let (at, h) = note(&mut app, 0);
+        press(&ctx, &mut app, at, true, look);
+        let to = at - Vec2::new(0.0, h * 2.0);
+        frame(&ctx, &mut app, vec![Event::PointerMoved(to)], look);
+        let held = note(&mut app, 0).0;
+        press(&ctx, &mut app, to, false, look);
+        let landed = note(&mut app, 0).0;
+        frame(&ctx, &mut app, vec![], look);
+        assert!(held.y < at.y - h, "fixture: the drag did not take the note");
+        assert_eq!((landed, note(&mut app, 0).0), (held, held), "fullscreen {}", look.fullscreen);
+    }
 }
 
 /// **A gesture in the hand when its surface goes is let go where it was**, so

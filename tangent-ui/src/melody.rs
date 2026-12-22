@@ -26,7 +26,7 @@ use std::sync::Arc;
 use serde_json::Value;
 
 use tangent_melody::analysis::Analysis;
-use tangent_melody::model::{ClipEdits, GridSnap, MelodyDoc, NoteRow, TrackMacros};
+use tangent_melody::model::{ClipEdits, GridSnap, MelodyDoc, NoteRow, TrackMacros, EDITS_V};
 use tangent_melody::plan::{self, Drifts, Plan, TimeMap};
 
 use crate::arrangement::{ArrClip, Arrangement, ClipKind, STRETCH_RATIO};
@@ -73,6 +73,19 @@ pub fn kept<'a>(edits: &'a ClipEdits, analysis: &Analysis) -> Option<&'a ClipEdi
         heard.notes.len() != edits.notes.len() || !heard.notes.iter().zip(&edits.notes).all(same)
     };
     (!edits.is_untouched() || cut()).then_some(edits)
+}
+
+/// **Whether any note of a clip has a TIME of its own**, read off its entry
+/// where it lies. The window asks it of every clip of a track on every frame,
+/// and reading them all into rows would cost it a hundred times as much.
+/// A test holds it to [`edits`], which answers the same for the price.
+#[must_use]
+pub fn has_timed_notes(clip: &ArrClip) -> bool {
+    let Some(entry) = clip.extra.get(KEY) else { return false };
+    // An entry a newer build wrote moves nothing here.
+    let ours = entry.get("v").and_then(Value::as_u64).is_some_and(|v| v <= u64::from(EDITS_V));
+    let timed = |row: &Value| row.get(8).and_then(|own| own.get("quantize")).and_then(Value::as_f64).is_some_and(|q| q > 0.0);
+    ours && entry.get("notes").and_then(Value::as_array).is_some_and(|rows| rows.iter().any(timed))
 }
 
 /// **The tracks' macros.** Empty for a song without any, and for an entry a
@@ -504,6 +517,28 @@ mod tests {
             set_edits(&mut c, kept(&e, &a));
             assert!(c.extra.is_empty(), "joined again, it is still an edit at {rate}");
         }
+    }
+
+    /// **The look at an entry where it lies agrees with reading it**: with no
+    /// entry, one without a TIME, one at zero, one with, and a newer build's.
+    #[test]
+    fn the_quick_look_for_a_timed_note_agrees_with_the_reading() {
+        use tangent_melody::model::Macro;
+        use tangent_melody::synth::{sing, VoiceSpec};
+        let a = sing(&VoiceSpec::new(RATE).notes(&[(6000.0, 0.6), (6200.0, 0.6)], 0.1)).1.to_analysis(RATE);
+        let read = |c: &ArrClip| {
+            edits(c).is_some_and(|e| e.notes.iter().any(|r| r.ovr.and_then(|o| o.quantize).is_some_and(|q| q > 0.0)))
+        };
+        let mut c = clip();
+        assert!(!has_timed_notes(&c) && !read(&c));
+        for (which, p, want) in [(Macro::Center, 1.0, false), (Macro::Quantize, 0.0, false), (Macro::Quantize, 0.4, true)] {
+            let mut e = ClipEdits::snapshot_from(&a);
+            e.set_override(&[1], which, Some(p));
+            set_edits(&mut c, Some(&e));
+            assert_eq!((has_timed_notes(&c), read(&c)), (want, want), "{which:?} at {p}");
+        }
+        c.extra.get_mut(KEY).expect("an entry")["v"] = serde_json::json!(99);
+        assert!(!has_timed_notes(&c) && !read(&c), "a newer build's entry counts");
     }
 
     /// Seated and in circuit, on an audio track: nothing else is reached.

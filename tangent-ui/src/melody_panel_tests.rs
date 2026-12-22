@@ -266,7 +266,7 @@ fn a_bar_is_where_the_plan_plays_it() {
     let macros = TrackMacros { center: 0.8, key: Some(C_MAJOR), ..TrackMacros::default() };
     let (tempo, meter) = (TempoMap::constant(120.0), MeterMap::default());
     let mut s = Scene::new(&clip, &a);
-    s.refresh(&clip, &a, &macros, Maps { tempo: &tempo, meter: &meter, count: 1 }, None);
+    s.refresh(&clip, &a, &macros, Maps { tempo: &tempo, meter: &meter, count: 1, frame: 1 }, None);
     assert_eq!(s.bars.len(), 5);
     for (i, b) in s.bars.iter().enumerate() {
         let r = &e.notes[i];
@@ -281,33 +281,39 @@ fn a_bar_is_where_the_plan_plays_it() {
 /// **A scene is worked out when something it is made of changes and not once
 /// a frame**: the same inputs leave the same plan standing.
 ///
+/// And the clip's entry is looked through once a frame, however often the
+/// frame asks: the document stands still inside one.
+///
 /// Revert check, performed: with the early return gone, the untouched refresh
-/// built the marked bars again.
+/// built the marked bars again. With the frame not asked, a second refresh in
+/// one went through the entry again and found the edit.
 #[test]
 fn a_scene_stands_while_its_inputs_do() {
     let a = four();
     let mut clip = clip_of(1, 0, 0.0, &a);
     let mut macros = TrackMacros::default();
     let (tempo, meter) = (TempoMap::constant(120.0), MeterMap::default());
-    let maps = Maps { tempo: &tempo, meter: &meter, count: 1 };
+    let on = |frame| Maps { tempo: &tempo, meter: &meter, count: 1, frame };
     let mut s = Scene::new(&clip, &a);
-    s.refresh(&clip, &a, &macros, maps, None);
+    s.refresh(&clip, &a, &macros, on(1), None);
     let marked = |s: &mut Scene| std::mem::replace(&mut s.bars[0].level, -1.0);
     marked(&mut s);
-    s.refresh(&clip, &a, &macros, maps, None);
+    s.refresh(&clip, &a, &macros, on(2), None);
     assert_eq!(marked(&mut s), -1.0, "it was worked out again for nothing");
     macros.center = 1.0;
-    s.refresh(&clip, &a, &macros, maps, None);
+    s.refresh(&clip, &a, &macros, on(3), None);
     assert_ne!(marked(&mut s), -1.0, "a macro moved and the bars did not");
     clip.start_s = 1.0;
-    s.refresh(&clip, &a, &macros, maps, None);
+    s.refresh(&clip, &a, &macros, on(4), None);
     assert_ne!(marked(&mut s), -1.0, "the clip moved and the bars did not");
     let mut e = ClipEdits::snapshot_from(&a);
     e.shift(&[0], 100);
     melody::set_edits(&mut clip, Some(&e));
-    s.refresh(&clip, &a, &macros, maps, None);
+    s.refresh(&clip, &a, &macros, on(4), None);
+    assert_eq!(marked(&mut s), -1.0, "one frame went through the clip's entry twice");
+    s.refresh(&clip, &a, &macros, on(5), None);
     assert_ne!(marked(&mut s), -1.0, "an edit came and the bars did not move");
-    s.refresh(&clip, &a, &macros, Maps { count: 2, ..maps }, None);
+    s.refresh(&clip, &a, &macros, Maps { count: 2, ..on(6) }, None);
     assert_ne!(marked(&mut s), -1.0, "the tempo moved and the bars did not");
 }
 
@@ -323,7 +329,7 @@ fn a_note_is_found_where_it_is_drawn() {
     let clip = ArrClip { len_s: whole * 2.0, loop_s: whole, ..clip_of(1, 0, 1.0, &a) };
     let mut s = Scene::new(&clip, &a);
     let (tempo, meter) = (TempoMap::constant(120.0), MeterMap::default());
-    s.refresh(&clip, &a, &TrackMacros::default(), Maps { tempo: &tempo, meter: &meter, count: 1 }, None);
+    s.refresh(&clip, &a, &TrackMacros::default(), Maps { tempo: &tempo, meter: &meter, count: 1, frame: 1 }, None);
     let l = Layout::new(Rect::from_min_size(Pos2::ZERO, Vec2::new(1000.0, 600.0)), 1, false);
     let stage = Stage { at: l.lanes[0], axis: Axis { top: 74.0, keys: 18.0 }, view: View { start_s: 0.0, len_s: 8.0 } };
     for (i, b) in s.bars.iter().enumerate() {
@@ -357,6 +363,8 @@ struct Rig {
     mods: Modifiers,
     clock: f64,
     reader: bool,
+    /// What the last frame painted.
+    painted: Vec<egui::epaint::ClippedShape>,
 }
 
 const DRESS: Dress =
@@ -395,6 +403,7 @@ impl Rig {
             mods: Modifiers::NONE,
             clock: 0.0,
             reader: false,
+            painted: Vec::new(),
         };
         rig.panel = Some(Panel::open(TrackId(700), PREFS, &rig.song()));
         rig.frame(vec![]);
@@ -411,7 +420,6 @@ impl Rig {
             tempo: &self.tempo,
             meter: &self.meter,
             at_s: self.at_s,
-            rolling: false,
             flats: false,
             dress: self.dress,
         }
@@ -435,11 +443,12 @@ impl Rig {
         let mut panel = self.panel.take().expect("the window");
         let mut asks = Vec::new();
         let frame = Frame { live: true, keys: true, paired, reader: self.reader, window: true };
-        let _ = self.ctx.clone().run(input, |ctx| {
+        let out = self.ctx.clone().run(input, |ctx| {
             egui::CentralPanel::default().frame(egui::Frame::NONE).show(ctx, |ui| {
                 asks.extend(panel.show(ui, self.rect(), &self.song(), frame));
             });
         });
+        self.painted = out.shapes;
         self.panel = Some(panel);
         for ask in &asks {
             if let Ask::Write { clips, macros } = ask {
@@ -1046,13 +1055,410 @@ fn a_note_can_be_walked_to_and_moved() {
     assert_eq!(rig.edits(1).expect("an edit").notes[1].shift_c, 100);
 }
 
+/// **The arrows are the dial's while the keyboard is on one**, and no note's:
+/// they turn it by its own step, for the notes that are picked.
+///
+/// Revert check, performed: with the arrows taken out of the frame whatever
+/// has the focus, the note went up a semitone and the dial stood.
+#[test]
+fn the_arrows_stay_with_a_dial_that_has_the_focus() {
+    let mut rig = Rig::new(vec![four()]);
+    let n = rig.note(1, 1).center();
+    rig.click(n);
+    rig.ctx.memory_mut(|m| m.request_focus(egui::Id::new(("melody dial", 0_usize))));
+    rig.frame(vec![]);
+    rig.key(Key::ArrowUp);
+    rig.frame(vec![]);
+    assert_eq!(rig.writes(), 1);
+    let r = &rig.edits(1).expect("an edit").notes[1];
+    assert_eq!(r.shift_c, 0, "the arrow moved the note under a dial that had the focus");
+    assert!(r.ovr.and_then(|o| o.center).is_some_and(|c| c > 0.0), "the arrow did not turn the dial: {r:?}");
+}
+
+/// **TIME turned up and home again is nothing**: the grid it took on the way
+/// up is given back, so there is no moment and the song is not unsaved.
+///
+/// Revert check, performed: with the grid left as it was taken, the turn was a
+/// write of the window's sixteenths over the track's quarters.
+#[test]
+fn a_time_dial_that_comes_home_changes_nothing() {
+    let mut rig = Rig::new(vec![four()]);
+    let dial = rig.ctx.read_response(egui::Id::new(("melody dial", 2_usize))).expect("TIME").rect.center();
+    let turn = |rig: &mut Rig, to: &[f32]| {
+        rig.button(dial, true);
+        to.iter().for_each(|y| rig.go(dial - Vec2::new(0.0, *y)));
+        rig.button(dial - Vec2::new(0.0, *to.last().expect("a place")), false);
+        rig.frame(vec![]);
+        rig.clock += 1.0;
+    };
+    turn(&mut rig, &[10.0, 30.0]);
+    assert_eq!((rig.writes(), rig.macros(700).grid), (1, PREFS.grid), "fixture: TIME is not on the window's grid");
+    let mut rig = Rig::new(vec![four()]);
+    turn(&mut rig, &[10.0, 30.0, 5.0, -20.0, -40.0]);
+    assert_eq!((rig.writes(), rig.macros(700)), (0, TrackMacros::default()), "it came home and is a moment");
+    // The same with a note picked, whose own TIME takes the track's grid too.
+    let n = rig.note(1, 1).center();
+    rig.click(n);
+    turn(&mut rig, &[10.0, 30.0, 5.0, -20.0, -40.0]);
+    assert_eq!((rig.writes(), rig.macros(700)), (0, TrackMacros::default()), "a note's came home and is a moment");
+}
+
+/// **Notes with a TIME of their own keep the track's grid, seen or not**: the
+/// clip they are in may never have been in view.
+///
+/// Revert check, performed: with only the scenes asked, the track's quarters
+/// gave way to the window's sixteenths under notes four hundred seconds on.
+#[test]
+fn time_leaves_the_grid_of_notes_out_of_view() {
+    let a = four();
+    let mut rig = Rig::new(vec![Arc::clone(&a)]);
+    let mut e = ClipEdits::snapshot_from(&a);
+    e.set_override(&[0, 1], Macro::Quantize, Some(1.0));
+    let mut far = clip_of(9, 0, 400.0, &a);
+    melody::set_edits(&mut far, Some(&e));
+    rig.arr.clips.push(far);
+    rig.heard.insert(9, Heard { analysis: Some(a), hearing: Hearing::Ready });
+    rig.frame(vec![]);
+    assert!(!rig.panel().scenes.contains_key(&9), "fixture: the far clip has been in view");
+    let mut panel = rig.panel.take().expect("the window");
+    let doc = melody::doc(&rig.arr);
+    panel.turn(&rig.song(), &doc, Macro::Quantize, 0.5);
+    let Some(Ask::Write { macros: Some((_, m)), .. }) = panel.let_go(&rig.song(), &doc) else { panic!("no write") };
+    assert_eq!((m.quantize, m.grid), (0.5, TrackMacros::default().grid), "the notes out of view were sent to other lines");
+}
+
+/// **The view stands where a hand put it, playing or not**: somebody looks
+/// ahead, or goes back over a phrase, while the song goes on.
+///
+/// Revert check, performed: with the page turned after a playhead that had
+/// been in view, the second pan never got past it.
+#[test]
+fn the_view_stands_while_the_song_plays() {
+    let mut rig = Rig::new(vec![an_hour()]);
+    let p = rig.stage().at.roll.center();
+    rig.go(p);
+    let mut last = rig.stage().view.start_s;
+    for i in 0..12 {
+        rig.at_s = 0.5 + f64::from(i) / 60.0;
+        rig.frame(vec![egui::Event::MouseWheel { unit: egui::MouseWheelUnit::Point, delta: Vec2::new(-150.0, 0.0), modifiers: Modifiers::NONE }]);
+        let now = rig.stage().view.start_s;
+        assert!(now > last + 0.5, "pan {i} went from {last} to {now}");
+        last = now;
+    }
+    rig.at_s = 2.0;
+    rig.frame(vec![]);
+    assert_eq!(rig.stage().view.start_s, last, "the playhead took the view back");
+}
+
+/// **A group keeps its own tuning without a key too**: each note goes by as
+/// many semitones as the one in the hand, which alone lands on one.
+///
+/// Revert check, performed: with the steps of a track without a key left out,
+/// the others went by the held note's cents, and the A sung true was at 7080.
+#[test]
+fn a_group_keeps_its_tuning_without_a_key() {
+    let sung = [6020.0, 6370.0, 6710.0, 6900.0];
+    for (key, want) in [(None, [6200.0, 6570.0, 6910.0, 7100.0]), (Some(C_MAJOR), [6200.0, 6470.0, 6910.0, 7100.0])] {
+        let mut rig = Rig::new(vec![four()]);
+        let mut doc = melody::doc(&rig.arr);
+        doc.tracks.insert(TrackId(700).to_string(), TrackMacros { key, ..TrackMacros::default() });
+        melody::set_doc(&mut rig.arr, &doc);
+        rig.frame(vec![]);
+        rig.mods = Modifiers::COMMAND;
+        rig.key(Key::A);
+        rig.mods = Modifiers::NONE;
+        let (n, h) = (rig.note(1, 0).center(), rig.stage().row_h());
+        rig.drag(n, n - Vec2::new(0.0, h * 2.0));
+        assert_eq!(rig.writes(), 1);
+        let now = centres(&rig.edits(1).expect("an edit"));
+        assert!(now.iter().zip(&want).all(|(a, b)| (a - b).abs() < 1.0), "{sung:?} went to {now:?} and not {want:?} in {key:?}");
+    }
+}
+
+/// **What a clip does not play is none of its notes**: a trim's leavings are
+/// not what the height is fitted to, not offered to a screen reader, not
+/// picked with the rest and not heard in the key; the two halves of a split
+/// have each their own; and a loop's later pass offers the notes it draws.
+///
+/// Revert check, performed, each on its own: with every note of the file taken
+/// for the clip's, the played ones stood in 116 points of the 421, a clip cut
+/// in two offered eight notes, five were picked with the low one among them,
+/// and the key was the trimmed phrase's. With the first pass alone offered,
+/// the third had none.
+#[test]
+fn what_a_trim_leaves_out_is_none_of_its_notes() {
+    let says = |rig: &mut Rig| -> Vec<String> {
+        let st = rig.stage();
+        let nodes = rig.panel.as_ref().expect("the window").note_nodes(&st, &rig.song());
+        nodes.iter().map(|n| n.2.value.clone().unwrap_or_default()).collect()
+    };
+    let all = |rig: &mut Rig| {
+        rig.mods = Modifiers::COMMAND;
+        rig.key(Key::A);
+        rig.mods = Modifiers::NONE;
+        rig.panel().selected.len()
+    };
+    let again = |rig: &mut Rig| {
+        rig.panel = Some(Panel::open(TrackId(700), PREFS, &rig.song()));
+        rig.frame(vec![]);
+    };
+    // A low note at the front of the take, and the clip begins after it.
+    let spec = VoiceSpec::new(RATE).notes(&[(4000.0, 0.6), (6020.0, 0.5), (6370.0, 0.5), (6710.0, 0.5), (6900.0, 0.5)], 0.1);
+    let a = Arc::new(sing(&spec).1.to_analysis(RATE));
+    let mut rig = Rig::new(vec![Arc::clone(&a)]);
+    let cut = a.notes[1].start as f64 / f64::from(RATE) - 0.05;
+    let c = &mut rig.arr.clips[0];
+    (c.start_s, c.offset_s, c.len_s) = (4.0, cut, c.len_s - cut);
+    again(&mut rig);
+    let (top, foot) = (rig.note(1, 4).center().y, rig.note(1, 1).center().y);
+    let high = rig.stage().at.roll.height();
+    assert!(foot - top > high * 0.6, "the played notes stand in {} of {high}", foot - top);
+    assert_eq!(says(&mut rig).len(), 4, "a note that is not played is offered: {:?}", says(&mut rig));
+    assert_eq!((all(&mut rig), rig.panel().selected.has(1, 0)), (4, false), "a note that is not played is picked");
+
+    // Cut in two, on the edge of a note: two and two.
+    let a = four();
+    let mut rig = Rig::new(vec![Arc::clone(&a)]);
+    let at = a.notes[2].start as f64 / f64::from(RATE);
+    let back = ArrClip { id: 9, start_s: at, offset_s: at, len_s: rig.arr.clips[0].len_s - at, ..rig.arr.clips[0].clone() };
+    rig.arr.clips[0].len_s = at;
+    rig.arr.clips.push(back);
+    rig.heard.insert(9, Heard { analysis: Some(Arc::clone(&a)), hearing: Hearing::Ready });
+    again(&mut rig);
+    // It opens on the first half, and is fitted to that.
+    rig.panel().view = View { start_s: 0.0, len_s: 4.0 };
+    rig.panel().unfitted = true;
+    rig.frame(vec![]);
+    assert_eq!(says(&mut rig).len(), 4, "{:?}", says(&mut rig));
+    assert_eq!(all(&mut rig), 4);
+    assert_eq!((rig.panel().selected.of(1), rig.panel().selected.of(9)), (vec![0, 1], vec![2, 3]));
+
+    // The third time round.
+    let mut rig = Rig::new(vec![Arc::clone(&a)]);
+    let whole = rig.arr.clips[0].len_s;
+    (rig.arr.clips[0].loop_s, rig.arr.clips[0].len_s) = (whole, whole * 4.0);
+    rig.panel().view = View { start_s: whole * 2.0, len_s: whole * 0.99 };
+    rig.frame(vec![]);
+    let third = says(&mut rig);
+    assert_eq!(third.len(), 4, "drawn and not offered: {third:?}");
+    let (bar, beat) = rig.meter.bar_beat_at_quarter(rig.tempo.beat_at_seconds(whole * 2.0 + a.notes[0].vowel as f64 / f64::from(RATE)));
+    assert!(third[0].ends_with(&format!("bar {} beat {:.0}", bar + 1, beat.floor() + 1.0)), "{third:?}");
+    rig.panel().view = View { start_s: 0.0, len_s: whole * 4.0 };
+    rig.frame(vec![]);
+    assert_eq!(says(&mut rig).len(), 4, "a note is offered once a pass");
+    assert_eq!(all(&mut rig), 4);
+
+    // A phrase in C, and one in F sharp that has been trimmed away.
+    let c = [6000.0, 6200.0, 6400.0, 6500.0, 6700.0, 6900.0, 7100.0, 7200.0].map(|c| (c, 0.3));
+    let both: Vec<_> = c.iter().copied().chain(c.iter().flat_map(|n| [(n.0 + 600.0, 0.9); 2])).collect();
+    let a = Arc::new(sing(&VoiceSpec::new(RATE).notes(&both, 0.05)).1.to_analysis(RATE));
+    let mut rig = Rig::new(vec![Arc::clone(&a)]);
+    let of = |rig: &Rig| rig.panel.as_ref().expect("the window").suggest(&rig.song())[0].tonic;
+    assert_eq!(of(&rig), 6, "fixture: the whole take is not in F sharp");
+    rig.arr.clips[0].len_s = a.notes[7].end as f64 / f64::from(RATE);
+    assert_eq!(of(&rig), 0, "the key is of notes nobody hears");
+}
+
+/// **Two keys in one frame are two gestures, the second on the first's
+/// notes**: a frame that stalled hands over both at once.
+///
+/// Revert check, performed: with the second started from the document as the
+/// first had found it, the join was lost.
+#[test]
+fn two_keys_in_one_frame_both_count() {
+    let down = |key| egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE };
+    let pick = |rig: &mut Rig| {
+        let n = rig.note(1, 1).center();
+        rig.click(n);
+    };
+    let mut rig = Rig::new(vec![four()]);
+    pick(&mut rig);
+    rig.frame(vec![down(Key::J), down(Key::Delete)]);
+    assert_eq!(rig.writes(), 2);
+    let e = rig.edits(1).expect("an edit");
+    assert_eq!((e.notes.len(), e.notes[1].flags & NOT_A_NOTE != 0), (3, true), "the join was lost");
+    let mut rig = Rig::new(vec![four()]);
+    pick(&mut rig);
+    rig.frame(vec![down(Key::Delete), down(Key::Delete)]);
+    rig.frame(vec![]);
+    assert_eq!(rig.edits(1), None, "marked and brought back, it is still marked");
+    assert!(!rig.panel().scenes[&1].bars[1].ghost, "the window draws a mark the document has not got");
+    rig.settled();
+}
+
+/// **The lanes stand still under a press**: with more tracks than there is
+/// room for, picking one that is in sight moves none of them, so a marquee
+/// ends in the lane it began in.
+///
+/// Revert check, performed: with the lanes gathered round the picked track,
+/// the press on the first lane in sight moved them all down by one.
+#[test]
+fn the_lanes_stand_still_under_a_press() {
+    let mut rig = Rig::new(vec![four(), four(), four()]);
+    rig.size = WINDOW_MIN;
+    rig.panel().prefs.stacked = true;
+    rig.panel().go_to_for_test(TrackId(702));
+    rig.frame(vec![]);
+    rig.frame(vec![]);
+    let sight = |rig: &Rig| rig.panel.as_ref().expect("the window").sight(&rig.song(), rig.rect());
+    let was = sight(&rig);
+    assert_eq!(was.lanes, 1..3, "fixture: every track has a lane, or the third has none");
+    let roll = was.l.lanes[0].roll;
+    let foot = roll.left_bottom() + Vec2::new(4.0, -4.0);
+    rig.button(foot, true);
+    rig.go(foot + Vec2::new(roll.width() * 0.5, 0.0));
+    rig.go(foot + Vec2::new(roll.width() - 8.0, 3.0));
+    assert_eq!((rig.panel().track, sight(&rig).lanes), (TrackId(701), 1..3), "the lanes moved under the hand");
+    let picked = rig.panel().selected.len();
+    rig.button(foot + Vec2::new(roll.width() - 8.0, 3.0), false);
+    assert_eq!(picked, 0, "a sweep along the foot of a lane picked notes it never touched");
+    // One that has no lane gets one, and the rest move no further than that.
+    rig.panel().go_to_for_test(TrackId(700));
+    rig.frame(vec![]);
+    assert_eq!(sight(&rig).lanes, 0..2);
+}
+
+/// **A drag begins where a click ends**, so that no release is both; and a
+/// semitone is still in reach where a row is lower than that is far.
+///
+/// Revert check, performed: with a drag home again within all of that, the
+/// note on rows of 5 points went nowhere.
+#[test]
+fn a_drag_begins_where_a_click_ends() {
+    assert_eq!(DEAD, egui::Options::default().input_options.max_click_dist);
+    let mut rig = Rig::new(vec![four()]);
+    let high = rig.stage().at.roll.height();
+    rig.panel().axis.keys = high / 5.0;
+    rig.frame(vec![]);
+    let n = rig.note(1, 1).center();
+    assert!((rig.stage().row_h() - 5.0).abs() < 0.1, "fixture: a row is {}", rig.stage().row_h());
+    rig.button(n, true);
+    rig.go(n - Vec2::new(0.0, 12.0));
+    rig.go(n - Vec2::new(0.0, 5.0));
+    rig.button(n - Vec2::new(0.0, 5.0), false);
+    assert_eq!(rig.edits(1).map(|e| e.notes[1].shift_c), Some(130), "a semitone is out of reach");
+}
+
+/// **A quick hand takes the note it pressed**, though it had left it before
+/// the frame that saw the press was drawn.
+///
+/// Revert check, performed: with the press looked for where the pointer had
+/// got to, the note stood.
+#[test]
+fn a_quick_hand_takes_what_it_pressed() {
+    let mut rig = Rig::new(vec![four()]);
+    let (n, h) = (rig.note(1, 1).center(), rig.stage().row_h());
+    let to = n - Vec2::new(0.0, h * 2.0);
+    let down = egui::Event::PointerButton { pos: n, button: egui::PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE };
+    rig.go(n);
+    rig.frame(vec![down, egui::Event::PointerMoved(to)]);
+    rig.go(to);
+    rig.button(to, false);
+    assert_eq!(rig.edits(1).map(|e| e.notes[1].shift_c), Some(230));
+}
+
+// ── how it looks ───────────────────────────────────────────────────────────
+
+/// **No curve runs through a note's name**: over a note with a wide vibrato
+/// the name stands clear of the wave, on whichever side is nearer.
+///
+/// Revert check, performed: with the name put on the bar's own top, the curve
+/// crossed it.
+#[test]
+fn a_name_is_clear_of_the_curves() {
+    let spec = VoiceSpec::new(RATE)
+        .note(SynthNote::new(6010.0, 1.5).vibrato(Vibrato::new(5.4, 60.0)).level(-20.0))
+        .rest(0.2)
+        .note(SynthNote::new(6440.0, 1.5).vibrato(Vibrato::new(5.4, 90.0)).drift(40.0).level(-20.0));
+    let mut rig = Rig::new(vec![Arc::new(sing(&spec).1.to_analysis(RATE))]);
+    rig.warm();
+    rig.frame(vec![]);
+    let roll = rig.stage().at.roll;
+    let (mut names, mut curve) = (Vec::new(), Vec::new());
+    for s in rig.painted.iter().filter(|s| s.clip_rect.top() >= roll.top() - 2.0) {
+        match &s.shape {
+            egui::Shape::Text(t) if roll.contains(t.pos) => names.push((t.galley.text().to_owned(), t.visual_bounding_rect())),
+            egui::Shape::Path(line) if line.points.len() > 8 => curve.extend(line.points.iter().copied()),
+            _ => {}
+        }
+    }
+    assert_eq!((names.len(), curve.len() > 100), (2, true), "fixture: {names:?}, {} points of curve", curve.len());
+    for (word, r) in names {
+        assert!(!curve.iter().any(|p| r.contains(*p)), "the curve runs through {word}");
+    }
+}
+
+/// **A white key is light and a black one dark on every theme**, in the key
+/// and out of it. The keys were drawn in the ink, which a pale theme has dark.
+///
+/// Revert check, performed: with the ink for every theme, the white keys of
+/// the first pale one were darker than its black ones.
+#[test]
+fn the_pitch_column_is_a_keyboard_on_every_theme() {
+    let light = |c: Color32| contrast_ratio(c, Color32::BLACK);
+    let mut pale = 0;
+    for theme in crate::theme::factory() {
+        let mut set = crate::settings::Settings::default();
+        theme.apply(&mut set);
+        for dark in [false, true] {
+            let mut rig = Rig::new(vec![four()]);
+            rig.dress = Dress { fx_strip: set.fx_strip_color.to_color32(), meter_bg: set.meter_bg_color.to_color32(), lcd: set.scope_draw_color.to_color32(), dark };
+            rig.frame(vec![]);
+            pale += usize::from(!wants_light_ink(rig.dress.face()));
+            let st = rig.stage();
+            let plate = |rig: &Rig, c: f64| {
+                let at = Pos2::new(st.at.keys.left() + 3.0, st.y_of(c));
+                let on = |s: &&egui::epaint::ClippedShape| matches!(&s.shape, egui::Shape::Rect(r) if r.rect.contains(at) && r.rect.width() < KEYS_W + 1.0);
+                match rig.painted.iter().rfind(on).map(|s| &s.shape) {
+                    Some(egui::Shape::Rect(r)) => r.fill,
+                    _ => panic!("no key at {c}"),
+                }
+            };
+            for (white, black) in [(6400.0, 6300.0), (6700.0, 6600.0)] {
+                let (w, b) = (light(plate(&rig, white)), light(plate(&rig, black)));
+                assert!(w > b * 1.5, "{} dark {dark}: a white key at {w:.1} and a black one at {b:.1}", theme.name);
+            }
+        }
+    }
+    assert!(pale > 0, "fixture: no theme here is pale");
+}
+
+/// **Tracks over each other open with the notes of both in sight**, for as
+/// long as the picked track's own keep most of the height; one far away does
+/// not make them small.
+///
+/// Revert check, performed: fitted to the picked track alone, the harmony's
+/// top note was above the lane.
+#[test]
+fn an_overlay_opens_with_both_tracks_in_sight() {
+    let over = VoiceSpec::new(RATE).notes(&[(6400.0, 0.5), (6900.0, 0.5), (7200.0, 0.5)], 0.1);
+    let far = VoiceSpec::new(RATE).notes(&[(3600.0, 0.5), (4000.0, 0.5)], 0.1);
+    let of = |v: &VoiceSpec| Arc::new(sing(v).1.to_analysis(RATE));
+    let mut rig = Rig::new(vec![four(), of(&over), of(&far)]);
+    let roll = rig.stage().at.roll;
+    for (clip, notes) in [(1, 4), (2, 3)] {
+        for i in 0..notes {
+            let r = rig.note(clip, i);
+            assert!(roll.y_range().contains(r.top()) && roll.y_range().contains(r.bottom()), "note {i} of clip {clip} is at {r:?} in {roll:?}");
+        }
+    }
+    let mine = rig.note(1, 0).center().y - rig.note(1, 3).center().y;
+    assert!(mine > roll.height() * 0.4, "the picked track's notes stand in {mine} of {}", roll.height());
+    assert!(rig.note(3, 0).top() > roll.bottom(), "a track two octaves down was fitted in");
+}
+
 // ── an hour of it ──────────────────────────────────────────────────────────
 
 /// An hour of singing, two notes a second.
 fn an_hour() -> Arc<Analysis> {
+    sung_for(3_600.0)
+}
+
+/// The same two notes a second, for as long as is asked.
+fn sung_for(seconds: f64) -> Arc<Analysis> {
     let one = VoiceSpec::new(RATE).notes(&[(6000.0, 0.35), (6400.0, 0.4), (6700.0, 0.3), (6900.0, 0.45)], 0.125);
     let a = sing(&one).1.to_analysis(RATE);
-    let times = (3_600.0 * f64::from(RATE) / a.frames as f64).ceil() as usize;
+    let times = (seconds * f64::from(RATE) / a.frames as f64).ceil() as usize;
     let hops = a.hops();
     // Whole hops a turn, so the notes stay on their curves.
     let turn = (hops as f64 * a.hop_frames()).round() as u64;
@@ -1077,23 +1483,57 @@ fn an_hour() -> Arc<Analysis> {
     })
 }
 
-/// **An hour of notes costs what is in view.** The notes looked at are the
-/// view's own at any place in the hour, and the shapes painted no more than
-/// for the same view of a short clip.
+/// **An hour of notes is painted as what is in view.** The notes looked at are
+/// the view's own at any place in the hour, and the shapes painted are the
+/// ones the same view of a minute has.
+///
+/// The painting is what this holds, and not the whole of a frame. Two things
+/// go by the clip's length: a clip that has edits is compared with the
+/// document once a frame, and a drag plans the whole clip at each move of the
+/// hand (`a_hand_held_still_plans_nothing`). `an_hour_scrolls_at_the_displays_rate`
+/// times both.
 ///
 /// Revert check, performed: with `bars_in` answering every bar, 5,760 notes
 /// were looked at a frame.
 #[test]
-fn an_hour_of_notes_costs_what_is_in_view() {
+fn an_hour_of_notes_is_painted_as_what_is_in_view() {
+    let shapes = |rig: &mut Rig, at: f64| {
+        rig.panel().view = View { start_s: at, len_s: 12.0 };
+        rig.frame(vec![]);
+        rig.painted.len()
+    };
+    let minute = shapes(&mut Rig::new(vec![sung_for(60.0)]), 24.0);
     let mut rig = Rig::new(vec![an_hour()]);
     let notes = rig.panel().scenes[&1].bars.len();
     assert!(notes > 5_000, "fixture: {notes} notes are not an hour of them");
     for at in [0.0, 1_700.0, 3_400.0] {
-        rig.panel().view = View { start_s: at, len_s: 12.0 };
-        rig.frame(vec![]);
+        let painted = shapes(&mut rig, at);
         let looked = rig.panel().looked;
         assert!((10..60).contains(&looked), "at {at} s it looked at {looked} notes");
+        assert!(painted <= minute + minute / 5, "at {at} s it painted {painted} shapes, and {minute} for a minute of it");
     }
+}
+
+/// **A hand held still in a drag asks for no new plan**: working one out is of
+/// the whole clip, and a drag is held still for most of its life.
+///
+/// Revert check, performed: with the draft taken up again on every frame, the
+/// marked bars were built anew under a hand that had not moved.
+#[test]
+fn a_hand_held_still_plans_nothing() {
+    let mut rig = Rig::new(vec![four()]);
+    let (n, h) = (rig.note(1, 1).center(), rig.stage().row_h());
+    rig.button(n, true);
+    rig.go(n - Vec2::new(0.0, h * 2.0));
+    rig.frame(vec![]);
+    rig.panel().scenes.get_mut(&1).expect("the clip").bars[0].level = -1.0;
+    rig.frame(vec![]);
+    rig.go(n - Vec2::new(0.0, h * 2.0));
+    assert_eq!(rig.panel().scenes[&1].bars[0].level, -1.0, "it was worked out again under a hand that stood still");
+    rig.go(n - Vec2::new(0.0, h * 3.0));
+    assert_ne!(rig.panel().scenes[&1].bars[0].level, -1.0, "the hand moved and the plan did not");
+    rig.button(n - Vec2::new(0.0, h * 3.0), false);
+    assert_eq!(rig.writes(), 1);
 }
 
 /// **Far out, where a note is a point wide or less, everything is still
@@ -1132,6 +1572,23 @@ fn an_hour_scrolls_at_the_displays_rate() {
         }
         println!("{across} s across: {:.2} ms a frame", from.elapsed().as_secs_f64() * 10.0);
     }
+    rig.panel().view = View { start_s: 100.0, len_s: 12.0 };
+    rig.frame(vec![]);
+    let time = |rig: &mut Rig, what: &str, f: &dyn Fn(&mut Rig, usize)| {
+        let from = std::time::Instant::now();
+        for i in 0..100 {
+            f(rig, i);
+        }
+        println!("{what}: {:.2} ms a frame", from.elapsed().as_secs_f64() * 10.0);
+    };
+    time(&mut rig, "at rest", &|rig, _| rig.frame(vec![]));
+    let i = rig.panel().scenes[&1].bars.iter().position(|b| b.to[0] > 104.0).expect("a note in view");
+    let (n, mid) = (rig.note(1, i).center(), rig.stage().at.roll.center().y);
+    // Towards the middle, or the lane scrolls under a hand past its edge.
+    let way = if n.y > mid { -1.0 } else { 1.0 };
+    rig.button(n, true);
+    time(&mut rig, "a note dragged", &|rig, i| rig.go(n + Vec2::new(0.0, way * (30.0 + (i % 40) as f32))));
+    time(&mut rig, "and held still", &|rig, _| rig.frame(vec![]));
 }
 
 // ── pictures ───────────────────────────────────────────────────────────────
@@ -1269,8 +1726,12 @@ fn shots() {
     two.panel().unfitted = true;
     two.frame(vec![]);
     shoot(&mut two, "31-two-stacked");
-    two.dress.dark = false;
+    two.dress = names.iter().map(|n| dress(n, false)).find(|d| !wants_light_ink(d.face())).expect("a pale theme");
     shoot(&mut two, "32-two-stacked-light");
+    two.panel().prefs.stacked = false;
+    two.panel().unfitted = true;
+    two.frame(vec![]);
+    shoot(&mut two, "34-two-overlaid-light");
     let mut three = rig_of(3);
     three.panel().prefs.stacked = true;
     three.panel().unfitted = true;
