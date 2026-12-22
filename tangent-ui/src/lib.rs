@@ -52,6 +52,7 @@ pub mod host;
 /// The instrument icon set: raw coverage, tinted by the caller.
 pub mod icons;
 pub mod keys;
+pub mod melody;
 pub mod menu;
 pub mod midi_event;
 /// The app's important messages, said in the corner of the window rather than

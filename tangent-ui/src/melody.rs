@@ -1,0 +1,379 @@
+//! **Melody in the document, and where a clip's notes are heard.**
+//!
+//! The arithmetic of Melody is `tangent-melody`'s and knows nothing of clips,
+//! tracks or tempo. This module is the one place the two meet, and everything
+//! that needs them together asks here: the window for what it draws, the host
+//! for what it renders. They call the same [`plan`] with the same document, so
+//! what is drawn is what is heard.
+//!
+//! Three things live here:
+//!
+//! - **the two entries**, `ArrClip.extra["melody"]` and
+//!   `Arrangement.extra["melody"]`, read and written ([`edits`],
+//!   [`set_edits`], [`doc`], [`set_doc`]). An entry with nothing in it is not
+//!   written, so a clip nobody edited says nothing;
+//! - **the clip's place in time** ([`ClipMap`]): a frame of the file, through
+//!   the clip's own quantize, its stretch and its trim, to a second of the
+//!   song, and back;
+//! - **a plan's time edit laid under that quantize** ([`warp_with`]), which is
+//!   the map the host's one warp stage renders.
+//!
+//! No sample is read here and no file is named.
+
+use serde_json::Value;
+
+use tangent_melody::analysis::Analysis;
+use tangent_melody::model::{ClipEdits, GridSnap, MelodyDoc, TrackMacros};
+use tangent_melody::plan::{self, Plan, TimeMap};
+
+use crate::arrangement::{ArrClip, Arrangement, ClipKind, STRETCH_RATIO};
+use crate::desk_id::TrackId;
+use crate::quantize::Grid;
+use crate::tempo::{MeterMap, TempoMap};
+
+/// The effect's name in a bay, spelled as every other built-in's is.
+pub const UNIT: &str = "@tangent-melody";
+
+/// The key of both entries, the clip's and the document's.
+pub const KEY: &str = "melody";
+
+/// **What the user did to this clip's notes**, `None` while they have done
+/// nothing, and for an entry a newer build wrote: that clip plays unedited
+/// and keeps its entry.
+#[must_use]
+pub fn edits(clip: &ArrClip) -> Option<ClipEdits> {
+    clip.extra.get(KEY).and_then(ClipEdits::from_value)
+}
+
+/// **Write them back.** `None`, or edits that change nothing, takes the entry
+/// away, so a clip returned to what was sung is the clip nobody touched.
+pub fn set_edits(clip: &mut ArrClip, edits: Option<&ClipEdits>) {
+    match edits {
+        Some(e) if !e.is_untouched() || e.baked => {
+            clip.extra.insert(KEY.to_owned(), e.to_value());
+        }
+        _ => {
+            clip.extra.shift_remove(KEY);
+        }
+    }
+}
+
+/// **The tracks' macros.** Empty for a song without any, and for an entry a
+/// newer build wrote.
+#[must_use]
+pub fn doc(song: &Arrangement) -> MelodyDoc {
+    song.extra.get(KEY).and_then(MelodyDoc::from_value).unwrap_or_default()
+}
+
+/// **Write them back**, and nothing at all when every track is as it came.
+pub fn set_doc(song: &mut Arrangement, doc: &MelodyDoc) {
+    if doc.is_empty() {
+        song.extra.shift_remove(KEY);
+    } else {
+        song.extra.insert(KEY.to_owned(), doc.to_value());
+    }
+}
+
+/// One track's macros, the defaults for a track with none written.
+#[must_use]
+pub fn macros(doc: &MelodyDoc, track: TrackId) -> TrackMacros {
+    doc.tracks.get(&track.to_string()).cloned().unwrap_or_default()
+}
+
+/// **Whether an entry was written by a newer build**: there is one, and this
+/// build cannot read it. The window says so, and never writes over it.
+#[must_use]
+pub fn is_newer(entry: Option<&Value>, read: bool) -> bool {
+    entry.is_some() && !read
+}
+
+/// **A map of frames to frames as a warp reads it**: straight between its
+/// points, squeezed or drawn out from the file's first frame to the first of
+/// them, and carried at its own speed after the last.
+///
+/// The binary's `warp::project_frame` in fractions of a frame, with a way
+/// back; a test there holds the two together.
+#[derive(Debug, Clone, PartialEq, Default)]
+struct Points(Vec<(f64, f64)>);
+
+impl Points {
+    /// The points a warp would use: ascending in both, inside the file.
+    fn new(pairs: impl IntoIterator<Item = (f64, f64)>, frames: f64) -> Self {
+        let mut pts: Vec<(f64, f64)> = Vec::new();
+        for (from, to) in pairs {
+            let past = pts.last().is_none_or(|l| from > l.0 && to > l.1);
+            if from < frames && past {
+                pts.push((from, to));
+            }
+        }
+        Self(pts)
+    }
+
+    fn at(&self, x: f64) -> f64 {
+        Self::walk(&self.0, x, |p| p)
+    }
+
+    fn back(&self, y: f64) -> f64 {
+        Self::walk(&self.0, y, |(a, b)| (b, a))
+    }
+
+    /// One walk for both directions; `turn` says which of a pair is read.
+    fn walk(pts: &[(f64, f64)], x: f64, turn: impl Fn((f64, f64)) -> (f64, f64)) -> f64 {
+        let (Some(first), Some(last)) = (pts.first(), pts.last()) else {
+            return x;
+        };
+        let (first, last) = (turn(*first), turn(*last));
+        if x >= last.0 {
+            return last.1 + (x - last.0);
+        }
+        if x <= first.0 {
+            // A first point on frame zero leaves no room in front of it.
+            return if first.0 > 0.0 { x * first.1 / first.0 } else { first.1 + (x - first.0) };
+        }
+        let i = pts.partition_point(|p| turn(*p).0 <= x);
+        let (a, b) = (turn(pts[i - 1]), turn(pts[i]));
+        a.1 + (x - a.0) * (b.1 - a.1) / (b.0 - a.0)
+    }
+}
+
+/// A clip's own quantize at `rate`, or no points for a clip without one.
+/// Fewer than two is not a map: the host's `warp_sig` says the same.
+fn quantized(clip: &ArrClip, rate: u32, frames: u64) -> Points {
+    if clip.warp.len() < 2 {
+        return Points::default();
+    }
+    let scale = if clip.warp_rate == 0 || rate == 0 { 1.0 } else { f64::from(rate) / f64::from(clip.warp_rate) };
+    let at = |f: u64| (f as f64 * scale).round();
+    Points::new(clip.warp.iter().map(|&(from, to)| (at(from), at(to))), frames as f64)
+}
+
+/// **Where a clip's frames are heard.** Frames count at the analysis's rate.
+///
+/// A looped clip is mapped at its first pass: every pass plays the same span.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ClipMap {
+    start_s: f64,
+    offset_s: f64,
+    /// Heard seconds for one frame of the warp's render.
+    frame_s: f64,
+    points: Points,
+}
+
+impl ClipMap {
+    /// The map of `clip` over a decode of `frames` frames at `rate`.
+    #[must_use]
+    pub fn new(clip: &ArrClip, rate: u32, frames: u64) -> Self {
+        let stretch = if clip.stretch.is_finite() { clip.stretch.clamp(STRETCH_RATIO.0, STRETCH_RATIO.1) } else { 1.0 };
+        Self {
+            start_s: clip.start_s,
+            offset_s: clip.offset_s,
+            frame_s: stretch / f64::from(rate.max(1)),
+            points: quantized(clip, rate, frames),
+        }
+    }
+}
+
+impl TimeMap for ClipMap {
+    fn heard_s(&self, src_frame: f64) -> f64 {
+        self.start_s - self.offset_s + self.points.at(src_frame) * self.frame_s
+    }
+
+    fn src_frame(&self, heard_s: f64) -> f64 {
+        self.points.back((heard_s - self.start_s + self.offset_s) / self.frame_s)
+    }
+}
+
+/// **The lines a track's rhythm macro aims at**, on the song's own maps.
+/// `None` where the rung has no lines worth the name, as the arrangement's
+/// grid answers; the macro then moves nothing.
+#[must_use]
+pub fn grid(snap: &GridSnap, tempo: &TempoMap, meter: &MeterMap) -> Option<Grid> {
+    let swing = (0.505..=0.95).contains(&snap.swing_pct).then_some(snap.swing_pct);
+    Grid::new(tempo.clone(), meter.clone(), snap.exp.clamp(-7, 3), snap.triplet, swing)
+}
+
+/// **What one clip is to sound like**: its notes, its track's macros, its
+/// place in the song.
+///
+/// `track` is `None` for a clip whose track carries no live Melody (none
+/// seated, or bypassed), and the answer then is the plan that changes
+/// nothing: the entries wait in the document. Frames are the analysis's; a
+/// decode at another rate takes [`Plan::at_rate`].
+#[must_use]
+pub fn plan(clip: &ArrClip, analysis: &Analysis, track: Option<&TrackMacros>, tempo: &TempoMap, meter: &MeterMap) -> Plan {
+    let Some(track) = track.filter(|_| clip.kind == ClipKind::Audio) else {
+        return Plan::default();
+    };
+    let edits = edits(clip);
+    if edits.is_none() && (is_newer(clip.extra.get(KEY), false) || track.is_neutral()) {
+        return Plan::default();
+    }
+    let map = ClipMap::new(clip, analysis.rate, analysis.frames);
+    let lines = grid(&track.grid, tempo, meter);
+    plan::compose(analysis, edits.as_ref(), Some(track), &map, &|t| lines.as_ref().map_or(t, |g| g.nearest(t)))
+}
+
+/// **The clip's quantize with a plan's time edit under it**, as the pairs
+/// `ArrClip::warp` holds, counted at `rate`; `None` when the plan moves
+/// nothing in time, and the clip's own map stands as it is.
+///
+/// A note is moved first, in the file, and the quantize then carries the
+/// result: the order [`ClipMap`] assumes when it says where a moved note will
+/// be heard. The answer bends wherever either of them does, so it is their
+/// composition exactly, to the rounding of a frame. `plan` must already be at
+/// `rate` ([`Plan::at_rate`]), over a decode of `frames` frames.
+#[must_use]
+pub fn warp_with(clip: &ArrClip, plan: &Plan, rate: u32, frames: u64) -> Option<Vec<(u64, u64)>> {
+    if plan.anchors.iter().all(|a| a.src == a.dst) {
+        return None;
+    }
+    let moved = Points::new(plan.anchors.iter().map(|a| (a.src as f64, a.dst as f64)), frames as f64);
+    let quantized = quantized(clip, rate, frames);
+    let mut at: Vec<f64> = moved.0.iter().map(|p| p.0).collect();
+    at.extend(quantized.0.iter().map(|p| moved.back(p.0).round()));
+    at.retain(|x| (0.0..frames as f64).contains(x));
+    at.sort_by(f64::total_cmp);
+    let mut out: Vec<(u64, u64)> = Vec::with_capacity(at.len());
+    for from in at {
+        let to = quantized.at(moved.at(from)).round().max(0.0);
+        let pair = (from as u64, to as u64);
+        if out.last().is_none_or(|l| pair.0 > l.0 && pair.1 > l.1) {
+            out.push(pair);
+        }
+    }
+    Some(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tangent_melody::plan::TimeAnchor;
+
+    const RATE: u32 = 48_000;
+    const FRAMES: u64 = 480_000;
+
+    fn clip() -> ArrClip {
+        ArrClip { start_s: 3.0, offset_s: 0.5, len_s: 4.0, ..ArrClip::default() }
+    }
+
+    fn quantized_clip() -> ArrClip {
+        ArrClip {
+            warp: vec![(24_000, 26_000), (96_000, 90_000), (200_000, 210_000)],
+            warp_rate: RATE,
+            stretch: 1.25,
+            ..clip()
+        }
+    }
+
+    fn time_edit(pairs: &[(u64, u64)]) -> Plan {
+        Plan { pitch: Vec::new(), anchors: pairs.iter().map(|&(src, dst)| TimeAnchor { src, dst }).collect() }
+    }
+
+    /// A plain clip plays its trim at its start, at the file's own speed.
+    #[test]
+    fn a_plain_clip_is_its_start_and_its_trim() {
+        let m = ClipMap::new(&clip(), RATE, FRAMES);
+        assert_eq!(m.heard_s(24_000.0), 3.0);
+        assert_eq!(m.heard_s(72_000.0), 4.0);
+        assert_eq!(m.src_frame(4.0), 72_000.0);
+    }
+
+    /// The trim is measured on what the clip plays, so the stretch is inside
+    /// it: half a second into the stretched audio.
+    #[test]
+    fn a_stretched_clip_is_trimmed_in_heard_seconds() {
+        let m = ClipMap::new(&ArrClip { stretch: 2.0, ..clip() }, RATE, FRAMES);
+        assert_eq!(m.heard_s(12_000.0), 3.0);
+        assert_eq!(m.heard_s(36_000.0), 4.0);
+    }
+
+    /// There and back is the same frame, before, between and after a warp's
+    /// points, at the rate it was made and at another.
+    #[test]
+    fn the_way_back_is_the_way_there() {
+        for rate in [RATE, 44_100, 96_000] {
+            let frames = FRAMES * u64::from(rate) / u64::from(RATE);
+            let m = ClipMap::new(&quantized_clip(), rate, frames);
+            let mut last = f64::NEG_INFINITY;
+            for i in 0..=1_000 {
+                let f = frames as f64 * f64::from(i) / 1_000.0;
+                let t = m.heard_s(f);
+                assert!(t > last, "time ran back at frame {f} of {rate}");
+                last = t;
+                assert!((m.src_frame(t) - f).abs() < 1.0e-3, "frame {f} at {rate} came back as {}", m.src_frame(t));
+            }
+        }
+    }
+
+    /// The same clip is heard at the same second whatever rate it is decoded
+    /// at: what an export at another rate rests on.
+    #[test]
+    fn a_warp_means_the_same_second_at_any_rate() {
+        let a = ClipMap::new(&quantized_clip(), RATE, FRAMES);
+        let b = ClipMap::new(&quantized_clip(), 96_000, FRAMES * 2);
+        for f in [0.0, 24_000.0, 60_000.0, 96_000.0, 150_000.0, 300_000.0] {
+            assert!((a.heard_s(f) - b.heard_s(f * 2.0)).abs() < 2.0 / 48_000.0, "frame {f}");
+        }
+    }
+
+    /// A plan with no time edit leaves the clip's own map alone, so the render
+    /// made of it before is still the one it asks for.
+    #[test]
+    fn no_time_edit_leaves_the_quantize_alone() {
+        assert_eq!(warp_with(&quantized_clip(), &Plan::default(), RATE, FRAMES), None);
+        assert_eq!(warp_with(&quantized_clip(), &time_edit(&[(10, 10), (900, 900)]), RATE, FRAMES), None);
+    }
+
+    /// The composed map is the note's move and then the quantize, everywhere,
+    /// to the rounding of a frame at each end of a segment.
+    #[test]
+    fn a_time_edit_goes_under_the_quantize() {
+        let moves = [(40_000, 40_000), (60_000, 66_000), (80_000, 86_000), (110_000, 110_000)];
+        for clip in [clip(), quantized_clip()] {
+            let plan = time_edit(&moves);
+            let pairs = warp_with(&clip, &plan, RATE, FRAMES).expect("a time edit");
+            assert!(pairs.windows(2).all(|w| w[1].0 > w[0].0 && w[1].1 > w[0].1), "{pairs:?}");
+            let both = Points::new(pairs.iter().map(|&(a, b)| (a as f64, b as f64)), FRAMES as f64);
+            let moved = Points::new(moves.iter().map(|&(a, b)| (a as f64, b as f64)), FRAMES as f64);
+            let quant = quantized(&clip, RATE, FRAMES);
+            for i in 0..=2_000 {
+                let f = FRAMES as f64 * f64::from(i) / 2_000.0;
+                let (is, want) = (both.at(f), quant.at(moved.at(f)));
+                assert!((is - want).abs() <= 2.0, "frame {f}: {is}, not {want}");
+            }
+        }
+    }
+
+    /// Entries come back as they went in, and one with nothing in it is not
+    /// written.
+    #[test]
+    fn an_empty_entry_is_no_entry() {
+        let mut song = Arrangement::default();
+        let mut d = MelodyDoc::default();
+        d.tracks.insert(TrackId(4).to_string(), TrackMacros::default());
+        set_doc(&mut song, &d);
+        assert!(!song.extra.contains_key(KEY));
+        d.tracks.insert(TrackId(4).to_string(), TrackMacros { correct: 0.5, ..TrackMacros::default() });
+        set_doc(&mut song, &d);
+        assert_eq!(macros(&doc(&song), TrackId(4)).correct, 0.5);
+        assert_eq!(macros(&doc(&song), TrackId(5)), TrackMacros::default());
+        set_doc(&mut song, &MelodyDoc::default());
+        assert!(!song.extra.contains_key(KEY));
+
+        let mut c = clip();
+        set_edits(&mut c, None);
+        assert!(c.extra.is_empty());
+    }
+
+    /// A newer build's entry is played as nothing and left where it is.
+    #[test]
+    fn a_newer_builds_entry_is_left_alone() {
+        let mut c = clip();
+        c.extra.insert(KEY.to_owned(), serde_json::json!({"v": 99}));
+        assert!(is_newer(c.extra.get(KEY), edits(&c).is_some()));
+        let track = TrackMacros { correct: 1.0, ..TrackMacros::default() };
+        let analysis = Analysis::empty(RATE, FRAMES, 0);
+        let p = plan(&c, &analysis, Some(&track), &TempoMap::default(), &MeterMap::default());
+        assert!(p.is_identity());
+    }
+}

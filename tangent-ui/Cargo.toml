@@ -25,6 +25,10 @@ rust-version.workspace = true
 # included, has to verify a key the way the binary does;
 # `tangent/tests/license_feature.rs` guards the binary's line.
 tangent-core = { path = "../tangent-core", features = ["learning", "license"] }
+# Melody's arithmetic, below this crate and below the binary: the window draws
+# the plan the host renders, so both ask the one that makes it. Pure, and no
+# way round the firewall: it knows no file, no device and no host.
+tangent-melody = { path = "../tangent-melody" }
 egui = { version = "0.33", default-features = false }
 serde = { version = "1", features = ["derive"] }
 # `float_roundtrip` is load-bearing, not a nicety. Undo and "is there
