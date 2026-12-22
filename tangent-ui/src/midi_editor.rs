@@ -17,6 +17,10 @@ pub const STRIP_H: f32 = 26.0;
 // 66, up from 46: the drum lane writes its pad NAMES on the keys now,
 // and they need the room to say a word.
 pub const KEYS_W: f32 = 66.0;
+/// The smallest window the editor can be worked in: the strip with every
+/// chip, the name's reserve and a navigator, and an octave or so of roll over
+/// the velocity lane.
+pub const WINDOW_MIN: Vec2 = Vec2::new(560.0, 260.0);
 /// Keys visible at once — the roll's vertical span.
 pub const KEYS_SHOWN: f32 = 36.0;
 /// The swing presets the SWG menu offers, exactly as the owner listed
@@ -202,6 +206,20 @@ pub struct MidiEditView<'a> {
     /// written on the keys, because a kit whose keys are anonymous is not
     /// an instrument. `None` everywhere else.
     pub pad_names: Option<[&'a str; 128]>,
+    /// The WIN chip: `None` where a window of its own is not allowed (the
+    /// chip is not there at all, because an inert control is worse than an
+    /// absent one), else whether the editor is in its window, which lights
+    /// it. In its window the strip is the window's bar, and the pop-out
+    /// beside the cross, which says how much of the CANVAS the editor takes,
+    /// is not drawn and does not answer.
+    pub window: Option<bool>,
+}
+
+impl MidiEditView<'_> {
+    /// Drawn in a window of its own, whose bar the strip then is.
+    fn in_window(&self) -> bool {
+        self.window == Some(true)
+    }
 }
 
 /// What a press on the editor means.
@@ -211,6 +229,13 @@ pub enum Hit {
     /// The pop-out beside the ×: float the editor over the lanes, or give
     /// it the whole view back.
     Detach,
+    /// **WIN**: move the open editor between the canvas and a window of its
+    /// own.
+    Window,
+    /// The strip's empty run, in a window of its own only: that window has no
+    /// other bar, so a press here moves it. On the canvas the run is nobody's
+    /// and a press there answers nothing, as it always did.
+    Strip,
     ToolSnap,
     ToolGrid,
     ToolSwing,
@@ -273,6 +298,10 @@ pub struct Layout {
     pub tool_draw: Rect,
     /// **The lane's switch**: PED. See `MidiEditView::pedal_lane`.
     pub tool_pedal: Rect,
+    /// The WIN chip, at the navigator's left shoulder: the end of the row,
+    /// past everything that was there before it, so no other control moves
+    /// for it. `NOTHING` on a strip with no room left.
+    pub win: Rect,
     /// **The navigator**: the whole clip in miniature, in the strip's room
     /// between the clip's name and the pencil. `NOTHING` when the strip has
     /// no room for one worth having — see [`NAV_MIN_W`].
@@ -296,6 +325,7 @@ impl Layout {
                 tool_swing: Rect::NOTHING,
                 tool_draw: Rect::NOTHING,
                 tool_pedal: Rect::NOTHING,
+                win: Rect::NOTHING,
                 tool_triplet: Rect::NOTHING,
                 tool_nav: Rect::NOTHING,
                 keys: Rect::NOTHING,
@@ -347,8 +377,14 @@ impl Layout {
         // the navigator takes its share of the strip out of what is left,
         // and under `NAV_MIN_W` it is not laid out at all: a box that
         // narrow is a line, and a hand cannot find a window on a line.
+        //
+        // WIN's cell is kept out of the navigator's room as the name's
+        // reserve is, so on a strip narrow enough for the two to meet it is
+        // the navigator that gives way, and on any wider one it stands
+        // exactly where it stood.
+        let win_w = side * 1.6;
         let nav_right = tool_pedal.left() - pad * 2.0;
-        let nav_left_limit = strip.left() + NAME_X + NAV_NAME_RESERVE + pad;
+        let nav_left_limit = strip.left() + NAME_X + NAV_NAME_RESERVE + pad + win_w + pad * 2.0;
         let nav_w = (nav_right - nav_left_limit)
             .min((strip.width() * NAV_SHARE).clamp(NAV_MIN_W, NAV_MAX_W));
         let tool_nav = if nav_w >= NAV_MIN_W {
@@ -358,6 +394,18 @@ impl Layout {
             )
         } else {
             Rect::NOTHING
+        };
+        // The same wider gap on the navigator's other side, or the chips' own
+        // when there is no navigator to stand beside. A strip with room for
+        // neither a name nor the chip keeps what it had: a sliver of name.
+        let win = {
+            let right = if tool_nav.is_positive() { tool_nav.left() - pad * 2.0 } else { tool_pedal.left() - pad };
+            let left = right - win_w;
+            if left >= strip.left() + NAME_X + side {
+                Rect::from_min_max(Pos2::new(left, strip.top() + pad), Pos2::new(right, strip.bottom() - pad))
+            } else {
+                Rect::NOTHING
+            }
         };
         // Strip, then the RULER, then keys+roll, then the VELOCITY lane.
         let ruler = Rect::from_min_size(
@@ -387,6 +435,7 @@ impl Layout {
             tool_swing,
             tool_draw,
             tool_pedal,
+            win,
             tool_triplet,
             tool_nav,
             keys,
@@ -855,6 +904,17 @@ pub fn roll_face(fx_strip: Color32, meter_bg: Color32, dark: bool) -> Color32 {
     })
 }
 
+/// **The ink that face can carry**, measured: not the bone the editor was
+/// first written with, which is invisible on a pale theme's. The panel's own,
+/// and the grip's in the corner of its window (`detached::Resizable`).
+pub fn panel_ink(fx_strip: Color32, meter_bg: Color32, dark: bool) -> Color32 {
+    if crate::recorder_panel::wants_light_ink(roll_face(fx_strip, meter_bg, dark)) {
+        crate::recorder_panel::INK_LIGHT
+    } else {
+        crate::recorder_panel::INK_DARK
+    }
+}
+
 pub fn velocity_hue(loud: Color32, quiet: Color32, face: Color32, vel: u8) -> Color32 {
     /// What a mark on the roll has to clear. Three, not the ink's four and a
     /// half: this is a graphic, and 3:1 is the non-text threshold.
@@ -972,13 +1032,7 @@ pub fn draw(painter: &Painter, rect: Rect, view: &MidiEditView<'_>) {
     let strip = Color32::from_rgb(view.fx_strip.0, view.fx_strip.1, view.fx_strip.2);
     let well = Color32::from_rgb(view.meter_bg.0, view.meter_bg.1, view.meter_bg.2);
     let face = roll_face(strip, well, view.dark);
-    // The ink the panel can carry, measured — not the bone this was written
-    // with, which is invisible on a pale theme's editor.
-    let ink = if crate::recorder_panel::wants_light_ink(face) {
-        crate::recorder_panel::INK_LIGHT
-    } else {
-        crate::recorder_panel::INK_DARK
-    };
+    let ink = panel_ink(strip, well, view.dark);
     let face_row_dark = if crate::recorder_panel::wants_light_ink(face) {
         Color32::from_rgba_premultiplied(0, 0, 0, 60)
     } else {
@@ -1007,7 +1061,9 @@ pub fn draw(painter: &Painter, rect: Rect, view: &MidiEditView<'_>) {
     // ellipsis, to the pencil when there is no navigator.
     {
         let name_font = font(STRIP_H * 0.45);
-        let wall = if l.tool_nav.is_positive() {
+        let wall = if view.window.is_some() && l.win.is_positive() {
+            l.win.left()
+        } else if l.tool_nav.is_positive() {
             l.tool_nav.left()
         } else {
             l.tool_pedal.left()
@@ -1070,6 +1126,11 @@ pub fn draw(painter: &Painter, rect: Rect, view: &MidiEditView<'_>) {
     // icon anybody reads at sixteen points. Lit means the lane is showing
     // the pedal; dark means velocity, which is how it ships.
     chip(painter, l.tool_pedal, "PED", view.pedal_lane);
+    // WIN lights while the editor is in its own window, as the others light
+    // for what is true; absent where a window is not allowed.
+    if let Some(lit) = view.window {
+        chip(painter, l.win, "WIN", lit);
+    }
     chip(painter, l.tool_swing, "SWG", view.swing);
     chip(painter, l.tool_triplet, "TRP", view.triplet);
     // The magnet, as a word — the strip is text-first, and a lit chip
@@ -1086,8 +1147,9 @@ pub fn draw(painter: &Painter, rect: Rect, view: &MidiEditView<'_>) {
             );
         }
     }
-    // The pop-out beside the ×: two offset squares, the universal sign.
-    if l.detach.is_positive() {
+    // The pop-out beside the ×: two offset squares, the universal sign. The
+    // canvas's alone; see `MidiEditView::window`.
+    if l.detach.is_positive() && !view.in_window() {
         let a = l.detach.width() * 0.26;
         let c = l.detach.center();
         let ink = ink.gamma_multiply(0.7);
@@ -1851,6 +1913,12 @@ pub fn hit_test(rect: Rect, view: &MidiEditView<'_>, pos: Pos2) -> Option<Hit> {
     if !l.panel.is_positive() || !l.panel.contains(pos) {
         return None;
     }
+    if view.window.is_some() && l.win.is_positive() && l.win.contains(pos) {
+        return Some(Hit::Window);
+    }
+    if view.in_window() && l.detach.contains(pos) {
+        return Some(Hit::Strip);
+    }
     for (r, hit) in [
         (l.close, Hit::Close),
         (l.detach, Hit::Detach),
@@ -1901,7 +1969,7 @@ pub fn hit_test(rect: Rect, view: &MidiEditView<'_>, pos: Pos2) -> Option<Hit> {
         return Some(Hit::NavField(nav_time_at(&l, view, pos.x)));
     }
     if l.strip.contains(pos) {
-        return None;
+        return view.in_window().then_some(Hit::Strip);
     }
     // **The loop bar's TAB, before the ruler's locate.** Ten points of the
     // ruler stop locating, which is the price of the one part of this handle
@@ -2457,6 +2525,7 @@ mod tests {
             color: 0,
             dark: true,
             pad_names: None,
+            window: Some(false),
         }
     }
 
@@ -2904,6 +2973,94 @@ mod tests {
             "on a 2000-point strip the navigator is { } wide",
             l.tool_nav.width()
         );
+    }
+
+    /// **Every chip on the strip fits, WIN among them, and WIN moves no
+    /// other.** At every width the editor is drawn at, each chip and the
+    /// navigator lie inside the strip and overlap nothing. The controls that
+    /// were there stand where the strip's own arithmetic always put them, and
+    /// so does the navigator on every strip wide enough for the two; below
+    /// that it gives way by the chip's room and keeps the name's. A window of
+    /// the editor's own is never narrower than a strip that has the chip, or
+    /// there would be no way back.
+    ///
+    /// Revert check, performed: with WIN's room left out of the navigator's
+    /// limit, WIN stood in the clip's name at 700 points wide.
+    #[test]
+    fn every_strip_chip_fits_and_win_moves_no_other() {
+        for w in [WINDOW_MIN.x, 600.0_f32, 660.0, 700.0, 740.0, 900.0, 1300.0, 2560.0] {
+            let r = Rect::from_min_size(Pos2::new(10.0, 10.0), Vec2::new(w, 400.0));
+            let l = Layout::new(r);
+            let chips = [
+                (l.close, "close"),
+                (l.detach, "pop-out"),
+                (l.tool_grid, "grid"),
+                (l.tool_snap, "SNAP"),
+                (l.tool_triplet, "TRP"),
+                (l.tool_swing, "SWG"),
+                (l.tool_draw, "pencil"),
+                (l.tool_pedal, "PED"),
+                (l.tool_nav, "navigator"),
+                (l.win, "WIN"),
+            ];
+            for (i, (a, word)) in chips.iter().enumerate() {
+                assert!(a.is_positive(), "{word} has no cell at width {w}");
+                assert!(l.strip.contains_rect(*a), "{word} leaves the strip at width {w}");
+                for (b, other) in chips.iter().skip(i + 1) {
+                    assert!(a.intersect(*b).area() < 1.0e-3, "{word} and {other} overlap at width {w}");
+                }
+            }
+            assert!(
+                l.win.left() >= l.strip.left() + NAME_X + NAV_NAME_RESERVE,
+                "WIN stands in the clip's name at width {w}"
+            );
+            // The row as it was before there was a WIN, to the point: the
+            // widths the strip walks left by, and the navigator at its share.
+            let (pad, side) = (4.0, STRIP_H - 8.0);
+            let walked = side * (1.0 + 1.0 + 2.2 + 1.9 + 1.6 + 1.6 + 1.3 + 1.6) + pad * 8.0;
+            assert!((l.tool_pedal.left() - (l.strip.right() - walked)).abs() < 0.01, "the chips moved at width {w}");
+            assert!((l.tool_nav.right() - (l.tool_pedal.left() - pad * 2.0)).abs() < 0.01);
+            let share = (w * NAV_SHARE).clamp(NAV_MIN_W, NAV_MAX_W);
+            if w >= 740.0 {
+                assert!((l.tool_nav.width() - share).abs() < 0.01, "the navigator lost room at width {w}");
+            }
+        }
+    }
+
+    /// **WIN answers where it is drawn, and the strip is a bar only in a
+    /// window.** On the canvas the strip's empty run is nobody's, as it
+    /// always was, and the pop-out answers; in the window the run and the
+    /// pop-out's empty cell move the window; and where no window is allowed
+    /// the chip is neither drawn nor pressed.
+    ///
+    /// Revert check, performed: with the `view.window.is_some()` gate taken
+    /// out of `hit_test`, the absent chip still answered `Hit::Window`.
+    #[test]
+    fn win_answers_where_it_is_and_the_strip_moves_only_a_window() {
+        let n: [ArrNote; 0] = [];
+        let l = Layout::new(rect());
+        let gap = Pos2::new((l.win.right() + l.tool_nav.left()) * 0.5, l.strip.center().y);
+        for (window, win, run, pop) in [
+            (Some(false), Some(Hit::Window), None, Some(Hit::Detach)),
+            (Some(true), Some(Hit::Window), Some(Hit::Strip), Some(Hit::Strip)),
+            (None, None, None, Some(Hit::Detach)),
+        ] {
+            let v = MidiEditView { window, ..view(&n) };
+            assert_eq!(hit_test(rect(), &v, l.win.center()), win, "WIN with {window:?}");
+            assert_eq!(hit_test(rect(), &v, gap), run, "the strip's empty run with {window:?}");
+            assert_eq!(hit_test(rect(), &v, l.detach.center()), pop, "the pop-out's cell with {window:?}");
+            assert_eq!(hit_test(rect(), &v, l.close.center()), Some(Hit::Close), "the cross with {window:?}");
+            // And the picture: the word is there exactly when the chip is.
+            let ctx = egui::Context::default();
+            crate::fonts::install(&ctx, crate::fonts::FontChoice::default(), None);
+            let _ = ctx.run(Default::default(), |_| {});
+            let out = ctx.run(Default::default(), |ctx| {
+                let p = ctx.layer_painter(egui::LayerId::background());
+                draw(&p, rect(), &v);
+            });
+            let drawn = out.shapes.iter().any(|s| matches!(&s.shape, egui::Shape::Text(t) if t.galley.text() == "WIN"));
+            assert_eq!(drawn, window.is_some(), "WIN drawn with {window:?}");
+        }
     }
 
     /// **The navigator's red line is the SONG's second, not the pass.** The

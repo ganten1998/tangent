@@ -171,7 +171,44 @@ A channel's MIDI clips play through whatever instrument it holds, whatever
 its kind, played exactly as exported (since 2026-11-11). The kind governs
 only the live input: the keyboard never plays an audio channel, armed or
 not. The MIDI editor's audition opens the one track the editor is on,
-whatever its kind, and plays it through that track's instrument.
+whatever its kind, and plays it through that track's instrument: the
+editor's own notes and, since 2026-12-21, the hardware keyboard's too,
+which records nothing into an audio track.
+
+### The MIDI editor in a window of its own (2026-12-21)
+
+The **WIN** chip on the editor's strip, at the navigator's left shoulder,
+moves the open editor between the canvas, over the timeline, and a
+borderless window of its own, through `tangent-ui/src/detached.rs` as the
+drumpad's does (`docs/design/detached-windows.md`). It is lit in the
+window, absent where a window is not allowed, and remembered per machine
+(`Settings::midi_editor_window`, written only once it is on).
+`midi_editor_floating`, the button beside the cross, is what the editor does
+while it is IN the canvas, and neither touches the other; in the window that
+button is not there.
+
+- **The hand sizes it**, by the edges where the platform gives a borderless
+  window any and by the grip in the corner everywhere, down to
+  `midi_editor::WINDOW_MIN`. Size and place are remembered
+  (`midi_editor_window_x`/`_y`/`_w`/`_h`), written once the hand stops.
+- **Its keys are its own while it has the focus**, wherever the pointer is.
+  Space, T, undo, redo and save are carried back to the desk; G, P and D are
+  the editor's magnet, triplet grid and dark mode, as they are on the
+  canvas; H holds up a card of what this window hears.
+- **The timeline is live beside it**, which it never was under the canvas
+  editor, so the editor follows its clip: dragged along the timeline it
+  takes the view with it, cut or welded there it drops a selection that is
+  places in the old list, and deleted, or its track frozen, or another
+  document opened, it closes the window. A double-click on another MIDI clip
+  opens it in the same window and brings the window forward. Q on the
+  timeline quantizes the timeline's audio, Q in the editor its notes.
+- **Without the timeline.** The canvas editor closes when its view is left;
+  the window stands beside any view. Where a window is not allowed
+  (fullscreen, screen-reader mode) the editor comes into the canvas over the
+  timeline, and with the mixer or the piano showing it waits, drawn nowhere
+  and holding nothing, until there is a timeline or a window for it
+  (`settle_midi_editor_surface`).
+- A take films the main window, so an editor in its own window is not in it.
 
 ## Proposed (draft's own calls — veto anything)
 

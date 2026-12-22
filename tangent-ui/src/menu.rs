@@ -3632,15 +3632,15 @@ mod tests {
     /// that said a surface was out, so what is left to hold is the words: no
     /// row offers to pop a surface out or put one back.
     ///
-    /// **One panel has a window of its own again, and it is not that
-    /// shape.** The drumpad moves into a window by a chip on its own strip,
-    /// not by a row here, and through `detached.rs`, the one helper every
-    /// such window goes through, which is where the 4.82 lessons are kept
-    /// once for every client: the pads are in their window or in the canvas
-    /// and never both (the surface is decided once a frame); the window is
-    /// drawn from the drumpad's own state every frame, so it goes on the
-    /// frame the drumpad closes; and in fullscreen or for a screen reader no
-    /// window is allowed and the pads come home to the canvas. It is an
+    /// **Two panels have a window of their own again, and it is not that
+    /// shape.** The drumpad and the MIDI editor each move into a window by a
+    /// chip on their own strip, not by a row here, and through `detached.rs`,
+    /// the one helper every such window goes through, which is where the
+    /// 4.82 lessons are kept once for every client: a panel is in its window
+    /// or in the canvas and never both (the surface is decided once a frame);
+    /// the window is drawn from the panel's own state every frame, so it goes
+    /// on the frame the panel closes; and in fullscreen or for a screen reader
+    /// no window is allowed and the panel comes home to the canvas. It is an
     /// ordinary window, so it does not float over a fullscreen main window
     /// either. See `docs/design/detached-windows.md`. This test still holds
     /// the words: no row offers it.

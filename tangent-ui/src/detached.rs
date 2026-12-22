@@ -94,6 +94,10 @@ pub struct Spec<'a> {
     /// What a window the hand may resize needs. `None` is a window that is
     /// exactly `size` for as long as it lives.
     pub resizable: Option<Resizable>,
+    /// Bring the window to the front on this pass, focus and all: the client
+    /// was asked for from another window while this one stood behind it. For
+    /// the one pass it is asked on, never held.
+    pub raise: bool,
     /// Where the window stood last, per machine: its outer top-left, in
     /// monitor points. `None` opens it beside the main window as a dialog
     /// would be.
@@ -501,6 +505,7 @@ pub fn show(
         window_type: None,
         chrome: None,
         escape_closes: false,
+        raise: spec.raise,
         ..Default::default()
     };
     let mut report = Report::default();
@@ -810,6 +815,7 @@ mod tests {
                     remembered: None,
                     ink: Color32::WHITE,
                 }),
+                raise: false,
                 remembered: None,
                 parent: Some(screen),
                 monitor: Some(screen.size()),
@@ -883,6 +889,7 @@ mod tests {
             title: "Pane",
             size: Vec2::new(500.0, 300.0),
             resizable: None,
+            raise: false,
             remembered: None,
             parent: Some(screen),
             monitor: Some(screen.size()),
