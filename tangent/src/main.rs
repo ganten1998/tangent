@@ -119,6 +119,10 @@ mod warp;
 /// reason `record` is (docs/RECORDER-PLAN.md §12a).
 #[cfg(feature = "recorder")]
 mod instrument;
+/// What held a late block up: the record the output callback leaves of one,
+/// and the words the log says about it.
+#[cfg(feature = "recorder")]
+mod blockwatch;
 /// A device-less bench of the engine's real-time path: what one callback
 /// block costs against its deadline, shape by shape. Tests only.
 #[cfg(all(test, feature = "recorder"))]

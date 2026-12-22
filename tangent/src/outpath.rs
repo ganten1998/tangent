@@ -120,6 +120,10 @@ impl OverloadWatch {
     pub fn count(&self) -> Option<u64> {
         None
     }
+    #[cfg_attr(not(feature = "recorder"), allow(dead_code))]
+    pub fn take_complaints(&self) -> Option<(u64, u64)> {
+        None
+    }
 }
 
 // Minimal links no audio backend, so nothing in that build asks the output
@@ -176,6 +180,7 @@ pub(crate) use mac::default_output_plays;
 mod mac {
     use super::OutputPath;
     use std::ffi::c_void;
+    use std::sync::atomic::{AtomicU64, Ordering};
 
     type OSStatus = i32;
     type AudioObjectID = u32;
@@ -685,7 +690,41 @@ mod mac {
         /// `None` when the device could not be resolved — nothing was
         /// installed and there is nothing to remove.
         device: Option<AudioObjectID>,
-        counter: &'static std::sync::atomic::AtomicU64,
+        overloads: &'static Overloads,
+    }
+
+    /// **What the listener writes down**: how many times the system
+    /// complained, and when. The time is the complaint's own: the window
+    /// thread reads the count a frame later, or seconds later when it was
+    /// what was busy, and a late block can only be matched to the complaint
+    /// by the clock both were stamped with (`mach_absolute_time`).
+    #[derive(Default)]
+    struct Overloads {
+        count: AtomicU64,
+        /// The first complaint since the last report, zero for none, and the
+        /// latest.
+        first: AtomicU64,
+        last: AtomicU64,
+    }
+
+    impl Overloads {
+        fn note(&self) {
+            // SAFETY: takes nothing and answers a counter.
+            let now = unsafe { mach_absolute_time() };
+            self.last.store(now, Ordering::Relaxed);
+            let _ = self.first.compare_exchange(0, now, Ordering::Relaxed, Ordering::Relaxed);
+            // Last, and released: whoever sees the count sees its time.
+            self.count.fetch_add(1, Ordering::Release);
+        }
+
+        fn take(&self) -> Option<(u64, u64)> {
+            let first = self.first.swap(0, Ordering::Relaxed);
+            (first != 0).then(|| (first, self.last.load(Ordering::Relaxed).max(first)))
+        }
+    }
+
+    extern "C" {
+        fn mach_absolute_time() -> u64;
     }
 
     /// The listener the HAL calls, on its own notification thread.
@@ -693,7 +732,7 @@ mod mac {
     /// # Safety
     ///
     /// `client_data` is the pointer handed to `AudioObjectAddPropertyListener`
-    /// below, which is always a `&'static AtomicU64`.
+    /// below, which is always a `&'static Overloads`.
     unsafe extern "C" fn on_overload(
         _id: AudioObjectID,
         _count: u32,
@@ -702,9 +741,8 @@ mod mac {
     ) -> OSStatus {
         if !client_data.is_null() {
             // SAFETY: the only pointer ever installed with this listener is a
-            // leaked `Box<AtomicU64>`, which outlives every watch.
-            let counter = unsafe { &*client_data.cast::<std::sync::atomic::AtomicU64>() };
-            counter.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            // leaked `Box<Overloads>`, which outlives every watch.
+            unsafe { &*client_data.cast::<Overloads>() }.note();
         }
         0
     }
@@ -714,29 +752,28 @@ mod mac {
         /// it reported — the same name-is-the-identity rule [`resolve`] uses
         /// for the panel, and the same one cpal itself has on this platform.
         pub fn watch(device: Option<&str>) -> Self {
-            // **Leaked on purpose, and it is eight bytes.**
+            // **Leaked on purpose, and it is twenty-four bytes.**
             //
             // `AudioObjectRemovePropertyListener` does not promise that a
             // listener already running on the HAL's thread has returned by
             // the time it does, so freeing this on `Drop` would be a
             // use-after-free with a window nobody can close from here. A
             // watch is made once per engine open; a session that reopened the
-            // path a thousand times would leak eight kilobytes.
-            let counter: &'static std::sync::atomic::AtomicU64 =
-                Box::leak(Box::new(std::sync::atomic::AtomicU64::new(0)));
+            // path a thousand times would leak twenty-four kilobytes.
+            let overloads: &'static Overloads = Box::leak(Box::default());
             let Some(id) = resolve(device) else {
-                return Self { device: None, counter };
+                return Self { device: None, overloads };
             };
             let address = PropertyAddress::global(PROCESSOR_OVERLOAD);
             // SAFETY: `address` is a live borrow for the length of the call,
-            // and `counter` is `'static`, so the pointer stays valid for as
+            // and `overloads` is `'static`, so the pointer stays valid for as
             // long as the HAL can call back through it.
             let status = unsafe {
                 AudioObjectAddPropertyListener(
                     id,
                     &address,
                     on_overload,
-                    (counter as *const std::sync::atomic::AtomicU64 as *mut std::sync::atomic::AtomicU64).cast(),
+                    std::ptr::from_ref(overloads).cast_mut().cast(),
                 )
             };
             if status != 0 {
@@ -744,16 +781,24 @@ mod mac {
                     "the overload listener would not install on this device \
                      (status {status}); dropouts will read as unknown"
                 );
-                return Self { device: None, counter };
+                return Self { device: None, overloads };
             }
-            Self { device: Some(id), counter }
+            Self { device: Some(id), overloads }
         }
 
         /// Overloads since this watch started, or `None` where nothing could
         /// be watched.
         pub fn count(&self) -> Option<u64> {
             self.device
-                .map(|_| self.counter.load(std::sync::atomic::Ordering::Relaxed))
+                .map(|_| self.overloads.count.load(Ordering::Acquire))
+        }
+
+        /// **When the system first and last complained since this was last
+        /// asked**, in `mach_absolute_time`'s ticks, or `None` when it has
+        /// not. The dropout report's alone: asking starts it over.
+        #[cfg_attr(not(feature = "recorder"), allow(dead_code))]
+        pub fn take_complaints(&self) -> Option<(u64, u64)> {
+            self.overloads.take()
         }
     }
 
@@ -762,7 +807,7 @@ mod mac {
         fn default() -> Self {
             Self {
                 device: None,
-                counter: Box::leak(Box::new(std::sync::atomic::AtomicU64::new(0))),
+                overloads: Box::leak(Box::default()),
             }
         }
     }
@@ -772,15 +817,13 @@ mod mac {
             let Some(id) = self.device else { return };
             let address = PropertyAddress::global(PROCESSOR_OVERLOAD);
             // SAFETY: the same three arguments this watch installed with.
-            // The counter is `'static` and deliberately not freed here.
+            // What it points at is `'static` and deliberately not freed here.
             unsafe {
                 AudioObjectRemovePropertyListener(
                     id,
                     &address,
                     on_overload,
-                    (self.counter as *const std::sync::atomic::AtomicU64
-                        as *mut std::sync::atomic::AtomicU64)
-                        .cast(),
+                    std::ptr::from_ref(self.overloads).cast_mut().cast(),
                 );
             }
         }
@@ -966,6 +1009,29 @@ mod mac {
             assert!(!is_virtual("no device on any machine has this name"));
             let me = format!("pid {}", std::process::id());
             assert!(!io_clients().contains(&me), "the reader named its own process");
+        }
+
+        /// **A complaint is counted with its own time**, the first since the
+        /// last report kept beside the latest, and taking them leaves the
+        /// count alone. Revert check: with the listener counting and storing
+        /// no time, the first `take_complaints` is `None`.
+        #[test]
+        fn an_overload_is_counted_and_timed() {
+            let watch = OverloadWatch::default();
+            assert_eq!(watch.take_complaints(), None);
+            let complain = || {
+                // SAFETY: the listener's own pointer, as `watch` installs it.
+                unsafe { on_overload(0, 0, std::ptr::null(), std::ptr::from_ref(watch.overloads).cast_mut().cast()) }
+            };
+            // SAFETY: takes nothing and answers a counter.
+            let before = unsafe { mach_absolute_time() };
+            assert_eq!(complain(), 0);
+            std::thread::sleep(std::time::Duration::from_millis(1));
+            assert_eq!(complain(), 0);
+            let (first, last) = watch.take_complaints().expect("two complaints");
+            assert!(before <= first && first < last, "{before} {first} {last}");
+            assert_eq!(watch.take_complaints(), None, "a complaint was reported twice");
+            assert_eq!(watch.overloads.count.load(Ordering::Relaxed), 2);
         }
 
         /// A watch installs, answers a number, and comes back down without
