@@ -2264,19 +2264,137 @@ const PHASER_STAGE_TRIM: [f32; Stages::MAX] = [
 /// never reach 100% wet — at fully wet there are no notches at all, only a
 /// signal whose phase has been moved, which is inaudible. See `Phaser::run`.
 #[derive(Debug, Clone, Copy, Default)]
-struct AllPass {
-    x1: f32,
-    y1: f32,
+pub(crate) struct AllPass {
+    pub(crate) x1: f32,
+    pub(crate) y1: f32,
 }
 
 impl AllPass {
     #[inline]
-    fn process(&mut self, x: f32, a: f32) -> f32 {
+    pub(crate) fn process(&mut self, x: f32, a: f32) -> f32 {
         let y = a * x + self.x1 - a * self.y1;
         self.x1 = x;
         self.y1 = y;
         y
     }
+}
+
+// **The arithmetic of the phaser, one piece each**, because two things run it:
+// the band's own [`Phaser`] below, a frame at a time, and Tangent Phaser
+// (`units::phaser`), which works the same numbers out every few frames and
+// draws a line between them. There is one copy of each, so the two cannot
+// come to be two effects.
+
+/// How much of the last stage comes back at the top of the Feedback dial.
+///
+/// **Kept well under one.** The feedback path runs through all-passes whose
+/// magnitude is exactly unity, so a coefficient of 1.0 is a loop with no loss
+/// in it at all: an oscillator, at whatever frequency the sweep happens to be
+/// at.
+///
+/// 0.80 rather than something nearer one because the band's is across a
+/// MASTER BUS. Feedback is what puts resonant peaks between the notches, it
+/// is the difference between a soft phaser and a vocal one, but a peak is a
+/// boost, and at 0.92 the top of the knob added ten decibels to whatever the
+/// sweep was sitting on. Seven is already generous for a control somebody
+/// will turn all the way up to hear what it does.
+pub(crate) const PHASER_FEEDBACK_TOP: f32 = 0.80;
+
+/// The oscillator's wave at `t` turns, 0 at the bottom of the sweep and 1 at
+/// the top.
+///
+/// **A triangle, because the LFO is a Schmitt trigger and an integrator**,
+/// and that pair makes exactly one wave. This was a sine, with a comment
+/// saying a sine is what the pedal's oscillator makes. It is not; the circuit
+/// is a comparator charging a capacitor at a constant current, which is a
+/// triangle by construction.
+///
+/// Rounded slightly rather than served raw. The triangle is a voltage on a
+/// JFET gate, and the device's transfer curve is not perfectly straight, so
+/// the turning points arrive softened. A little sine mixed in is a cheap
+/// stand-in for that curve and stops the corners reading as a tick at slow
+/// speeds.
+#[inline]
+pub(crate) fn phaser_wave(t: f32) -> f32 {
+    let tri = if t < 0.5 { t * 2.0 } else { 2.0 - t * 2.0 };
+    let sine = 0.5 - 0.5 * (std::f32::consts::TAU * t).cos();
+    tri * 0.85 + sine * 0.15
+}
+
+/// The all-pass corner in hertz with the Range dial at `range` and the wave at
+/// `wave`.
+///
+/// **The sweep is linear in CONDUCTANCE, which is what the circuit sweeps,
+/// and that is not the same as linear or exponential in frequency.**
+///
+/// The JFET's channel conductance is very nearly proportional to gate voltage
+/// over the working range, and it sits in PARALLEL with a fixed 22 kΩ.
+/// Conductances in parallel add, so
+///
+/// ```text
+/// 1/R_total = 1/R_jfet(Vgs) + 1/22kΩ     and     f0 ∝ 1/R_total
+/// ```
+///
+/// and the corner is an offset linear function of the LFO, with the offset
+/// being [`PHASER_FLOOR_HZ`]. Both facts fall out together: where the bottom
+/// of the sweep is, and the shape of the travel.
+///
+/// This file used to sweep exponentially and its comment explained why: a
+/// linear sweep "spends nine tenths of its travel above a kilohertz and
+/// lurches through the bottom octave". It does. That lurch is what the pedal
+/// sounds like, and the exponential was a smoother sweep than the hardware
+/// has ever made.
+#[inline]
+pub(crate) fn phaser_corner_hz(range: f32, wave: f32) -> f32 {
+    let range = range.clamp(0.0, 1.0).max(0.05);
+    let top = PHASER_FLOOR_HZ + (PHASER_TOP_HZ - PHASER_FLOOR_HZ) * range;
+    PHASER_FLOOR_HZ + (top - PHASER_FLOOR_HZ) * wave
+}
+
+/// Stage `i`'s coefficient at `d`, the `tan(π f / fs)` of the sweep's corner.
+///
+/// Each stage on its own slightly different corner. See
+/// [`PHASER_STAGE_TRIM`]: the devices in a real pedal are matched to about
+/// five percent, and four identical stages cut a deeper, narrower notch than
+/// the pedal does.
+#[inline]
+pub(crate) fn phaser_coefficient(d: f32, i: usize) -> f32 {
+    let di = d * PHASER_STAGE_TRIM[i];
+    (di - 1.0) / (di + 1.0)
+}
+
+/// **One signal through a chain of stages**, `pass` being what stage `i` does
+/// to it, with `back` added on the way in to the second of them.
+///
+/// **The feedback goes into the SECOND stage, not the first.** The later of the
+/// two pedals added a 22 kΩ resistor from the output of the fourth phase stage
+/// to the input of the second, so the loop wraps three stages and not four. A
+/// four-stage loop resonates at different frequencies from a three-stage one,
+/// and where that resonant hump sits is the whole audible difference between
+/// the two. This used to wrap all of them.
+///
+/// On a chain of two there is no second stage to feed into that is not also
+/// the last, so it wraps one, which is what a two-stage version of the same
+/// wiring does.
+///
+/// A signal is one channel here and both sides at once in the unit, which is
+/// why it is a `V`.
+#[inline(always)]
+pub(crate) fn phaser_chain<S, V: Copy + std::ops::Add<Output = V>>(
+    stages: &mut [S],
+    x: V,
+    back: V,
+    pass: impl Fn(&mut S, usize, V) -> V,
+) -> V {
+    let inject = 1.min(stages.len().saturating_sub(1));
+    let mut v = x;
+    for (i, stage) in stages.iter_mut().enumerate() {
+        if i == inject {
+            v = v + back;
+        }
+        v = pass(stage, i, v);
+    }
+    v
 }
 
 /// The MXR Phase 90, as a stereo pair sharing one sweep.
@@ -2286,19 +2404,19 @@ impl AllPass {
 /// much wider-sounding effect and not the one the owner asked for. What the
 /// two channels do NOT share is their all-pass state, because they are
 /// different signals.
-struct Phaser {
-    stages: [[AllPass; Stages::MAX]; 2],
+pub(crate) struct Phaser {
+    pub(crate) stages: [[AllPass; Stages::MAX]; 2],
     /// The last output of each channel's chain, for the feedback path.
-    fb: [f32; 2],
+    pub(crate) fb: [f32; 2],
     /// Where the sweep is, in turns. Kept in `f64` because it accumulates for
     /// as long as the app is open, and an `f32` phase at 48 kHz has lost the
     /// bottom of its fraction within the hour.
-    phase: f64,
-    sample_rate: f32,
+    pub(crate) phase: f64,
+    pub(crate) sample_rate: f32,
 }
 
 impl Phaser {
-    fn new(sample_rate: f32) -> Self {
+    pub(crate) fn new(sample_rate: f32) -> Self {
         Self {
             stages: [[AllPass::default(); Stages::MAX]; 2],
             fb: [0.0; 2],
@@ -2310,53 +2428,14 @@ impl Phaser {
     /// Advance the sweep by one frame and return this frame's all-pass
     /// coefficient.
     #[inline]
-    fn step(&mut self, p: &Params) -> f32 {
+    pub(crate) fn step(&mut self, p: &Params) -> f32 {
         let hz = PHASER_RATE_HZ.0
             * (PHASER_RATE_HZ.1 / PHASER_RATE_HZ.0).powf(p.phaser_rate.clamp(0.0, 1.0));
         self.phase += f64::from(hz / self.sample_rate);
         if self.phase >= 1.0 {
             self.phase -= self.phase.floor();
         }
-        // **A triangle, because the LFO is a Schmitt trigger and an
-        // integrator**, and that pair makes exactly one wave. This was a sine,
-        // with a comment saying a sine is what the pedal's oscillator makes.
-        // It is not; the circuit is a comparator charging a capacitor at a
-        // constant current, which is a triangle by construction.
-        //
-        // Rounded slightly rather than served raw. The triangle is a voltage
-        // on a JFET gate, and the device's transfer curve is not perfectly
-        // straight, so the turning points arrive softened. A little sine mixed
-        // in is a cheap stand-in for that curve and stops the corners reading
-        // as a tick at slow speeds.
-        let t = self.phase as f32;
-        let tri = if t < 0.5 { t * 2.0 } else { 2.0 - t * 2.0 };
-        let sine = 0.5 - 0.5 * (std::f32::consts::TAU * t).cos();
-        let lfo = tri * 0.85 + sine * 0.15;
-
-        // **The sweep is linear in CONDUCTANCE, which is what the circuit
-        // sweeps, and that is not the same as linear or exponential in
-        // frequency.**
-        //
-        // The JFET's channel conductance is very nearly proportional to gate
-        // voltage over the working range, and it sits in PARALLEL with a fixed
-        // 22 kΩ. Conductances in parallel add, so
-        //
-        // ```text
-        // 1/R_total = 1/R_jfet(Vgs) + 1/22kΩ     and     f0 ∝ 1/R_total
-        // ```
-        //
-        // — the corner is an offset linear function of the LFO, with the
-        // offset being [`PHASER_FLOOR_HZ`]. Both facts fall out together:
-        // where the bottom of the sweep is, and the shape of the travel.
-        //
-        // This file used to sweep exponentially and its comment explained why:
-        // a linear sweep "spends nine tenths of its travel above a kilohertz
-        // and lurches through the bottom octave". It does. That lurch is the
-        // Phase 90 — it is what the pedal sounds like — and the exponential
-        // was a smoother sweep than the hardware has ever made.
-        let range = p.phaser_range.clamp(0.0, 1.0).max(0.05);
-        let top = PHASER_FLOOR_HZ + (PHASER_TOP_HZ - PHASER_FLOOR_HZ) * range;
-        let f = PHASER_FLOOR_HZ + (top - PHASER_FLOOR_HZ) * lfo;
+        let f = phaser_corner_hz(p.phaser_range, phaser_wave(self.phase as f32));
         // **The first-order all-pass whose −90° point is `f`, and the sign
         // is the whole filter.**
         //
@@ -2380,47 +2459,14 @@ impl Phaser {
 
     /// One stereo frame in, the WET signal out. The caller does the blend.
     #[inline]
-    fn run(&mut self, x: [f32; 2], d: f32, p: &Params) -> [f32; 2] {
+    pub(crate) fn run(&mut self, x: [f32; 2], d: f32, p: &Params) -> [f32; 2] {
         let n = p.phaser_stages.count();
-        // **The feedback goes into the SECOND stage, not the first.** The
-        // block-logo redesign added a 22 kΩ resistor from the output of the
-        // fourth phase stage to the input of the second, so the loop wraps
-        // three stages and not four. A four-stage loop resonates at different
-        // frequencies from a three-stage one, and where that resonant hump
-        // sits is the whole audible difference between the block and the
-        // script. This used to wrap all of them.
-        //
-        // On a two-stage Phase 45 there is no second stage to feed into that
-        // is not also the last, so it wraps one — which is what a two-stage
-        // version of the same wiring does.
-        let inject = 1.min(n.saturating_sub(1));
-        // **Kept well under one.** The feedback path runs through four
-        // all-passes whose magnitude is exactly unity, so a coefficient of
-        // 1.0 is a loop with no loss in it at all — an oscillator, at
-        // whatever frequency the sweep happens to be at.
-        //
-        // 0.80 rather than something nearer one because this is across a
-        // MASTER BUS. Feedback is what puts resonant peaks between the
-        // notches — it is the difference between the two Phase 90s and the
-        // reason the block logo sounds vocal — but a peak is a boost, and at
-        // 0.92 the top of the knob added ten decibels to whatever the sweep
-        // was sitting on. Seven is already generous for a control somebody
-        // will turn all the way up to hear what it does.
-        let fb = p.phaser_feedback.clamp(0.0, 1.0) * 0.80;
+        let fb = p.phaser_feedback.clamp(0.0, 1.0) * PHASER_FEEDBACK_TOP;
         let mut out = [0.0f32; 2];
         for ch in 0..2 {
-            let mut v = x[ch];
-            for (i, stage) in self.stages[ch].iter_mut().take(n).enumerate() {
-                if i == inject {
-                    v += self.fb[ch] * fb;
-                }
-                // Each stage on its own slightly different corner. See
-                // `PHASER_STAGE_TRIM`: the devices in a real pedal are matched
-                // to about five percent, and four identical stages cut a
-                // deeper, narrower notch than the pedal does.
-                let di = d * PHASER_STAGE_TRIM[i];
-                v = stage.process(v, (di - 1.0) / (di + 1.0));
-            }
+            let v = phaser_chain(&mut self.stages[ch][..n], x[ch], self.fb[ch] * fb, |stage, i, v| {
+                stage.process(v, phaser_coefficient(d, i))
+            });
             // Nothing infinite is allowed back into the loop. A denormal or
             // a NaN from a stalled buffer would otherwise live in `fb` for
             // the rest of the session.
@@ -2430,7 +2476,7 @@ impl Phaser {
         out
     }
 
-    fn clear(&mut self) {
+    pub(crate) fn clear(&mut self) {
         self.stages = [[AllPass::default(); Stages::MAX]; 2];
         self.fb = [0.0; 2];
         self.phase = 0.0;
