@@ -1760,6 +1760,11 @@ mod save_panel_tests {
 /// TANGENT_ACTIVITY=0 /Applications/Tangent.app/Contents/MacOS/tangent
 /// ```
 ///
+/// **It does not keep the Mac awake by itself**, and the Mac does not go to
+/// sleep under an engine either: `coreaudiod` keeps it awake for whoever has a
+/// device open. `pmset -g assertions` lists that, and nothing under the reason
+/// given here.
+///
 /// Called on the main thread with whether there is an engine now: by
 /// `start_engine` as it seats one and by `retire_engine` as it drops one.
 /// Asked twice for the same thing, it does nothing the second time.
@@ -1770,7 +1775,7 @@ pub fn hold_latency_critical(engine: bool) {
             *held = Some(LatencyHold::begin());
             log::info!(
                 "an engine is open: told macOS this process is latency-critical (no App Nap, no \
-                 timer coalescing; the Mac may still sleep)"
+                 timer coalescing). This does not keep the Mac awake by itself"
             );
         } else if !wanted && held.take().is_some() {
             log::info!("the engine is closed: macOS may treat this process as any other again");
@@ -1854,11 +1859,11 @@ mod latency_tests {
         }
     }
 
-    /// **The Mac may still sleep.** Bit 20 forbids it and bit 40 does the same
-    /// for the display (`NSProcessInfo.h`). The three low bytes taken whole
-    /// carry the first.
+    /// **The hold itself does not keep the Mac awake.** Bit 20 would, and bit
+    /// 40 does the same for the display (`NSProcessInfo.h`). The three low
+    /// bytes taken whole carry the first.
     #[test]
-    fn the_hold_lets_the_mac_sleep() {
+    fn the_hold_does_not_keep_the_mac_awake() {
         assert_eq!(LATENCY_ACTIVITY & ((1 << 20) | (1 << 40)), 0, "it keeps the Mac awake");
         assert_eq!(LATENCY_ACTIVITY & 0xFF_0000_0000, 0xFF_0000_0000, "it is not latency-critical");
     }
