@@ -74,6 +74,17 @@ pub fn rate_index(v: f32) -> usize {
     ((v.clamp(0.0, 1.0) * last).round() as usize).min(ARP_RATES.len() - 1)
 }
 
+/// **Which step of the grid a beat falls in.** The beat at a frame is
+/// summed from the start of the call it is in, so a frame that stands
+/// exactly on a step reached it a rounding short in some calls and not in
+/// others, and the note went out a frame later there: eighths at 120 bpm did,
+/// on a stopped transport, at calls of one frame against one long call. A
+/// hair of a step, far less than a thousandth of a frame, settles it for
+/// every call.
+fn step_at(beat: f64, step_beats: f64) -> i64 {
+    (beat / step_beats + 1.0e-9).floor() as i64
+}
+
 /// What the song is doing this block.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Transport {
@@ -338,12 +349,12 @@ impl Arp {
         if !self.was_on {
             // Coming on: fire on the first frame rather than waiting for
             // the next boundary, so a held chord speaks at once.
-            self.last_step = (self.clock / step_beats).floor() as i64 - 1;
+            self.last_step = step_at(self.clock, step_beats) - 1;
             self.was_on = true;
         }
         for i in 0..frames {
             let beat = self.clock + i as f64 * beats_per_frame;
-            let step = (beat / step_beats).floor() as i64;
+            let step = step_at(beat, step_beats);
             if self.gate_left > 0 {
                 self.gate_left -= 1;
                 if self.gate_left == 0 {

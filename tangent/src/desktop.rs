@@ -513,22 +513,18 @@ struct Recorder {
     /// The red button is DOWN: armed lanes are being recorded into the
     /// arrangement. `None` the rest of the time.
     arr_rec: Option<ArrRec>,
-    /// **Where the three pedals stand RIGHT NOW**, kept whether or not a
-    /// record is running, by the always-on MIDI tap.
+    /// **Where every hand and foot stands RIGHT NOW**: the three pedals and
+    /// the pitch wheel of each keyboard, kept whether or not a record is
+    /// running, by the always-on MIDI tap.
     ///
     /// This is `tangent_record::smf`'s rule 8 for the arrangement: the pedal
     /// may already be down when the red button is pressed, and a clip that
     /// only holds the edges that arrived AFTER T0 opens with the damper up
     /// and then lifts it in bar three for no reason anybody can see. A take
-    /// begins by restating whatever this says. Indexed by
-    /// `ArrRec::pedal_slot`.
-    pedal_live: [u8; 3],
-    /// **Where the pitch wheel stands RIGHT NOW**, its travel from centre,
-    /// kept beside `pedal_live` by the same tap and for the same reason: a
-    /// wheel already off centre at the press opens the take bent, and a
-    /// clip that holds only what moved after T0 would open straight and
-    /// then jump (`wheel_at_press`).
-    bend_live: i16,
+    /// begins by restating whatever this says of the keyboards its track
+    /// listens to (`LiveStands::on`), and the wheel by the same rule: one
+    /// already off centre at the press opens the take bent.
+    stands: Box<LiveStands>,
     /// **The always-on MIDI tap's last second**, three-byte messages with
     /// their stamps: what a record begun on a count's go was played since
     /// the go, before the frame that saw the go made the record. The tap
@@ -1185,6 +1181,40 @@ struct Bounce {
 #[cfg(feature = "recorder")]
 const DEV_EDITOR_DELAY: std::time::Duration = std::time::Duration::from_secs(10);
 
+/// **How long the end of a record waits for its last device block**
+/// (`ArrRec::last_block`): two of them and a little, since the first may have
+/// been under way when the record ended, and never past
+/// [`TeeWait::MOST`] whatever the buffer, because it is the UI thread that
+/// waits. A device that has stopped calling costs that once and no more, and
+/// an offline engine, which nothing calls but its owner, is not waited for.
+#[cfg(feature = "recorder")]
+struct TeeWait {
+    until: Option<std::time::Instant>,
+}
+
+#[cfg(feature = "recorder")]
+impl TeeWait {
+    /// Two and a half frames of a 60 Hz screen: two blocks of 960 frames at
+    /// 48 kHz, so a larger buffer may still leave some of its tail behind.
+    const MOST: std::time::Duration = std::time::Duration::from_millis(42);
+
+    fn new(e: &crate::instrument::Engine) -> Self {
+        let out = e.output();
+        let blocks = 2.0 * f64::from(out.buffer_frames.unwrap_or(256)) / f64::from(out.sample_rate.max(1));
+        let wait = std::time::Duration::from_secs_f64(blocks + 0.002).min(Self::MOST);
+        Self { until: (!e.is_offline()).then(|| std::time::Instant::now() + wait) }
+    }
+
+    /// A millisecond passes; whether any of the wait is left.
+    fn nap(&self) -> bool {
+        let left = self.until.is_some_and(|t| std::time::Instant::now() < t);
+        if left {
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        left
+    }
+}
+
 /// One press of the red button: what has been collected since, and where it
 /// lands. `finish_arr_record` is the only way out that keeps it, and it hands
 /// the clips to whatever document is open WHEN it runs - so every road that
@@ -1379,13 +1409,33 @@ impl ArrRec {
         }
     }
 
-    /// **The tee closed**: every flag down, what was in flight drained, and
-    /// the picks the desk's again (a track that named one may give it to
-    /// another now that nothing records through it). The block the device is
-    /// filling right now is not here yet and is let go: a tail a buffer
-    /// short, not a file that arrives late.
+    /// **The block the device was filling when the record ended**, waited
+    /// for: what was played since its last one is in there and nowhere else,
+    /// so a take closed without it lost up to a buffer of its tail. Every
+    /// ring that has been handing over gets one more device block, or `nap`
+    /// says the wait is over. `nap` lets a little time pass and answers
+    /// whether there is any left ([`TeeWait`]).
+    ///
+    /// A ring that never handed anything over (a dead input) is not waited
+    /// for, and nor is one whose input was lost: neither has a last block.
+    fn last_block(&mut self, e: &mut crate::instrument::Engine, nap: &mut dyn FnMut(&mut crate::instrument::Engine) -> bool) {
+        self.drain_tee(e);
+        let block = e.output().buffer_frames.unwrap_or(256).max(1) as usize * 2;
+        let want: Vec<Option<usize>> =
+            self.audio.iter().map(|a| (!a.deaf && !a.frames.is_empty()).then(|| a.frames.len() + block)).collect();
+        while self.audio.iter().zip(&want).any(|(a, w)| w.is_some_and(|w| a.frames.len() < w)) && nap(e) {
+            self.drain_tee(e);
+        }
+    }
+
+    /// **The tee closed**: the block under way waited for
+    /// ([`Self::last_block`]), every flag down, what was in flight drained,
+    /// and the picks the desk's again (a track that named one may give it to
+    /// another now that nothing records through it).
     fn close_tee(&mut self, bridge: &mut crate::engine_bridge::Bridge, e: Option<&mut crate::instrument::Engine>) {
         if let Some(e) = e {
+            let wait = TeeWait::new(e);
+            self.last_block(e, &mut |_| wait.nap());
             e.set_capturing(&[]);
             self.drain_tee(e);
         }
@@ -1469,8 +1519,116 @@ impl ArrRec {
 #[cfg(feature = "recorder")]
 const RECENT_MIDI_NS: i64 = 1_000_000_000;
 
+/// **Where the pedals and the wheel of every keyboard stand**, by the input
+/// each came in on: the port's source slot and the wire channel, the two a
+/// track's route admits by (`MidiRoute`). See `Recorder::stands`.
+///
+/// It was one set of levels for the whole room, so a wheel held up on one
+/// keyboard was stated at the head of a take on a track that listens to
+/// another, which its player never touched and which had nothing to bring it
+/// home.
+#[cfg(feature = "recorder")]
+struct LiveStands {
+    /// By source slot, the app's own last, then by wire channel.
+    inputs: Vec<[InputStands; 16]>,
+    /// Messages heard, which is what "last" is counted in.
+    clock: u64,
+}
+
+/// One input's three pedals (in `ArrRec::pedal_slot`'s order) and its wheel,
+/// each with when it last moved (`LiveStands::clock`), zero for never.
+#[cfg(feature = "recorder")]
+#[derive(Clone, Copy, Default)]
+struct InputStands {
+    pedal: [(u64, u8); 3],
+    bend: (u64, i16),
+}
+
+#[cfg(feature = "recorder")]
+impl Default for LiveStands {
+    fn default() -> Self {
+        Self { inputs: vec![Default::default(); tangent_ui::recorder::MIDI_SOURCES + 1], clock: 0 }
+    }
+}
+
+#[cfg(feature = "recorder")]
+impl LiveStands {
+    /// One message off the tap.
+    fn hear(&mut self, src: u8, bytes: &[u8]) {
+        use tangent_ui::recorder::{MIDI_SOURCES, MIDI_SRC_APP};
+        let [status, data1, data2] = *bytes else {
+            return;
+        };
+        // The slot a route's own mask is asked about (`MidiRoute::admits`).
+        let slot = if src == MIDI_SRC_APP { MIDI_SOURCES } else { usize::from(src).min(MIDI_SOURCES - 1) };
+        let Some(input) = self.inputs.get_mut(slot).map(|s| &mut s[usize::from(status & 0x0F)]) else {
+            return;
+        };
+        self.clock += 1;
+        match status & 0xF0 {
+            0xB0 => {
+                if let Some(slot) = ArrRec::pedal_slot(data1 & 0x7F) {
+                    input.pedal[slot] = (self.clock, data2 & 0x7F);
+                }
+            }
+            0xE0 => input.bend = (self.clock, ArrRec::wheel_value(data1, data2)),
+            _ => {}
+        }
+    }
+
+    /// **Where the pedals and the wheel stand for a track listening through
+    /// `route`**: of the inputs it admits, the one that moved last, which is
+    /// what the engine has the same track at (`LaneBody::live_pedal`,
+    /// `live_bend`).
+    fn on(&self, route: tangent_ui::recorder::MidiRoute) -> ([u8; 3], i16) {
+        use tangent_ui::recorder::{MIDI_SOURCES, MIDI_SRC_APP};
+        let mut last = InputStands::default();
+        for (slot, chans) in self.inputs.iter().enumerate() {
+            let src = if slot == MIDI_SOURCES { MIDI_SRC_APP } else { slot as u8 };
+            for (chan, input) in chans.iter().enumerate() {
+                if !route.admits(src, chan as u8) {
+                    continue;
+                }
+                for (best, here) in last.pedal.iter_mut().zip(input.pedal) {
+                    if here.0 > best.0 {
+                        *best = here;
+                    }
+                }
+                if input.bend.0 > last.bend.0 {
+                    last.bend = input.bend;
+                }
+            }
+        }
+        (last.pedal.map(|p| p.1), last.bend.1)
+    }
+}
+
 #[cfg(feature = "recorder")]
 impl ArrRecLane {
+    /// **A track's part of a take, as the red button goes down**: nothing
+    /// played yet, and what the hands and feet on ITS keyboards were already
+    /// doing, restated at the take's own zero. Rule 8: without it a pedal
+    /// held from before the press is released, in the clip, by an edge with
+    /// no cause, and a wheel held up opens the clip straight.
+    fn pressed(id: tangent_ui::desk_id::TrackId, route: tangent_ui::recorder::MidiRoute, stands: &LiveStands) -> Self {
+        let (pedal_at, bend_at) = stands.on(route);
+        Self {
+            route,
+            id,
+            notes: Vec::new(),
+            pedal: [64_u8, 66, 67]
+                .into_iter()
+                .zip(pedal_at)
+                .filter(|&(_, value)| value > 0)
+                .map(|(cc, value)| tangent_ui::arrangement::ArrPedal { at_s: 0.0, cc, value })
+                .collect(),
+            pedal_at,
+            bend: ArrRec::wheel_at_press(bend_at),
+            bend_at,
+            open: std::collections::HashMap::new(),
+        }
+    }
+
     /// One message this lane has already agreed to hear, at clip-relative
     /// `rel` seconds.
     fn note_event(&mut self, rel: f64, status: u8, data1: u8, data2: u8) {
@@ -2704,6 +2862,64 @@ fn effect_defaults() -> tangent_ui::ports::EffectDefaults {
             },
         ],
     }
+}
+
+/// **The strips with something to play that the mix does not hear**: what a
+/// take under way is going to miss, by row.
+///
+/// `input_names` is the open inputs, by the audio rows' order, and `hosted`
+/// answers whether a row's racks hold a hosted instrument, which only the
+/// engine knows of a plugin.
+#[cfg(feature = "recorder")]
+pub(crate) fn muted_sources(
+    app: &TangentApp,
+    input_names: &[String],
+    hosted: &dyn Fn(usize) -> bool,
+) -> Vec<tangent_ui::recorder::Strip> {
+    use tangent_ui::recorder::{ChannelKind, Strip, StripRef};
+    // One of the house's instruments in any bay: a second instrument on a
+    // track plays, so one standing in its third bay is a loss too.
+    let house = |ch: usize| {
+        [
+            tangent_ui::dialogs::BUILTIN_PATH,
+            tangent_ui::dialogs::KEYS_PATH,
+            tangent_ui::dialogs::DRUMPAD_PATH,
+            crate::builtin_fx::ANALOG_PATH,
+            crate::builtin_fx::SAMPLER_PATH,
+        ]
+        .into_iter()
+        .any(|path| app.row_holds(ch, path))
+    };
+    // Every channel with something ON it, by name: a MIDI channel with an
+    // instrument, an AUDIO channel whose pick is open. An unused channel is
+    // not a loss; a piano that is loaded and muted is.
+    (0..app.desk_extent())
+        .filter(|&ch| match app.channel_kind(ch) {
+            // A plugin in its first bay, or a house instrument in any.
+            Some(ChannelKind::Midi) => crate::engine_bridge::row_instrument(app, ch).is_some() || house(ch),
+            // **Its input, or the part it plays.** An audio track plays no
+            // keyboard, but a MIDI clip on it sounds through the instrument
+            // it holds (`docs/design/arrangement-route-drag-and-any-clip.md`),
+            // so with both on it it is a source as a MIDI track is. Its
+            // first bay is as likely an effect, so the plugin there has to
+            // be an instrument, and with no clip it plays nothing.
+            Some(ChannelKind::Audio) => {
+                app.audio_ordinal(ch).and_then(|k| input_names.get(k)).is_some_and(|n| !n.is_empty())
+                    || (app
+                        .arrangement()
+                        .clips
+                        .iter()
+                        .any(|c| c.lane == ch && c.kind == tangent_ui::arrangement::ClipKind::Midi)
+                        && (house(ch) || hosted(ch)))
+            }
+            // A bus is no source: what it plays is other strips'.
+            Some(ChannelKind::Bus) | None => false,
+        })
+        // Heard by what the strip is (`TangentApp::strip_heard`): its own
+        // mute, its folder's, and the desk's solos.
+        .filter(|&ch| !app.strip_heard(StripRef::Row(ch)))
+        .map(Strip::Channel)
+        .collect()
 }
 
 /// Whether a bay's sentinel names one of the three built-in INSTRUMENTS,
@@ -4407,7 +4623,7 @@ struct WindowFacts {
 /// copied into it, because copies would drift from the pass they came from
 /// the moment one was edited, and would be indistinguishable from notes
 /// somebody meant to write.
-fn midi_clip_notes(
+pub(crate) fn midi_clip_notes(
     clip: &tangent_ui::arrangement::ArrClip,
     rate: f64,
 ) -> Vec<crate::instrument::ClipNote> {
@@ -4504,7 +4720,7 @@ const MAX_EXPANDED_NOTES: usize = 1_000_000;
 /// All this does is move it from song seconds to clip frames. The lift it
 /// states at the clip's end lands on `len`, which the walk never reads: the
 /// engine lets the pedal go there on its own.
-fn midi_clip_pedal(
+pub(crate) fn midi_clip_pedal(
     clip: &tangent_ui::arrangement::ArrClip,
     rate: f64,
 ) -> Vec<crate::instrument::ClipPedal> {
@@ -4532,7 +4748,8 @@ fn midi_clip_pedal(
 
 #[cfg(feature = "recorder")]
 /// **A MIDI clip's wheel, with its loop spelled out**, in clip-relative
-/// frames, and the clip's id the engine breaks an overlap's tie by.
+/// frames, and the clip's start and id, which the engine tells overlapping
+/// clips apart by (`tangent_ui::arrangement::wheel_speaks_over`).
 ///
 /// [`midi_clip_pedal`]'s twin for the same two customers, playback and the
 /// offline bounce, and it writes no expansion of its own either: that is
@@ -4551,7 +4768,7 @@ fn midi_clip_bend(clip: &tangent_ui::arrangement::ArrClip, rate: f64) -> crate::
     // `clip_bend_level` binary-searches this; stable, so two movements that
     // round onto one frame keep their order and the later one stands.
     edges.sort_by_key(|e| e.at);
-    crate::instrument::ClipBends { id: clip.id, edges }
+    crate::instrument::ClipBends { id: clip.id, start_s: clip.start_s, edges }
 }
 
 #[cfg(feature = "recorder")]
@@ -6788,38 +7005,23 @@ impl DesktopApp {
         // here, at frame rate — exactly as fresh as the old mirror was.
         self.midi_lane.set_pads_live(self.app.drumpad_live());
         let mut arr = self.recorder.arr_rec.as_mut();
-        // Read out, mutated in the closure, written back: `arr` already holds
-        // a mutable borrow of `self.recorder`, and three bytes copied twice a
-        // frame is cheaper than restructuring the drain around it.
-        let mut pedal_live = self.recorder.pedal_live;
-        let mut bend_live = self.recorder.bend_live;
+        let stands = &mut self.recorder.stands;
         let recent = &mut self.recorder.recent_midi;
         self.recorder.session.pump_midi(|src, t, bytes| {
             // The last second of it, for a record begun on a count's go.
             if let [status, data1, data2] = *bytes {
                 recent.push_back((src, t, [status, data1, data2]));
             }
-            // Where the pedals stand, kept whether or not a take is running —
-            // so the NEXT press knows what it inherits. See `pedal_live`.
-            if let [status, data1, data2] = *bytes {
-                if status & 0xF0 == 0xB0 {
-                    if let Some(slot) = ArrRec::pedal_slot(data1 & 0x7F) {
-                        pedal_live[slot] = data2 & 0x7F;
-                    }
-                }
-                // And where the wheel stands, for the same next press.
-                if status & 0xF0 == 0xE0 {
-                    bend_live = ArrRec::wheel_value(data1, data2);
-                }
-            }
+            // Where the pedals and the wheel stand, kept whether or not a
+            // take is running, so the NEXT press knows what it inherits. See
+            // `Recorder::stands`.
+            stands.hear(src, bytes);
             // The arrangement's own collection: raw note edges, stamped
             // against the record's T0, on the clock the engine hears.
             if let Some(rec) = arr.as_deref_mut() {
                 rec.note_event(src, t, bytes);
             }
         });
-        self.recorder.pedal_live = pedal_live;
-        self.recorder.bend_live = bend_live;
         if let Some(newest) = self.recorder.recent_midi.back().map(|e| e.1) {
             while self.recorder.recent_midi.front().is_some_and(|e| e.1 < newest - RECENT_MIDI_NS) {
                 self.recorder.recent_midi.pop_front();
@@ -11188,29 +11390,13 @@ impl DesktopApp {
             self.recorder.transport.toggle_play();
             self.recorder.motor_hold = true;
         }
-        // **What the foot was already doing at T0**, restated at the take's
-        // own zero. Rule 8: without it a pedal held from before the press is
-        // released, in the clip, by an edge with no cause.
-        let pedal_at = self.recorder.pedal_live;
-        let pedal: Vec<tangent_ui::arrangement::ArrPedal> = [64_u8, 66, 67]
-            .into_iter()
-            .enumerate()
-            .filter(|&(slot, _)| pedal_at[slot] > 0)
-            .map(|(slot, cc)| tangent_ui::arrangement::ArrPedal {
-                at_s: 0.0,
-                cc,
-                value: pedal_at[slot],
-            })
-            .collect();
         // **The routes, snapshotted at the press**, exactly as the arm mask
         // is: what a take records must not change under it because somebody
         // opened the MIDI Inputs dialog halfway through. The SAME function
         // the live path pushes into the engine, so a note that sounded on
         // this track is a note recorded on it.
         let routes = self.app.midi_routes();
-        // And the wheel, by the same rule (`wheel_at_press`).
-        let bend_at = self.recorder.bend_live;
-        let bend = ArrRec::wheel_at_press(bend_at);
+        let stands = &self.recorder.stands;
         let mut rec = ArrRec {
             start_s,
             start_ns,
@@ -11218,18 +11404,12 @@ impl DesktopApp {
             hold,
             midi: midi_lanes
                 .into_iter()
-                .map(|(id, row)| ArrRecLane {
-                    route: routes
+                .map(|(id, row)| {
+                    let route = routes
                         .get(row)
                         .copied()
-                        .unwrap_or(tangent_ui::recorder::MidiRoute::EVERYTHING),
-                    id,
-                    notes: Vec::new(),
-                    pedal: pedal.clone(),
-                    pedal_at,
-                    bend: bend.clone(),
-                    bend_at,
-                    open: std::collections::HashMap::new(),
+                        .unwrap_or(tangent_ui::recorder::MidiRoute::EVERYTHING);
+                    ArrRecLane::pressed(id, route, stands)
                 })
                 .collect(),
             audio,
@@ -11262,7 +11442,9 @@ impl DesktopApp {
             .engine
             .as_ref()
             .map_or(48_000.0, |e| f64::from(e.output().sample_rate).max(1.0));
-        rec.close_tee(&mut self.bridge, self.recorder.engine.as_mut());
+        // **Where it ended, read before the tee is closed**: closing it waits
+        // for the device's block under way (`ArrRec::last_block`), and the
+        // take ends at the press and not when that arrives.
         let end_s = self
             .recorder
             .transport
@@ -11273,6 +11455,7 @@ impl DesktopApp {
             Some(e) => (e.record_anchor(rec.anchor), Some(e.timebase().now())),
             None => (None, None),
         };
+        rec.close_tee(&mut self.bridge, self.recorder.engine.as_mut());
         let span = midi_take_span(MidiTake {
             start_s: rec.start_s,
             end_s,
@@ -17529,43 +17712,17 @@ impl DesktopApp {
         if !self.recorder.session.is_recording() {
             return None;
         }
-        use tangent_ui::recorder::Strip;
-        let mut lost: Vec<Strip> = Vec::new();
-        // Every channel with something ON it, by name: a MIDI channel with an
-        // instrument in bay 1, an AUDIO channel whose pick is open. An unused
-        // channel is not a loss; a piano that is loaded and muted is.
-        for ch in 0..self.app.desk_extent() {
-            let strip = Strip::Channel(ch);
-            let live = match self.app.channel_kind(ch) {
-                // A plugin in its first bay, or one of the house's
-                // instruments in any bay: a second instrument on a track
-                // plays, so one standing in its third bay is a loss too.
-                Some(tangent_ui::recorder::ChannelKind::Midi) => {
-                    crate::engine_bridge::row_instrument(&self.app, ch).is_some()
-                        || [
-                            tangent_ui::dialogs::BUILTIN_PATH,
-                            tangent_ui::dialogs::KEYS_PATH,
-                            tangent_ui::dialogs::DRUMPAD_PATH,
-                            crate::builtin_fx::ANALOG_PATH,
-                            crate::builtin_fx::SAMPLER_PATH,
-                        ]
-                        .into_iter()
-                        .any(|path| self.app.row_holds(ch, path))
-                }
-                Some(tangent_ui::recorder::ChannelKind::Audio) => self
-                    .app
-                    .audio_ordinal(ch)
-                    .and_then(|k| self.recorder.input_names.get(k))
-                    .is_some_and(|n| !n.is_empty()),
-                // A bus is no source: what it plays is other strips'.
-                Some(tangent_ui::recorder::ChannelKind::Bus) | None => false,
+        let engine = self.recorder.engine.as_ref();
+        let hosted = |ch: usize| {
+            let (Some(e), Some(id)) = (engine, self.app.track_at(ch)) else {
+                return false;
             };
-            // Heard by what the strip is (`TangentApp::strip_heard`): its
-            // own mute, its folder's, and the desk's solos.
-            if live && !self.app.strip_heard(tangent_ui::recorder::StripRef::Row(ch)) {
-                lost.push(strip);
-            }
-        }
+            tangent_ui::desk_id::chain_bays().any(|(rack, bay)| {
+                let sb = tangent_ui::desk_id::SeatBay::new(tangent_ui::desk_id::Node::Track(id), rack, bay);
+                self.bridge.engine_bay(sb).and_then(|(rack, bay)| e.insert_at(rack, bay)).is_some_and(|l| l.voice)
+            })
+        };
+        let lost = muted_sources(&self.app, &self.recorder.input_names, &hosted);
         // The backing track has no strip to mute since v13 retired BACKING —
         // it plays whenever it is loaded, so it can never be "lost".
         tangent_ui::recorder::missing_from_take(&lost)
@@ -21936,8 +22093,7 @@ impl DesktopApp {
                 pending_monitor: None,
                 input_names: Vec::new(),
                 arr_rec: None,
-            pedal_live: [0; 3],
-            bend_live: 0,
+                stands: Box::default(),
                 recent_midi: std::collections::VecDeque::new(),
                 count_tee: None,
                 bounce: None,
@@ -41091,6 +41247,44 @@ mod arr_pedal {
         assert_eq!(only(&r).notes.len(), 1);
         assert!((only(&r).notes[0].dur_s - 1.25).abs() < 1e-9);
     }
+
+    /// **The press restates what ITS OWN keyboards are doing.** Two
+    /// keyboards, the first with its wheel up and its damper down, the second
+    /// untouched but for a wheel channel two sent home: a track listening to
+    /// the first opens bent and pedalled, one listening to the second opens
+    /// with neither, one on the first's other channel likewise, and one that
+    /// hears the whole room is where the last hand to move left it, which is
+    /// where the engine has it.
+    ///
+    /// Revert check, run: the route not asked (`LiveStands::on` reading
+    /// every input's), which is the one stand for the whole room there was,
+    /// failed "the second keyboard's track", `left: (1, 1)`, `right: (0, 0)`.
+    #[test]
+    fn a_press_restates_what_this_tracks_own_keyboards_are_doing() {
+        use tangent_ui::recorder::MidiRoute;
+        let mut stands = LiveStands::default();
+        stands.hear(0, &[0xE0, 0x00, 0x60]);
+        stands.hear(0, &[0xB0, 64, 127]);
+        let id = rec().midi[0].id;
+        let take = |stands: &LiveStands, src: u32, chan: u32| ArrRecLane::pressed(id, MidiRoute { src, chan }, stands);
+        let told = |l: &ArrRecLane| (l.pedal.len(), l.bend.len());
+        let first = take(&stands, 1 << 0, u32::MAX);
+        assert_eq!(told(&first), (1, 1), "the first keyboard's track");
+        assert_eq!((first.pedal[0].cc, first.pedal[0].value, first.bend[0].value), (64, 127, 4096));
+        assert_eq!((first.pedal_at, first.bend_at), ([127, 0, 0], 4096), "the ledgers a restatement is judged by");
+        assert_eq!(told(&take(&stands, 1 << 1, u32::MAX)), (0, 0), "the second keyboard's track");
+        assert_eq!(told(&take(&stands, 1 << 0, 1 << 1)), (0, 0), "the first keyboard's second channel");
+        assert_eq!(told(&take(&stands, u32::MAX, u32::MAX)), (1, 1), "a track that hears the room");
+        // The second keyboard's wheel moves and comes home: the room's last
+        // word on the wheel is home, and the first keyboard's is as it was.
+        stands.hear(1, &[0xE1, 0x00, 0x30]);
+        stands.hear(1, &[0xE1, 0x00, 0x40]);
+        assert_eq!(told(&take(&stands, u32::MAX, u32::MAX)), (1, 0), "a track that hears the room, after the second's wheel");
+        assert_eq!(told(&take(&stands, 1 << 0, u32::MAX)), (1, 1), "the first keyboard's track, after the second's wheel");
+        // The app's own notes reach every track, and so does its pedal.
+        stands.hear(tangent_ui::recorder::MIDI_SRC_APP, &[0xB0, 66, 127]);
+        assert_eq!(take(&stands, 1 << 1, u32::MAX).pedal_at, [0, 127, 0], "the app's own");
+    }
 }
 
 // ───────────────────────────────────────────────────────────────────────────
@@ -41388,6 +41582,69 @@ mod arr_identity {
             assert_eq!(takes.audio.len(), 1, "the armed audio track has no take of its input (editor open: {editor})");
         }
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// **A record that ends inside a device block waits for that block**,
+    /// and for no more than it: what was played since the last one is in
+    /// there. The block arrives on the third nap and is in the take, sample
+    /// for sample, and no fourth nap is asked for. A device that has stopped
+    /// calling is given up on when the nap says the time is gone, with the
+    /// take as it stood; an input that never handed anything over is not
+    /// waited for at all; and the wait itself is never past
+    /// [`TeeWait::MOST`], nor there for an engine no device calls.
+    ///
+    /// Revert check, run: `last_block` not waiting, as closing the tee did
+    /// not, failed "the wait did not end with the block it was for", `left:
+    /// 0`, `right: 3`.
+    #[test]
+    fn a_record_that_ends_inside_a_block_waits_for_it() {
+        const DEV: usize = 2;
+        let take = |blocks: usize| {
+            let (app, mut bridge, mut e, mut tx, _) = rig(desk(&[(3, "0", true)]), DEV);
+            let takes = ArrRec::press_takes(&app, &bridge);
+            ArrRec::open_tee(&takes.audio, &mut bridge, Some(&mut e));
+            let rec = ArrRec { start_s: 0.0, start_ns: 0, anchor: 0, hold: 0, midi: Vec::new(), audio: takes.audio };
+            let mut out = vec![0.0f32; BLOCK * 2];
+            for b in 0..blocks {
+                let _ = tx.write_chunk_uninit(BLOCK * DEV).map(|c| c.fill_from_iter(ramp_block(DEV, 0, b * BLOCK, BLOCK)));
+                e.render_offline(&mut out);
+            }
+            (rec, e, tx, bridge)
+        };
+        let ramp = |blocks: usize| -> Vec<f32> {
+            (0..blocks * BLOCK).flat_map(|f| [(f % 65_536) as f32 / 65_536.0; 2]).collect()
+        };
+        // The fifth block is under way when the record ends.
+        let (mut rec, mut e, mut tx, _) = take(4);
+        let mut naps = 0;
+        rec.last_block(&mut e, &mut |e| {
+            naps += 1;
+            if naps == 3 {
+                let _ = tx.write_chunk_uninit(BLOCK * DEV).map(|c| c.fill_from_iter(ramp_block(DEV, 0, 4 * BLOCK, BLOCK)));
+                e.render_offline(&mut vec![0.0f32; BLOCK * 2]);
+            }
+            naps < 50
+        });
+        assert_eq!(naps, 3, "the wait did not end with the block it was for");
+        assert!(rec.audio[0].frames == ramp(5), "the take does not hold the block that was under way when it ended");
+        // The device has stopped calling.
+        let (mut rec, mut e, _tx, mut bridge) = take(4);
+        let mut naps = 0;
+        rec.last_block(&mut e, &mut |_| {
+            naps += 1;
+            naps < 20
+        });
+        assert_eq!(naps, 20, "a device that has stopped calling was not given up on when the time was gone");
+        assert!(rec.audio[0].frames == ramp(4), "the take is not what the device had handed over");
+        assert!(!TeeWait::new(&e).nap(), "an engine no device calls was waited for");
+        rec.close_tee(&mut bridge, Some(&mut e));
+        // An input that never handed anything over.
+        let (mut rec, mut e, _tx, _) = take(0);
+        rec.last_block(&mut e, &mut |_| panic!("a dead input was waited for"));
+        let long = TeeWait { until: Some(std::time::Instant::now() + TeeWait::MOST) };
+        let t = std::time::Instant::now();
+        while long.nap() {}
+        assert!(t.elapsed() >= TeeWait::MOST, "the wait ended before its time");
     }
 
     /// **A record captures through a permuted, grown and shrunk desk, and

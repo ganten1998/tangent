@@ -35,3 +35,5 @@ pub mod sweep;
 pub mod tape;
 pub mod trem;
 pub mod wah;
+/// Not an insert: the pitch wheel the three built-in instruments share.
+pub mod wheel;

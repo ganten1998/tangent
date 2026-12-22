@@ -321,11 +321,13 @@ button is not there.
   whenever the transport stands on them, because playback never asks the
   arm — and note-offs ride an active ledger that survives a jump landing
   exactly on a note.
-- Known slack in phase 4, written down on purpose: a recorded WAV's tail
-  can be one device buffer short, because the tee drains what has arrived
-  when the record ends rather than waiting. (Capture start being
-  block-quantised was on this list too; a take is placed from the mark its
-  ring carries now, below.)
+- Known slack in phase 4, written down on purpose. (Two are off this list:
+  capture start being block-quantised, since a take is placed from the mark
+  its ring carries now, below; and a recorded WAV's tail one device buffer
+  short, since the end of a record waits for the block the device was
+  filling, two buffers at the most and never past 42 ms, `TeeWait` in
+  `desktop.rs`. At buffers past 960 frames at 48 kHz that may still leave
+  some of the tail behind.)
   - **Delay compensation is done properly, as the player hears it (the
     owner's ruling of 2026-10-19).** A desk whose plugins report a delay
     holds every track back by the longest of them (the alignment target),
@@ -718,6 +720,9 @@ button is not there.
   what makes a locate into the middle of a held pedal land held. Outside a
   clip the level is zero, so the end of a clip, a locate past it and a stop
   all release the damper by one rule with no special case for any of them.
+  A movement on a loop's very first instant plays at the start of every
+  pass (`clip_pedal_in_song_time`), so a loop recorded with the damper down
+  is damped at every one.
   The rack is handed that lane's own control list rather than the live one,
   which is what gives a VST3 instrument a door the clip's pedal can reach.
 - **Nor is the pitch wheel** (`docs/design/midi-clip-bend.md`). A MIDI clip
@@ -733,12 +738,25 @@ button is not there.
   split, glue, stretch and a tempo change, and read from and written to
   `.mid`. Three rules are its own. Where clips overlap on a lane the one
   that started last speaks (ties to the higher id), since a wheel has no
-  highest to join by (`lane_bend_in_song_time` for glue and the export).
+  highest to join by (`lane_bend_in_song_time` for glue and the export;
+  `wheel_speaks_over` is the one comparison, asked of the clips' starts in
+  seconds by playback too).
   The live wheel and the clip's add, clamped; while the clips' part is
   centre the live messages go through untouched, which keeps a lane with no
   wheel in its clips the bits it was. And a movement on a loop's very first
   instant plays at the start of every pass. The editor draws no wheel; the
   clip menu's Clear Pitch Bend takes it off, one undo moment.
+- **A track whose last clip is deleted lets its instruments go before it
+  rests.** Its held notes end, its pedal comes up and its wheel goes home as
+  a stop would have them, and its rack runs on until it has rung out
+  (`LaneBody::letting_go`), eight seconds at the most. It used to be stood
+  down at once with whatever the clip was holding, and the next thing played
+  there found it.
+- **What a record states at its press is per track.** The pedal and the
+  wheel standing when a record begins are written at the take's own zero
+  from the keyboards that track's MIDI input admits (`LiveStands` in
+  `desktop.rs`), so a wheel held on one keyboard is not written into another
+  keyboard's take.
 - **Post-phase-4 batch SHIPPED (4.47.0)**, all owner-directed:
   - **Snap holds the playhead too**: clicking a lane or the ruler with the
     magnet on lands the locate exactly on the grid line.

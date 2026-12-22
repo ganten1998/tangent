@@ -47,6 +47,8 @@
 // itself there regardless, which is the point of the suite's layout.
 #![allow(dead_code)]
 
+use super::wheel::PitchWheel;
+
 // ── how far the dials travel ────────────────────────────────────────────────
 
 /// The most voices this kernel will ever hold, and therefore the most it ever
@@ -86,24 +88,6 @@ pub const PORTA_SECS: f32 = 2.0;
 /// because whammy-bar and pitch-ribbon patches ask for two octaves, and the
 /// step is a whole semitone so every position is a real interval.
 pub const BEND_MAX_SEMIS: i32 = 24;
-
-/// **The pitch wheel's glide: the one-pole time constant, in seconds.**
-///
-/// A wheel arrives as a stream of messages a millisecond or more apart,
-/// each a small step, and a keyboard that sends seven bits steps by a
-/// hundred and twenty-seventh of the travel. Taken as they come, a sweep is
-/// a staircase of pitches. Five milliseconds is long against the gap
-/// between messages, so the steps fuse into one glide, and short against
-/// anything a hand does with a wheel. It is the built-in DX7's constant and
-/// the Analog's, so a wheel moved over a layered track glides every
-/// built-in voice on it alike; restated here so this module stands alone.
-pub const BEND_GLIDE_SECS: f32 = 0.005;
-
-/// **Where the wheel's glide lands**: within this many semitones of the
-/// wheel (a hundredth of a cent) it is the wheel, exactly. A one-pole only
-/// ever approaches, and a wheel back at centre has to be centre to the bit,
-/// so the kernel at rest is the kernel it was.
-pub const BEND_LANDS: f32 = 1.0e-4;
 
 /// What the three Sample Mode positions are called, in step order. The face
 /// prints these and `builtin_fx::choices` hands them out; one list, so the
@@ -363,17 +347,11 @@ pub struct Sampler {
     /// glide FROM. `None` until the first note, so the first note of a
     /// session does not slide in from the root.
     last_semis: Option<f32>,
-    /// The wheel's position, −1..1 of the Bend Range dial.
-    bend: f32,
-    /// **Where the wheel's glide has reached, in semitones**: the bend
-    /// every voice plays, following `bend` times the range through a
-    /// one-pole (`BEND_GLIDE_SECS`) a frame at a time, and exactly zero for
-    /// as long as the wheel has never left centre.
-    bend_at: f32,
-    /// The glide's one-pole step per frame.
-    bend_coef: f32,
+    /// **The pitch wheel**, over the Bend dial's range, gliding a frame at
+    /// a time by the rule the three built-in instruments share.
+    bend: PitchWheel,
     /// **Anything sounding after the last frame rendered.** While nothing
-    /// was, the wheel is taken at once rather than glided (`render`).
+    /// was, the wheel is taken at once rather than glided (`PitchWheel::step`).
     sounded: bool,
     /// The sustain pedal.
     pedal: bool,
@@ -397,9 +375,7 @@ impl Sampler {
             voices: vec![Voice::default(); MAX_VOICES],
             next_age: 1,
             last_semis: None,
-            bend: 0.0,
-            bend_at: 0.0,
-            bend_coef: 1.0 - (-1.0 / (BEND_GLIDE_SECS * rate)).exp(),
+            bend: PitchWheel::new(rate),
             sounded: false,
             pedal: false,
         }
@@ -431,9 +407,9 @@ impl Sampler {
             *v = Voice::default();
         }
         self.last_semis = None;
-        self.bend = 0.0;
-        self.bend_at = 0.0;
+        // Nothing sounds now, so the wheel's glide is where the wheel is.
         self.sounded = false;
+        self.bend.land(self.bend_semis());
         self.pedal = false;
     }
 
@@ -678,23 +654,16 @@ impl Sampler {
                 let e = events[ev];
                 ev += 1;
                 self.apply(e, sample, file_frames);
-                if matches!(e, Event::Param { .. } | Event::Bend { .. }) {
+                if matches!(e, Event::Param { .. }) {
                     d = self.derive(sample, file_frames);
                 }
             }
-            // **The wheel, glided a frame at a time**, so a stream of small
-            // messages is one glide rather than a staircase of pitches, and
-            // the same frames render the same however the calls fall: the
-            // glide moves by frames and by nothing else. **Taken at once
-            // after a silence**: when nothing sounded on the frame before,
-            // there is nothing to hear a step, and a key struck with the
-            // wheel already up, on an earlier frame or its own and
-            // whichever was told first, has to start bent rather than scoop
-            // up to it. The shared ratio is worked out again only on the
-            // frames the glide moves, one `exp2` for every voice.
-            let at = if self.sounded { glide_step(self.bend_at, d.bend_to, self.bend_coef) } else { d.bend_to };
-            if at != self.bend_at {
-                self.bend_at = at;
+            // **The wheel, glided a frame at a time** (`PitchWheel::step`).
+            // The shared ratio is worked out again only on the frames the
+            // glide moves, one `exp2` for every voice.
+            let before = self.bend.at();
+            let at = self.bend.step(d.bend_range, self.sounded);
+            if at != before {
                 d.global = d.ratio(at);
             }
             self.sounded = self.frame(out, f, channels, sample, &d);
@@ -722,13 +691,7 @@ impl Sampler {
                 }
             }
             Event::NoteOff { key, .. } => self.note_off(key),
-            Event::Bend { amount, .. } => {
-                self.bend = if amount.is_finite() {
-                    amount.clamp(-1.0, 1.0)
-                } else {
-                    0.0
-                };
-            }
+            Event::Bend { amount, .. } => self.bend.set(amount),
             Event::Sustain { down, .. } => {
                 self.pedal = down;
                 if !down {
@@ -786,7 +749,7 @@ impl Sampler {
             xfade,
             semis,
             rate_fix,
-            bend_to: self.bend * self.bend_semis(),
+            bend_range: self.bend_semis(),
             global: 1.0,
             vol: self.params[P_VOL as usize].clamp(0.0, 1.0) * VOL_MAX,
             sustain,
@@ -798,7 +761,7 @@ impl Sampler {
             },
             release_frames: secs(self.params[P_RELEASE as usize], RELEASE_SECS) * sr,
         };
-        d.global = d.ratio(self.bend_at);
+        d.global = d.ratio(self.bend.at());
         d
     }
 
@@ -947,9 +910,8 @@ struct Derived {
     semis: f32,
     /// The file's own rate against the render rate.
     rate_fix: f64,
-    /// Where the wheel puts the pitch, in semitones: its travel times the
-    /// Bend dial. What the glide heads for.
-    bend_to: f32,
+    /// The Bend dial, in semitones: how far the wheel's full travel bends.
+    bend_range: f32,
     /// The pitch every voice shares: transpose, fine, the wheel as far as
     /// its glide has reached, and the file's rate (`Derived::ratio`).
     global: f64,
@@ -967,22 +929,6 @@ impl Derived {
     #[inline]
     fn ratio(&self, bend: f32) -> f64 {
         f64::from(semis_ratio(self.semis + bend)) * self.rate_fix
-    }
-}
-
-/// **One frame of the wheel's glide** from `at` toward `to`, by the
-/// one-pole step `coef`, landing on `to` exactly once within `BEND_LANDS`
-/// or once a step no longer moves the float.
-#[inline]
-fn glide_step(at: f32, to: f32, coef: f32) -> f32 {
-    if at == to {
-        return at;
-    }
-    let next = at + coef * (to - at);
-    if next == at || (to - next).abs() <= BEND_LANDS {
-        to
-    } else {
-        next
     }
 }
 

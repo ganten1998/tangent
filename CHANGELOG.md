@@ -219,6 +219,41 @@ Versions 1.x are the original Python/Qt app; 2.x is the Rust rewrite.
 - **An insert that is moved keeps its bypass.** A bypassed insert dragged to
   another bay, or traded with the one beside it, came back in circuit. It
   now arrives as it left, and undo puts both back.
+- **A loop recorded with the sustain pedal already down is sustained on
+  every pass.** The press at the very start of the loop was played the
+  first time round and dropped on every repeat, so the part went dry from
+  the second pass on. It now plays on each, and a glue and a `.mid` export
+  hold the same. A song that already has such a loop will sound different:
+  as it was recorded.
+- **Deleting a track's last MIDI clip while it plays leaves nothing
+  hanging.** If the clip was holding a bend or the sustain pedal at that
+  moment, the Analog, the sampler or a plugin instrument on the track kept
+  it, and the next thing played there came out bent or never let go. What
+  the clip held is now let go when the clip is, and rings out.
+- **A held pitch wheel is where your hand has it.** After Stop, the
+  built-in DX7 forgot a wheel you were still holding up while the Analog
+  and the sampler kept it, so a layered track came apart. All three now
+  keep it. A track disarmed under a held wheel goes back to centre, and one
+  armed under it starts bent.
+- **Recording with two keyboards keeps each one's pedal and wheel to its
+  own track.** A pedal or a pitch wheel held down when you pressed record
+  was written at the start of every armed MIDI track, whichever keyboard it
+  was on. It is now written only on the tracks that keyboard plays.
+- **The Analog sounds the same at every buffer size.** Its slow oscillator
+  drift moved a little further each time the audio was cut into smaller
+  pieces, so a part could differ slightly between your speakers and the
+  export, or between two buffer sizes. The same part now renders the same
+  to the last bit, whatever the buffer. Every preset keeps its level to
+  within a quarter of a dB, and its tone.
+- **The end of an audio recording is no longer cut a moment short.** An
+  arrangement recording stopped up to one audio buffer before you did, 5 ms
+  at 256 frames. It now waits for that last buffer.
+- **Overlapping MIDI clips that start almost together glue as they play.**
+  Where two clips with pitch bends started within one sample of each other,
+  playback could follow one clip's wheel and glue the other's.
+- **A take says when it is missing a muted audio track that plays an
+  instrument.** The line that names the muted tracks a take is not hearing
+  left out an audio track whose MIDI clip plays through an instrument on it.
 
 ### Changed
 

@@ -167,6 +167,16 @@ a test:
 The seeds are constants. A bounce is the playback, twice, on every machine,
 and `the_same_score_renders_bit_for_bit_twice` holds it.
 
+And at every buffer size. The instrument counts its own frames in chunks of
+32: the dials settle and the oscillators' wander steps on the lines of that
+grid and nowhere else, and a voice stops on the frame its contour ends, so
+where the host's calls fall reaches nothing
+(`the_same_phrase_renders_the_same_however_its_calls_fall`). Until December
+2026 every cut short of a line took a step of the wander of its own, and a
+voice falling silent ran on to the end of whatever stretch it died in, so the
+same part differed between a buffer that is not a multiple of 32 and the
+export.
+
 ## The cost, and what it is not
 
 Sixteen voices with the ensemble render at about 24× real time on an M5 Pro:
