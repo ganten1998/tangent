@@ -233,7 +233,7 @@ owner's own machines), W41 and W66 (the owner's call), W57 (packaging).
   *(2026-08-31, 99c658ee: it wears the desk's face, and a test holds it there.)*
 - [X] **W51 · There is no dark theme.** All sixteen factory backgrounds are light; "Dusk" is a pale
   lilac. Decide the light/dark question and add two or three.
-  DONE, checked against the code 2026-12-21: 32 themes, seven on dark grounds.
+  DONE, checked against the code 2026-12-21: 32 themes, two on dark grounds (Amber, Urushi).
 - [X] **W52 · The 16 px icon is an illegible smudge** — the source art has no silhouette at that
   size. Also the ico frames are non-square (256×255 / 128×127).
   DONE, checked against the code 2026-12-21: small frames drawn for their size (dc01178d).

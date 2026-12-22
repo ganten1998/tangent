@@ -353,7 +353,11 @@ were replaced in their slots by themes drawn from nature. The page is the
 light-mode ground and the naturals; the band is the recorder; the desk is
 the insert strips. Every theme passes the sweeps in `every_theme_*` tests
 across tangent-ui, in both modes, before it ships; the designs and the
-gates they answer to are `scripts/palgen.py --themes` and `--redo`.
+gates they answer to are `scripts/palgen.py --themes` and `--redo`. A word
+printed on a role takes its ink from that role and not from the surface
+round it: the mixer's input, folder, bus and click chips are measured on
+the chip. The sixteen track-colour runs of 2026-12-21 also stand 8 dE off
+every lane of their own theme, so an unpainted clip shows on any row.
 
 | # | Theme | Page (light) | Band | Desk | Sounds / held | Identity |
 |---|---|---|---|---|---|---|
@@ -365,20 +369,20 @@ gates they answer to are `scripts/palgen.py --themes` and `--redo`.
 | 5 | Moorland | `#dfe3da` | `#494e40` | `#3a463c` | `#c9b878` / `#9d7f9b` | hills behind hills in fog: grey-green in layers, dry grass, heather |
 | 6 | Reed | `#f3efdc` | `#424c22` | `#262b14` | `#ff8468` / `#cfe0a8` | the reed piano the app models, in avocado |
 | 7 | Sandstone | `#e0cfa8` | `#ded1b2` | `#c3ae82` | `#9a4925` / `#3a4a24` | light desk, sand (the page darkened 2026-09-18) |
-| 8 | Stillwater | `#e9e6e2` | `#d4cdd2` | `#3a4b57` | `#35628a` / `#d0a189` | light desk, a snow-capped mountain over a flat grey lake; slate blue and autumn russet |
+| 8 | Stillwater | `#e9e6e2` | `#d4d6dc` | `#3a4b57` | `#35628a` / `#d0a189` | light desk, a snow-capped mountain over a flat grey lake; slate blue and autumn russet |
 | 9 | Afterglow | `#ede0e6` | `#4b4867` | `#27304e` | `#f0949c` / `#589cd4` | the sea just after sunset: slate indigo and one coral horizon |
 | 10 | Celadon | `#e2ebe6` | `#c3d4c8` | `#d2dfd5` | `#7e3a6c` / `#1e3c2e` | light desk, the glaze; plum and pine |
 | 11 | Fern | `#dfe4d6` | `#1c3826` | `#27372c` | `#96a374` / `#d8b465` | fronds in deep shade: green leaf, dusty sage, one straw frond |
 | 12 | Rhodes | `#efe6d2` | `#3c322a` | `#2e2620` | `#d9a441` / `#9674c0` | black tolex, cream keys, the nameplate red |
 | 13 | Copper | `#e8e2d4` | `#2c4a44` | `#233a36` | `#e08a4a` / `#6fd8c0` | verdigris and rust |
-| 14 | Causeway | `#eee5df` | `#614356` | `#344655` | `#eea888` / `#6fa2bf` | wet basalt columns at dawn: rose cloud, blue-grey stone, peach light |
+| 14 | Causeway | `#eee5df` | `#5e4054` | `#2f4a62` | `#eea888` / `#6fa2bf` | wet basalt columns at dawn: blue stone under a rose cloud, peach light |
 | 15 | Storm | `#dde3e9` | `#3d4654` | `#2e3540` | `#f5d33a` / `#2a5896` | slate and the bolt |
 | 16 | Amber | derived bone | `#2a2010` | `#201808` | `#ffb000` / `#ffe0a0` | the amber phosphor console; ground dark, `#080604` |
-| 17 | Pinewood | `#dcd9d3` | `#0e2725` | `#424b49` | `#f3ae62` / `#92908e` | a pine wood at night: last green, silver branches, one cabin window |
+| 17 | Pinewood | `#dcd9d3` | `#0a2b29` | `#444d49` | `#f3ae62` / `#92908e` | a pine wood at night: last green, silver branches, one cabin window |
 | 18 | Silverface | `#c9cdd2` | `#2a2e33` | `#1f2226` | `#1b94a6` / `#3b5a8c` | the Dual Showman's faceplate |
 | 19 | Urushi | derived bone | `#3e140c` | `#2c0e08` | `#f0c850` / `#f0502e` | a black lacquer box: cinnabar, maki-e gold, pine; ground dark, `#0a0504` |
 | 20 | Ember | `#e4dcda` | `#3c232c` | `#3d3756` | `#f28c30` / `#7a8cc6` | lava meeting the sea at dusk: lit basalt, blue smoke, orange |
-| 21 | Salvia | `#dfecee` | `#003848` | `#063a4a` | `#4fb4e6` / `#d8762e` | blue sage by a moonlit pond: deep water, moon cyan, a butterfly's rust |
+| 21 | Salvia | `#dfecee` | `#003848` | `#1f3566` | `#4fb4e6` / `#d8762e` | blue sage by a moonlit pond: deep water, cobalt petals, moon cyan, a butterfly's rust |
 | 22 | Nebula | `#e7e2ee` | `#232248` | `#272746` | `#e0708f` / `#3c8bad` | a rose cloud in a midnight sky: indigo, rose, a teal rim |
 | 23 | Kiln | `#f8cfb9` | `#2a1e1a` | `#201612` | `#ea5401` / `#3c6656` | a flowerpot fresh from the kiln: terracotta page, soot band, ember and glow |
 | 24 | Daybreak | `#e9e2d8` | `#122537` | `#544a43` | `#f4cb8a` / `#90a3b4` | a ridge above a sea of cloud before the sun: night blue, warm grey, one amber line |
@@ -388,7 +392,7 @@ gates they answer to are `scripts/palgen.py --themes` and `--redo`.
 | 28 | Lichen | `#ebe2d8` | `#583c2a` | `#3f2c22` | `#84c3c8` / `#be8055` | pale flecks on old bark: umber and blue-green |
 | 29 | Meltwater | `#dfebec` | `#b3d8de` | `#35504f` | `#84572a` / `#3f9fae` | light desk, boulders under a glacier: thin ice, wet stone, a streak of sand |
 | 30 | Dune | `#ebe0d6` | `#5b4846` | `#392e3a` | `#a49bd6` / `#a98570` | a sand slope under a violet sky: taupe and pale violet |
-| 31 | Orchid | `#f4e2da` | `#46264e` | `#321d3c` | `#cb76b0` / `#e8a27e` | the flower lit from inside: plum, orchid pink, a peach heart |
+| 31 | Orchid | `#f4e2da` | `#46264e` | `#321d3c` | `#cb76b0` / `#e8a27e` | a star cloud lit from inside, in an orchid's colours: plum, pink, a peach heart |
 
 Retired by name, bytes kept in the strip table: Carbon (2026-09-02), and
 Studio, Aurora, Blueprint, Porcelain, Dusk, Iris, Nocturne (2026-09-18). A

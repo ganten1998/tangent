@@ -267,15 +267,22 @@ Versions 1.x are the original Python/Qt app; 2.x is the Rust rewrite.
   settings file did not save, so after a restart it could come back in the
   Default theme's.
 
+- **An input's name can be read on the mixer in every theme.** The word on
+  the chip was written in the strip's colour of ink, so a theme with dark
+  strips and a pale chip put cream on cream. The input's name, "NO INPUT",
+  the folder's and the bus's words and the click's sound now take their ink
+  from the chip.
+
 ### Changed
 
 - **Sixteen new themes, drawn from nature.** Half of the thirty-two are new,
-  each one a place outdoors, made to be calm to work in for hours, the
-  arrangement in dark mode first of all: Moorland, Fern, Pinewood and Lichen
-  from the hills and the woods; Stillwater, Meltwater, Causeway and Squall
-  from cold water; Daybreak, Afterglow, Dune and Nebula from the sky; Salvia,
-  Orchid and Fittonia from the garden; and Ember, which is lava. Each has its
-  own set of track colours. They take the places of Ochre, Centennial, Zinc,
+  each one taken from a scene in nature, made to be calm to work in for
+  hours, the arrangement in dark mode first of all: Moorland, Fern, Pinewood
+  and Lichen from the hills and the woods; Stillwater, Meltwater, Causeway
+  and Squall from cold water; Daybreak, Afterglow and Dune from the sky at
+  either end of the day; Nebula and Orchid from the stars; Salvia and
+  Fittonia from the garden; and Ember, which is lava. Each has its own set of
+  track colours, and every one of them shows on that theme's lanes. They take the places of Ochre, Centennial, Zinc,
   Moss, Prism, Phosphor, Paperback, Malachite, Sodium, Lapis, Chartres,
   Overprint, Toffee, Confetti, Lamplight and Ditto. If you are wearing one of
   those you go on wearing it, and so does every project that names it, until
@@ -283,7 +290,9 @@ Versions 1.x are the original Python/Qt app; 2.x is the Rust rewrite.
   in your menu for good. All sixteen are also in the source, in
   `docs/retired-themes`, as files to copy into the `user themes` folder. A colour you gave a track
   yourself does not change. A track that takes its colour from an old theme
-  now takes it from the one in its place.
+  now takes it from the one in its place. If a theme of your own has one of
+  the new names, give yours another: the one that ships is what opens under
+  that name.
 
 - **The amp has a panel, and its pedals are pedals.** The amp's window used
   to be nine rows of sliders over seven chips. It is an amp now: one strip
