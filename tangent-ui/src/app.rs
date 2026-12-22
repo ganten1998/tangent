@@ -45925,7 +45925,7 @@ impl TangentApp {
             // Unless it stands in a window of its own, which draws it there.
             self.midi_edit_rect = None;
             if self.midi_edit_on_canvas() && self.me_clip_lives() {
-                // **The whole view below the band by default** — the
+                // **The whole view below the band by default**, the
                 // owner's word; the pop-out button floats it back over
                 // the lanes with the old rim.
                 let r = if self.settings.midi_editor_floating {
