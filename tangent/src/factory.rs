@@ -32,7 +32,14 @@ pub struct Sound {
     /// What it holds that is not a knob of its own, as [`Preset::state`]
     /// does: the pedals in front of the amp. Neither keyboard has any.
     pub state: Vec<(String, String)>,
+    /// Whether it is the one a fresh unit opens on ([`Table::start`]).
+    pub start: bool,
 }
+
+/// **The line in a preset's file that says a fresh unit opens on it**, which
+/// is what puts it at the top of its menu (`desktop::presets_in`), by that
+/// line and not by its name, so it is there under a name of the user's too.
+pub const START_LINE: &str = "start";
 
 impl Sound {
     fn file(&self) -> String {
@@ -43,6 +50,9 @@ impl Sound {
         let mut extra = serde_json::Map::new();
         extra.insert("factory".to_owned(), true.into());
         extra.insert("about".to_owned(), self.about.into());
+        if self.start {
+            extra.insert(START_LINE.to_owned(), true.into());
+        }
         Preset {
             version: PRESET_VERSION,
             unit: self.unit.clone(),
@@ -67,22 +77,46 @@ pub struct Table {
     /// **What a folder with no stamp is taken to have had already**, by name.
     /// Only for a unit that shipped presets before the stamp was kept.
     before_the_stamp: &'static [&'static str],
+    /// **The preset a fresh unit opens on**, by name, for a unit that has one.
+    ///
+    /// It has to BE the unit's defaults, every knob of it, and that is the
+    /// whole of how a unit starts on it: a bay opens on its defaults wherever
+    /// it came from, with nothing loaded and nothing for an undo to know
+    /// about. What naming it here buys is the rest: the top of the menu, its
+    /// name on the strip while the panel stands on it
+    /// (`TangentApp::preset_standing`), and an Init that goes back to it,
+    /// whatever has become of the file. A test holds every start to its
+    /// unit's defaults and to the first place in its table.
+    start: Option<&'static str>,
     sounds: fn() -> Vec<Sound>,
 }
 
 pub const TABLES: &[Table] = &[
     // The ten Keys sounds keep one drawer, so any of them brings the whole
     // set: the drawer is filled once, not a sound at a time.
-    Table { owns: |unit| keys_sound(unit).is_some(), before_the_stamp: &[], sounds: keys_sounds },
+    Table { owns: |unit| keys_sound(unit).is_some(), before_the_stamp: &[], start: None, sounds: keys_sounds },
     Table {
         owns: |unit| unit == crate::builtin_fx::ANALOG_PATH,
         before_the_stamp: &crate::analog::presets::BEFORE_THE_STAMP,
+        start: None,
         sounds: analog_sounds,
     },
     // The amp shipped none before these, so a folder with no stamp in it is
     // the user's own saves and is owed all of them.
-    Table { owns: |unit| unit == crate::builtin_fx::AMP_PATH, before_the_stamp: &[], sounds: amp_sounds },
+    Table {
+        owns: |unit| unit == crate::builtin_fx::AMP_PATH,
+        before_the_stamp: &[],
+        start: Some(crate::units::amp_presets::START),
+        sounds: amp_sounds,
+    },
 ];
+
+/// The preset a fresh `unit` opens on, as its file ships, or nothing for a
+/// unit that has none.
+pub(crate) fn start(unit: &str) -> Option<Preset> {
+    let table = TABLES.iter().find(|t| (t.owns)(unit) && t.start.is_some())?;
+    (table.sounds)().iter().find(|s| s.start).map(Sound::preset)
+}
 
 fn keys_sounds() -> Vec<Sound> {
     crate::keys::presets::FACTORY
@@ -93,6 +127,7 @@ fn keys_sounds() -> Vec<Sound> {
             about: f.about,
             values: keys_values(&f.knobs()),
             state: Vec::new(),
+            start: false,
         })
         .collect()
 }
@@ -106,19 +141,25 @@ fn analog_sounds() -> Vec<Sound> {
             about: f.about,
             values: f.values().into_iter().map(|(s, v)| (s.to_owned(), f64::from(v))).collect(),
             state: Vec::new(),
+            start: false,
         })
         .collect()
 }
 
 /// The amp's, with the board in front of each. Every knob of the amp and of
 /// every pedal is written, the ones at rest too: a preset is what it was the
-/// day it shipped, whatever a later build makes a knob's default.
+/// day it shipped, whatever a later build makes a knob's default. A pedal's
+/// knob at rest is at its default and the amp's is where `AT_REST` has it,
+/// because the amp's defaults are the first of these.
 pub(crate) fn amp_sounds() -> Vec<Sound> {
+    use crate::units::amp_presets::{at_rest, START};
     let whole = |path: &str, set: &[(&str, f32)]| -> Vec<(String, f32)> {
         let params = crate::builtin_fx::spec_for(path).map_or(&[][..], |spec| spec.params);
+        let amps = path == crate::builtin_fx::AMP_PATH;
+        let rest = |p: &crate::builtin_fx::ParamSpec| at_rest(p.symbol).filter(|_| amps).unwrap_or(p.default);
         params
             .iter()
-            .map(|p| (p.symbol.to_owned(), set.iter().find(|(s, _)| *s == p.symbol).map_or(p.default, |(_, v)| *v)))
+            .map(|p| (p.symbol.to_owned(), set.iter().find(|(s, _)| *s == p.symbol).map_or_else(|| rest(p), |(_, v)| *v)))
             .collect()
     };
     crate::units::amp_presets::FACTORY
@@ -137,6 +178,7 @@ pub(crate) fn amp_sounds() -> Vec<Sound> {
                     (board_key(place), BoardSeat { path: seat.path.to_owned(), on: seat.on, lines }.text())
                 })
                 .collect(),
+            start: f.name == START,
         })
         .collect()
 }
@@ -258,6 +300,121 @@ mod tests {
         let none = scratch("none");
         assert_eq!(seed("@tangent-eq", &none), 0);
         assert!(!none.exists(), "a unit that ships nothing had a folder made for it");
+    }
+
+    /// **A unit that opens on a preset is on it with nothing loaded**: the
+    /// preset is the first in its table and the only one there is, it is
+    /// every one of the unit's defaults, and an amp's board is the seven
+    /// pedals a new amp arrives with, each as it ships and none in circuit
+    /// (`recorder::AMP_DEFAULT_BOARD`, `TangentApp::seed_amp_board`). Any
+    /// unit given a start is held to it here.
+    ///
+    /// Undone (one default back where it was), it names the knob.
+    #[test]
+    fn a_fresh_unit_stands_on_the_preset_it_opens_on() {
+        let mut held = 0;
+        for table in TABLES.iter().filter(|t| t.start.is_some()) {
+            let sounds = (table.sounds)();
+            let starts: Vec<usize> = (0..sounds.len()).filter(|i| sounds[*i].start).collect();
+            assert_eq!(starts, [0], "the start is not the first of its table, or not alone");
+            let s = &sounds[0];
+            assert_eq!(Some(s.name), table.start);
+            assert_eq!(start(&s.unit).map(|p| p.name).as_deref(), table.start);
+            let spec = crate::builtin_fx::spec_for(&s.unit).expect("the unit");
+            for p in spec.params {
+                let v = s.values.iter().find(|(k, _)| k == p.symbol).map(|(_, v)| *v as f32);
+                assert_eq!(v, Some(p.default), "{}: {} is not where a fresh one has it", s.name, p.symbol);
+            }
+            if s.unit == AMP {
+                let (board, missing) = crate::board::preset_board(&s.state, |_| false).expect("a board");
+                assert_eq!(missing, Vec::<String>::new());
+                for (seat, path) in board.iter().zip(tangent_ui::recorder::AMP_DEFAULT_BOARD) {
+                    assert_eq!((seat.path.as_str(), seat.on), (path, false), "the board a new amp arrives with");
+                    for p in crate::builtin_fx::spec_for(path).expect("a pedal").params {
+                        let v = seat.values.iter().find(|(k, _)| k == p.symbol).map(|(_, v)| *v as f32);
+                        assert_eq!(v, Some(p.default), "{path}: {}", p.symbol);
+                    }
+                }
+            }
+            held += 1;
+        }
+        assert!(held > 0, "no unit opens on a preset");
+        assert_eq!(start(ANALOG), None);
+        assert_eq!(start("@tangent-eq"), None);
+    }
+
+    /// **A folder that has the seventeen gets the new one, once**, at the top
+    /// of its menu, with nothing already there touched; and whoever renames
+    /// it, inside the file or on the disk, or throws it away is not given it
+    /// again. Renamed, it is still the first on the menu.
+    ///
+    /// Undone (the start's line left out of its file), it is where its name
+    /// puts it and the user's "A Mine" heads the menu.
+    #[test]
+    fn a_folder_that_has_the_seventeen_gets_the_start_once() {
+        let menu = |dir: &Path| -> Vec<String> {
+            crate::desktop::preset_rows_in(dir, AMP).into_iter().map(|r| r.name).collect()
+        };
+        let had = |tag: &str| {
+            let dir = scratch(tag);
+            std::fs::create_dir_all(&dir).expect("the folder");
+            let mut ledger = crate::shipped::Ledger::of(&dir, Vec::new());
+            for s in all(AMP).iter().filter(|s| !s.start) {
+                assert!(ledger.hand(&s.file(), s.preset().to_json().as_bytes()));
+            }
+            // Theirs since: one deleted, one saved over, one of their own.
+            std::fs::remove_file(dir.join(file_of("Dry Lake"))).expect("deleted");
+            std::fs::write(dir.join(file_of("Outer Loop")), "{}").expect("saved over");
+            let own = Preset { unit: AMP.to_owned(), name: "A Mine".to_owned(), ..Default::default() };
+            std::fs::write(dir.join(file_of("A Mine")), own.to_json()).expect("their own");
+            dir
+        };
+        let read = |dir: &Path| -> Vec<(PathBuf, String)> {
+            preset_files(dir).into_iter().map(|p| (p.clone(), std::fs::read_to_string(p).expect("a file"))).collect()
+        };
+        for (tag, theirs) in [("start-deleted", 0), ("start-renamed", 1), ("start-moved", 2)] {
+            let dir = had(tag);
+            let before = read(&dir);
+            assert_eq!(seed(AMP, &dir), 1, "the new preset did not arrive, or did not come alone");
+            let file = dir.join(file_of("Front Door"));
+            let after = read(&dir);
+            assert!(before.iter().all(|f| after.contains(f)) && after.len() == before.len() + 1, "something else moved");
+            assert_eq!(menu(&dir)[..3], ["Front Door", "A Mine", "Afternoon Shade"]);
+            assert_eq!(seed(AMP, &dir), 0, "it arrived twice");
+            match theirs {
+                0 => std::fs::remove_file(&file).expect("they delete it"),
+                1 => {
+                    let mut p = Preset::from_json(&std::fs::read_to_string(&file).expect("it")).expect("a preset");
+                    p.name = "Zebra".to_owned();
+                    std::fs::write(&file, p.to_json()).expect("they rename it");
+                }
+                _ => std::fs::rename(&file, dir.join(file_of("Zebra"))).expect("they rename the file"),
+            }
+            assert_eq!(seed(AMP, &dir), 0, "it came back");
+            let first = ["A Mine", "Zebra", "Front Door"][theirs];
+            assert_eq!(menu(&dir)[0], first, "{tag}");
+            assert_eq!(menu(&dir).iter().filter(|n| *n == "Front Door").count(), usize::from(theirs == 2), "{tag}");
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
+
+    /// **The amp's first seventeen are what they were the day they shipped**,
+    /// every knob, line and pedal of them: the figure is their files read off
+    /// the build before a fresh amp had a preset of its own to open on.
+    ///
+    /// Undone (`at_rest` left out of `amp_sounds`, so that a knob a preset
+    /// does not name follows the amp's defaults to the new one), it fails.
+    #[test]
+    fn the_amps_first_seventeen_are_what_they_were() {
+        let mut print = 0xcbf2_9ce4_8422_2325_u64;
+        let mut count = 0;
+        for s in all(AMP).iter().filter(|s| s.name != "Front Door") {
+            count += 1;
+            for b in s.preset().to_json().bytes() {
+                print = (print ^ u64::from(b)).wrapping_mul(0x0000_0100_0000_01b3);
+            }
+        }
+        assert_eq!((count, format!("{print:016x}").as_str()), (17, "076405dde9904ad9"));
     }
 
     /// **One sound's window brings every sound its presets.** The ten share

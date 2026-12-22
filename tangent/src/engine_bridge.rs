@@ -4197,6 +4197,109 @@ mod tests {
         let _ = std::fs::remove_dir_all(shelf.parent().expect("the scratch"));
     }
 
+    /// **A fresh amp is on its preset wherever it is put down, and Init
+    /// brings it back**, through the app, the host's landing and the engine.
+    ///
+    /// A track's first rack and its second, a folder, a pad, the master and
+    /// the return: each plays the start's own numbers, not one of them
+    /// loaded, and its strip says Front Door, on a machine with nothing in
+    /// the preset folder. One knob turned and the name is gone. Init puts
+    /// back the amp, the pedal that was changed for another and the switch,
+    /// with the name; one Cmd+Z puts back everything as it was, and one more
+    /// step forward is Init again. A reorder keeps the sound and the name.
+    ///
+    /// Undone: with the amp's defaults where they were, "Chain(0)" plays the
+    /// old panel; with Init a run of defaults, the drive is still there.
+    #[test]
+    fn a_fresh_amp_is_on_its_preset_wherever_it_stands_and_init_goes_back() {
+        use crate::builtin_fx::{AMP_PATH, DRIVE_PATH};
+        use tangent_ui::dialogs::DialogAction;
+        const NAME: &str = "Front Door";
+        let shelf = scratch("start").join("state");
+        let mut s = blank();
+        kind(&mut s, &[0, 1, 2, 3], ChannelKind::Audio);
+        s.rows[3].folder = true;
+        let [track, second, pads, folder] = [0, 1, 2, 3].map(|n| row(&s, n));
+        let mut app = app_with(s);
+        let mut e = Engine::offline(RATE, Timebase::new()).expect("an offline engine");
+        let mut p = Bridge::new();
+        p.sync(&app, &mut e);
+        let mut displaced = crate::shelf::DisplacedShelf::new();
+        let empty = shelf.join("no presets");
+        app.set_preset_sounds(AMP_PATH.to_owned(), crate::desktop::preset_sounds_in(&empty, AMP_PATH, &|_| false));
+        let seats = [
+            SeatBay::new(track, Rack::Chain(0), 0),
+            SeatBay::new(second, Rack::Chain(1), 1),
+            SeatBay::new(folder, Rack::Chain(0), 2),
+            SeatBay::new(pads, Rack::Pad(36), 0),
+            SeatBay::new(Node::Master, Rack::Chain(0), 0),
+            SeatBay::new(Node::Fx, Rack::Chain(0), 0),
+        ];
+        let frame = |app: &mut TangentApp, p: &mut Bridge, e: &mut Engine, displaced: &mut crate::shelf::DisplacedShelf| {
+            p.sync(app, e);
+            let bays: Vec<SeatBay> = app.plugins().keys().copied().collect();
+            let mut held = bays.clone();
+            held.extend((0..7).map(|n| SeatBay::new(track, Rack::Pedal(n), 0)).filter(|b| !bays.contains(b)));
+            host_frame(app, p, e, displaced, &shelf, &held);
+            for sb in bays {
+                let (rack, _) = p.engine_bay(sb).expect("a bay with a lane");
+                crate::desktop::push_builtin_faces(app, e, (sb.seat, rack));
+            }
+        };
+        let plays = |p: &Bridge, e: &Engine, sb: SeatBay| -> Vec<f32> {
+            let at = p.engine_bay(sb).expect("a bay with a lane");
+            let (spec, v) = e.builtin_insert_at(at.0, at.1).expect("a built-in");
+            assert_eq!(spec.path, AMP_PATH);
+            v.to_vec()
+        };
+        let start: Vec<f32> =
+            crate::factory::start(AMP_PATH).expect("a start").values.iter().map(|(_, v)| *v as f32).collect();
+        for sb in seats {
+            app.set_plugin(sb, Some(AMP_PATH));
+        }
+        frame(&mut app, &mut p, &mut e, &mut displaced);
+        for sb in seats {
+            assert_eq!(plays(&p, &e, sb), start, "{:?} opens on something else", sb.seat.rack);
+            assert_eq!(app.preset_standing(sb).as_deref(), Some(NAME), "{:?}", sb.seat);
+        }
+
+        // Turned, and a pedal traded for one in circuit.
+        key(&mut app, egui::Key::F24, egui::Modifiers::NONE);
+        key(&mut app, egui::Key::Escape, egui::Modifiers::NONE);
+        let (amp, pedal) = (seats[0], SeatBay::new(track, Rack::Pedal(0), 0));
+        let at = p.engine_bay(amp).expect("the amp");
+        assert!(e.set_insert_param_at(at.0, at.1, 1, 0.33), "the volume");
+        app.set_plugin(pedal, Some(DRIVE_PATH));
+        frame(&mut app, &mut p, &mut e, &mut displaced);
+        assert_eq!(app.preset_standing(amp), None, "the name outlived the sound");
+        assert_eq!(app.preset_standing(seats[1]).as_deref(), Some(NAME), "a neighbour lost its name");
+        let turned = plays(&p, &e, amp);
+        let _ = app.take_bay_settings();
+
+        let stand = |app: &TangentApp| (app.plugin(pedal).map(str::to_owned), app.bay_bypassed(pedal));
+        app.apply_dialog_action(DialogAction::FaceStart { bay: amp });
+        frame(&mut app, &mut p, &mut e, &mut displaced);
+        assert_eq!(plays(&p, &e, amp), start, "Init is another sound");
+        assert_eq!(stand(&app), (Some(COMP_PATH.to_owned()), true), "Init left the pedals");
+        assert_eq!(app.preset_standing(amp).as_deref(), Some(NAME), "Init lost the name");
+        key(&mut app, egui::Key::Z, egui::Modifiers::COMMAND);
+        frame(&mut app, &mut p, &mut e, &mut displaced);
+        assert_eq!(plays(&p, &e, amp), turned, "one step back did not undo the whole Init");
+        assert_eq!(stand(&app), (Some(DRIVE_PATH.to_owned()), false));
+        assert_eq!(app.preset_standing(amp), None);
+        key(&mut app, egui::Key::Z, egui::Modifiers::COMMAND | egui::Modifiers::SHIFT);
+        frame(&mut app, &mut p, &mut e, &mut displaced);
+        assert_eq!(plays(&p, &e, amp), start, "a step forward is not Init again");
+        assert_eq!(app.preset_standing(amp).as_deref(), Some(NAME));
+
+        // Moved with its track.
+        app.move_channel(0, 2);
+        frame(&mut app, &mut p, &mut e, &mut displaced);
+        assert_eq!(plays(&p, &e, amp), start, "a reorder changed the sound");
+        assert_eq!(app.preset_standing(amp).as_deref(), Some(NAME), "a reorder lost the name");
+        let _ = std::fs::remove_dir_all(shelf.parent().expect("the scratch"));
+    }
+
     /// **A reorder is ONE plan, and nothing reloads** (W4-integrate,
     /// done-when: "reordering all 32 loaded lanes gives 0 reloads, 0 engine
     /// round trips and 1 Plan"). Every row holds a loaded EQ; the first row
