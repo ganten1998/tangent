@@ -2394,6 +2394,7 @@ pub(crate) mod fit {
         ("@tangent-drive", 4, &[3], false, Vec2::new(400.0, 360.0), Vec2::new(640.0, 576.0)),
         ("@tangent-trem", 3, &[], false, Vec2::new(400.0, 360.0), Vec2::new(640.0, 576.0)),
         ("@tangent-chorus", 5, &[], false, Vec2::new(400.0, 360.0), Vec2::new(640.0, 576.0)),
+        ("@tangent-phaser", 6, &[3], false, Vec2::new(400.0, 360.0), Vec2::new(640.0, 576.0)),
         ("@tangent-echo", 4, &[], false, Vec2::new(400.0, 360.0), Vec2::new(640.0, 576.0)),
         ("@tangent-plate", 4, &[], false, Vec2::new(400.0, 360.0), Vec2::new(640.0, 576.0)),
         ("@tangent-wah", 4, &[], false, Vec2::new(400.0, 360.0), Vec2::new(640.0, 576.0)),

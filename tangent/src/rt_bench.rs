@@ -31,7 +31,7 @@ use tangent_ui::desk_legacy::V32Desk as Desk;
 
 use crate::builtin_fx::{
     ANALOG_PATH, CHORUS_PATH, COMP_PATH, DENOISE_PATH, DRIVE_PATH, ECHO_PATH, EQ_PATH, IR_PATH,
-    PLATE_PATH, TAPE_PATH,
+    PHASER_PATH, PLATE_PATH, TAPE_PATH,
 };
 use crate::instrument::{ClipNote, ClipPedal, Engine, Placed, PlacedMidi};
 
@@ -774,8 +774,9 @@ fn where_the_buffer_size_dependence_comes_from() {
 /// delay lines, a compressor's envelope, a saturator.
 #[test]
 fn a_grain_that_is_not_a_whole_number_of_blocks_is_the_same_audio() {
-    let shapes: [(&str, fn() -> Engine); 3] = [
+    let shapes: [(&str, fn() -> Engine); 4] = [
         ("plate", || audio_desk(8, &["@tangent-plate"])),
+        ("phaser", || audio_desk(8, &["@tangent-phaser"])),
         ("comp", || audio_desk(8, &["@tangent-comp"])),
         ("drive", || audio_desk(8, &["@tangent-drive"])),
     ];
@@ -3625,6 +3626,9 @@ fn rt_bench() {
     // The two that recompute a filter pole per sample, or did.
     let mut e = audio_desk(16, &[CHORUS_PATH]);
     rows.push(measure("16 lanes x Chorus", &mut e, WARMUP, BLOCK));
+    drop(e);
+    let mut e = audio_desk(16, &[PHASER_PATH]);
+    rows.push(measure("16 lanes x Phaser", &mut e, WARMUP, BLOCK));
     drop(e);
     let mut e = audio_desk(16, &[ECHO_PATH]);
     rows.push(measure("16 lanes x Echo", &mut e, WARMUP, BLOCK));

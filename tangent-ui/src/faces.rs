@@ -26,7 +26,7 @@ use crate::ports::{BuiltinFace, BuiltinFaceParam, PresetRow};
 /// panel, and the line under it. The engine's `builtin_fx::UNITS` is the
 /// same list; the PATH is the contract between them, exactly as
 /// `KEYS_PATCH_NAMES` documents for the keyboard.
-pub const SUITE_UNITS: [(&str, &str, &str); 16] = [
+pub const SUITE_UNITS: [(&str, &str, &str); 17] = [
     ("@tangent-eq", "Tangent EQ", "5 bands - no more, no less"),
     (
         "@tangent-imager",
@@ -47,7 +47,9 @@ pub const SUITE_UNITS: [(&str, &str, &str); 16] = [
     // Same naming law as `dialogs::FX_UNITS` — the NAME is Tangent's, the
     // hardware a unit is voiced after lives in the line under it — and the
     // chorus, echo and plate REUSE that table's sentinels and rows exactly,
-    // because they are the fixed chain's own effects made seatable.
+    // because they are the fixed chain's own effects made seatable. The
+    // phaser, seated later, takes that table's sentinel and name, and says
+    // what it does in its own words.
     (
         "@tangent-denoise",
         "Tangent Denoise",
@@ -73,6 +75,7 @@ pub const SUITE_UNITS: [(&str, &str, &str); 16] = [
         "Tangent Chorus",
         "true stereo, after the Boss CE-1",
     ),
+    ("@tangent-phaser", "Tangent Phaser", "notches that travel, slow and wide or quick and thin"),
     (
         "@tangent-echo",
         "Tangent Echo",
@@ -3270,6 +3273,7 @@ mod tests {
             // to stand in for it has a panel of its own.
             (face::fit::GENERIC_ROWS, 8),
             ("@tangent-bitcrush", 6),
+            ("@tangent-phaser", 6),
         ] {
             for w in [200.0f32, 296.0, 316.0, 376.0, 446.0, 516.0, 900.0, 1400.0] {
                 let mut live = a_full_face(path, n);

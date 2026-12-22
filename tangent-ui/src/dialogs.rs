@@ -16144,7 +16144,7 @@ mod tests {
             }
         }
         // Within the suite the same uniqueness holds; ACROSS the two lists
-        // the chorus, echo and plate share on purpose — they are one effect
+        // the chorus, phaser, echo and plate share on purpose: they are one effect
         // each, reachable from two doors — so cross-list sharing must be
         // exactly that set and no more.
         for (i, (path, name, _)) in crate::faces::SUITE_UNITS.iter().enumerate() {
@@ -16153,7 +16153,7 @@ mod tests {
                 assert_ne!(name, other_name, "two suite rows share the name {name}");
             }
         }
-        let shared_on_purpose = ["@tangent-chorus", "@tangent-echo", "@tangent-plate"];
+        let shared_on_purpose = ["@tangent-chorus", "@tangent-phaser", "@tangent-echo", "@tangent-plate"];
         for (path, name, _) in FX_UNITS {
             let in_suite = crate::faces::SUITE_UNITS.iter().find(|(p, ..)| *p == path);
             if shared_on_purpose.contains(&path) {
@@ -19914,6 +19914,7 @@ at: None,
                         "Tangent Drive",
                         "Tangent Trem",
                         "Tangent Chorus",
+                        "Tangent Phaser",
                         "Tangent Echo",
                         "Tangent Plate",
                         "Tangent Wah",
@@ -19937,12 +19938,12 @@ at: None,
                     .iter()
                     .filter(|p| !is_builtin(&p.path))
                     .all(|p| p.vendor.is_empty()));
-                // Twenty-two, not one: the house shelf took the first
-                // twenty-one rows (the five instruments and the sixteen-unit
+                // Twenty-three, not one: the house shelf took the first
+                // twenty-two rows (the five instruments and the seventeen-unit
                 // suite) and the number is derived from those two lists so
                 // the next instrument moves it rather than breaking it.
                 let shelf = INSTRUMENT_ROWS.len() + crate::faces::SUITE_UNITS.len();
-                assert_eq!(shelf, 21);
+                assert_eq!(shelf, 22);
                 assert_eq!(*selected, Some(shelf + 1), "it did not open on what is loaded");
                 assert_eq!(current.as_deref(), Some(loaded.as_str()));
                 assert!(filter.is_empty() && *focus);
@@ -22954,6 +22955,7 @@ at: None,
             "@tangent-wah",
             "@tangent-drive",
             "@tangent-chorus",
+            "@tangent-phaser",
             "@tangent-trem",
             "@tangent-echo",
             "@tangent-plate",

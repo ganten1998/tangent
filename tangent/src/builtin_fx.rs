@@ -89,6 +89,12 @@ pub const SAMPLER_PATH: &str = "@tangent-sampler";
 /// [`crate::units::bitcrush`]. Same naming law as every sentinel above.
 pub const BITCRUSH_PATH: &str = "@tangent-bitcrush";
 
+/// **Tangent Phaser**, the fourth of the fixed chain's effects to have a bay
+/// of its own ("why no patches with phaser?"). Its sentinel had stood in
+/// `dialogs::FX_UNITS` with the other three's. The band's own phaser, worked
+/// out more cheaply: `crate::units::phaser`.
+pub const PHASER_PATH: &str = "@tangent-phaser";
+
 /// **Tangent Insert**: the bay whose effect is outboard gear, reached
 /// through the interface Tangent is playing on. Its knobs are the two trims,
 /// the mix and the polarity; its jacks and its measured loop are extra state
@@ -467,6 +473,19 @@ const BITCRUSH_FACE_PARAMS: &[ParamSpec] = &[
     ParamSpec { id: 6, symbol: "aa", name: "Anti-alias", units: "", default: 0.0, steps: 2 },
 ];
 
+/// One knob per `units::phaser::PhaserParams` field, ids in declaration order
+/// and the defaults that struct's, which a test holds together: a slow sweep
+/// of two notches with a little feedback, both sides together, and the whole
+/// of the pedal at the top of MIX.
+const PHASER_FACE_PARAMS: &[ParamSpec] = &[
+    ParamSpec { id: 0, symbol: "rate", name: "Rate", units: "Hz", default: 0.34, steps: 0 },
+    ParamSpec { id: 1, symbol: "depth", name: "Depth", units: "Hz", default: 0.45, steps: 0 },
+    ParamSpec { id: 2, symbol: "feedback", name: "Feedback", units: "%", default: 0.30, steps: 0 },
+    ParamSpec { id: 3, symbol: "stages", name: "Stages", units: "", default: 1.0 / 3.0, steps: 4 },
+    ParamSpec { id: 4, symbol: "stereo", name: "Stereo", units: "%", default: 0.0, steps: 0 },
+    ParamSpec { id: 5, symbol: "mix", name: "Mix", units: "%", default: 1.0, steps: 0 },
+];
+
 /// The insert's four knobs. Both trims centre on unity over the kernel's
 /// `GAIN_DB`; the mix opens fully wet, because an insert you patched a box
 /// into is one you want to hear the box through.
@@ -535,6 +554,10 @@ fn build_wah(sample_rate: f32) -> BuiltinUnit {
 
 fn build_ir(sample_rate: f32) -> BuiltinUnit {
     BuiltinUnit::Ir(IrUnit::new(sample_rate))
+}
+
+fn build_phaser(sample_rate: f32) -> BuiltinUnit {
+    BuiltinUnit::Phaser(PhaserUnit::new(sample_rate))
 }
 
 fn build_bitcrush(sample_rate: f32) -> BuiltinUnit {
@@ -770,6 +793,13 @@ pub const UNITS: &[UnitSpec] = &[
         class: "Tangent Bitcrush",
         params: BITCRUSH_FACE_PARAMS,
         build: build_bitcrush,
+        voice: false,
+    },
+    UnitSpec {
+        path: PHASER_PATH,
+        class: "Tangent Phaser",
+        params: PHASER_FACE_PARAMS,
+        build: build_phaser,
         voice: false,
     },
     // The hardware loop. An effect like the rest of the shelf: the bay's
@@ -1018,6 +1048,12 @@ pub fn describe(path: &str, id: u32, value: f32, siblings: &[f32]) -> String {
                 _ => (if v >= 0.5 { "on" } else { "off" }).to_owned(),
             }
         }
+        // The speed to a hundredth, because a turn of the sweep takes from
+        // twenty seconds to an eighth of one; the depth as the place the
+        // sweep turns back at, which is what the dial moves.
+        (PHASER_PATH, 0) => format!("{:.2} Hz", crate::units::phaser::rate_hz(v)),
+        (PHASER_PATH, 1) => fmt_hz(crate::units::phaser::top_hz(v)),
+        (PHASER_PATH, 3) => crate::units::phaser::stages_at(v).key().to_owned(),
         (HWINSERT_PATH, 0 | 1) => fmt_db(lerp(crate::units::hwinsert::GAIN_DB)),
         (HWINSERT_PATH, 3) => (if v >= 0.5 { "inverted" } else { "normal" }).to_owned(),
         // **The tape dials that have an honest number.** Their `ParamSpec`s
@@ -1229,6 +1265,7 @@ pub fn choices(path: &str, id: u32) -> Vec<String> {
         // One diode against one, or against two — what the toggle does to
         // the harmonics, in the clipper's own terms.
         (DRIVE_PATH, 3) => vec!["matched".to_owned(), "uneven".to_owned()],
+        (PHASER_PATH, 3) => crate::effects::Stages::ALL.iter().map(|s| s.key().to_owned()).collect(),
         (HWINSERT_PATH, 3) => vec!["normal".to_owned(), "inverted".to_owned()],
         (TAPE_PATH, 6) => crate::units::tape::TapeSpeed::ALL
             .iter()
@@ -1660,6 +1697,8 @@ pub enum BuiltinUnit {
     HwInsert(crate::units::hwinsert::HwInsert),
     /// The pitch editor: a wire that holds nothing. Appended, the enum's law.
     Melody,
+    /// The phaser. Appended, the enum's law.
+    Phaser(PhaserUnit),
 }
 
 impl BuiltinUnit {
@@ -1742,6 +1781,8 @@ impl BuiltinUnit {
             BuiltinUnit::HwInsert(u) => u.latency(),
             // The clips already play what it was asked for.
             BuiltinUnit::Melody => 0,
+            // All-passes, each reading the sample it writes.
+            BuiltinUnit::Phaser(_) => 0,
         }
     }
 
@@ -1773,6 +1814,7 @@ impl BuiltinUnit {
             BuiltinUnit::Bitcrush(u) => u.set_param(id, value),
             BuiltinUnit::HwInsert(u) => u.set_param(id, value),
             BuiltinUnit::Melody => {}
+            BuiltinUnit::Phaser(u) => u.set_param(id, value),
         }
     }
 
@@ -1851,9 +1893,14 @@ impl BuiltinUnit {
     /// asked, in positive dB of reduction — `Some` only for a unit that HAS
     /// one. Read-and-reset, like the meter it feeds: the engine drains it
     /// after each block into a per-bay cell, and the face reads the cell.
+    ///
+    /// **The phaser borrows the cell for its sweep**, which is the one thing
+    /// its picture has to follow: one, and how far round the sweep is in turns.
+    /// Nothing while it sleeps, so that its picture stands still.
     pub fn gain_reduction_db(&mut self) -> Option<f32> {
         match self {
             BuiltinUnit::Comp(u) => Some(u.kernel.gain_reduction_db()),
+            BuiltinUnit::Phaser(u) => u.kernel.sweep().map(|turn| 1.0 + turn),
             _ => None,
         }
     }
@@ -1886,6 +1933,8 @@ impl BuiltinUnit {
             BuiltinUnit::Echo(u) => u.knobs.settle(),
             BuiltinUnit::Plate(u) => u.knobs.settle(),
             BuiltinUnit::Wah(u) => u.knobs.settle(),
+            // The phaser is asleep out of circuit, and asleep its dials are
+            // where they were put when the next sound comes.
             _ => {}
         }
     }
@@ -1913,6 +1962,7 @@ impl BuiltinUnit {
             BuiltinUnit::Bitcrush(u) => u.process(input, frames, out),
             BuiltinUnit::HwInsert(u) => u.process(input, frames, out),
             BuiltinUnit::Melody => wire(input, frames, out),
+            BuiltinUnit::Phaser(u) => u.process(input, frames, out),
             // A voice asked to work as an effect has no input to transform
             // and no notes to play: it answers silence rather than passing
             // the input through as if it had done something. `run_rack`
@@ -2119,6 +2169,7 @@ impl BuiltinUnit {
             // the measured loop are knowledge and stay.
             BuiltinUnit::HwInsert(u) => u.clear(),
             BuiltinUnit::Melody => {}
+            BuiltinUnit::Phaser(u) => u.kernel.clear(),
         }
     }
 }
@@ -3100,6 +3151,47 @@ impl BitcrushUnit {
     }
 }
 
+// ── Tangent Phaser, seated ──────────────────────────────────────────────────
+
+/// The phaser behind its table, on the bitcrusher's road for the
+/// bitcrusher's reason: worked in `out`, so that a channel alone is phased
+/// too. Its dials glide in the kernel, a chunk at a time, where [`Knobs`]
+/// would have it work out a sweep for every frame of the way.
+pub struct PhaserUnit {
+    kernel: crate::units::phaser::Phaser,
+    params: crate::units::phaser::PhaserParams,
+}
+
+impl PhaserUnit {
+    fn new(sample_rate: f32) -> Self {
+        Self {
+            kernel: crate::units::phaser::Phaser::new(sample_rate),
+            params: crate::units::phaser::PhaserParams::default(),
+        }
+    }
+
+    fn set_param(&mut self, id: u32, value: f32) {
+        let Some(spec) = PHASER_FACE_PARAMS.get(id as usize) else {
+            return;
+        };
+        let v = washed(spec, value);
+        match id {
+            0 => self.params.rate = v,
+            1 => self.params.depth = v,
+            2 => self.params.feedback = v,
+            3 => self.params.stages = v,
+            4 => self.params.stereo = v,
+            _ => self.params.mix = v,
+        }
+    }
+
+    fn process(&mut self, input: &[Vec<f32>], frames: usize, out: &mut [Vec<f32>]) {
+        let n = input.len().min(out.len());
+        wire(input, frames, out);
+        self.kernel.process_planar(&mut out[..n], frames, &self.params);
+    }
+}
+
 // ── Tangent Chorus, seated ──────────────────────────────────────────────────
 
 pub struct ChorusUnit {
@@ -3961,6 +4053,9 @@ mod tests {
             (WAH_PATH, "mix", 1.0, 0.5),
             (DRIVE_PATH, "level", 0.4, 0.9),
             (CHORUS_PATH, "mix", 1.0, 0.5),
+            (PHASER_PATH, "depth", 0.2, 0.7),
+            (PHASER_PATH, "feedback", 0.2, 0.7),
+            (PHASER_PATH, "mix", 1.0, 0.5),
             (TREM_PATH, "depth", 0.3, 0.8),
             (ECHO_PATH, "mix", 0.9, 0.4),
             (PLATE_PATH, "decay", 0.3, 0.8),
@@ -4202,6 +4297,12 @@ mod tests {
             .zip([bc.bits, bc.rate, bc.drive, bc.mix, bc.output, bc.dither, bc.aa])
         {
             assert_eq!(spec.default, want, "{} drifted from BitcrushParams::default", spec.symbol);
+        }
+        let ph = crate::units::phaser::PhaserParams::default();
+        for (spec, want) in
+            PHASER_FACE_PARAMS.iter().zip([ph.rate, ph.depth, ph.feedback, ph.stages, ph.stereo, ph.mix])
+        {
+            assert_eq!(spec.default, want, "{} drifted from PhaserParams::default", spec.symbol);
         }
     }
 
@@ -6466,6 +6567,74 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// **The phaser's dials read in what they move**, and its stages are the
+    /// four numbers a player knows them by. Every id is the field it names: the
+    /// ids are in projects for good, so the order is held here by name.
+    #[test]
+    fn the_phaser_reads_in_hertz_and_stages() {
+        let spec = spec_for(PHASER_PATH).expect("the phaser is registered");
+        let symbols: Vec<&str> = spec.params.iter().map(|p| p.symbol).collect();
+        assert_eq!(symbols, ["rate", "depth", "feedback", "stages", "stereo", "mix"]);
+        assert!(spec.params.iter().enumerate().all(|(i, p)| p.id as usize == i));
+        let says = |id: u32, v: f32| describe(PHASER_PATH, id, v, &[]);
+        assert_eq!([says(0, 0.0), says(0, 0.34), says(0, 1.0)], ["0.05 Hz", "0.28 Hz", "8.00 Hz"]);
+        assert_eq!([says(1, 0.0), says(1, 0.45), says(1, 1.0)], ["246 Hz", "985 Hz", "2.0 kHz"]);
+        assert_eq!([says(2, 0.3), says(4, 1.0), says(5, 1.0)], ["30%", "100%", "100%"]);
+        assert_eq!(choices(PHASER_PATH, 3), ["2", "4", "6", "8"]);
+        for (i, word) in choices(PHASER_PATH, 3).iter().enumerate() {
+            assert_eq!(&says(3, i as f32 / 3.0), word);
+        }
+        for (id, typed, want) in [(0, "0.5", "0.50 Hz"), (1, "1.2k", "1.2 kHz"), (3, "6", "6")] {
+            let v = value_for_reading(PHASER_PATH, id, typed, &[]).expect("a place on the dial");
+            assert_eq!(says(id, v), want);
+        }
+    }
+
+    /// **Seated, it phases a pair and a channel alone, and MIX at nothing is
+    /// a wire**; every id turns the dial it is named after; and its picture is
+    /// told where the sweep is.
+    ///
+    /// Undone (a channel alone taken round it, as the interleaving adapter
+    /// does), one channel goes through untouched; undone (two ids of
+    /// `set_param` the other way about), it names the first.
+    #[test]
+    fn the_seated_phaser_works_on_one_channel_and_is_a_wire_at_nothing() {
+        let spec = spec_for(PHASER_PATH).expect("the phaser is registered");
+        let frames = 2_048;
+        let input = tricky_planar(frames);
+        for channels in [1, 2] {
+            let input = input[..channels].to_vec();
+            let mut unit = spec.create(48_000.0, &spec.defaults());
+            assert!(run(&mut unit, &input, frames) != input, "{channels} channels went through untouched");
+            let mut unit = spec.create(48_000.0, &spec.defaults());
+            unit.apply(&[tangent_host::ParamPoint { id: 5, offset: 0, value: 0.0 }]);
+            assert!(run(&mut unit, &input, frames) == input, "MIX at nothing is not a wire on {channels} channels");
+        }
+        // The kernel turned by its fields and the unit by their ids.
+        let field: [fn(&mut crate::units::phaser::PhaserParams) -> &mut f32; 6] =
+            [|p| &mut p.rate, |p| &mut p.depth, |p| &mut p.feedback, |p| &mut p.stages, |p| &mut p.stereo, |p| &mut p.mix];
+        for (id, field) in (0..).zip(field) {
+            let mut dials = crate::units::phaser::PhaserParams::default();
+            *field(&mut dials) = 0.7;
+            let mut kernel = input[..2].to_vec();
+            crate::units::phaser::Phaser::new(48_000.0).process_planar(&mut kernel, frames, &dials);
+            let mut unit = spec.create(48_000.0, &spec.defaults());
+            unit.apply(&[tangent_host::ParamPoint { id, offset: 0, value: 0.7 }]);
+            assert!(run(&mut unit, &input[..2], frames) == kernel, "{} turns another dial", spec.params[id as usize].symbol);
+        }
+        // What its picture follows: nothing before a sound, and then where the
+        // sweep is, which the slowest one has hardly begun after a block.
+        let mut unit = spec.create(48_000.0, &spec.defaults());
+        assert_eq!(unit.gain_reduction_db(), None);
+        run(&mut unit, &input, frames);
+        let turn = unit.gain_reduction_db().expect("it is sweeping") - 1.0;
+        let went = crate::units::phaser::rate_hz(0.34) * frames as f32 / 48_000.0;
+        assert!((turn - went).abs() < 1.0e-3, "{turn} of a turn, where {went} went by");
+        let moved = [0.6, 0.2, 0.7, 1.0, 0.3, 0.4];
+        let text = state_text(spec, &moved, &[]);
+        assert_eq!(values_from_state(spec, text.as_bytes()).unwrap(), moved.to_vec());
     }
 
     /// **Seated, the bitcrusher's wire is still a wire and a mono lane is
