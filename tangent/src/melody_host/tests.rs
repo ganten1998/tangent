@@ -305,6 +305,10 @@ fn a_plan_with_nothing_in_it_keeps_every_key_as_it_was() {
     let (late, sung) = key_of(&mut desk, &|e| assert!(e.move_notes(&[1], 1_200)));
     assert!(!late.2.contains("melody:") && late.2 != stretch.2, "{}", late.2);
     assert_eq!(sung.tag(RATE), "");
+    // Stretched whatever the clip's own quantize is: a slice leaves a hole
+    // where a note got longer.
+    let sliced = ArrClip { warp_fit: "slice".to_owned(), ..clip.clone() };
+    assert_eq!(sung.clip(&sliced, RATE, 200_000).warp_fit, "stretch");
     let (later, _) = key_of(&mut desk, &|e| assert!(e.move_notes(&[1], 1_201)));
     assert_ne!(late, later, "two timings share a render");
     // The same edit at another rate is another render.

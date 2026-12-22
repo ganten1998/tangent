@@ -33,7 +33,7 @@ use serde_json::Value;
 use tangent_melody::analysis::{self, Analysis, Options, Range};
 use tangent_melody::model::{ClipEdits, TrackMacros, VibratoMode, EDITS_V};
 use tangent_melody::plan::{self, Drifts, LinearMap, PitchRegion, Plan};
-use tangent_melody::render::Backend;
+use tangent_melody::render::{self, Backend, Patch};
 use tangent_record::decode::Clip;
 use tangent_ui::arrangement::{ArrClip, Arrangement};
 use tangent_ui::desk_id::{Node, TrackId};
@@ -41,13 +41,11 @@ use tangent_ui::melody::{self, Heard, Hearing};
 use tangent_ui::tempo::{MeterMap, TempoMap};
 use tangent_ui::app::TangentApp;
 
-use self::render::Patch;
 use crate::desktop::{stretch_key, stretched_clip_audio, warp_plan, Decoded, StretchKey};
 use crate::transient::Transient;
 use crate::warp::Anchor;
 
 mod disk;
-mod render;
 #[cfg(test)]
 mod tests;
 
