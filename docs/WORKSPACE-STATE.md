@@ -27,8 +27,8 @@ try is in the last column. The files to listen to are in
 | What | Page | Wants |
 |---|---|---|
 | **Tangent Melody**: opens on a clip under it, moves notes in pitch and time, tunes a track by its dials | `design/melody-m2-to-m5.md` | A real voice. The listening files, the two renderers by ear, a long take, a glued clip opened |
-| **The amp**: valve stages, spring, cabinet, microphone; its own panel; pedals | `design/amp-rework.md` | The owner's guitar through it. An old song that drives it hard is quieter now |
-| **Factory presets**: seventeen for the amp, each with its pedals, thirty for the keyboards, thirteen for the Analog | `design/presets-1979.md` | Ears. They were matched by measurement |
+| **The amp**: valve stages, spring, cabinet, microphone; its own panel; pedals; opens on Front Door, a clean tone voiced by measurement | `design/amp-rework.md` | The owner's guitar through it, on Front Door first. An old song that drives it hard is quieter now |
+| **Factory presets**: eighteen for the amp, each with its pedals, the first (Front Door) being what a fresh amp opens on, thirty for the keyboards, thirteen for the Analog | `design/presets-1979.md` | Ears. They were matched by measurement |
 | **Fifteen nature skins** in place of fifteen old ones, which are kept in `retired-themes/`. There were sixteen for a day: Centennial has its row back, and Moorland is in `retired-themes/` too | `spec/ui-spec.md` 15 | A look at each on the owner's screen |
 | **The transport buttons answer the hand**: a lip under the pointer, a press that goes down | `spec/ui-spec.md` 16 | A look. The knobs beside the row do not light, on purpose so far |
 | **A Melody note held down is heard**, with the mouse or L | `design/melody-m2-to-m5.md` | A long hold and a short one, on a real voice |

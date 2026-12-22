@@ -1309,6 +1309,10 @@ pub struct Settings {
     /// open view, a hairline between two elements and nothing round them. See
     /// `theory_panel`'s header.
     pub theory_frames: bool,
+    /// How bright the theory band's page is in LIGHT mode, in per cent of the
+    /// theme's own. One of `theory_panel::BRIGHTNESS` from the menu, and
+    /// anything between the ends of it from a file.
+    pub theory_brightness: u8,
     /// The camera preview, as a PANE OF THE WINDOW beside the theory band.
     ///
     /// **This is where the camera lives now, and it is why the video is just
@@ -2418,6 +2422,7 @@ impl Default for Settings {
             theory_order: String::new(),
             theory_follow_midi: true,
             theory_frames: true,
+            theory_brightness: 100,
             staff_set: "grand".to_owned(),
             staff_note_names: true,
             staff_key: 0,
@@ -3431,6 +3436,10 @@ impl Settings {
         }
         take_bool(&mut map, "theory_follow_midi", &mut s.theory_follow_midi);
         take_bool(&mut map, "theory_frames", &mut s.theory_frames);
+        if let Some(n) = map.shift_remove("theory_brightness").and_then(|v| v.as_i64()) {
+            let [most, .., least] = crate::theory_panel::BRIGHTNESS;
+            s.theory_brightness = n.clamp(i64::from(least), i64::from(most)) as u8;
+        }
         if let Some(Value::Array(v)) = map.shift_remove("plugin_paths") {
             s.plugin_paths = v
                 .into_iter()
@@ -5241,6 +5250,9 @@ impl Settings {
         if !self.theory_frames {
             map.insert("theory_frames".into(), Value::Bool(false));
         }
+        if self.theory_brightness != 100 {
+            map.insert("theory_brightness".into(), Value::from(self.theory_brightness));
+        }
         map.insert("staff_set".into(), Value::String(self.staff_set.clone()));
         // Absent rather than null when there is none, the same rule the custom
         // tuning follows, so an older build never meets a key it cannot read.
@@ -6355,6 +6367,7 @@ impl Settings {
         self.capo_style = fresh.capo_style.clone();
         self.theory_follow_midi = fresh.theory_follow_midi;
         self.theory_frames = fresh.theory_frames;
+        self.theory_brightness = fresh.theory_brightness;
         self.staff_set = fresh.staff_set.clone();
         self.staff_note_names = fresh.staff_note_names;
         self.staff_key = fresh.staff_key;
@@ -8230,6 +8243,28 @@ mod tests {
         assert!(!back.extra.contains_key("theory_frames"), "the key was read and not claimed");
         back.reset(ResetScope::Playing);
         assert!(back.theory_frames, "a reset left the frames off");
+    }
+
+    /// **The band's brightness is kept, held to what the menu offers, and says
+    /// nothing until somebody moves it.** A number from outside comes in at the
+    /// nearer end, and something that is not a number is the theme's own page.
+    ///
+    /// Proof it bites: leave the read out and 80 comes back as 100; take the
+    /// clamp off and 5 is a page nothing can be read on.
+    #[test]
+    fn the_theory_bands_brightness_is_kept_and_held_in_range() {
+        assert_eq!(Settings::default().theory_brightness, 100);
+        assert!(!Settings::default().to_json().contains("theory_brightness"), "the default writes itself down");
+        let dim = Settings { theory_brightness: 80, ..Settings::default() };
+        let mut back = Settings::from_json(&dim.to_json());
+        assert_eq!(back.theory_brightness, 80, "it did not survive the file");
+        assert!(!back.extra.contains_key("theory_brightness"), "the key was read and not claimed");
+        back.reset(ResetScope::Playing);
+        assert_eq!(back.theory_brightness, 100, "a reset left the band dimmed");
+        for (said, want) in [("5", 80), ("-3", 80), ("4000", 110), ("93", 93), ("\"dark\"", 100), ("null", 100)] {
+            let s = Settings::from_json(&format!("{{\"theory_brightness\": {said}}}"));
+            assert_eq!(s.theory_brightness, want, "{said}");
+        }
     }
 
     /// **A theme is still the theme after a restart**, in every one of its

@@ -329,34 +329,40 @@ const DENOISE_KERNEL_STEPS: i32 = crate::units::denoise::DENOISE_KERNEL_STEPS;
 /// (bright, volume, tone stack), 5..8 the vibrato group, 9 the spring tank,
 /// 10..12 the cabinet and where its microphone stands, 13 the output. The
 /// last five arrived with the valve model; [`absent_reads_as`] keeps the two
-/// of them a bay from before would have heard out of its circuit. Defaults
-/// are `AmpParams::default()` verbatim, warm and clean, except the VIB
-/// switch, which is the wrapper's own (the kernel spells "off" as depth 0;
-/// a panel wants a switch that remembers the intensity it will come back
-/// at, so the switch is a face parameter and the wrapper computes the
-/// depth). A test holds the two tables together.
+/// of them a bay from before would have heard out of its circuit.
+///
+/// **The defaults are the factory preset a fresh amp opens on**
+/// (`units::amp_presets::START`), knob for knob, which is how it is on that
+/// preset wherever it is put down. They moved there from
+/// `AmpParams::default()`, which is still the panel an unwritten knob reads
+/// as (`amp_presets::AT_REST`); tests hold both pairs together. To voice a
+/// fresh amp again, move the preset and these.
+///
+/// The VIB switch is the wrapper's own: the kernel spells "off" as depth 0,
+/// and a panel wants a switch that remembers the intensity it will come back
+/// at, so the switch is a face parameter and the wrapper computes the depth.
 const AMP_FACE_PARAMS: &[ParamSpec] = &[
     ParamSpec { id: 0, symbol: "bright", name: "Bright", units: "", default: 0.0, steps: 2 },
-    ParamSpec { id: 1, symbol: "volume", name: "Volume", units: "", default: 0.7, steps: 0 },
-    ParamSpec { id: 2, symbol: "treble", name: "Treble", units: "", default: 0.5, steps: 0 },
-    ParamSpec { id: 3, symbol: "middle", name: "Middle", units: "", default: 0.5, steps: 0 },
-    ParamSpec { id: 4, symbol: "bass", name: "Bass", units: "", default: 0.5, steps: 0 },
+    ParamSpec { id: 1, symbol: "volume", name: "Volume", units: "", default: 0.75, steps: 0 },
+    ParamSpec { id: 2, symbol: "treble", name: "Treble", units: "", default: 0.15, steps: 0 },
+    ParamSpec { id: 3, symbol: "middle", name: "Middle", units: "", default: 0.9, steps: 0 },
+    ParamSpec { id: 4, symbol: "bass", name: "Bass", units: "", default: 0.08, steps: 0 },
     ParamSpec { id: 5, symbol: "vib_on", name: "Vibrato", units: "", default: 0.0, steps: 2 },
     ParamSpec { id: 6, symbol: "vib_speed", name: "Speed", units: "Hz", default: 0.35, steps: 0 },
     ParamSpec { id: 7, symbol: "vib_depth", name: "Intensity", units: "%", default: 0.0, steps: 0 },
     ParamSpec { id: 8, symbol: "vib_stereo", name: "Stereo", units: "%", default: 0.0, steps: 0 },
-    ParamSpec { id: 9, symbol: "reverb", name: "Reverb", units: "", default: 0.22, steps: 0 },
+    ParamSpec { id: 9, symbol: "reverb", name: "Reverb", units: "", default: 0.1, steps: 0 },
     ParamSpec {
         id: 10,
         symbol: "cab",
         name: "Cabinet",
         units: "",
-        default: 1.0,
+        default: 0.5,
         steps: crate::units::amp::CAB_STEPS,
     },
-    ParamSpec { id: 11, symbol: "mic_pos", name: "Mic", units: "", default: 0.35, steps: 0 },
-    ParamSpec { id: 12, symbol: "mic_dist", name: "Distance", units: "", default: 0.15, steps: 0 },
-    ParamSpec { id: 13, symbol: "output", name: "Output", units: "dB", default: 0.5, steps: 0 },
+    ParamSpec { id: 11, symbol: "mic_pos", name: "Mic", units: "", default: 0.85, steps: 0 },
+    ParamSpec { id: 12, symbol: "mic_dist", name: "Distance", units: "", default: 0.6, steps: 0 },
+    ParamSpec { id: 13, symbol: "output", name: "Output", units: "dB", default: 0.625, steps: 0 },
 ];
 
 /// One knob per `units::drive::DriveParams` field: the pedal as it leaves
@@ -1537,15 +1543,16 @@ pub fn extra_from_state(spec: &UnitSpec, bytes: &[u8]) -> Vec<(String, String)> 
 /// and a blob from before the selector stays on
 /// [`crate::units::denoise::DenoiseKernel::UNWRITTEN`] (Spectral Studio).
 ///
-/// The amp's spring and cabinet: neither knob ever had another default, but
-/// a bay saved before they existed had neither, and often an impulse
-/// response after it that already is the cabinet. It opens without them. The
-/// microphone's two knobs read as they ship, since with no cabinet there is
-/// nothing for it to stand in front of.
+/// The amp's spring and cabinet: a bay saved before they existed had neither,
+/// and often an impulse response after it that already is the cabinet. It
+/// opens without them. Every other amp knob a file leaves out reads as the
+/// panel it has always read as (`amp_presets::AT_REST`): a fresh amp opens on
+/// a preset of its own since 2026-12-22, which moved seven more defaults.
 fn absent_reads_as(path: &str, symbol: &str) -> Option<f32> {
     match (path, symbol) {
         (DENOISE_PATH, "kernel") => Some(crate::units::denoise::DenoiseKernel::UNWRITTEN.dial()),
         (AMP_PATH, "reverb" | "cab") => Some(0.0),
+        (AMP_PATH, _) => crate::units::amp_presets::at_rest(symbol),
         _ => None,
     }
 }
@@ -4146,17 +4153,21 @@ mod tests {
             DenoiseKernel::Bank,
             "the shipped denoise no longer opens on the Bank"
         );
-        // The amp's table is one knob longer than the kernel's: VIB is a
-        // panel SWITCH the wrapper folds into vib_depth (off = depth 0),
-        // so the switch and the intensity both rest at zero by design and
-        // the remaining rows pin straight to the kernel's defaults.
+        // The amp opens on a factory preset and not on the kernel's defaults
+        // (`factory` holds the two together), and what the kernel's are is
+        // the panel at rest, which every file that leaves a knob out is read
+        // against. It is one knob longer than the kernel's: VIB is a panel
+        // SWITCH the wrapper folds into vib_depth (off = depth 0), so the
+        // switch and the intensity both rest at zero by design.
         let a = crate::units::amp::AmpParams::default();
-        for (spec, want) in AMP_FACE_PARAMS.iter().zip([
+        let rest = crate::units::amp_presets::AT_REST;
+        for ((spec, (symbol, v)), want) in AMP_FACE_PARAMS.iter().zip(rest).zip([
             a.bright, a.volume, a.treble, a.middle, a.bass, 0.0, a.vib_speed, 0.0,
             a.vib_stereo, a.reverb, a.cab, a.mic_pos, a.mic_dist, a.output,
         ]) {
-            assert_eq!(spec.default, want, "{} drifted from AmpParams::default", spec.symbol);
+            assert_eq!((spec.symbol, v), (symbol, want), "{symbol} at rest drifted from AmpParams::default");
         }
+        assert_eq!(AMP_FACE_PARAMS.len(), rest.len(), "a knob of the amp's has no rest");
         let dr = crate::units::drive::DriveParams::default();
         for (spec, want) in DRIVE_FACE_PARAMS.iter().zip([dr.drive, dr.tone, dr.level, dr.symmetry]) {
             assert_eq!(spec.default, want, "{} drifted from DriveParams::default", spec.symbol);
@@ -4873,11 +4884,14 @@ mod tests {
     }
 
     /// **An amp saved before it had a spring and a cabinet opens without
-    /// them**, its microphone and output where they ship and its nine old
-    /// dials where they were left; a fresh one opens with both.
+    /// them**, its microphone and output where they have always been read and
+    /// its nine old dials where they were left; a fresh one opens with both.
+    /// And a line gone from any amp's settings, a bay's or a preset's, is
+    /// read as it was before a fresh amp had a preset of its own to open on.
     ///
     /// Verified: without the amp's line in `absent_reads_as` the old bay
-    /// opens through a cabinet and this fails.
+    /// opens through a cabinet and this fails; and without the line under it
+    /// the old bay's microphone and output are the fresh amp's.
     #[test]
     fn an_old_amp_opens_without_the_spring_and_the_cabinet() {
         let spec = spec_for(AMP_PATH).unwrap();
@@ -4885,7 +4899,12 @@ mod tests {
         let values = values_from_state(spec, old.as_bytes()).unwrap();
         assert_eq!(values, [1.0, 0.4, 0.6, 0.3, 0.7, 1.0, 0.2, 0.5, 1.0, 0.0, 0.0, 0.35, 0.15, 0.5]);
         let at = |symbol: &str| spec.params.iter().find(|p| p.symbol == symbol).unwrap().default;
-        assert_eq!((at("reverb"), at("cab")), (0.22, 1.0), "a fresh amp has its spring and its cabinet");
+        assert_eq!((at("reverb"), at("cab")), (0.1, 0.5), "a fresh amp has its spring and its cabinet");
+        // The knobs in their order, as the build before read an empty file.
+        let was = [0.0, 0.7, 0.5, 0.5, 0.5, 0.0, 0.35, 0.0, 0.0, 0.0, 0.0, 0.35, 0.15, 0.5];
+        assert_eq!(values_from_state(spec, b"tangentfx 1\n").unwrap(), was, "a bay that says nothing");
+        let preset: Vec<f32> = preset_values(AMP_PATH, &[]).unwrap().iter().map(|(_, v)| *v as f32).collect();
+        assert_eq!(preset, was, "a preset that says nothing");
         // And what a new bay saves comes back as it was.
         let mut now = spec.defaults();
         now[9] = 0.0;
@@ -5501,11 +5520,13 @@ mod tests {
         let garbled = b"tangentfx 1\nkernel=bank\n";
         let back = values_from_state(spec, garbled).expect("reads");
         assert_eq!(DenoiseKernel::from_dial(back[at]), DenoiseKernel::SpectralStudio);
-        // No other unit's missing lines changed meaning, but the amp's two:
-        // the spring and the cabinet, which no bay saved before them had.
+        // No other unit's missing lines changed meaning, but the amp's: they
+        // are the panel a fresh one had until it opened on a preset, less the
+        // spring and the cabinet, which no bay saved before them had.
         for other in UNITS.iter().filter(|u| u.path != DENOISE_PATH) {
             let mut want = other.defaults();
             if other.path == AMP_PATH {
+                want = crate::units::amp_presets::AT_REST.map(|(_, v)| v).to_vec();
                 for gone in ["reverb", "cab"] {
                     want[other.params.iter().position(|p| p.symbol == gone).expect("an amp's knob")] = 0.0;
                 }

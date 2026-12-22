@@ -677,7 +677,8 @@ pub const ANALOG_PARTS: [(&str, Phrase); 37] = [
 ];
 
 /// See [`KEYS_PARTS`]: the amp's, each with the pickup it is played on.
-pub const AMP_PARTS: [(&str, Phrase, Pickup); 17] = [
+pub const AMP_PARTS: [(&str, Phrase, Pickup); 18] = [
+    ("Front Door", Phrase::Solo, Pickup::Neck),
     ("Room Twelve", Phrase::Verse, Pickup::Neck),
     ("Morning Downbeat", Phrase::Rolling, Pickup::Bridge),
     ("Seventeenth Floor", Phrase::Rolling, Pickup::Neck),
@@ -1061,7 +1062,7 @@ pub fn guitar(phrase: Phrase, pickup: Pickup) -> Vec<f32> {
 /// It stands in for a real take, which has most of its power under 200 Hz and
 /// is not kept here. Amp presets that were level on [`guitar`]'s parts lay
 /// 9 dB apart on that take, and of a hundred and ten plain parts tried this
-/// one says so best: each of the seventeen stands against the others as it
+/// one says so best: each of the first seventeen stands against the others as it
 /// does on the take, to 0.6 dB RMS.
 pub fn low_guitar() -> Vec<f32> {
     let mut score = Phrase::Bass.score();

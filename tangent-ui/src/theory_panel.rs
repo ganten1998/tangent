@@ -450,9 +450,26 @@ struct Palette {
 /// Public so that the camera pane, which sits INSIDE this band, can letterbox
 /// against it. A camera surrounded by the Recorder's leather in the middle of a
 /// cream band reads as a hole cut in the window rather than as part of it.
+///
+/// The keyboard's page, in light mode as bright as `theory_brightness` says.
+/// The band's alone: the keys below keep the theme's page, because what a
+/// person dims here is the one large pale thing they read from.
 pub fn band_bg(s: &Settings) -> Color32 {
-    palette(s).bg
+    let page = crate::piano::themed_bg(s);
+    if s.dark_mode || s.theory_brightness == 100 {
+        return page;
+    }
+    let to = crate::piano::lightness(page) * f32::from(s.theory_brightness) / 100.0;
+    crate::piano::with_lightness(page, to.min(100.0))
 }
+
+/// What the menu offers for the band's brightness, in per cent of the theme's
+/// own light page.
+///
+/// No lower than 80: at 70 a page is a mid grey, on which neither ink reads as
+/// it should. The ones over 100 are about where the pages were before they were
+/// brought down, for whoever liked them there.
+pub const BRIGHTNESS: [u8; 7] = [110, 105, 100, 95, 90, 85, 80];
 
 fn palette(s: &Settings) -> Palette {
     // `faint` and `line` carry the outlines, the roman numerals and the key
@@ -467,7 +484,7 @@ fn palette(s: &Settings) -> Palette {
     // of the sixteen themes drew its theory modules on the same two
     // backgrounds, which is what the owner saw: one cream for every light
     // mode and one black for every dark mode.
-    let bg = crate::piano::themed_bg(s);
+    let bg = band_bg(s);
     // **Derived against THIS page**, like the line and the ground beside it.
     // The theme names one lit colour and it is drawn on the keyboard, on the
     // light page and on the dark one; Mono's is white, which is 1.25:1 on its
@@ -645,7 +662,11 @@ fn held_off(c: Color32, bg: Color32, (least, most): (f32, f32)) -> Color32 {
 }
 
 /// The least and the most a rail's own colour stands off the page it is round.
-const RAIL_CONTRAST: (f32, f32) = (2.7, 3.4);
+///
+/// (2.7, 3.4) is how the frames first shipped, and the owner asked for them "a
+/// slightly subtler". Under 2 a dark page's frame is one more line of the
+/// lattice; this is the step between, with the bevel and shadows to match.
+const RAIL_CONTRAST: (f32, f32) = (2.1, 2.5);
 
 /// The frames round the band's elements: what each is made of and where it is.
 struct Frames {
@@ -661,9 +682,9 @@ impl Frames {
         let px = moulded::pixel(painter);
         let face = rail_tone(p.line, p.bg);
         Self {
-            rail: Mat::new(face, face, 1.35, 1.0),
-            under: moulded::shadow_on(p.bg, 1.30),
-            shade: moulded::shadow_on(p.bg, 1.18),
+            rail: Mat::new(face, face, 1.24, 1.0),
+            under: moulded::shadow_on(p.bg, 1.20),
+            shade: moulded::shadow_on(p.bg, 1.12),
             each: (0..n)
                 .map(|i| {
                     let frame = frame_rect(rect, i, n, px);
@@ -1263,7 +1284,7 @@ const LATTICE_FADE: (f32, f32) = (0.12, 0.38);
 /// The least and the most the lattice past the last note stands off the page.
 /// The most is well under the least a rail comes to: half of a line that is
 /// nearly white is still as strong as the frame it runs up to.
-const LATTICE_CONTRAST: (f32, f32) = (1.4, 2.4);
+const LATTICE_CONTRAST: (f32, f32) = (1.4, 1.6);
 
 /// The lattice past the last note: the theme's line at half its strength.
 fn past_tone(line: Color32, bg: Color32) -> Color32 {
@@ -1955,6 +1976,61 @@ mod tests {
             seen_dark.len()
         );
     }
+    /// **The band's brightness is the band's, and everything on it still
+    /// reads.** On every theme's light page, at each step offered: the ink, the
+    /// numerals, the lines and the lit discs clear the floors they clear at the
+    /// theme's own page, the frame is inside its bounds, the staff is on the
+    /// same page, and each step is darker than the one before. The keys do not
+    /// move, and in dark mode nothing does.
+    ///
+    /// Proof it bites: offer 70 and the ink is lost on seven pages; leave the
+    /// staff on the keyboard's page and the first step names it; stop a page at
+    /// its own hue's brightest and Kiln has no step from 105 to 110.
+    #[test]
+    fn every_brightness_of_the_band_reads_and_leaves_the_keys_alone() {
+        let mut bad = Vec::new();
+        for theme in crate::theme::factory().into_iter().chain(crate::theme::retired()) {
+            let mut s = Settings::default();
+            theme.apply(&mut s);
+            let keys = crate::piano::themed_bg(&s);
+            let mut last = f32::MAX;
+            for pct in BRIGHTNESS {
+                s.theory_brightness = pct;
+                let at = format!("{} at {pct}", theme.name);
+                assert_eq!(crate::piano::themed_bg(&s), keys, "{at}: the keys went with the band");
+                let p = palette(&s);
+                assert_eq!(p.bg, band_bg(&s), "{at}: two pages in one band");
+                assert_eq!(crate::staff::page(&s), p.bg, "{at}: the staff is on another page");
+                if pct == 100 {
+                    assert_eq!(p.bg, keys, "{at}: the band left the keyboard's page by itself");
+                }
+                let l = crate::piano::lightness(p.bg);
+                assert!(l < last - 3.0, "{at}: {l:.1} after {last:.1} is not a step");
+                last = l;
+                let rail = contrast_ratio(rail_tone(p.line, p.bg), p.bg);
+                for (what, got, floor) in [
+                    ("ink", contrast_ratio(p.ink, p.bg), 4.5),
+                    ("faint", contrast_ratio(p.faint, p.bg), 3.0),
+                    ("line", contrast_ratio(p.line, p.bg), 1.7),
+                    ("lit", contrast_ratio(p.lit, p.bg), 3.0),
+                    ("lit text", contrast_ratio(p.lit_text, p.lit), 4.5),
+                    ("rail", rail, RAIL_CONTRAST.0 - 0.05),
+                ] {
+                    if got < floor {
+                        bad.push(format!("{at}: {what} {got:.2}:1"));
+                    }
+                }
+                if rail > RAIL_CONTRAST.1 + 0.05 {
+                    bad.push(format!("{at}: the rail shouts at {rail:.2}:1"));
+                }
+                s.dark_mode = true;
+                assert_eq!(band_bg(&s), crate::piano::themed_bg(&s), "{at}: dark mode moved");
+                s.dark_mode = false;
+            }
+        }
+        assert!(bad.is_empty(), "{} do not read:\n  {}", bad.len(), bad.join("\n  "));
+    }
+
     #[test]
     fn the_circle_ascends_by_fifths_and_closes() {
         for i in 0..12 {
@@ -3338,9 +3414,16 @@ mod tests {
     fn draw_it() {
         use crate::face::fit;
         let notes: HashSet<u8> = [48, 55, 60, 64, 67].into_iter().collect();
-        for (name, dark, framed) in
-            [("Hydra", true, true), ("Hydra", true, false), ("Sandstone", false, true), ("Sandstone", false, false)]
-        {
+        for (name, dark, framed, pct) in [
+            ("Hydra", true, true, 100),
+            ("Hydra", true, false, 100),
+            ("Sandstone", false, true, 100),
+            ("Sandstone", false, false, 100),
+            ("Default", false, true, 100),
+            ("Default", false, true, 80),
+            ("Centennial", false, true, 100),
+            ("Silverface", true, true, 100),
+        ] {
             let mut s = Settings::default();
             crate::theme::factory()
                 .into_iter()
@@ -3349,6 +3432,7 @@ mod tests {
                 .apply(&mut s);
             s.dark_mode = dark;
             s.theory_frames = framed;
+            s.theory_brightness = pct;
             let ctx = fit::a_ctx(fonts::FontChoice::default());
             let band = Rect::from_min_size(Pos2::ZERO, Vec2::new(1440.0, 523.0));
             let window = band.size() + Vec2::new(0.0, crate::shell::CHROME_BAR_H);
@@ -3362,7 +3446,7 @@ mod tests {
             let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../.scratch/shots");
             std::fs::create_dir_all(&dir).expect("a folder for the pictures");
             let out = dir.join(format!(
-                "theory-{name}-{}-{}.png",
+                "theory-{name}-{}-{}-{pct}.png",
                 if dark { "dark" } else { "light" },
                 if framed { "framed" } else { "open" }
             ));

@@ -48,11 +48,6 @@ pub fn global_dir() -> PathBuf {
     Settings::path().parent().map(Path::to_path_buf).unwrap_or_default()
 }
 
-/// Where one bay's state lives on the live shelf.
-pub fn state_path(sb: SeatBay) -> PathBuf {
-    global_dir().join(state_file_name(sb))
-}
-
 /// **A bay's saved state from the live shelf**, when the file is `bundle`'s:
 /// the owner check, on every read.
 pub fn saved_state(sb: SeatBay, bundle: &str) -> Option<Vec<u8>> {

@@ -109,6 +109,17 @@ Versions 1.x are the original Python/Qt app; 2.x is the Rust rewrite.
   turn on a pedal that is off is where you left it when you switch it on. An
   echo you switch off and on again comes back empty, not with the last chord
   still in it.
+- **A new amp opens on a clean tone with a name: Front Door.** It is clean,
+  a little warm, with a breath of the amp's own spring and nothing else: the
+  seven pedals are there and off, one speaker, the microphone a little back.
+  It comes out about 4 dB under the guitar you play into it, and a hard chord
+  stays a chord. It is the first in the amp's preset menu, and it arrives
+  once in a preset folder you already have. Amps in your songs, the presets
+  you have saved and the other seventeen sound as they did. **The preset menu
+  at the foot of an effect's window now says which preset you are on**, for as
+  long as you are on it: turn a knob and the name goes, put it back or undo
+  and it returns. On the amp, Init takes you back to Front Door, pedals and
+  all, and one undo takes that back.
 
 - **Several plugins open at once.** Tangent's own plugins each open in a
   window of their own, and opening a second no longer closes the first, so
@@ -338,6 +349,14 @@ Versions 1.x are the original Python/Qt app; 2.x is the Rust rewrite.
   auditions on every track; they now sound through that track's
   instrument. Plugin instruments and drum kits on an audio track already
   played their clips, and still do.
+- **A copied track's plugins sound like the ones you copied.** Pasting a
+  track gave its plugins the settings they had at the last save, or new ones
+  if you had not saved since you put them in. They now come across as they
+  are playing.
+- **Opening an automation row leaves the knob where it is.** The first node
+  of a row for one of Tangent's own plugins was put where that knob ships, so
+  a knob you had turned jumped the moment you opened its row. It is put where
+  the knob stands.
 - **An insert that is moved keeps its bypass.** A bypassed insert dragged to
   another bay, or traded with the one beside it, came back in circuit. It
   now arrives as it left, and undo puts both back.
@@ -436,6 +455,14 @@ Versions 1.x are the original Python/Qt app; 2.x is the Rust rewrite.
   seen on every skin, light and dark. To have the open view back, right-click
   and choose Theory > Hide Theory Frames; it is exactly the view it was.
   Follow MIDI is in the same menu now.
+- **Light mode is easier on the eyes.** The page behind the keyboard and the
+  theory band was close to white on most themes. It is dimmer now on all of
+  them, each in its own colour, about as Silverface and Sandstone already were.
+  Dark mode is as it was, and a key colour you picked yourself is still drawn
+  as you picked it.
+- **The theory band has a brightness of its own.** Right-click it in light mode
+  and look under Theory: 80% to 110% of the theme's page. The keyboard stays as
+  it is.
 - **Fifteen new themes, drawn from nature.** Nearly half of the thirty-two
   are new, each one taken from a scene in nature, made to be calm to work in
   for hours, the arrangement in dark mode first of all: Fern, Pinewood and

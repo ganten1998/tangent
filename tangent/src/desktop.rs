@@ -7656,43 +7656,38 @@ impl DesktopApp {
                 self.recorder.inserts_loaded.insert(at, RELOAD.to_owned());
             }
         }
+        // **The pasted track's settings are what the source is PLAYING**, not
+        // what its file last held (`carry_relabels`, whose sources a paste's
+        // are): a knob writes no file, so a track copied after a preset was
+        // loaded on its amp, or anything was turned, came up as it stood at
+        // the last save, or new if there had been none.
         if let Some((from, to)) = self.app.take_insert_state_copy_ids() {
-            use tangent_ui::desk_id::{slot_key, Node};
-            // **All SIX slots, through the display-slot resolver.** A
-            // track's 3..5 live in its second rack, so a loop over one rack
-            // copied the states of half of it and left the other half's
-            // plugins coming up at their defaults. `paste_track` writes all
-            // six.
-            for slot in 0..2 * tangent_ui::desk_id::BAYS {
-                let (Some(src), Some(dst)) = (slot_key(Node::Track(from), slot), slot_key(Node::Track(to), slot))
-                else {
-                    continue;
-                };
-                let held = self.app.plugin(dst).map(str::to_owned);
-                let at = self.bridge.engine_bay(dst);
-                // A bay the source never used leaves the destination's own
-                // file alone rather than deleting it: the paste has already
-                // cleared that bay through `set_insert`, and a stale file
-                // whose owner does not match is ignored by
-                // `shelf::saved_state` anyway.
-                if let Some((owner, state)) = crate::shelf::owner_and_state(&crate::shelf::state_path(src)) {
-                    crate::shelf::write_state(dst, &owner, &state);
-                    // The pasted plugin's file is the newest word on it in
-                    // this bay; an earlier tenant of the same bundle shelved
-                    // here must not outrank it. See `incoming_state`.
-                    if let Some(b) = held.clone() {
-                        self.displaced_states.remove(&(dst, b));
-                    }
-                }
-                // **And the bay is rebuilt even when its NAME did not
-                // change.** A paste that overwrites a live track can land
-                // the same plugin in the same bay the target already held —
-                // the settings then read the same on both sides of the
-                // paste, the reconcile finds no mismatch, and the instance
-                // goes on playing its own settings with the state just
-                // copied sitting unread beside it. The marker is
-                // `force_insert_reload`'s, for the same reason.
-                if let (Some(_), Some(at)) = (held, at) {
+            let copies = crate::engine_bridge::track_copy_bays(from, to);
+            let written = crate::engine_bridge::carry_relabels(
+                &self.app,
+                &self.bridge,
+                self.recorder.engine.as_ref(),
+                &self.displaced_states,
+                &copies,
+                &crate::shelf::global_dir(),
+            );
+            // The pasted plugin's file is the newest word on it in this bay;
+            // an earlier tenant of the same bundle shelved here must not
+            // outrank it. See `incoming_state`. A bay whose source had no
+            // settings to give keeps the destination's own file: a stale one
+            // whose owner does not match is ignored by the read anyway.
+            for pasted in written {
+                self.displaced_states.remove(&pasted);
+            }
+            // **And the bay is rebuilt even when its NAME did not change.**
+            // A paste that overwrites a live track can land the same plugin
+            // in the same bay the target already held: the desk then reads
+            // the same on both sides of the paste, the reconcile finds no
+            // mismatch, and the instance goes on playing its own settings
+            // with the state just copied sitting unread beside it. The marker
+            // is `force_insert_reload`'s, for the same reason.
+            for dst in copies.iter().map(|c| c.to).filter(|dst| self.app.plugin(*dst).is_some()) {
+                if let Some(at) = self.bridge.engine_bay(dst) {
                     self.recorder.inserts_loaded.insert(at, RELOAD.to_owned());
                 }
             }
@@ -9299,6 +9294,18 @@ impl DesktopApp {
         // its stamp with it, and the set comes back.
         crate::factory::seed(unit, &dir);
         self.app.set_preset_rows(unit.to_owned(), preset_rows_in(&dir, unit));
+        // And where each of them stands, for the strip to say which one the
+        // panel is on. The Keys sounds' strip says none, so none is read.
+        if crate::builtin_fx::spec_for(unit).is_some() {
+            let sounds = preset_sounds_in(&dir, unit, &|b| self.preset_pedal_here(b));
+            self.app.set_preset_sounds(unit.to_owned(), sounds);
+        }
+    }
+
+    /// Whether a hosted plugin an amp's preset names is on this machine: one
+    /// the app's own list has, and still on the disk.
+    fn preset_pedal_here(&self, bundle: &str) -> bool {
+        self.app.has_plugin(bundle) && std::path::Path::new(bundle).exists()
     }
 
     /// Write `values` as a named preset for `unit`, into the unit's own
@@ -9360,25 +9367,11 @@ impl DesktopApp {
                 return;
             }
         };
-        let values = crate::builtin_fx::preset_values(unit, &p.values).unwrap_or(p.values);
-        // An amp's preset stands its pedals too (`crate::board`).
-        let board = (unit == crate::builtin_fx::AMP_PATH)
-            .then(|| crate::board::preset_board(&p.state, |b| self.app.has_plugin(b) && std::path::Path::new(b).exists()))
-            .flatten()
-            .map(|(board, missing)| {
-                if let Some(line) = crate::board::missing_line(&preset_shown_name(path, &p.name), &missing) {
-                    self.app.notify(Kind::Error, line);
-                }
-                board
-            });
-        self.app.set_preset_loaded(tangent_ui::ports::PresetLoaded {
-            unit: unit.to_owned(),
-            name: preset_shown_name(path, &p.name),
-            values,
-            sample: preset_sample(unit, &p.state),
-            impulse: preset_impulse(unit, &p.state),
-            board,
-        });
+        let (loaded, missing) = preset_as_loaded(unit, path, &p, &|b| self.preset_pedal_here(b));
+        if let Some(line) = crate::board::missing_line(&loaded.name, &missing) {
+            self.app.notify(Kind::Error, line);
+        }
+        self.app.set_preset_loaded(loaded);
     }
 
     /// Delete one preset file, then re-push the list it came off.
@@ -19108,6 +19101,60 @@ fn preset_shown_name(path: &std::path::Path, name: &str) -> String {
     }
 }
 
+/// **Every preset of `unit`'s in `dir`, in the order its menu has them**: by
+/// the name of the file, and the one a fresh unit opens on over all of them,
+/// whatever it is called by now (`factory::START_LINE`).
+#[cfg(feature = "recorder")]
+fn presets_in(dir: &std::path::Path, unit: &str) -> Vec<(std::path::PathBuf, tangent_ui::preset::Preset)> {
+    let mut all: Vec<_> = preset_files_in(dir)
+        .into_iter()
+        .filter_map(|path| preset_file(&path).filter(|p| p.unit == unit).map(|p| (path, p)))
+        .collect();
+    all.sort_by_key(|(_, p)| p.extra.get(crate::factory::START_LINE) != Some(&true.into()));
+    all
+}
+
+/// **What loading preset `p`, read from `path`, puts on a bay**, and the name
+/// of every pedal it asks for that is not on this machine (`here` says which
+/// hosted ones are).
+#[cfg(feature = "recorder")]
+fn preset_as_loaded(
+    unit: &str,
+    path: &std::path::Path,
+    p: &tangent_ui::preset::Preset,
+    here: &dyn Fn(&str) -> bool,
+) -> (tangent_ui::ports::PresetLoaded, Vec<String>) {
+    let values = crate::builtin_fx::preset_values(unit, &p.values).unwrap_or_else(|| p.values.clone());
+    // An amp's preset stands its pedals too (`crate::board`).
+    let amps = unit == crate::builtin_fx::AMP_PATH;
+    let (board, missing) = amps.then(|| crate::board::preset_board(&p.state, here)).flatten().unzip();
+    let loaded = tangent_ui::ports::PresetLoaded {
+        unit: unit.to_owned(),
+        name: preset_shown_name(path, &p.name),
+        values,
+        sample: preset_sample(unit, &p.state),
+        impulse: preset_impulse(unit, &p.state),
+        board,
+    };
+    (loaded, missing.unwrap_or_default())
+}
+
+/// **Where each of `unit`'s presets in `dir` stands, and the one a fresh unit
+/// opens on**: what a load of each would hand the app, so the strip can name
+/// the one the panel is on. The start is the source's own and not the file's,
+/// which is the user's to change or throw away.
+#[cfg(feature = "recorder")]
+pub(crate) fn preset_sounds_in(
+    dir: &std::path::Path,
+    unit: &str,
+    here: &dyn Fn(&str) -> bool,
+) -> tangent_ui::ports::PresetSounds {
+    tangent_ui::ports::PresetSounds {
+        start: crate::factory::start(unit).map(|p| preset_as_loaded(unit, std::path::Path::new(""), &p, here).0),
+        saved: presets_in(dir, unit).iter().map(|(path, p)| preset_as_loaded(unit, path, p, here).0).collect(),
+    }
+}
+
 /// **One unit's presets in its folder, as the rows a panel lists.**
 ///
 /// Files that do not parse as presets are skipped without a word (a preset
@@ -19119,15 +19166,12 @@ fn preset_shown_name(path: &std::path::Path, name: &str) -> String {
 /// delete know, from the file alone, whose list to refresh.
 #[cfg(feature = "recorder")]
 pub(crate) fn preset_rows_in(dir: &std::path::Path, unit: &str) -> Vec<tangent_ui::ports::PresetRow> {
-    preset_files_in(dir)
+    presets_in(dir, unit)
         .into_iter()
-        .filter_map(|path| {
-            let p = preset_file(&path).filter(|p| p.unit == unit)?;
-            Some(tangent_ui::ports::PresetRow {
-                name: preset_shown_name(&path, &p.name),
-                path: path.to_string_lossy().into_owned(),
-                about: preset_about(&p),
-            })
+        .map(|(path, p)| tangent_ui::ports::PresetRow {
+            name: preset_shown_name(&path, &p.name),
+            path: path.to_string_lossy().into_owned(),
+            about: preset_about(&p),
         })
         .collect()
 }
@@ -28901,6 +28945,20 @@ mod tests {
         );
     }
 
+    /// The body of `preset_as_loaded`, for the scans that hold what a load
+    /// hands the app, once it is seen that the load hands over that and
+    /// nothing else.
+    fn what_a_load_hands_over(src: &str) -> &str {
+        let load = src.find("fn load_unit_preset(").expect("the load is still called that");
+        let load = &src[load..load + src[load..].find("\n    }\n").expect("its end")];
+        assert!(
+            load.contains("preset_as_loaded(unit, path, &p, ") && load.contains("self.app.set_preset_loaded(loaded);"),
+            "the load no longer hands over what preset_as_loaded makes of the file"
+        );
+        let at = src.find("\nfn preset_as_loaded(").expect("what a load makes of a file is still called that");
+        &src[at..at + src[at..].find("\n}\n").expect("its end")]
+    }
+
     /// **A 5.1 Tape preset lands the controls added since at their
     /// defaults, on a bay that had them elsewhere.**
     ///
@@ -28967,10 +29025,9 @@ mod tests {
         // And the load hands over what was landed here: the whole table.
         let whole = include_str!("desktop.rs");
         let src = &whole[..whole.find("\nmod tests {").expect("this module")];
-        let load = src.find("fn load_unit_preset(").expect("the load is still called that");
-        let load = &src[load..load + src[load..].find("\n    }\n").expect("its end")];
+        let load = what_a_load_hands_over(src);
         assert!(
-            load.contains("crate::builtin_fx::preset_values(unit, &p.values)") && load.contains("            values,\n"),
+            load.contains("crate::builtin_fx::preset_values(unit, &p.values)") && load.contains("\n        values,\n"),
             "the load no longer hands a built-in's preset over whole"
         );
         let _ = std::fs::remove_dir_all(root.parent().expect("the scratch"));
@@ -29203,7 +29260,7 @@ mod tests {
             "a saved preset no longer names the sampler's file absolutely"
         );
         assert!(
-            body("fn load_unit_preset(").contains("sample: preset_sample(unit, &p.state),"),
+            what_a_load_hands_over(src).contains("sample: preset_sample(unit, &p.state),"),
             "a loaded preset no longer hands the app its sample"
         );
     }
@@ -29251,8 +29308,7 @@ mod tests {
 
         let whole = include_str!("desktop.rs");
         let src = &whole[..whole.find("\nmod tests {").expect("this module")];
-        let at = src.find("fn load_unit_preset(").expect("load_unit_preset");
-        let body = &src[at..at + src[at..].find("\n    }\n").expect("its end")];
+        let body = what_a_load_hands_over(src);
         assert!(
             body.contains("impulse: preset_impulse(unit, &p.state),"),
             "a loaded preset no longer hands the app its impulse"
@@ -32581,12 +32637,17 @@ mod tests {
                 && carry.contains("RELOAD"),
             "the relabel carry no longer forgets an older shelved state, or no longer rebuilds what it wrote"
         );
-        let copy = &scan[scan.find("crate::shelf::write_state(dst, &owner, &state);").expect("the Paste Track copy")..];
-        let copy = &copy[..copy.find("// **And the bay is rebuilt even when").expect("the copy's end")];
+        let copy = &scan[scan.find("crate::engine_bridge::track_copy_bays(from, to)").expect("the Paste Track copy")..];
+        let copy = &copy[..copy.find("// **What the desk wants in every bay").expect("the copy's end")];
         assert!(
-            copy.contains("self.displaced_states.remove("),
+            copy.contains("crate::engine_bridge::carry_relabels(") && copy.contains("&copies,"),
+            "Paste Track no longer copies what the source is playing"
+        );
+        assert!(
+            copy.contains("self.displaced_states.remove(&pasted);"),
             "the Paste Track state copy leaves an older shelved state outranking the pasted file"
         );
+        assert!(copy.contains("RELOAD"), "a paste over the same plugin no longer rebuilds it");
         // And the shelf is keyed by the bay, never by a seat a reorder moves.
         assert!(
             include_str!("shelf.rs").contains(
