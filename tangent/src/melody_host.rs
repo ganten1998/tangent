@@ -663,10 +663,22 @@ fn work_beside(job: Job, look_up: &dyn Fn()) -> Option<Done> {
 /// **The threads that listen and render**, hired by the first job and let go
 /// when the desk goes. One of them never listens, so a note let go while a
 /// folder of takes is being heard waits for nobody.
-#[derive(Default)]
 struct Crew {
     board: Arc<Board>,
     hired: usize,
+}
+
+impl Default for Crew {
+    /// Nobody is hired yet. The window's own thread is a helper like these, in
+    /// a crate that may not know how a thread says so, and it is told here:
+    /// a desk has its crew before it has a window, and a listening can reach
+    /// that window without the crew (`MelodyHost::hear_now`).
+    fn default() -> Self {
+        let _ = tangent_ui::melody_panel::QUIETLY.set(|| {
+            background::set_class(Class::Utility);
+        });
+        Self { board: Arc::default(), hired: 0 }
+    }
 }
 
 #[derive(Default)]
@@ -699,11 +711,6 @@ impl Crew {
     }
 
     fn hire(&mut self, wake: &egui::Context) {
-        // The window's own thread is a helper like these, in a crate that may
-        // not know how a thread says so.
-        let _ = tangent_ui::melody_panel::QUIETLY.set(|| {
-            background::set_class(Class::Utility);
-        });
         for n in self.hired..Self::workers() {
             let (board, wake) = (Arc::clone(&self.board), wake.clone());
             let hired = background::spawn(format!("melody-{n}"), Class::Utility, move || {

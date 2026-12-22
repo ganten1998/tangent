@@ -1092,6 +1092,20 @@ fn a_worker_is_of_its_jobs_class() {
     assert!(was.iter().all(|(job, worker)| *worker == Some(*job)), "{was:?}");
 }
 
+/// **The window's own thread is told how to say it may wait**, by there being
+/// a desk at all. Undone (nobody telling it), there is nothing to call.
+#[test]
+#[cfg(target_os = "macos")]
+fn the_windows_thread_can_say_that_it_may_wait() {
+    let _host = MelodyHost::default();
+    let quietly = *tangent_ui::melody_panel::QUIETLY.get().expect("the window's thread was told nothing");
+    let said = std::thread::spawn(move || {
+        quietly();
+        background::own_class()
+    });
+    assert_eq!(said.join().expect("its answer"), Some(Class::Utility));
+}
+
 /// **A listening the window stands still for is hurried**, by the worker that
 /// has it: begun for nobody in particular, it would leave the window waiting
 /// on the slower cores.
