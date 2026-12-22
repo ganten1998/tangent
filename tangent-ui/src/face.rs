@@ -938,6 +938,9 @@ pub struct Dial<'a> {
     pub pt: f32,
     /// A click on the reading opens it as a field, the kit row's gesture.
     pub typed: bool,
+    /// What the legend means, for a word that does not say it by itself: put
+    /// over the gestures in the hover text.
+    pub tip: Option<&'a str>,
 }
 
 impl<'a> Dial<'a> {
@@ -953,6 +956,7 @@ impl<'a> Dial<'a> {
             share: DIAL_SHARE,
             pt: NAME_PT,
             typed: false,
+            tip: None,
         }
     }
 }
@@ -1085,11 +1089,15 @@ pub fn dial(ui: &mut egui::Ui, painter: &Painter, st: &FaceStyle, cell: Rect, d:
         return typed.map(SliderAsk::Type);
     }
     let keys = focused_gesture(ui, &resp);
-    resp.clone().on_hover_text(match (d.steps, d.typed) {
+    let gestures = match (d.steps, d.typed) {
         (Some(_), _) => "drag or click to step; right-click steps back; alt-click resets",
         (None, true) => "drag to turn; shift for fine; double-click or alt-click to reset; click the reading to type",
         (None, false) => "drag to turn; shift for fine; double-click or alt-click to reset",
-    });
+    };
+    match d.tip {
+        Some(tip) => resp.clone().on_hover_text(format!("{tip}\n{gestures}")),
+        None => resp.clone().on_hover_text(gestures),
+    };
     match d.steps {
         None => {
             // The response itself and not a second `interact` on it, which the
@@ -2586,12 +2594,16 @@ pub(crate) mod fit {
                 if denom.abs() < 1e-9 {
                     continue;
                 }
-                let py0 = y0.floor().max(0.0) as usize;
-                let py1 = y1.ceil().min(h as f32 - 1.0).max(0.0) as usize;
-                let px0 = x0.floor().max(0.0) as usize;
-                let px1 = x1.ceil().min(w as f32 - 1.0).max(0.0) as usize;
-                for py in py0..=py1 {
-                    for px in px0..=px1 {
+                // Cut to the shape's own clip, as the card cuts it: a note
+                // past the edge of its lane was drawn over the ruler here
+                // and nowhere else.
+                let clip = prim.clip_rect * SHOT_SCALE;
+                let py0 = y0.floor().max(clip.top().round()).max(0.0) as usize;
+                let py1 = (y1.ceil().min(clip.bottom().round() - 1.0).min(h as f32 - 1.0) + 1.0).max(0.0) as usize;
+                let px0 = x0.floor().max(clip.left().round()).max(0.0) as usize;
+                let px1 = (x1.ceil().min(clip.right().round() - 1.0).min(w as f32 - 1.0) + 1.0).max(0.0) as usize;
+                for py in py0..py1 {
+                    for px in px0..px1 {
                         let (fx, fy) = (px as f32 + 0.5, py as f32 + 0.5);
                         let w0 = area(v[1], v[2], fx, fy) / denom;
                         let w1 = area(v[2], v[0], fx, fy) / denom;
@@ -2675,6 +2687,24 @@ pub(crate) mod fit {
             .flat_map(|i| rgba[i * 4..i * 4 + 3].iter().copied())
             .min();
         assert!(darkest >= Some(254), "a white disc on white came out as dark as {darkest:?}");
+    }
+
+    /// **A shot is cut where the screen cuts it**: nothing of a shape is
+    /// painted outside the clip it was painted under.
+    ///
+    /// Revert check, performed: with the clip left out, the disc was drawn
+    /// whole.
+    #[test]
+    fn a_shot_keeps_a_shape_inside_its_clip() {
+        let ctx = a_ctx(fonts::FontChoice::default());
+        let s = surface_of(Color32::BLACK);
+        let (w, h, rgba) = shoot(&ctx, Vec2::new(120.0, 120.0), "", &s, &mut |ui| {
+            let half = Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(120.0, 60.0));
+            ui.ctx().debug_painter().with_clip_rect(half).circle_filled(egui::pos2(60.0, 60.0), 20.0, Color32::WHITE);
+        });
+        let white = |y: usize| rgba[(y * w + w / 2) * 4] > 200;
+        assert!(white(110), "fixture: no disc over the cut");
+        assert!((120..h).all(|y| !white(y)), "the disc was drawn past its clip");
     }
 
     /// A minimal RGBA PNG, so this needs no image crate — `composite.rs`'s
