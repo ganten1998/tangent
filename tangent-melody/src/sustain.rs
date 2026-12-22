@@ -19,6 +19,12 @@
 //!   part that goes round is brought to one level first, and it is as long
 //!   as the note allows.
 //!
+//! **And it goes round at the pitch the note is tuned to**, not at the one the
+//! voice happened to have there. A round out of one side of a vibrato is as
+//! smooth as any and up to half a semitone off, and somebody who tunes by ear
+//! hears that and nothing else. So the round is read a few parts in a hundred
+//! faster or slower ([`tuned`]), the speed coming in over the fade.
+//!
 //! A breath or a consonant has no period to be laid on. A short piece of
 //! noise that repeats is a flutter, so its round is woven from pieces taken
 //! here and there in it instead, a second of them, closed on itself.
@@ -27,6 +33,8 @@
 //! audio thread.
 
 use std::ops::Range as Span;
+
+use crate::render::psola::{delay, REACH};
 
 /// **A note and the round it goes into.** `samples` is interleaved: play it
 /// from the front, and from its end go back to frame `wrap`.
@@ -55,19 +63,27 @@ const AGREES: f32 = 0.35;
 const LONGER: f32 = 0.1;
 /// The most a stretch is raised or lowered to level the round.
 const MOST_GAIN: f32 = 4.0;
+/// The most a round is read faster or slower than it was sung, to bring it to
+/// its pitch: a semitone, over which a voice is still the same voice.
+const MOST_SPEED: f64 = 1.06;
+/// The steps between two frames a read is worked out at. Between two of them
+/// it goes straight.
+const STEPS: usize = 64;
 
 /// **Make a note last.**
 ///
 /// `note` is the note alone, interleaved, as it is to be heard. `steady` is
 /// the part of it between its attack and its end, in its frames, and `period`
-/// the length of one period there, in frames, as it sounds now; `None` for a
-/// sound with no pitch. Both are hints: a `steady` that says nothing is the
-/// whole note, and a period the sound does not bear out is not used.
+/// the length of one period of the pitch it is to be held at, in frames, as it
+/// sounds now; `None` for a sound with no pitch. `sway` is how far the voice
+/// is above that pitch as it goes, `(frame, cents)` in order, and empty for
+/// one that stands on it. All three are hints: a `steady` that says nothing is
+/// the whole note, and a period the sound does not bear out is not used.
 ///
 /// The first `wrap` frames are the note's own bits but for the last fade
 /// before the round.
 #[must_use]
-pub fn hold(note: &[f32], channels: usize, rate: u32, steady: Span<usize>, period: Option<f64>) -> Held {
+pub fn hold(note: &[f32], channels: usize, rate: u32, steady: Span<usize>, period: Option<f64>, sway: &[(usize, f32)]) -> Held {
     let frames = note.len().checked_div(channels).unwrap_or(0);
     if frames == 0 || rate == 0 {
         return Held::default();
@@ -84,19 +100,107 @@ pub fn hold(note: &[f32], channels: usize, rate: u32, steady: Span<usize>, perio
     let steady = loud_part(&level, steady, room);
     let sound = Sound { note: &note, channels, rate, level: &level };
     period
-        .and_then(|p| seam(&mono, rate, steady.clone(), p))
+        .and_then(|p| seam(&mono, rate, steady.clone(), p, &Sway::new(sway)))
         .map(|s| sound.round(&s))
         .unwrap_or_else(|| sound.woven(steady))
 }
 
 /// Where the round is cut: `[a, b)` goes round, and the `fade` frames before
 /// `b` are faded into the `fade` frames before `a`, which agree by `alike`.
+/// It is read in `long` frames, which are `b - a` where the voice stands on
+/// its pitch.
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct Seam {
     a: usize,
     b: usize,
     fade: usize,
     alike: f32,
+    long: usize,
+}
+
+/// **How far a voice is above the pitch it is held at, as it goes**: the frame,
+/// the cents there, and their sum up to there, so the mean over any stretch
+/// is two reads.
+struct Sway(Vec<(f64, f64, f64)>);
+
+impl Sway {
+    fn new(sway: &[(usize, f32)]) -> Self {
+        let mut walk: Vec<(f64, f64, f64)> = Vec::with_capacity(sway.len());
+        for &(t, c) in sway.iter().filter(|(_, c)| c.is_finite()) {
+            let (t, c) = (t as f64, f64::from(c));
+            match walk.last() {
+                None => walk.push((t, c, 0.0)),
+                Some(&(t0, c0, sum)) if t > t0 => walk.push((t, c, sum + (t - t0) * (c + c0) / 2.0)),
+                Some(_) => {}
+            }
+        }
+        Self(walk)
+    }
+
+    /// The mean over `[a, b)`, cents. Past either end it goes on as it was.
+    fn mean(&self, a: usize, b: usize) -> f64 {
+        let up_to = |t: f64| {
+            let k = self.0.partition_point(|w| w.0 <= t);
+            match (k.checked_sub(1).and_then(|k| self.0.get(k)), self.0.get(k)) {
+                (Some(&(t0, c0, sum)), Some(&(t1, c1, _))) => {
+                    let here = c0 + (c1 - c0) * (t - t0) / (t1 - t0);
+                    sum + (t - t0) * (c0 + here) / 2.0
+                }
+                (Some(&(t0, c0, sum)), None) | (None, Some(&(t0, c0, sum))) => sum + (t - t0) * c0,
+                (None, None) => 0.0,
+            }
+        };
+        if b > a { (up_to(b as f64) - up_to(a as f64)) / (b - a) as f64 } else { 0.0 }
+    }
+}
+
+/// **How many frames the round `[a, b)` takes at the pitch it is held at.**
+///
+/// It is whole periods, so what is heard is their number over its length, to
+/// the cent. What was measured of the voice only has to say how many they are,
+/// and is taken at its word where the two do not go together. Half way
+/// through its fade the round leaves the side of `b` for the side of `a`, so
+/// that is where it is measured from and to.
+fn tuned(a: usize, b: usize, fade: usize, period: f64, sway: &Sway) -> usize {
+    let len = (b - a) as f64;
+    let half = fade / 2;
+    let turns = len / period * (sway.mean(a.saturating_sub(half), b.saturating_sub(half)) / 1200.0).exp2();
+    let whole = turns.round().max(1.0);
+    let turns = if (turns - whole).abs() < 0.25 { whole } else { turns };
+    (turns * period).clamp(len / MOST_SPEED, len * MOST_SPEED).round() as usize
+}
+
+/// **A sound read between its frames.** A whole frame is itself, to the bit.
+struct Between<'a> {
+    note: &'a [f32],
+    channels: usize,
+    taps: Vec<[f32; 2 * REACH]>,
+}
+
+impl<'a> Between<'a> {
+    /// With `off` false nothing is going to be read but whole frames.
+    fn new(note: &'a [f32], channels: usize, off: bool) -> Self {
+        let taps = if off { (0..=STEPS).map(|k| delay(k as f64 / STEPS as f64)).collect() } else { Vec::new() };
+        Self { note, channels, taps }
+    }
+
+    fn read(&self, at: f64, out: &mut [f32]) {
+        let (ch, last) = (self.channels, self.note.len() / self.channels - 1);
+        let fine = at.max(0.0).fract() * STEPS as f64;
+        let (whole, k) = (at.max(0.0) as usize, fine as usize);
+        let (Some(p), Some(q)) = (self.taps.get(k), self.taps.get(k + 1)) else {
+            let at = whole.min(last) * ch;
+            out.copy_from_slice(&self.note[at..at + ch]);
+            return;
+        };
+        out.fill(0.0);
+        let u = (fine - k as f64) as f32;
+        for (i, (p, q)) in p.iter().zip(q).enumerate() {
+            let at = (whole + i + 1).saturating_sub(REACH).min(last) * ch;
+            let tap = p + (q - p) * u;
+            out.iter_mut().zip(&self.note[at..at + ch]).for_each(|(y, x)| *y += x * tap);
+        }
+    }
 }
 
 struct Sound<'a> {
@@ -120,29 +224,56 @@ impl Sound<'_> {
         last.iter().sum::<f32>() / last.len().max(1) as f32
     }
 
-    /// **A voice's round**: whole periods of it, brought to one level.
+    /// **A voice's round**: whole periods of it, brought to one level and to
+    /// one pitch.
+    ///
+    /// Both sides of a fade are read as far before `b` as before `a`, so they
+    /// lie on each other as well as they did where the seam was looked for,
+    /// whatever speed they are read at.
     fn round(&self, s: &Seam) -> Held {
         let ch = self.channels;
         let target = self.target(s.b, s.fade);
-        let mut samples = Vec::with_capacity((s.b + s.b - s.a) * ch);
-        samples.extend_from_slice(&self.note[..s.b * ch]);
-        for t in s.a..s.b {
-            let g = self.gain(t, target);
-            samples.extend(self.note[t * ch..(t + 1) * ch].iter().map(|x| x * g));
+        let speed = (s.b - s.a) as f64 / s.long as f64;
+        let fade = s.fade.min(s.long);
+        // On the way in the speed goes from the note's own to the round's, so
+        // the fade reads the mean of the two, and a whole frame is where it
+        // begins.
+        let gone = (fade as f64 * (1.0 + speed) / 2.0).ceil();
+        let bend = (gone - fade as f64) / (fade * fade).max(1) as f64;
+        let first = s.b - gone as usize;
+        let note = Between::new(self.note, ch, s.long != s.b - s.a);
+        let gain = |at: f64| self.gain((at.max(0.0).round() as usize).min(self.level.len() - 1), target);
+        let mut samples = Vec::with_capacity((first + fade + s.long) * ch);
+        samples.extend_from_slice(&self.note[..first * ch]);
+        let (mut left, mut right) = (vec![0.0f32; ch], vec![0.0f32; ch]);
+        // Frame `i` of a fade, `back` frames before its two sides meet.
+        let mut across = |samples: &mut Vec<f32>, i: usize, back: f64, leaves: f32| {
+            let (out, into) = weights((i as f32 + 0.5) / fade as f32, s.alike);
+            let from = s.a as f64 - back;
+            note.read(s.b as f64 - back, &mut left);
+            note.read(from, &mut right);
+            let g = gain(from) * into;
+            samples.extend(left.iter().zip(&right).map(|(l, r)| l * leaves * out + r * g));
+        };
+        // Once where the note goes into the round...
+        for i in 0..fade {
+            let t = i as f64;
+            across(&mut samples, i, gone - t - bend * t * t, 1.0);
         }
-        for i in 0..s.fade {
-            let (out, into) = weights((i as f32 + 0.5) / s.fade as f32, s.alike);
-            let from = s.a - s.fade + i;
-            let g = self.gain(from, target) * into;
-            // Once where the note goes into the round, and once where the
-            // round closes on itself.
-            for at in [s.b - s.fade + i, samples.len() / ch - s.fade + i] {
-                for c in 0..ch {
-                    samples[at * ch + c] = samples[at * ch + c] * out + self.note[from * ch + c] * g;
-                }
-            }
+        let wrap = first + fade;
+        let mut here = vec![0.0f32; ch];
+        for i in 0..s.long - fade {
+            let at = s.b as f64 - (s.long - i) as f64 * speed;
+            note.read(at, &mut here);
+            let g = gain(at);
+            samples.extend(here.iter().map(|x| x * g));
         }
-        Held { samples, wrap: s.b }
+        // ...and once where the round closes on itself.
+        for i in 0..fade {
+            let back = (fade - i) as f64 * speed;
+            across(&mut samples, i, back, gain(s.b as f64 - back));
+        }
+        Held { samples, wrap }
     }
 
     /// **The round of a sound without a pitch**: pieces from all over the
@@ -290,7 +421,7 @@ fn agreement(x: &[f32], a: usize, b: usize, n: usize) -> f32 {
 /// Never nearer than the fade is long, or the round would fade into itself. A
 /// voice agrees best with the period it has just sung, so the search has to
 /// begin there: a best place that is then turned down leaves none at all.
-fn seam(x: &[f32], rate: u32, steady: Span<usize>, period: f64) -> Option<Seam> {
+fn seam(x: &[f32], rate: u32, steady: Span<usize>, period: f64, sway: &Sway) -> Option<Seam> {
     let len = steady.len() as f64;
     if len < 3.0 * period {
         return None;
@@ -331,13 +462,13 @@ fn seam(x: &[f32], rate: u32, steady: Span<usize>, period: f64) -> Option<Seam> 
     let (a, alike) = (near.saturating_sub(by + 1).max(floor)..=(near + by + 1).min(b.saturating_sub(fade)))
         .map(|a| (a, agreement(x, a, b, fade)))
         .max_by(|p, q| p.1.total_cmp(&q.1))?;
-    (alike >= AGREES).then_some(Seam { a, b, fade, alike })
+    (alike >= AGREES).then(|| Seam { a, b, fade, alike, long: tuned(a, b, fade, period, sway) })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::synth::{sing, Lcg, Phonation, SynthNote, Vibrato, VoiceSpec};
+    use crate::synth::{above, sing, Lcg, Phonation, SynthNote, Vibrato, VoiceSpec};
 
     const RATE: u32 = 48_000;
 
@@ -400,7 +531,7 @@ mod tests {
             for s in [0.12, 0.35, 1.4] {
                 let mono = tone(hz, s, |_| 1.0);
                 let n = mono.len();
-                let held = hold(&stereo(&mono), 2, RATE, n / 8..n - n / 8, Some(f64::from(RATE) / hz));
+                let held = hold(&stereo(&mono), 2, RATE, n / 8..n - n / 8, Some(f64::from(RATE) / hz), &[]);
                 let out = play(&held, 2, 10.0);
                 assert!(
                     roughest(&out) <= roughest(&mono) * 1.05,
@@ -422,7 +553,7 @@ mod tests {
         let mono = tone(220.0, 0.6, |t| 1.0 - t);
         let note = stereo(&mono);
         let n = mono.len();
-        let held = hold(&note, 2, RATE, n / 8..n - n / 8, Some(f64::from(RATE) / 220.0));
+        let held = hold(&note, 2, RATE, n / 8..n - n / 8, Some(f64::from(RATE) / 220.0), &[]);
         let fade = (FADE_S * f64::from(RATE)) as usize + 300;
         let same = (held.wrap - fade) * 2;
         assert!(held.wrap > n / 2, "the round began at {} of {n}", held.wrap);
@@ -438,7 +569,7 @@ mod tests {
     fn a_note_that_dies_away_does_not_pump() {
         let mono = tone(196.0, 1.2, |t| 10f64.powf(-9.0 * t / 20.0));
         let n = mono.len();
-        let held = hold(&stereo(&mono), 2, RATE, n / 10..n - n / 10, Some(f64::from(RATE) / 196.0));
+        let held = hold(&stereo(&mono), 2, RATE, n / 10..n - n / 10, Some(f64::from(RATE) / 196.0), &[]);
         let out = play(&held, 2, 8.0);
         let (lo, hi) = swing(&out[held.wrap..], 48 * 50);
         assert!(hi - lo < 0.8, "the held level swings by {} dB", hi - lo);
@@ -462,7 +593,7 @@ mod tests {
                 let note = &mono[sung.vowel as usize..sung.end as usize];
                 let n = note.len();
                 let period = f64::from(RATE) / crate::hz_of_cents(f64::from(cents));
-                let held = hold(&stereo(note), 2, RATE, n / 8..n - n / 6, Some(period));
+                let held = hold(&stereo(note), 2, RATE, n / 8..n - n / 6, Some(period), &[]);
                 let out = play(&held, 2, 10.0);
                 let tail = &out[held.wrap..];
                 assert!(
@@ -497,12 +628,59 @@ mod tests {
                 .collect();
             let n = mono.len();
             let period = f64::from(RATE) / (hz * f64::sqrt(up));
-            let held = hold(&stereo(&mono), 2, RATE, n / 10..n - n / 10, Some(period));
+            let held = hold(&stereo(&mono), 2, RATE, n / 10..n - n / 10, Some(period), &[]);
             let round = held.samples.len() / 2 - held.wrap;
             assert!(round < RATE as usize * 9 / 10, "{hz} Hz is held for a breath");
             let out = play(&held, 2, 5.0);
             let (lo, hi) = swing(&out[held.wrap..], 48 * 60);
             assert!(hi - lo < 1.0, "{hz} Hz: the held level swings by {} dB", hi - lo);
+        }
+    }
+
+    /// A voice whose pitch goes `cents(t)` about `hz`, and that curve as an
+    /// analysis would hand it over.
+    fn swaying(hz: f64, s: f64, cents: impl Fn(f64) -> f64) -> (Vec<f32>, Vec<(usize, f32)>) {
+        let (n, mut phase) = ((s * f64::from(RATE)) as usize, 0.0);
+        let at = |i: usize| cents(i as f64 / f64::from(RATE));
+        let mono = (0..n)
+            .map(|i| {
+                phase += std::f64::consts::TAU * hz * (at(i) / 1200.0).exp2() / f64::from(RATE);
+                ((1..=8).map(|k| (phase * f64::from(k)).sin() * 0.6f64.powi(k)).sum::<f64>() * 0.3) as f32
+            })
+            .collect();
+        (mono, (0..n).step_by(240).map(|i| (i, at(i) as f32)).collect())
+    }
+
+    /// **A note is held at the pitch it is tuned to**, whatever the voice did
+    /// where its round was cut: a wide vibrato, a scoop, a fall. And it gets
+    /// there with no click and no dip.
+    ///
+    /// Revert check, performed: with the round read at the speed it was sung
+    /// at, the first of them is held 60 cents off and the worst 77.
+    #[test]
+    fn a_note_is_held_at_the_pitch_it_is_tuned_to() {
+        type Way = fn(f64, f64) -> f64;
+        let ways: [(&str, Way); 4] = [
+            ("a wide vibrato", |t, _| 90.0 * (std::f64::consts::TAU * 5.3 * t).sin()),
+            ("a scoop", |t, _| -160.0 * (-t / 0.10).exp()),
+            ("a fall", |t, s| 60.0 - 120.0 * t / s),
+            ("a rise and a sway", |t, s| 80.0 * (t / s - 0.5) + 50.0 * (std::f64::consts::TAU * 6.0 * t).cos()),
+        ];
+        for (what, way) in ways {
+            for hz in [98.0, 174.6, 246.9, 440.0] {
+                for s in [0.14, 0.26, 0.45, 1.3] {
+                    let (mono, sway) = swaying(hz, s, |t| way(t, s));
+                    let n = mono.len();
+                    let held = hold(&stereo(&mono), 2, RATE, n / 6..n - n / 8, Some(f64::from(RATE) / hz), &sway);
+                    let out = play(&held, 2, 4.0);
+                    let round = held.samples.len() / 2 - held.wrap;
+                    let off = above(&out[held.wrap..held.wrap + (2 * RATE as usize).div_ceil(round) * round], RATE, hz);
+                    assert!(off.abs() < 5.0, "{what} at {hz} Hz for {s} s is held {off:+.0} cents off");
+                    assert!(roughest(&out) <= roughest(&mono) * 1.1, "{what} at {hz} Hz for {s} s: a click");
+                    let (lo, hi) = swing(&out[n / 6..], 48 * 60);
+                    assert!(hi - lo < 1.5, "{what} at {hz} Hz for {s} s: the held level swings by {} dB", hi - lo);
+                }
+            }
         }
     }
 
@@ -517,7 +695,7 @@ mod tests {
         let mut dice = Lcg::new(7);
         let mono: Vec<f32> = (0..RATE as usize * 9 / 100).map(|_| dice.uniform() * 0.3).collect();
         let n = mono.len();
-        let held = hold(&stereo(&mono), 2, RATE, 0..n, None);
+        let held = hold(&stereo(&mono), 2, RATE, 0..n, None, &[]);
         let out = play(&held, 2, 6.0);
         let tail = &out[held.wrap..];
         let (lo, hi) = swing(tail, 48 * 40);
@@ -533,11 +711,11 @@ mod tests {
     /// held.
     #[test]
     fn nothing_and_next_to_nothing_are_answered() {
-        assert_eq!(hold(&[], 2, RATE, 0..0, None), Held::default());
+        assert_eq!(hold(&[], 2, RATE, 0..0, None, &[]), Held::default());
         for n in [1usize, 2, 3, 17, 300, 900] {
             let mono: Vec<f32> = (0..n).map(|i| if i % 7 == 3 { f32::NAN } else { 0.1 }).collect();
             for period in [None, Some(100.0), Some(0.0), Some(f64::NAN)] {
-                let held = hold(&stereo(&mono), 2, RATE, 0..usize::MAX, period);
+                let held = hold(&stereo(&mono), 2, RATE, 0..usize::MAX, period, &[]);
                 assert!(held.samples.iter().all(|s| s.is_finite()));
                 assert!(held.wrap <= held.samples.len() / 2);
                 assert!(n < 17 || held.wrap < held.samples.len() / 2, "{n} frames were not held");

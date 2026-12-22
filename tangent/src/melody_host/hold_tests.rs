@@ -2,6 +2,7 @@
 //! of `melody_host::tests`: a real document, a real file and a singer whose
 //! every note is known.
 
+use tangent_melody::synth::{above, sing, to_interleaved_stereo, SynthNote, Vibrato, VoiceSpec};
 use tangent_record::audio::Timebase;
 
 use super::*;
@@ -375,4 +376,167 @@ fn a_desk_with_no_hand_on_it_hires_nobody() {
     let mut rig = Rig::new("hold-idle", on_take(0.0));
     rig.play(4);
     assert!(!rig.hold.hired && rig.hold.ids == 0);
+}
+
+/// **A take on the maker's own bench**, with no desk round it: any voice, any
+/// clip of it, and what the song's chain makes of the same.
+struct Booth {
+    source: Arc<Clip>,
+    heard: Arc<Listened>,
+    patches: Arc<Patches>,
+    maker: Maker,
+}
+
+impl Booth {
+    fn new(voice: &VoiceSpec) -> Self {
+        Self::of(to_interleaved_stereo(&sing(voice).0))
+    }
+
+    fn of(samples: Vec<f32>) -> Self {
+        let analysis = Arc::new(analysis::analyse(&samples, STEREO, RATE, &[], &Options::default()));
+        Self {
+            source: Arc::new(Clip { samples, rate: RATE, source: PathBuf::from("take") }),
+            heard: Arc::new(Listened { analysis, range: Range::default(), drifts: Drifts::default() }),
+            patches: Arc::default(),
+            maker: Maker::default(),
+        }
+    }
+
+    fn order(&self, clip: &ArrClip, edits: Option<&Arc<ClipEdits>>, macros: &TrackMacros, note: usize) -> Order {
+        let d = self.heard.analysis.notes[note];
+        Order {
+            id: 1,
+            at: LANE,
+            clip: clip.clone(),
+            path: PathBuf::from("take"),
+            source: Arc::clone(&self.source),
+            heard: Arc::clone(&self.heard),
+            edits: edits.cloned(),
+            macros: macros.clone(),
+            maps: Default::default(),
+            note: [d.start, d.vowel, d.end],
+            note_rate: RATE,
+            patches: Arc::clone(&self.patches),
+            first: false,
+        }
+    }
+
+    fn held(&mut self, order: &Order) -> HeldNote {
+        let mut last = None;
+        self.maker.serve(order, &mut |m| last = Some(m.note));
+        Arc::into_inner(last.expect("a note")).expect("nobody else's")
+    }
+
+    /// What the song plays of the clip an order is about, from where the
+    /// order's note begins in it.
+    fn song(&mut self, order: &Order) -> Vec<f32> {
+        let plan = self.maker.plan(order);
+        let way = melody::Way::new(&order.clip, &plan, RATE, self.source.frames() as u64);
+        let sung = Sung::new(&self.heard, plan, &self.patches).map(|s| s.job(&self.source));
+        let all = stretched_clip_audio(&order.clip, Arc::clone(&self.source), &order.path, &mut HashMap::new(), sung.as_ref());
+        let from = (way.at(order.note[0] as f64) * way.stretch()).round() as usize;
+        all.samples[from.min(all.frames()) * STEREO..].to_vec()
+    }
+}
+
+/// **What the song's chain decides by the whole take is not decided again by
+/// the second of it a held note is made of**: the algorithm of a stretch and
+/// of a quantize that were left to the material, and that a clip in which a
+/// note was moved by hand is stretched where its quantize would have cut it.
+///
+/// Revert check, performed: with the algorithm left to the piece the first
+/// stretched note is 1.5 dB quieter than in the song; with the quantize of a
+/// piece beside a moved note left to its own fit it is another waveform, 6 dB
+/// apart from the song's where it was 31.
+#[test]
+fn a_held_note_is_made_as_the_whole_take_is() {
+    // Short notes with long rests: edges enough in the whole of it to be
+    // cut, and none in a note by itself.
+    let mut voice = VoiceSpec::new(RATE).rest(0.2);
+    for cents in [5_730.0, 5_920.0, 6_140.0, 5_860.0, 5_770.0, 5_990.0] {
+        voice = voice.note(SynthNote::new(cents, 0.42)).rest(1.1);
+    }
+    let mut booth = Booth::new(&voice);
+    let notes = booth.heard.analysis.notes.clone();
+    assert_eq!(notes.len(), 6);
+    assert_eq!((Fit::Auto.pick(&booth.source), Mode::Auto.for_warp(&booth.source)), (Fit::Slice, Mode::Rhythmic));
+    let (a, b) = (notes[1].start as usize, notes[1].end as usize);
+    let alone = Clip { samples: booth.source.samples[a * STEREO..b * STEREO].to_vec(), rate: RATE, source: PathBuf::new() };
+    assert_eq!((Fit::Auto.pick(&alone), Mode::Auto.for_warp(&alone)), (Fit::Stretch, Mode::Tonal));
+    // Every attack 25 ms one way or the other.
+    let mut warp = vec![(0, 0)];
+    warp.extend(notes.iter().enumerate().map(|(i, d)| (d.start, if i % 2 == 0 { d.start + 1_200 } else { d.start - 1_200 })));
+    let warp = |fit: &str| ArrClip { warp: warp.clone(), warp_rate: RATE, warp_fit: fit.to_owned(), ..on_take(0.0) };
+    let mut moved = ClipEdits::snapshot_from(&booth.heard.analysis);
+    assert!(moved.move_notes(&[5], 1_200));
+    let moved = Arc::new(moved);
+    let clips = [
+        ("stretched", ArrClip { stretch: 1.2, ..on_take(0.0) }, None),
+        ("quantized", warp(""), None),
+        ("quantized and stretched", warp("stretch"), None),
+        ("quantized with another note moved", warp(""), Some(&moved)),
+        ("quantized in slices with another note moved", warp("slice"), Some(&moved)),
+        ("quantized and a little longer", ArrClip { stretch: 1.015, ..warp("stretch") }, None),
+        ("quantized and longer", ArrClip { stretch: 1.2, ..warp("") }, Some(&moved)),
+    ];
+    let rms = |x: &[f32]| (x.iter().map(|s| s * s).sum::<f32>() / x.len() as f32).sqrt();
+    for (what, clip, edits) in clips {
+        for i in 1..5 {
+            let order = booth.order(&clip, edits, &TrackMacros::default(), i);
+            let (song, held) = (booth.song(&order), booth.held(&order).sound);
+            // As far as the fade in front of the round.
+            let own = held.wrap - RATE as usize * 45 / 1_000;
+            let (song, held) = (&song[..own * STEREO], &held.samples[..own * STEREO]);
+            let rest: Vec<f32> = song.iter().zip(held).map(|(a, b)| a - b).collect();
+            let apart = 20.0 * (rms(&rest) / rms(song)).max(1.0e-6).log10();
+            let level = 20.0 * (rms(held) / rms(song)).log10();
+            assert!(level.abs() < 0.1, "{what}: note {i} is held {level:+.1} dB from where the song has it");
+            // A stretch over a quantize looks for its pieces from another
+            // place in each, so there only the level is the same.
+            assert!(apart < -18.0 || what == "quantized and longer", "{what}: note {i} is not the song's: {apart:.0} dB apart");
+        }
+    }
+}
+
+/// **A note held past its end is at the pitch it is tuned to**, whatever the
+/// voice did in it, wherever the hand has it and however the clip is
+/// stretched: the maker hands the round how the voice goes about that pitch.
+///
+/// Revert check, performed: with the voice's way not handed over the first
+/// is held 54 cents off; with the pitch a tape takes along left out, a short
+/// one on it 26.
+#[test]
+fn a_held_note_goes_on_at_the_pitch_it_is_tuned_to() {
+    let mut voice = VoiceSpec::new(RATE).rest(0.2);
+    for (cents, s, sway, scoop) in [(5_730.0, 0.34, 80.0, 0.0), (5_020.0, 0.6, 90.0, 0.0), (6_140.0, 0.3, 0.0, -220.0), (5_450.0, 0.9, 70.0, -150.0), (5_620.0, 0.15, 0.0, 0.0), (6_010.0, 0.17, 30.0, 0.0)] {
+        voice = voice.note(SynthNote::new(cents, s).scoop(scoop).vibrato(Vibrato::new(5.2, sway))).rest(0.4);
+    }
+    let mut booth = Booth::new(&voice);
+    let notes = booth.heard.analysis.notes.clone();
+    assert_eq!(notes.len(), 6);
+    let mut up = ClipEdits::snapshot_from(&booth.heard.analysis);
+    assert!(up.shift(&[0, 1, 2, 3, 4, 5], 300));
+    let up = Arc::new(up);
+    let tape = |stretch: f64| ArrClip { stretch, stretch_mode: "tape".to_owned(), ..on_take(0.0) };
+    // The song's tape takes the pitch down by this much.
+    let down = |stretch: f64| -1200.0 * stretch.log2();
+    for (what, clip, edits, center, by) in [
+        ("as sung", on_take(0.0), None, 0.0, 0.0),
+        ("on its semitone", on_take(0.0), None, 1.0, 0.0),
+        ("three semitones up", on_take(0.0), Some(&up), 0.0, 300.0),
+        ("on a tape", tape(1.1), None, 1.0, down(1.1)),
+        ("on a slower tape", tape(1.17), None, 1.0, down(1.17)),
+        ("on a faster tape", tape(0.88), None, 1.0, down(0.88)),
+    ] {
+        for (i, d) in notes.iter().enumerate() {
+            let order = booth.order(&clip, edits, &centred(center), i);
+            let held = booth.held(&order).sound;
+            let round: Vec<f32> = held.samples[held.wrap * STEREO..].iter().step_by(STEREO).copied().collect();
+            let looped: Vec<f32> = round.iter().copied().cycle().take(RATE as usize * 3).collect();
+            let sung = f64::from(d.centre_c);
+            let want = by + if center == 0.0 { sung } else { (sung / 100.0).round() * 100.0 };
+            let off = above(&looped, RATE, tangent_melody::hz_of_cents(want));
+            assert!(off.abs() < 5.0, "{what}: note {i} is held {off:+.0} cents off");
+        }
+    }
 }

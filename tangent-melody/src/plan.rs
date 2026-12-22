@@ -393,6 +393,14 @@ fn note_shift(row: &NoteRow, center: f64, key: Option<&KeyScale>) -> f64 {
     shift + center * (f64::from(scale::target_c(sung as f32, key)) - sung)
 }
 
+/// **Where the centre of a note is put**, cents of MIDI: by the hand and by
+/// the centering it is under, its own or its track's. A clip that is `baked`
+/// is under none ([`compose`]).
+#[must_use]
+pub fn tuned_c(row: &NoteRow, macros: &TrackMacros, baked: bool) -> f64 {
+    f64::from(row.centre_mc) / 1000.0 + note_shift(row, Asked::of(row, macros, baked).center, macros.key.as_ref())
+}
+
 /// A stretch of a voiced run that holds one shift; between two of them the
 /// shift is blended.
 struct Plateau {

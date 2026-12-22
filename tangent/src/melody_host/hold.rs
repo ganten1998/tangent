@@ -15,7 +15,9 @@
 //! pitch, the same moves in time, the same quantize and stretch, for a second
 //! of audio and not for the whole take. The piece is a take of its own, with
 //! its own analysis, plan and warp ([`Piece`]), so a stage that is added to
-//! that chain is in here without another word.
+//! that chain is in here without another word. What a stage decides by the
+//! whole of what it is handed, a second of it would decide otherwise, so that
+//! is decided here on the whole take ([`Verdict`]).
 //!
 //! Then the round is made (`tangent_melody::sustain`), so that the note goes
 //! on when its own sound ends, and the engine plays the whole
@@ -23,13 +25,15 @@
 
 use tangent_melody::analysis::Detected;
 use tangent_melody::plan::TimeAnchor;
-use tangent_melody::sustain;
+use tangent_melody::{hz_of_cents, sustain};
 use tangent_ui::melody::{Held, Sounding};
 
 use super::*;
 use crate::engine_bridge::LaneAt;
 use crate::held_note::HeldNote;
 use crate::instrument::Engine;
+use crate::stretch::Mode;
+use crate::warp::Fit;
 
 /// How much of the take is rendered on either side of a note, seconds: more
 /// than any stage reads past the piece it is on.
@@ -46,6 +50,9 @@ const AGAIN: Duration = Duration::from_millis(500);
 /// Less of a note than this inside its clip's trim is not worth listening to:
 /// the note is heard whole then.
 const LEAST_S: f64 = 0.03;
+/// Further than this from where a voice mostly is, cents, a note's centre is
+/// not where that voice is held.
+const ASTRAY_C: f64 = 300.0;
 
 /// **Everything one held note is made from**, for the thread that makes it.
 struct Order {
@@ -332,6 +339,9 @@ struct Maker {
     /// The drifts of the clip last asked about, which every plan of it needs.
     drifts: Option<(u64, Arc<Listened>, Drifts)>,
     renderer: Option<(u32, render::Renderer)>,
+    /// What was decided on the take last asked about, for a clip that asks
+    /// for its stretch and its quantize in these words.
+    verdict: Option<(Weak<Clip>, (String, String, u64), Verdict)>,
 }
 
 impl Maker {
@@ -359,6 +369,15 @@ impl Maker {
         }
     }
 
+    /// [`Verdict::of`], which reads up to a minute of the take, once for all
+    /// the steps of a drag.
+    fn verdict(&mut self, o: &Order) -> Verdict {
+        let c = &o.clip;
+        let words = (c.warp_fit.clone(), c.stretch_mode.clone(), c.stretch.to_bits());
+        let kept = self.verdict.take().filter(|(of, asked, _)| same(of, &o.source) && *asked == words);
+        self.verdict.insert(kept.unwrap_or_else(|| (Arc::downgrade(&o.source), words, Verdict::of(c, &o.source)))).2
+    }
+
     fn make(&mut self, o: &Order, say: &mut dyn FnMut(Made)) -> Option<HeldNote> {
         let (rate, frames) = (o.source.rate, o.source.frames());
         let heard = &o.heard.analysis;
@@ -370,7 +389,12 @@ impl Maker {
         }
         let plan = self.plan(o).at_rate(heard.rate, rate);
         let piece = Piece::round(o, &analysis, &plan, start, end);
-        let sings = Sings::of(&analysis, &plan, vowel.clamp(start, end), end);
+        let verdict = if piece.stands { Verdict::default() } else { self.verdict(o) };
+        let mut sings = Sings::of(&analysis, &plan, vowel.clamp(start, end), end, o.centre(&plan));
+        if let Some(voice) = sings.planned.as_mut().filter(|_| verdict.stretched == Mode::Tape) {
+            // A tape takes the pitch along.
+            voice.period *= piece.stretch;
+        }
         let key = |region: &PitchRegion| PatchKey {
             content: heard.content,
             heard: heard.content,
@@ -389,7 +413,7 @@ impl Maker {
             .collect();
         if o.first && (!piece.stands || mine.iter().any(|r| o.patches.get(&key(r)).is_none())) {
             let steady = sings.steady.start - start..sings.steady.end - start;
-            let note = o.held(&o.source.samples[start * STEREO..end * STEREO], steady, sings.recorded);
+            let note = o.held(&o.source.samples[start * STEREO..end * STEREO], steady, sings.recorded, &|f| f.checked_sub(start));
             say(Made { note: Arc::new(note), stand_in: true });
         }
         let made: Vec<(&PitchRegion, Arc<Vec<Patch>>)> = mine
@@ -408,7 +432,7 @@ impl Maker {
                 (region, patches)
             })
             .collect();
-        let audio = piece.played(o, &analysis, &made);
+        let audio = piece.played(o, &analysis, &made, verdict);
         // Where the note stands in what came out, inside the clip's trim.
         let place = |f: usize| (piece.heard_at(f).round().max(0.0) as usize).min(audio.frames());
         let (mut a, mut b) = (place(start), place(end));
@@ -421,14 +445,36 @@ impl Maker {
             return None;
         }
         let steady = place(sings.steady.start).clamp(a, b) - a..place(sings.steady.end).clamp(a, b) - a;
-        Some(o.held(&audio.samples[a * STEREO..b * STEREO], steady, sings.planned))
+        Some(o.held(&audio.samples[a * STEREO..b * STEREO], steady, sings.planned, &|f| place(f).checked_sub(a)))
     }
 }
 
 impl Order {
-    /// The note with its round, at the clip's own level.
-    fn held(&self, note: &[f32], steady: std::ops::Range<usize>, period: Option<f64>) -> HeldNote {
-        let mut sound = sustain::hold(note, STEREO, self.source.rate, steady, period);
+    /// **Where the note's centre was sung, and where it is tuned to**, cents of
+    /// MIDI: what the window draws its bar at. `None` for one that is not a
+    /// note of the clip's.
+    fn centre(&self, plan: &Plan) -> Option<(f64, f64)> {
+        let own;
+        let rows = match &self.edits {
+            Some(rows) => &**rows,
+            None => {
+                own = melody::edits(&self.clip).unwrap_or_else(|| ClipEdits::snapshot_from(&self.heard.analysis));
+                &own
+            }
+        };
+        let row = rows.notes.iter().find(|r| [r.start, r.vowel, r.end] == self.note)?;
+        let sung = f64::from(row.centre_mc) / 1000.0;
+        // A plan that moves no pitch is one nothing is asked of, or that of
+        // an entry a newer build wrote: it plays as it was sung.
+        Some((sung, if plan.pitch_is_identity() { sung } else { plan::tuned_c(row, &self.macros, rows.baked) }))
+    }
+
+    /// The note with its round, at the clip's own level. `at` says where a
+    /// frame of the take is in `note`.
+    fn held(&self, note: &[f32], steady: std::ops::Range<usize>, voice: Option<Voice>, at: &dyn Fn(usize) -> Option<usize>) -> HeldNote {
+        let (period, sway) = voice.map_or((None, Vec::new()), |v| (Some(v.period), v.sway));
+        let sway: Vec<(usize, f32)> = sway.into_iter().filter_map(|(f, c)| Some((at(f)?, c))).collect();
+        let mut sound = sustain::hold(note, STEREO, self.source.rate, steady, period, &sway);
         let gain = self.clip.gain as f32;
         if gain != 1.0 {
             sound.samples.iter_mut().for_each(|s| *s *= gain);
@@ -437,19 +483,55 @@ impl Order {
     }
 }
 
-/// **Where a note is sung steadily**, in the take's frames, and the period of
-/// the voice there, in frames: as recorded and as the plan has it. No period
-/// for one that is not sung.
+/// **What the stages of the song's chain decide by the whole of what they are
+/// handed**: whether a quantize cuts or stretches, by which algorithm, and by
+/// which the clip's own stretch goes. A second round one note is another
+/// material than the take it is from, without its rests, so a piece that
+/// decided for itself would be another render than the song's.
+///
+/// Asked of the take as it was recorded. The song asks the audio its stage
+/// before has made of it, which has the same edges in it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+struct Verdict {
+    fit: Fit,
+    moved: Mode,
+    stretched: Mode,
+}
+
+impl Verdict {
+    fn of(clip: &ArrClip, take: &Clip) -> Self {
+        let mode = Mode::from_key(&clip.stretch_mode).unwrap_or_default();
+        Self {
+            fit: Fit::from_key(&clip.warp_fit).unwrap_or_default().pick(take),
+            moved: mode.for_warp(take),
+            stretched: mode.pick(take, clip.stretch),
+        }
+    }
+}
+
+/// How a voice goes over the steady part of a note.
+struct Voice {
+    /// One period of the pitch the note is tuned to, in frames.
+    period: f64,
+    /// How far the voice is above it, `(frame of the take, cents)`, a hop at
+    /// a time.
+    sway: Vec<(usize, f32)>,
+}
+
+/// **Where a note is sung steadily**, in the take's frames, and how the voice
+/// goes there: as recorded and as the plan has it. No voice for one that is
+/// not sung.
 struct Sings {
     steady: std::ops::Range<usize>,
-    recorded: Option<f64>,
-    planned: Option<f64>,
+    recorded: Option<Voice>,
+    planned: Option<Voice>,
 }
 
 impl Sings {
     /// Past the way into the vowel and short of the way out of the note: the
-    /// longest stretch of voice between the two.
-    fn of(analysis: &Analysis, plan: &Plan, vowel: usize, end: usize) -> Self {
+    /// longest stretch of voice between the two. `centre` is
+    /// [`Order::centre`].
+    fn of(analysis: &Analysis, plan: &Plan, vowel: usize, end: usize, centre: Option<(f64, f64)>) -> Self {
         let rate = f64::from(analysis.rate);
         let len = (end - vowel) as f64;
         let a = vowel as f64 + (0.06 * rate).min(len * 0.2);
@@ -472,16 +554,25 @@ impl Sings {
             let own = plan.pitch.iter().find(|r| (r.hop0..r.hop0 + r.delta_c.len() as u64).contains(&(h as u64)));
             own.map_or(0.0, |r| r.delta_c[h - r.hop0 as usize])
         };
-        let period = |cents: &dyn Fn(usize) -> f32| {
-            let mut c: Vec<f32> = best.clone().map(cents).filter(|c| c.is_finite()).collect();
-            c.sort_by(f32::total_cmp);
-            c.get(c.len() / 2).map(|c| rate / tangent_melody::hz_of_cents(f64::from(*c)))
+        let voice = |centre: Option<f64>, cents: &dyn Fn(usize) -> f32| {
+            let curve: Vec<(usize, f64)> = best
+                .clone()
+                .map(|h| (analysis.frame_of(h) as usize, f64::from(cents(h))))
+                .filter(|(_, c)| c.is_finite())
+                .collect();
+            let mut c: Vec<f64> = curve.iter().map(|(_, c)| *c).collect();
+            c.sort_by(f64::total_cmp);
+            let middle = *c.get(c.len() / 2)?;
+            // A centre the voice is nowhere near is not this voice's, and the
+            // pitch it is mostly at stands in for it.
+            let at = centre.filter(|c| (c - middle).abs() < ASTRAY_C).unwrap_or(middle);
+            Some(Voice { period: rate / hz_of_cents(at), sway: curve.into_iter().map(|(f, c)| (f, (c - at) as f32)).collect() })
         };
         let at = |h: usize, low: f64, high: f64| (analysis.frame_of(h) as f64).clamp(low, high) as usize;
         Self {
             steady: at(best.start, a, b)..at(best.end, a, b),
-            recorded: period(&|h| analysis.f0_cents[h]),
-            planned: period(&|h| analysis.f0_cents[h] + moved(h)),
+            recorded: voice(centre.map(|c| c.0), &|h| analysis.f0_cents[h]),
+            planned: voice(centre.map(|c| c.1), &|h| analysis.f0_cents[h] + moved(h)),
         }
     }
 }
@@ -495,7 +586,10 @@ struct Piece {
     audio: Arc<Clip>,
     /// Where a frame of the take is heard.
     way: melody::Way,
-    /// Its own moves and its own quantize.
+    /// Its own moves and its own quantize. **Where the plan moves any note of
+    /// the clip, the song renders the clip's quantize as part of the plan's
+    /// moves and not by its own fit** ([`Sung::clip`]), so a piece with none of
+    /// them in it has its quantize for moves.
     moves: Vec<(u64, u64)>,
     warp: Vec<(u64, u64)>,
     stretch: f64,
@@ -515,7 +609,10 @@ impl Piece {
         let samples = o.source.samples[from * STEREO..to * STEREO].to_vec();
         let audio = Arc::new(Clip { samples, rate, source: o.source.source.clone() });
         let way = melody::Way::new(&o.clip, plan, rate, frames as u64);
-        let (moves, warp) = way.between(from as u64, to as u64);
+        let (mut moves, mut warp) = way.between(from as u64, to as u64);
+        if moves.is_empty() && plan.anchors.iter().any(|a| a.src != a.dst) {
+            std::mem::swap(&mut moves, &mut warp);
+        }
         let stands = moves.is_empty() && warp.is_empty() && way.stretch() == 1.0;
         Self { from, hop, audio, stretch: way.stretch(), way, moves, warp, stands }
     }
@@ -539,7 +636,11 @@ impl Piece {
 
     /// **The piece as the song plays it**: through the chain, with `made` for
     /// its notes' new pitches.
-    fn played(&self, o: &Order, analysis: &Analysis, made: &[(&PitchRegion, Arc<Vec<Patch>>)]) -> Arc<Clip> {
+    ///
+    /// Through it twice, the clip's stretch by itself the second time, as it
+    /// stands in the chain: a clip has one word for the algorithm of both,
+    /// and the whole take may have answered each of them its own.
+    fn played(&self, o: &Order, analysis: &Analysis, made: &[(&PitchRegion, Arc<Vec<Patch>>)], verdict: Verdict) -> Arc<Clip> {
         let (rate, from, to) = (self.audio.rate, self.from as u64, (self.from + self.audio.frames()) as u64);
         let own = self.analysis(analysis, to);
         let patches = Arc::new(Patches::default());
@@ -571,21 +672,18 @@ impl Piece {
         let anchors = self.moves.iter().map(|&(src, dst)| TimeAnchor { src, dst }).collect();
         let heard = Arc::new(Listened { analysis: Arc::new(own), range: o.heard.range, drifts: Drifts::default() });
         let sung = Sung::new(&heard, Plan { pitch, anchors }, &patches).map(|s| s.job(&self.audio));
-        // Whether a quantize cuts or stretches is judged by the whole take, as
-        // it is for the song.
-        let c = &o.clip;
-        let fit = crate::warp::Fit::from_key(&c.warp_fit).unwrap_or_default();
-        let clip = ArrClip {
-            start_s: 0.0,
-            offset_s: 0.0,
-            len_s: 0.0,
-            loop_s: 0.0,
-            warp_fit: if self.warp.is_empty() { c.warp_fit.clone() } else { fit.pick(&o.source).key().to_owned() },
+        let whole = ArrClip { start_s: 0.0, offset_s: 0.0, len_s: 0.0, loop_s: 0.0, warp: Vec::new(), ..o.clip.clone() };
+        let moved = ArrClip {
+            stretch: 1.0,
+            stretch_mode: verdict.moved.key().to_owned(),
             warp: self.warp.clone(),
+            warp_fit: verdict.fit.key().to_owned(),
             warp_rate: rate,
-            ..c.clone()
+            ..whole.clone()
         };
-        stretched_clip_audio(&clip, Arc::clone(&self.audio), &o.path, &mut HashMap::new(), sung.as_ref())
+        let audio = stretched_clip_audio(&moved, Arc::clone(&self.audio), &o.path, &mut HashMap::new(), sung.as_ref());
+        let stretched = ArrClip { stretch_mode: verdict.stretched.key().to_owned(), ..whole };
+        stretched_clip_audio(&stretched, audio, &o.path, &mut HashMap::new(), None)
     }
 
     fn analysis(&self, whole: &Analysis, to: u64) -> Analysis {
