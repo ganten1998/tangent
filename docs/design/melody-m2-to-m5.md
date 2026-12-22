@@ -271,9 +271,11 @@ Four parts, each with one job.
    frame, as a level: `melody::Held` has the press's own number, the track,
    the clip, the note's place in the file, and the hand's edits where a drag
    has changed the pitch. It is asked anew every frame of everything it
-   depends on (the button, the focus, the clip, the unit, the transport), so
-   no way of ending it has to be remembered. What has ended stays ended until
-   the next press.
+   depends on (the button, the focus, the clip, the note, the unit, the
+   transport), so no way of ending it has to be remembered. What has ended
+   stays ended until the next press. The note is known by its place in the
+   file: an undo under the hand that joins two notes ends the hold of either,
+   and one that only renumbers them does not.
 2. **The host makes the note** (`melody_host::hold`), on a thread of its own
    that is hired by the first hold. It composes the clip's plan with the
    hand's edits, takes the note's regions from the desk's own patches or
@@ -281,7 +283,13 @@ Four parts, each with one job.
    note through `desktop::stretched_clip_audio`, as a take of its own with an
    analysis, a plan and a quantize cut to it. What is held is therefore the
    song's note, to the bit where only its pitch was moved. A stage added to
-   that chain needs no word here. The clip's gain is in it; its fades, which
+   that chain needs no word here, unless it decides something by the whole of
+   what it is handed: a second round one note has not the take's rests in it
+   and is another material. So whether a quantize cuts or stretches, and by
+   which algorithm it and the clip's stretch go, is decided on the whole take
+   first (`Verdict`), and a clip in which the plan moves any note has its
+   quantize rendered as the plan's moves, wherever in it the held note is, as
+   the song does. The clip's gain is in it; its fades, which
    are the clip's and not a note's, are not. Until the first render of a
    press lands, and only once 60 ms have gone by, the take as recorded stands
    in for it.
@@ -289,8 +297,15 @@ Four parts, each with one job.
    the end of its steady part, and then a stretch of that part goes round:
    a whole number of periods, its two ends chosen where the waveform repeats
    itself best and laid over each other for 40 ms with weights that keep the
-   level of two signals as alike as those are, its slow swells evened out. A
-   breath, which has no period, goes on as grains of itself.
+   level of two signals as alike as those are, its slow swells evened out. It
+   goes round at the pitch the note is tuned to: the host says how far the
+   voice is from it hop by hop, and the round is read faster or slower by as
+   much, a semitone at most, the speed coming in over the fade. Read as it was
+   sung, a round out of one side of a vibrato was held up to half a semitone
+   off: 10 of 87 notes of three takes by more than 25 cents, and now none by
+   more than 3. (Choosing the place by its pitch as well was tried on the same
+   notes and changed neither that nor how long the rounds are.) A breath,
+   which has no period, goes on as grains of itself.
 4. **The engine plays it where the clip would be** (`held_note`): one voice,
    added in `render_lane` ahead of the lane's rack, so it has the rack, the
    fader, the pan, the folder, the sends and the delay compensation without
@@ -304,8 +319,10 @@ Four parts, each with one job.
 **What it does not do.** Fader and pan curves are read at the playhead, which
 stands, and not at the note's place in the song. A frozen track plays a file
 and its Melody is not to be edited, so its notes are not heard.
-A clip in a tonal stretch is held at its pitch and its length, but not always
-at its level: that stretch carries its phases on from where it began, and how
-loud a voice comes out of it hangs on all that went before. Over 47 notes of
-three takes stretched by 1.2 the held note was within a few hundredths of a
-decibel of the song's in the middle case and 2.1 dB under it in the worst.
+A clip whose stretch was set to the tonal one is held at its pitch and its
+length, but not always at its level: that stretch carries its phases on from
+where it began, and how loud a voice comes out of it hangs on all that went
+before. Over 84 notes of three takes stretched by 1.2 the held note was within
+half a decibel of the song's in four of five and 4.6 dB under it in the worst.
+Left on automatic the same takes are stretched the rhythmic way, and there it
+was within 0.15 dB in four of five and 0.7 dB under in the worst.

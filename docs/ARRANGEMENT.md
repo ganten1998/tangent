@@ -238,7 +238,8 @@ the writing.
 - **A note held down is heard** (2026-12-22). A button down on a note for a
   tenth of a second, the song standing, and the note sounds through its own
   track until the button comes up: tuned and timed as the song plays it, and
-  past its own end on a round of its steady middle. Dragged up or down, it is
+  past its own end on a round of its steady middle, at the pitch it is tuned
+  to. Dragged up or down, it is
   heard at each pitch it comes to, from where it stands; a drag in time or of
   an end goes on sounding what it was. The first click of a pair, a click
   that picks and a drag that is let go at once make no sound. L held down is
