@@ -259,7 +259,31 @@ Versions 1.x are the original Python/Qt app; 2.x is the Rust rewrite.
   instrument.** The line that names the muted tracks a take is not hearing
   left out an audio track whose MIDI clip plays through an instrument on it.
 
+- **The heart's outline is dark on every light theme.** It was dark on the
+  light themes that ship and could go nearly white, and so vanish, on a light
+  theme of your own.
+
+- **The pitch dial keeps its theme's colour.** It was the one colour the
+  settings file did not save, so after a restart it could come back in the
+  Default theme's.
+
 ### Changed
+
+- **Sixteen new themes, drawn from nature.** Half of the thirty-two are new,
+  each one a place outdoors, made to be calm to work in for hours, the
+  arrangement in dark mode first of all: Moorland, Fern, Pinewood and Lichen
+  from the hills and the woods; Stillwater, Meltwater, Causeway and Squall
+  from cold water; Daybreak, Afterglow, Dune and Nebula from the sky; Salvia,
+  Orchid and Fittonia from the garden; and Ember, which is lava. Each has its
+  own set of track colours. They take the places of Ochre, Centennial, Zinc,
+  Moss, Prism, Phosphor, Paperback, Malachite, Sodium, Lapis, Chartres,
+  Overprint, Toffee, Confetti, Lamplight and Ditto. If you are wearing one of
+  those you go on wearing it, and so does every project that names it, until
+  you pick another; choose Save Theme As... while it is on screen and it stays
+  in your menu for good. All sixteen are also in the source, in
+  `docs/retired-themes`, as files to copy into the `user themes` folder. A colour you gave a track
+  yourself does not change. A track that takes its colour from an old theme
+  now takes it from the one in its place.
 
 - **The amp has a panel, and its pedals are pedals.** The amp's window used
   to be nine rows of sliders over seven chips. It is an amp now: one strip

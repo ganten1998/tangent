@@ -347,7 +347,9 @@ The Rust app paints every role above, and more, from a named theme
 (`tangent-ui/src/theme.rs`, `factory()`). The list is an index: a saved desk
 persists the theme's position as `palette_choice`, so a theme is replaced in
 its slot and never removed or reordered. Thirty-two ship: rows 0 to 18,
-and thirteen appended on 2026-10-08 as rows 19 to 31. The page is the
+and thirteen appended on 2026-10-08 as rows 19 to 31. On 2026-12-21 sixteen
+of them (rows 5, 8, 9, 11, 14, 17, 20, 21, 22, 24, 25, 26, 28, 29, 30, 31)
+were replaced in their slots by themes drawn from nature. The page is the
 light-mode ground and the naturals; the band is the recorder; the desk is
 the insert strips. Every theme passes the sweeps in `every_theme_*` tests
 across tangent-ui, in both modes, before it ships; the designs and the
@@ -360,34 +362,42 @@ gates they answer to are `scripts/palgen.py --themes` and `--redo`.
 | 2 | Hydra | `#d6e8e4` | `#1d4a4e` | `#1c383c` | `#3fd9b8` / `#e8845c` | the owner's routing TUI, teal depths |
 | 3 | Navi | `#e0f0ff` | `#26426a` | `#192e48` | `#7f9bff` / `#40e8ff` | the owner's graph viewer, night blues |
 | 4 | Mono | `#d8d8d8` | `#3c3c3c` | `#262626` | `#888888` / `#525252` | greys, one red |
-| 5 | Ochre | `#f1ede2` | `#5a4111` | `#4a3510` | `#8ab0d8` / `#2e3a7a` | the pigment as the band; cornflower and indigo |
+| 5 | Moorland | `#dfe3da` | `#494e40` | `#3a463c` | `#c9b878` / `#9d7f9b` | hills behind hills in fog: grey-green in layers, dry grass, heather |
 | 6 | Reed | `#f3efdc` | `#424c22` | `#262b14` | `#ff8468` / `#cfe0a8` | the reed piano the app models, in avocado |
 | 7 | Sandstone | `#e0cfa8` | `#ded1b2` | `#c3ae82` | `#9a4925` / `#3a4a24` | light desk, sand (the page darkened 2026-09-18) |
-| 8 | Centennial | `#f2f1ee` | `#b6b6bc` | `#d5d5da` | `#6f5515` / `#3f4a55` | light desk, the DX7 II Centennial's silver and gold |
-| 9 | Zinc | `#e8e4ee` | `#332a45` | `#282036` | `#b9a8e0` / `#b08430` | the patina metal, and the set's only violet; brass held |
+| 8 | Stillwater | `#e9e6e2` | `#d4cdd2` | `#3a4b57` | `#35628a` / `#d0a189` | light desk, a snow-capped mountain over a flat grey lake; slate blue and autumn russet |
+| 9 | Afterglow | `#ede0e6` | `#4b4867` | `#27304e` | `#f0949c` / `#589cd4` | the sea just after sunset: slate indigo and one coral horizon |
 | 10 | Celadon | `#e2ebe6` | `#c3d4c8` | `#d2dfd5` | `#7e3a6c` / `#1e3c2e` | light desk, the glaze; plum and pine |
-| 11 | Moss | `#e4ead9` | `#2f4029` | `#26331f` | `#8fc46a` / `#b07f28` | forest, lichen, amber |
+| 11 | Fern | `#dfe4d6` | `#1c3826` | `#27372c` | `#96a374` / `#d8b465` | fronds in deep shade: green leaf, dusty sage, one straw frond |
 | 12 | Rhodes | `#efe6d2` | `#3c322a` | `#2e2620` | `#d9a441` / `#9674c0` | black tolex, cream keys, the nameplate red |
 | 13 | Copper | `#e8e2d4` | `#2c4a44` | `#233a36` | `#e08a4a` / `#6fd8c0` | verdigris and rust |
-| 14 | Prism | `#eeeef2` | `#35353c` | `#28282e` | `#38b8f0` / `#f050b0` | charcoal, one colour per control |
+| 14 | Causeway | `#eee5df` | `#614356` | `#344655` | `#eea888` / `#6fa2bf` | wet basalt columns at dawn: rose cloud, blue-grey stone, peach light |
 | 15 | Storm | `#dde3e9` | `#3d4654` | `#2e3540` | `#f5d33a` / `#2a5896` | slate and the bolt |
 | 16 | Amber | derived bone | `#2a2010` | `#201808` | `#ffb000` / `#ffe0a0` | the amber phosphor console; ground dark, `#080604` |
-| 17 | Phosphor | derived bone | `#1c2c16` | `#162212` | `#a3e048` / `#d2a36c` | the green phosphor console; ground dark, `#050705` |
+| 17 | Pinewood | `#dcd9d3` | `#0e2725` | `#424b49` | `#f3ae62` / `#92908e` | a pine wood at night: last green, silver branches, one cabin window |
 | 18 | Silverface | `#c9cdd2` | `#2a2e33` | `#1f2226` | `#1b94a6` / `#3b5a8c` | the Dual Showman's faceplate |
 | 19 | Urushi | derived bone | `#3e140c` | `#2c0e08` | `#f0c850` / `#f0502e` | a black lacquer box: cinnabar, maki-e gold, pine; ground dark, `#0a0504` |
-| 20 | Paperback | `#f5f3ee` | `#74381a` | `#5e2c14` | `#ff8a3a` / `#5a8ae0` | a paperback shelf: burnt orange stripe, cream panel, white page, series colours |
-| 21 | Malachite | `#f3ecec` | `#00543c` | `#003e2c` | `#ff86a4` / `#2fa070` | the stone's banded emerald, set off with rose quartz |
-| 22 | Sodium | derived bone | `#241b4f` | `#1a1440` | `#ff9a2a` / `#e85ad0` | a night bus at 3 a.m.: ultraviolet sky, sodium lamps, one neon sign; ground dark, `#060409` |
+| 20 | Ember | `#e4dcda` | `#3c232c` | `#3d3756` | `#f28c30` / `#7a8cc6` | lava meeting the sea at dusk: lit basalt, blue smoke, orange |
+| 21 | Salvia | `#dfecee` | `#003848` | `#063a4a` | `#4fb4e6` / `#d8762e` | blue sage by a moonlit pond: deep water, moon cyan, a butterfly's rust |
+| 22 | Nebula | `#e7e2ee` | `#232248` | `#272746` | `#e0708f` / `#3c8bad` | a rose cloud in a midnight sky: indigo, rose, a teal rim |
 | 23 | Kiln | `#f8cfb9` | `#2a1e1a` | `#201612` | `#ea5401` / `#3c6656` | a flowerpot fresh from the kiln: terracotta page, soot band, ember and glow |
-| 24 | Lapis | `#efece4` | `#232d6a` | `#1a2152` | `#8c8cff` / `#e8b640` | a Byzantine ceiling: ultramarine sky, gold-leaf stars, plaster page |
-| 25 | Chartres | derived bone | `#242838` | `#1a1c28` | `#e8577e` / `#48d890` | a rose window: cobalt-led glass with ruby, emerald and topaz in lead; ground dark, `#050505` |
-| 26 | Overprint | `#fbf7ef` | `#f9d2e0` | `#f1e9ee` | `#2f52d8` / `#f06aa0` | light desk, a two-colour riso zine: fluorescent pink, federal blue |
+| 24 | Daybreak | `#e9e2d8` | `#122537` | `#544a43` | `#f4cb8a` / `#90a3b4` | a ridge above a sea of cloud before the sun: night blue, warm grey, one amber line |
+| 25 | Fittonia | `#e1e9e7` | `#392f47` | `#1f2e3b` | `#c78fc4` / `#4f9384` | nerve plant leaves: mauve slate, teal leaf, pink and mint veins |
+| 26 | Squall | `#ebe1d0` | `#eedfd3` | `#0e3e4f` | `#24695c` / `#d4633a` | light desk, a ship under a parchment sky: deep-sea lanes, wave green, one rust pennant |
 | 27 | Woodblock | `#e9e6df` | `#004b68` | `#003a52` | `#f46a40` / `#a8cce0` | a great-wave print: Prussian blue on washi, one vermilion seal |
-| 28 | Toffee | derived bone | `#4e2d04` | `#3a2204` | `#34a078` / `#dc9038` | a 1930s cast-resin radio: butterscotch cabinet, jade dial, cherry knobs; ground dark, `#0a0604` |
-| 29 | Confetti | `#f6ecbc` | `#4e1a44` | `#3c1234` | `#2cc4b8` / `#f0587a` | an 80s Memphis sideboard: butter laminate, mulberry, teal, pink and lemon |
-| 30 | Lamplight | derived bone | `#00461f` | `#003416` | `#ffe6a8` / `#6fcf9a` | a green glass desk lamp: emerald shade, brass, oxblood leather; ground dark, `#050806` |
-| 31 | Ditto | `#f6f5f2` | `#451f59` | `#36164a` | `#9a7cff` / `#7a3aa8` | a spirit-duplicator handout: aniline violet on white copy paper |
+| 28 | Lichen | `#ebe2d8` | `#583c2a` | `#3f2c22` | `#84c3c8` / `#be8055` | pale flecks on old bark: umber and blue-green |
+| 29 | Meltwater | `#dfebec` | `#b3d8de` | `#35504f` | `#84572a` / `#3f9fae` | light desk, boulders under a glacier: thin ice, wet stone, a streak of sand |
+| 30 | Dune | `#ebe0d6` | `#5b4846` | `#392e3a` | `#a49bd6` / `#a98570` | a sand slope under a violet sky: taupe and pale violet |
+| 31 | Orchid | `#f4e2da` | `#46264e` | `#321d3c` | `#cb76b0` / `#e8a27e` | the flower lit from inside: plum, orchid pink, a peach heart |
 
 Retired by name, bytes kept in the strip table: Carbon (2026-09-02), and
 Studio, Aurora, Blueprint, Porcelain, Dusk, Iris, Nocturne (2026-09-18). A
 saved `theme_name` of any of them falls back to Default.
+
+Retired on 2026-12-21, bytes kept in the strip table: Ochre, Centennial,
+Zinc, Moss, Prism, Phosphor, Paperback, Malachite, Sodium, Lapis, Chartres,
+Overprint, Toffee, Confetti, Lamplight, Ditto. These are not in the menu or in
+the `T` cycle, but the app still knows them (`theme::retired`): a session or a
+settings file that names one opens in it. Each is also a theme file in
+`docs/retired-themes`, which puts it back in the menu when copied into the
+`user themes` folder.
