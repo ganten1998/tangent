@@ -174,6 +174,11 @@ Versions 1.x are the original Python/Qt app; 2.x is the Rust rewrite.
   up (Insert Media, Open, Load Kit) could close the whole program, with
   whatever was not saved. It now waits its turn and is acted on when the
   panel has gone.
+- **Files read in at the same moment are no longer mistaken for each
+  other.** On a Mac, opening a project reads several files at once, and two
+  that had to be converted (an MP3, a mono file, one at another sample rate)
+  could be handed the same temporary file. It was rare, and one of the clips
+  then stayed silent or played the other file's audio.
 - **An import that fails because the disk is full says so.** Bringing in a
   compressed file on a full disk ended in "ExtAudioFileWrite failed (-40)",
   and the file stayed refused after you had made room, until the project was

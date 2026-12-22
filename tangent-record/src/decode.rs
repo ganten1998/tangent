@@ -608,14 +608,7 @@ fn read_wav(path: &Path, rate: u32) -> Result<Vec<u8>, String> {
 /// padding chunk.
 #[cfg(target_os = "macos")]
 fn read_wav(path: &Path, rate: u32) -> Result<Vec<u8>, String> {
-    let stamp = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_nanos())
-        .unwrap_or(0);
-    let tmp = std::env::temp_dir().join(format!(
-        "tangent-import-{}-{stamp}.wav",
-        std::process::id()
-    ));
+    let tmp = own_file();
     // Whatever happens below, the temporary file goes away.
     struct Sweep(PathBuf);
     impl Drop for Sweep {
@@ -651,6 +644,25 @@ fn read_wav(path: &Path, rate: u32) -> Result<Vec<u8>, String> {
         });
     }
     std::fs::read(&tmp).map_err(|e| format!("the decoded file went missing ({e})"))
+}
+
+/// **A temporary file no other conversion has**, this process's or another's.
+///
+/// The process and the clock used to be the whole name, and the clock moves in
+/// steps of a microsecond: two workers of a project's crew that started
+/// together wrote, read and deleted ONE file. A clip was refused for it, or
+/// came back as another file's audio at full length. So the conversions are
+/// counted too. The clock stays, for a process that gets a dead one's number
+/// and finds a file it left.
+#[cfg(target_os = "macos")]
+fn own_file() -> PathBuf {
+    static MADE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let n = MADE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    std::env::temp_dir().join(format!("tangent-import-{}-{stamp}-{n}.wav", std::process::id()))
 }
 
 /// **Whether `afconvert` refused because the audio would not fit one WAV.**
@@ -860,6 +872,63 @@ mod tests {
         // read from the wrong offset looks like.
         let head = clip.samples[..96].iter().fold(0.0f32, |m, s| m.max(s.abs()));
         assert!(head > 0.01, "the decode started inside the header");
+    }
+
+    /// **Files converted at once each come back as themselves**, by a crew of
+    /// four as the desk has: every file here holds a level of its own, and all
+    /// of them need the converter. The names are asked first, because two that
+    /// meet are certain there and only likely in the conversions.
+    ///
+    /// Without the count in the name, 859 of the 2,000 names were taken twice.
+    /// With the names not asked, the conversions alone failed 3 runs in 10.
+    #[test]
+    #[cfg(target_os = "macos")]
+    fn files_converted_at_once_each_come_back_as_themselves() {
+        let names = std::sync::Mutex::new(std::collections::HashSet::new());
+        std::thread::scope(|s| {
+            for _ in 0..4 {
+                s.spawn(|| {
+                    let mine: Vec<PathBuf> = (0..500).map(|_| own_file()).collect();
+                    names.lock().expect("the names").extend(mine);
+                });
+            }
+        });
+        assert_eq!(names.into_inner().expect("the names").len(), 2_000, "two conversions share a file");
+
+        let dir = std::env::temp_dir().join(format!("tangent-decode-{}-at-once", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("a folder");
+        let level = |n: usize| (n + 1) as f32 / 32.0;
+        let files: Vec<PathBuf> = (0..24)
+            .map(|n| {
+                let path = dir.join(format!("{n}.wav"));
+                let data: Vec<u8> = (0..4_410 * 2).flat_map(|_| level(n).to_le_bytes()).collect();
+                std::fs::write(&path, wav_bytes(3, 2, 44_100, 32, &data, false)).expect("a file");
+                path
+            })
+            .collect();
+        let (next, wrong) = (std::sync::atomic::AtomicUsize::new(0), std::sync::Mutex::new(Vec::new()));
+        std::thread::scope(|s| {
+            for _ in 0..4 {
+                s.spawn(|| loop {
+                    let n = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    let Some(path) = files.get(n) else { break };
+                    let said = match decode(path, 48_000) {
+                        Ok(clip) => {
+                            let mid = clip.samples[clip.samples.len() / 2];
+                            if (mid - level(n)).abs() < 0.01 {
+                                continue;
+                            }
+                            format!("file {n} came back at the level of file {:.1}", mid * 32.0 - 1.0)
+                        }
+                        Err(why) => format!("file {n} was refused: {why}"),
+                    };
+                    wrong.lock().expect("the list").push(said);
+                });
+            }
+        });
+        let _ = std::fs::remove_dir_all(&dir);
+        let wrong = wrong.into_inner().expect("the list");
+        assert!(wrong.is_empty(), "{wrong:?}");
     }
 
     /// **A take as this app writes it never leaves the process.** Both
