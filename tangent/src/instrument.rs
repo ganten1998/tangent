@@ -68806,7 +68806,7 @@ mod clip_wheel {
             // Another keyboard chosen for the track, under a key held on the
             // one it had: that key's release comes from a keyboard the track
             // no longer hears.
-            let hw = std::cell::RefCell::new(None);
+            let hw = RefCell::new(None);
             let from_device = |e: &mut Engine, status: u8, vel: u8| {
                 let mut hw = hw.borrow_mut();
                 let tx = hw.get_or_insert_with(|| e.take_hw_midi().expect("the hardware ring"));
