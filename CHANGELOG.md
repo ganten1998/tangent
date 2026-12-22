@@ -256,6 +256,11 @@ Versions 1.x are the original Python/Qt app; 2.x is the Rust rewrite.
   and the sampler kept it, so a layered track came apart. All three now
   keep it. A track disarmed under a held wheel goes back to centre, and one
   armed under it starts bent.
+- **A closed laptop no longer rebuilds its audio all afternoon.** With the lid
+  shut and the interface unplugged, Tangent opened the speakers and every
+  plugin again every eighteen seconds for as long as the Mac kept waking. It
+  now knows a shut lid for what it is, and an output that keeps going quiet
+  is tried less and less often until you press something in the window.
 - **A key you are holding when a track is disarmed is let go.** On a track
   with clips it went on sounding, through Stop as well, because the track no
   longer heard the key come up. The same went for a track given another

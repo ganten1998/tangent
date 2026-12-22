@@ -35327,6 +35327,72 @@ impl SleepHold {
     }
 }
 
+/// **How soon a dead output is opened again, when opening it has not helped.**
+///
+/// A rebuild is right once and probably twice. After that the device is not
+/// coming back by being asked, and each ask costs every plugin on the desk:
+/// the log of 2026-12-12 holds five hours of it, a Mac shut in a bag with its
+/// interface left at home, the speakers opened about three hundred times and
+/// gone quiet two seconds later each time ([`SleepHold`] is there for that,
+/// and the display had not said it was asleep).
+///
+/// So the first [`Self::FREE`] rebuilds in a row come at once, as they always
+/// did, and from there each one waits twice as long as the last, from
+/// [`Self::FIRST`] up to [`Self::MOST`]. An engine that lived past
+/// [`Self::LIVED`] was a real one, and the count starts over. **So does a
+/// press or a key**: somebody is at the machine and wants sound now, and the
+/// waiting is only for a machine nobody is at.
+///
+/// Pure: fed the times, so it is tested without a device.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct RebuildPace {
+    /// When the engine that is up, or the last one, was opened.
+    born: Option<Instant>,
+    /// Engines in a row that died young.
+    short: u32,
+    /// No rebuild before this.
+    until: Option<Instant>,
+}
+
+impl RebuildPace {
+    pub const FREE: u32 = 2;
+    pub const FIRST: Duration = Duration::from_secs(10);
+    pub const MOST: Duration = Duration::from_secs(300);
+    /// Longer than the restarts take to give up on an output that never
+    /// played (`StallRecovery::TRIES` at `STALL_AFTER`, and the first stall).
+    pub const LIVED: Duration = Duration::from_secs(60);
+
+    pub fn opened(&mut self, now: Instant) {
+        self.born = Some(now);
+        self.until = None;
+    }
+
+    /// The engine went quiet and was let go. Answers how long the next open
+    /// is put off, for the log: `None` is at once.
+    pub fn died(&mut self, now: Instant) -> Option<Duration> {
+        let lived = self.born.is_none_or(|b| now.saturating_duration_since(b) >= Self::LIVED);
+        self.short = if lived { 1 } else { self.short.saturating_add(1) };
+        let wait = self
+            .short
+            .checked_sub(Self::FREE + 1)
+            .map(|n| (Self::FIRST * (1 << n.min(8))).min(Self::MOST));
+        self.until = wait.map(|w| now + w);
+        wait
+    }
+
+    /// Somebody is at the machine: the next open is not put off, and the ones
+    /// after it start from the beginning.
+    pub fn somebody(&mut self) {
+        self.short = 0;
+        self.until = None;
+    }
+
+    /// How much of the wait is left; `None` when an open may go ahead.
+    pub fn left(&self, now: Instant) -> Option<Duration> {
+        self.until.map(|u| u.saturating_duration_since(now)).filter(|d| !d.is_zero())
+    }
+}
+
 /// How long the callback count may sit still, while the stream claims to run,
 /// before the output is declared dead.
 ///
@@ -35678,6 +35744,53 @@ mod tests {
         // Awake, a stall is a stall, as it always was.
         let mut hold = SleepHold::default();
         assert_eq!(hold.judge(true, ask(false)), Wake::Stalled);
+    }
+
+    /// **An output that will not play is asked less and less often, until
+    /// somebody is there.** The afternoon of 2026-12-12: a rebuild every
+    /// eighteen seconds for five hours. Five hours of the same afternoon now
+    /// cost a rebuild every five minutes.
+    ///
+    /// Revert check, run: with no wait ever given, every one of the nine is 0.
+    #[test]
+    fn a_dead_output_is_opened_again_less_and_less_often() {
+        // What the restarts take to give up on an output that never plays.
+        let gives_up = STALL_AFTER * (u32::from(StallRecovery::TRIES) + 1);
+        assert!(gives_up < RebuildPace::LIVED);
+        let t0 = Instant::now();
+        let mut now = t0;
+        let mut pace = RebuildPace::default();
+        let mut opens = 0;
+        let mut waits = Vec::new();
+        while now < t0 + Duration::from_secs(5 * 3600) {
+            pace.opened(now);
+            opens += 1;
+            assert_eq!(pace.left(now), None);
+            now += gives_up;
+            waits.push(pace.died(now).map_or(0, |d| d.as_secs()));
+            now += pace.left(now).unwrap_or(Duration::ZERO);
+            assert_eq!(pace.left(now), None, "the wait never ends");
+        }
+        assert_eq!(waits[..9], [0, 0, 10, 20, 40, 80, 160, 300, 300]);
+        assert!(opens < 70, "{opens} opens in five hours; it was about three hundred");
+
+        // A key pressed: at once, and patient again after it.
+        pace.opened(now);
+        now += gives_up;
+        assert!(pace.died(now).is_some());
+        pace.somebody();
+        assert_eq!(pace.left(now), None);
+        pace.opened(now);
+        assert_eq!(pace.died(now + gives_up), None);
+        // An engine that played for a while and then died is a new story.
+        for _ in 0..5 {
+            pace.opened(now);
+            now += gives_up;
+            pace.died(now);
+        }
+        assert!(pace.left(now).is_some());
+        pace.opened(now);
+        assert_eq!(pace.died(now + RebuildPace::LIVED), None);
     }
 
     #[test]
@@ -68811,7 +68924,7 @@ mod clip_wheel {
             // Another keyboard chosen for the track, under a key held on the
             // one it had: that key's release comes from a keyboard the track
             // no longer hears.
-            let hw = std::cell::RefCell::new(None);
+            let hw = RefCell::new(None);
             let from_device = |e: &mut Engine, status: u8, vel: u8| {
                 let mut hw = hw.borrow_mut();
                 let tx = hw.get_or_insert_with(|| e.take_hw_midi().expect("the hardware ring"));

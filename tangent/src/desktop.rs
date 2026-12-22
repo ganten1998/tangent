@@ -235,6 +235,9 @@ struct Recorder {
     /// **A quiet output on a sleeping machine is waited on, not rebuilt**
     /// (`instrument::SleepHold`, asked where `engine_watch` is read).
     sleep_hold: crate::instrument::SleepHold,
+    /// **An output that keeps going quiet is opened again less and less
+    /// often**, until somebody touches the app (`instrument::RebuildPace`).
+    rebuild_pace: crate::instrument::RebuildPace,
     /// **Whether the chosen audio system opens and then serves nothing.**
     /// See `DeadOnArrival`: a driver that says yes and does nothing is not an
     /// error anywhere, so without this the app oscillates between silence and
@@ -6075,7 +6078,14 @@ impl DesktopApp {
                              audio) - will reopen when the device is back"
                         .to_owned(),
                 };
-                log::warn!("{why}");
+                match self.recorder.rebuild_pace.died(std::time::Instant::now()) {
+                    None => log::warn!("{why}"),
+                    Some(wait) => log::warn!(
+                        "{why}; it has kept doing that, so not before {} s from now, or a \
+                         press in the window",
+                        wait.as_secs()
+                    ),
+                }
                 self.retire_engine();
                 self.recorder.engine_error = Some(why);
                 // **No timed retries here — the reprobe thread owns recovery.**
@@ -6205,6 +6215,10 @@ impl DesktopApp {
             // the same breath as the open that ended the wait. The tester
             // read it as the wait restarting.
             && self.chore.is_none()
+            // **Nor while a dead output is being left alone.** The probe is
+            // what opens it again, so no probe is no open; the frame that
+            // ends the wait is asked for here.
+            && !self.leave_the_output_alone(ctx)
         {
             // By the SETTING, not the process-global system: on the fallback
             // the global says "platform default" while the interface being
@@ -16518,6 +16532,26 @@ impl DesktopApp {
         self.app.set_device_send_status(status);
     }
 
+    /// **A dead output that opening has not helped is being left alone**
+    /// (see `instrument::RebuildPace`). A press or a key ends the wait; the
+    /// rest of it is slept through and the frame after it asked for.
+    #[cfg(feature = "recorder")]
+    fn leave_the_output_alone(&mut self, ctx: &egui::Context) -> bool {
+        let Some(left) = self.recorder.rebuild_pace.left(std::time::Instant::now()) else {
+            return false;
+        };
+        let somebody = ctx.input(|i| {
+            i.pointer.any_pressed()
+                || i.events.iter().any(|e| matches!(e, egui::Event::Key { pressed: true, .. }))
+        });
+        if somebody {
+            self.recorder.rebuild_pace.somebody();
+            return false;
+        }
+        ctx.request_repaint_after(left);
+        true
+    }
+
     /// **Reopen the audio path when the INTERFACE moved, not when Tangent
     /// did.**
     ///
@@ -16989,6 +17023,7 @@ impl DesktopApp {
                 self.recorder.engine_retry = None;
                 self.recorder.engine_watch = crate::instrument::StallWatch::new();
                 self.recorder.stall_recovery = crate::instrument::StallRecovery::new();
+                self.recorder.rebuild_pace.opened(std::time::Instant::now());
                 // The old sender's tap came from the engine just replaced;
                 // drop it so `reconcile_reastream` takes a fresh one from this
                 // engine. Its thread stops when the socket and consumer drop.
@@ -18006,9 +18041,16 @@ impl DesktopApp {
 /// that tells such a wake from somebody sitting down: Core Graphics answers
 /// without a server round trip, and a display that is merely dimmed, or a
 /// lid shut on a desk with an external screen awake, reads as awake.
+///
+/// **Asleep, or not there to draw on.** With the lid shut and no other screen
+/// the built-in display is not dimmed, it is gone, and a display that is gone
+/// does not say it is asleep: on the afternoon of 2026-12-12 this answered
+/// "awake" for five hours and the speakers were opened three hundred times.
+/// Active is Core Graphics' word for connected, awake and drawable.
 #[cfg(all(feature = "recorder", target_os = "macos"))]
 fn machine_asleep() -> bool {
-    core_graphics::display::CGDisplay::main().is_asleep()
+    let d = core_graphics::display::CGDisplay::main();
+    d.is_asleep() || !d.is_active()
 }
 
 /// Off macOS nothing here can tell, and nothing has needed to: the stall
@@ -22113,6 +22155,7 @@ impl DesktopApp {
                 engine_error: None,
                 engine_watch: crate::instrument::StallWatch::new(),
                 sleep_hold: crate::instrument::SleepHold::default(),
+                rebuild_pace: crate::instrument::RebuildPace::default(),
                 doa: crate::instrument::DeadOnArrival::new(),
                 stall_recovery: crate::instrument::StallRecovery::new(),
                 reprobe: None,
