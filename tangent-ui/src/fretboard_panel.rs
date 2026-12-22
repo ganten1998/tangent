@@ -521,7 +521,10 @@ fn over(c: Color32, ground: Color32) -> Color32 {
 /// root would be 1.1:1. Same rule as `chord_strip::label_ink`: kept when it
 /// reads, otherwise walked off the ground (`distinct_surface_at`), and if a
 /// mid-tone ground stops that walk short, the ground's own ink.
-fn ink_on(asked: Color32, ground: Color32) -> Color32 {
+///
+/// `pub(crate)` for the mixer's chips, which are the same case: a theme role
+/// with a word on it (`mixer_panel::chip_inks`).
+pub(crate) fn ink_on(asked: Color32, ground: Color32) -> Color32 {
     use crate::recorder_panel::{contrast_ratio, distinct_surface_at, INK_DARK, INK_LIGHT};
     let asked = over(asked, ground);
     let out = distinct_surface_at(asked, ground, 4.5);

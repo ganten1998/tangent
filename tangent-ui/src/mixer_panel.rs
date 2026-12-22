@@ -3188,6 +3188,10 @@ struct Ink {
     face: Color32,
     /// The input chip, which is its own theme role — see where it is drawn.
     chip: Color32,
+    /// The word on a chip, and the quieter one that says nothing is plugged
+    /// in. Measured on the CHIP: see [`chip_inks`].
+    chip_ink: Color32,
+    chip_quiet: Color32,
     engrave: Color32,
     faint: Color32,
     track: Color32,
@@ -3210,6 +3214,23 @@ struct Ink {
     empty_ground: Color32,
     /// The hairline round that hole, measured against the hole.
     empty_edge: Color32,
+}
+
+/// **The two inks a chip's word is written in: a name, and "NO INPUT".**
+///
+/// The chip is a theme role of its own, so its ink cannot be the strip's.
+/// It was: every chip took the engraving colour of the face around it, and a
+/// theme with dark strips and a pale chip wrote cream on cream. Daybreak's
+/// input name read 1.26:1, Urushi's 1.14:1 and Hydra's 1.28:1, and the
+/// quiet word was fainter than that. Both are now measured on the chip they
+/// are printed on, and blended toward it rather than thinned, so quieter
+/// still clears 4.5:1 ([`crate::arrangement_panel::quiet`]). A chip in the
+/// dead zone, where neither ink clears, has its ink walked off it.
+fn chip_inks(chip: Color32) -> (Color32, Color32) {
+    use crate::recorder_panel::{wants_light_ink, INK_DARK, INK_LIGHT};
+    let own = if wants_light_ink(chip) { INK_LIGHT } else { INK_DARK };
+    let at = |t: f32| crate::fretboard_panel::ink_on(crate::arrangement_panel::quiet(own, chip, t), chip);
+    (at(0.15), at(0.45))
 }
 
 fn ink(view: &MixerView<'_>) -> Ink {
@@ -3243,10 +3264,13 @@ fn ink(view: &MixerView<'_>) -> Ink {
     } else {
         Color32::from_rgb(0x24, 0x20, 0x1A)
     };
+    let (chip_ink, chip_quiet) = chip_inks(view.input_chip);
     Ink {
         wood,
         face,
         chip: view.input_chip,
+        chip_ink,
+        chip_quiet,
         engrave,
         // Secondary text: pulled toward the face rather than made
         // transparent, so it reads as quieter ink on either ground instead of
@@ -3728,7 +3752,7 @@ fn strip(
             l.input_chip,
             word,
             plain((h * 0.024).clamp(7.0, 11.0)),
-            p.engrave.gamma_multiply(if v.detail.is_empty() { 0.55 } else { 0.85 }),
+            if v.detail.is_empty() { p.chip_quiet } else { p.chip_ink },
         );
     } else if !v.detail.is_empty() && !l.met.is_positive() {
         // Not under the click's chip: the click's detail IS its sound's name,
@@ -3759,7 +3783,7 @@ fn strip(
             l.folder_chip,
             "FOLDER",
             plain((h * 0.024).clamp(7.0, 11.0)),
-            p.engrave.gamma_multiply(0.85),
+            p.chip_ink,
         );
     }
     // **A BUS's chip**, the folder chip's twin: a readout of what the strip
@@ -3778,7 +3802,7 @@ fn strip(
             l.bus_chip,
             "BUS",
             plain((h * 0.024).clamp(7.0, 11.0)),
-            p.engrave.gamma_multiply(0.85),
+            p.chip_ink,
         );
     }
     // **The CLICK's own sound**, in the band a channel spends on its input
@@ -3804,7 +3828,7 @@ fn strip(
             // else.
             v.detail,
             plain((h * 0.024).clamp(7.0, 11.0)),
-            p.engrave.gamma_multiply(0.85),
+            p.chip_ink,
         );
     }
 
@@ -5536,6 +5560,58 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// **What is printed on a chip is legible on the chip.**
+    ///
+    /// The five words this desk prints on the chip role (an input's name, "NO
+    /// INPUT", "FOLDER", "BUS" and the click's sound), drawn on every theme
+    /// in both modes and read back off the shapes, so a word that goes back
+    /// to the strip's ink is caught wherever it is written. Undone (all five
+    /// in `p.engrave`, as they were), every theme but Default fails on the
+    /// input's name, Urushi at 1.14:1 and Daybreak at 1.26:1.
+    #[test]
+    fn every_theme_writes_its_chips_in_ink_the_chip_can_carry() {
+        let ctx = egui::Context::default();
+        crate::fonts::install(&ctx, crate::fonts::FontChoice::default(), None);
+        crate::fonts::apply_text_styles(&ctx);
+        let words = ["IN 7", "NO INPUT", "FOLDER", "BUS", "SHAKER"];
+        let mut bad: Vec<String> = Vec::new();
+        for t in crate::theme::factory() {
+            let mut set = crate::settings::Settings::default();
+            t.apply(&mut set);
+            let mut v = a_view();
+            v.fx_strip = set.fx_strip_color.to_color32();
+            v.input_chip = set.input_chip_color.to_color32();
+            v.wood = (set.recorder_bg_color.r, set.recorder_bg_color.g, set.recorder_bg_color.b);
+            v.strips[Column::Track(0)].detail = words[0];
+            v.strips[Column::Track(2)].is_folder = true;
+            v.strips[Column::Track(3)].kind = Some(crate::recorder::ChannelKind::Bus);
+            v.strips[CLICK].detail = words[4];
+            for dark in [false, true] {
+                v.dark_mode = dark;
+                let shapes = paint_in(&ctx, &v, rect());
+                for word in words {
+                    let inks: Vec<Color32> = shapes
+                        .iter()
+                        .filter_map(|s| match &s.shape {
+                            egui::Shape::Text(g) if g.galley.text() == word => {
+                                Some(g.galley.job.sections[0].format.color)
+                            }
+                            _ => None,
+                        })
+                        .collect();
+                    assert!(!inks.is_empty(), "{}: nobody wrote {word}", t.name);
+                    for ink in inks {
+                        let c = crate::recorder_panel::contrast_ratio(flatten(ink, v.input_chip), v.input_chip);
+                        if c < 4.5 {
+                            bad.push(format!("{} {}: {word} is {c:.2}:1", t.name, if dark { "dark" } else { "light" }));
+                        }
+                    }
+                }
+            }
+        }
+        assert!(bad.is_empty(), "words lost on their chips:\n  {}", bad.join("\n  "));
     }
 
     /// **A BYPASSED bay reads as bypassed on every theme, in both modes.**
