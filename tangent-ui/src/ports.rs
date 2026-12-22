@@ -1195,6 +1195,14 @@ pub struct PresetRow {
     /// hover. Every factory preset has one; the user's own have none unless
     /// they write it into the file.
     pub about: String,
+    /// **The category it stands under**, from its file or, for a preset the
+    /// build ships, from the build. Empty for one that has none, which is
+    /// the group [`crate::preset::YOURS`]. The rows arrive in the order the
+    /// menu shows and a step walks: the one a fresh unit opens on, then the
+    /// unit's own categories in the unit's order, then any a file brought
+    /// with it, by name, then the ones with none. So the rows of a category
+    /// always stand together. Appended at the END, append-only.
+    pub category: String,
 }
 
 /// A preset the host has read back, for the app to apply to `unit`.
