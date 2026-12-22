@@ -95686,6 +95686,7 @@ mod lane_refs_tests {
         ("view_committed", Exempt("the view, the feel and the view on show")),
         ("undo_hold", Exempt("a count of held batches")),
         ("clip_infos", Exempt("clip pictures, by clip id")),
+        ("melody_heard", Exempt("what the host heard in a clip, by clip id")),
         ("clip_marks", Exempt("attack marks, by clip id")),
         ("file_request", Exempt("a file panel request")),
         ("browsed_file", Exempt("a browsed file")),
