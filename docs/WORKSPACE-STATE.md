@@ -59,16 +59,15 @@ try is in the last column.
    figure.
 5. **Record pressed on a count-in** states the pedal and the wheel up to one
    frame of the UI late.
-6. **At buffers above 960 frames** the last few milliseconds of a recording
-   can still be missing.
-7. **What moves the interface between 44.1 and 48 kHz** is not known. The log
+6. **What moves the interface between 44.1 and 48 kHz** is not known. The log
    names the other programs running audio when it moves.
-8. **Keys**: the reed piano's Reed knob does next to nothing, and the electric
+7. **Keys**: the reed piano's Reed knob does next to nothing, and the electric
    grand's Pickup does little above a quarter. `KEYS.md` lists the tone
    model's other gaps.
-9. **Fixed-frequency operators on the DX7** bend with the rest. The hardware's
-    do not. An emulation question, not a fault anybody has heard.
-10. **LV2 plugins on Linux and FreeBSD** do not save their `state:`.
+8. **Fixed-frequency operators on the DX7** bend with the rest. Whether the
+   hardware's do has not been checked against one. An emulation question, not
+   a fault anybody has heard.
+9. **LV2 plugins on Linux and FreeBSD** do not save their `state:`.
 
 Not begun, and the owner's to ask for: drawing the bend curve in the MIDI
 editor, a bend range on the clip, per-note bend, any controller beyond the

@@ -1197,14 +1197,22 @@ struct TeeWait {
 
 #[cfg(feature = "recorder")]
 impl TeeWait {
-    /// Two and a half frames of a 60 Hz screen: two blocks of 960 frames at
-    /// 48 kHz, so a larger buffer may still leave some of its tail behind.
-    const MOST: std::time::Duration = std::time::Duration::from_millis(42);
+    /// Two blocks of the largest buffer on offer at 44.1 kHz, so no buffer
+    /// leaves any of a take's tail behind. It was 42 ms, which two blocks of
+    /// 1,024 frames already passed. A tenth of a second of the window's time
+    /// is what somebody on a 2,048 frame buffer is waiting anyway; at 256 the
+    /// wait is 13 ms.
+    const MOST: std::time::Duration = std::time::Duration::from_millis(100);
+
+    /// How long two device blocks and a little are, never past [`Self::MOST`].
+    fn span(frames: u32, rate: u32) -> std::time::Duration {
+        let blocks = 2.0 * f64::from(frames) / f64::from(rate.max(1));
+        std::time::Duration::from_secs_f64(blocks + 0.002).min(Self::MOST)
+    }
 
     fn new(e: &crate::instrument::Engine) -> Self {
         let out = e.output();
-        let blocks = 2.0 * f64::from(out.buffer_frames.unwrap_or(256)) / f64::from(out.sample_rate.max(1));
-        let wait = std::time::Duration::from_secs_f64(blocks + 0.002).min(Self::MOST);
+        let wait = Self::span(out.buffer_frames.unwrap_or(256), out.sample_rate);
         Self { until: (!e.is_offline()).then(|| std::time::Instant::now() + wait) }
     }
 
@@ -41680,6 +41688,13 @@ mod arr_identity {
         assert_eq!(naps, 20, "a device that has stopped calling was not given up on when the time was gone");
         assert!(rec.audio[0].frames == ramp(4), "the take is not what the device had handed over");
         assert!(!TeeWait::new(&e).nap(), "an engine no device calls was waited for");
+        // Every buffer on offer is waited out whole, at either rate.
+        for frames in tangent_ui::recorder::BUFFER_CHOICES {
+            for rate in [44_100, 48_000] {
+                let two = f64::from(2 * frames) / f64::from(rate);
+                assert!(TeeWait::span(frames, rate).as_secs_f64() >= two, "two blocks of {frames} at {rate} are not waited for");
+            }
+        }
         rec.close_tee(&mut bridge, Some(&mut e));
         // An input that never handed anything over.
         let (mut rec, mut e, _tx, _) = take(0);
