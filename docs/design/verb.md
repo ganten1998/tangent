@@ -511,8 +511,8 @@ the test that changes. Wet only means MIX 1, WIDTH 1, PRE-DELAY 0, LOW CUT off.
     gives, MOTION at 0. Fails: judge the end on the output instead of the lines, or do
     not wait for what is under way.
 16. **Nothing breaks it.** 280 random corners (every dial at 0 or 1) one after
-    another under noise: finite, peaks under 3 times the input's (measured 1.9; 2.9 with
-    other seeds). Not a number, infinity and 1e30 in: every sample after the last of them
+    another under noise: finite, peaks under 3 times the input's (measured 1.9; 3.1 with
+    another noise). Not a number, infinity and 1e30 in: every sample after the last of them
     is finite, and it is silent within 8 s. Fails: drop the guard.
 17. **It folds and it is stereo.** Same sound in both ears: no third octave of the
     mono sum more than 5 dB under the sides' mean (measured 4.0, Plate at 2.5 kHz).
