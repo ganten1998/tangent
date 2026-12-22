@@ -109,6 +109,17 @@ Versions 1.x are the original Python/Qt app; 2.x is the Rust rewrite.
   turn on a pedal that is off is where you left it when you switch it on. An
   echo you switch off and on again comes back empty, not with the last chord
   still in it.
+- **A new amp opens on a clean tone with a name: Front Door.** It is clean,
+  a little warm, with a breath of the amp's own spring and nothing else: the
+  seven pedals are there and off, one speaker, the microphone a little back.
+  It comes out about 4 dB under the guitar you play into it, and a hard chord
+  stays a chord. It is the first in the amp's preset menu, and it arrives
+  once in a preset folder you already have. Amps in your songs, the presets
+  you have saved and the other seventeen sound as they did. **The preset menu
+  at the foot of an effect's window now says which preset you are on**, for as
+  long as you are on it: turn a knob and the name goes, put it back or undo
+  and it returns. On the amp, Init takes you back to Front Door, pedals and
+  all, and one undo takes that back.
 
 - **Several plugins open at once.** Tangent's own plugins each open in a
   window of their own, and opening a second no longer closes the first, so
