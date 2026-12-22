@@ -65136,6 +65136,91 @@ mod tape_motor {
         assert!(grained(&mut e, &mut t, 40) > 30, "the grains did not come back once the tape was at speed");
     }
 
+    /// **A stopped transport and a stems take stand the grain render aside
+    /// too, and neither plays what the rings held.** The tone's lane at a
+    /// 512-frame grain beside the same desk with none, the motor off: rolled
+    /// for forty passes, stopped for twenty, started again from three
+    /// seconds, a stems tap armed for forty passes in the middle of that roll
+    /// and taken down again. Every pass of the speakers is the chunked desk's
+    /// to the bit, and so is every frame of the stem; while it is stopped and
+    /// while the tap is armed the lane is never served from its grain nor
+    /// rendered ahead; and either side of each it is.
+    ///
+    /// Revert checks, run: `plan_grains`' clear asked nothing of a stopped
+    /// transport failed "the stop, pass 0: the grained desk's speakers are
+    /// not the chunked one's"; asked nothing of a stems take, "a lane whose
+    /// stem is being taken was served from its grain", `left: 39`.
+    #[test]
+    fn a_stopped_transport_and_a_stems_take_empty_the_grains() {
+        let mut desks = [512.0f64, 0.0].map(|grain| {
+            let e = tone_desk(RATE, 500.0, 12.0);
+            e.set_tape_motor(false, 0.1, 0.1);
+            e.set_grain_ms(1000.0 * grain / f64::from(RATE));
+            let mut t = Transport::new();
+            t.locate(1.0);
+            t.toggle_play();
+            (e, t)
+        });
+        // One stretch of passes on both desks, the same to the bit; how many
+        // of the grained one's were ahead of the tape, and how many of the
+        // passes its lane was awake for were not the chunk's own span: from
+        // where the transport stood when the pass began, and no longer.
+        let stretch = |desks: &mut [(Engine, Transport); 2], n: usize, what: &str| -> (usize, usize, f32) {
+            let (mut ahead, mut astray, mut loudest) = (0, 0, 0.0f32);
+            for k in 0..n {
+                let [grained, chunked] = desks.each_mut().map(|(e, t)| one(e, t, PASS));
+                let r = desks[0].0.offline.as_ref().expect("an offline renderer");
+                let own = r.spine.ext.resting.contains(LANE)
+                    || r.spine.lanes[LANE].as_deref().map(Lane::peek).is_some_and(|l| {
+                        let from = if r.rest_seen.rolling { r.pos - PASS as u64 } else { r.pos };
+                        !l.skip && l.at == from && l.len == PASS
+                    });
+                astray += usize::from(!own);
+                let first = grained.out.iter().zip(&chunked.out).position(|(a, b)| a.to_bits() != b.to_bits());
+                assert_eq!(first, None, "{what}, pass {k}: the grained desk's speakers are not the chunked one's");
+                loudest = loudest.max(peak(&grained.out));
+                ahead += usize::from(grain_seen(&desks[0].0).is_some_and(|(_, a, _)| a));
+            }
+            (ahead, astray, loudest)
+        };
+        let (ahead, _, loudest) = stretch(&mut desks, 40, "rolling");
+        assert!(ahead > 30 && loudest > 0.01, "the lane was not served from its grain, or not heard, so nothing was proved");
+        for (_, t) in &mut desks {
+            t.toggle_play();
+        }
+        // The press pass itself still rolls out its fade.
+        let _ = stretch(&mut desks, 2, "the stop");
+        let (_, astray, loudest) = stretch(&mut desks, 20, "stopped");
+        assert_eq!(astray, 0, "a stopped lane was served from its grain");
+        assert_eq!(loudest, 0.0, "a stopped transport played");
+        for (_, t) in &mut desks {
+            t.locate(3.0);
+            t.toggle_play();
+        }
+        let (ahead, ..) = stretch(&mut desks, 40, "started again");
+        assert!(ahead > 30, "the grains did not come back after the stop");
+        for (e, _) in &desks {
+            e.arm_stems(&[Slot(LANE as u32)]);
+        }
+        let _ = stretch(&mut desks, 1, "the tap arming");
+        let (_, astray, _) = stretch(&mut desks, 39, "a stems take");
+        assert_eq!(astray, 0, "a lane whose stem is being taken was served from its grain");
+        let [grained, chunked] = desks.each_mut().map(|(e, _)| {
+            let mut stem = Vec::new();
+            e.drain_stems(&mut stem);
+            stem
+        });
+        assert!(peak(&chunked) > 0.01 && chunked.len() >= 39 * PASS * TAP_CHANNELS, "the stem holds nothing, so nothing was proved");
+        assert_eq!(grained.len(), chunked.len(), "the stems are not one length");
+        let first = grained.iter().zip(&chunked).position(|(a, b)| a.to_bits() != b.to_bits());
+        assert_eq!(first, None, "the grained desk's stem is not the chunked one's");
+        for (e, _) in &desks {
+            e.set_stems(false);
+        }
+        let (ahead, ..) = stretch(&mut desks, 40, "after the stems take");
+        assert!(ahead > 30, "the grains did not come back after the stems take");
+    }
+
     /// How many lanes, how many frames of look-ahead and how long a pass the
     /// way back's tests play: eight phases of a 512-frame grain at 64, two
     /// lanes to a phase, so lanes are still being brought level when the

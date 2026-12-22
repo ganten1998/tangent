@@ -164,6 +164,9 @@ Versions 1.x are the original Python/Qt app; 2.x is the Rust rewrite.
   export, or between two buffer sizes. The same part now renders the same
   to the last bit, whatever the buffer. Every preset keeps its level to
   within a quarter of a dB, and its tone.
+- **The end of an audio recording is no longer cut a moment short.** An
+  arrangement recording stopped up to one audio buffer before you did, 5 ms
+  at 256 frames. It now waits for that last buffer.
 - **Overlapping MIDI clips that start almost together glue as they play.**
   Where two clips with pitch bends started within one sample of each other,
   playback could follow one clip's wheel and glue the other's.

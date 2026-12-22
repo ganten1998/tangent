@@ -284,11 +284,13 @@ whatever its kind, and plays it through that track's instrument.
   whenever the transport stands on them, because playback never asks the
   arm — and note-offs ride an active ledger that survives a jump landing
   exactly on a note.
-- Known slack in phase 4, written down on purpose: a recorded WAV's tail
-  can be one device buffer short, because the tee drains what has arrived
-  when the record ends rather than waiting. (Capture start being
-  block-quantised was on this list too; a take is placed from the mark its
-  ring carries now, below.)
+- Known slack in phase 4, written down on purpose. (Two are off this list:
+  capture start being block-quantised, since a take is placed from the mark
+  its ring carries now, below; and a recorded WAV's tail one device buffer
+  short, since the end of a record waits for the block the device was
+  filling, two buffers at the most and never past 42 ms, `TeeWait` in
+  `desktop.rs`. At buffers past 960 frames at 48 kHz that may still leave
+  some of the tail behind.)
   - **Delay compensation is done properly, as the player hears it (the
     owner's ruling of 2026-10-19).** A desk whose plugins report a delay
     holds every track back by the longest of them (the alignment target),

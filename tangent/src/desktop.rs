@@ -1181,6 +1181,40 @@ struct Bounce {
 #[cfg(feature = "recorder")]
 const DEV_EDITOR_DELAY: std::time::Duration = std::time::Duration::from_secs(10);
 
+/// **How long the end of a record waits for its last device block**
+/// (`ArrRec::last_block`): two of them and a little, since the first may have
+/// been under way when the record ended, and never past
+/// [`TeeWait::MOST`] whatever the buffer, because it is the UI thread that
+/// waits. A device that has stopped calling costs that once and no more, and
+/// an offline engine, which nothing calls but its owner, is not waited for.
+#[cfg(feature = "recorder")]
+struct TeeWait {
+    until: Option<std::time::Instant>,
+}
+
+#[cfg(feature = "recorder")]
+impl TeeWait {
+    /// Two and a half frames of a 60 Hz screen: two blocks of 960 frames at
+    /// 48 kHz, so a larger buffer may still leave some of its tail behind.
+    const MOST: std::time::Duration = std::time::Duration::from_millis(42);
+
+    fn new(e: &crate::instrument::Engine) -> Self {
+        let out = e.output();
+        let blocks = 2.0 * f64::from(out.buffer_frames.unwrap_or(256)) / f64::from(out.sample_rate.max(1));
+        let wait = std::time::Duration::from_secs_f64(blocks + 0.002).min(Self::MOST);
+        Self { until: (!e.is_offline()).then(|| std::time::Instant::now() + wait) }
+    }
+
+    /// A millisecond passes; whether any of the wait is left.
+    fn nap(&self) -> bool {
+        let left = self.until.is_some_and(|t| std::time::Instant::now() < t);
+        if left {
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        left
+    }
+}
+
 /// One press of the red button: what has been collected since, and where it
 /// lands. `finish_arr_record` is the only way out that keeps it, and it hands
 /// the clips to whatever document is open WHEN it runs - so every road that
@@ -1375,13 +1409,33 @@ impl ArrRec {
         }
     }
 
-    /// **The tee closed**: every flag down, what was in flight drained, and
-    /// the picks the desk's again (a track that named one may give it to
-    /// another now that nothing records through it). The block the device is
-    /// filling right now is not here yet and is let go: a tail a buffer
-    /// short, not a file that arrives late.
+    /// **The block the device was filling when the record ended**, waited
+    /// for: what was played since its last one is in there and nowhere else,
+    /// so a take closed without it lost up to a buffer of its tail. Every
+    /// ring that has been handing over gets one more device block, or `nap`
+    /// says the wait is over. `nap` lets a little time pass and answers
+    /// whether there is any left ([`TeeWait`]).
+    ///
+    /// A ring that never handed anything over (a dead input) is not waited
+    /// for, and nor is one whose input was lost: neither has a last block.
+    fn last_block(&mut self, e: &mut crate::instrument::Engine, nap: &mut dyn FnMut(&mut crate::instrument::Engine) -> bool) {
+        self.drain_tee(e);
+        let block = e.output().buffer_frames.unwrap_or(256).max(1) as usize * 2;
+        let want: Vec<Option<usize>> =
+            self.audio.iter().map(|a| (!a.deaf && !a.frames.is_empty()).then(|| a.frames.len() + block)).collect();
+        while self.audio.iter().zip(&want).any(|(a, w)| w.is_some_and(|w| a.frames.len() < w)) && nap(e) {
+            self.drain_tee(e);
+        }
+    }
+
+    /// **The tee closed**: the block under way waited for
+    /// ([`Self::last_block`]), every flag down, what was in flight drained,
+    /// and the picks the desk's again (a track that named one may give it to
+    /// another now that nothing records through it).
     fn close_tee(&mut self, bridge: &mut crate::engine_bridge::Bridge, e: Option<&mut crate::instrument::Engine>) {
         if let Some(e) = e {
+            let wait = TeeWait::new(e);
+            self.last_block(e, &mut |_| wait.nap());
             e.set_capturing(&[]);
             self.drain_tee(e);
         }
@@ -11342,7 +11396,9 @@ impl DesktopApp {
             .engine
             .as_ref()
             .map_or(48_000.0, |e| f64::from(e.output().sample_rate).max(1.0));
-        rec.close_tee(&mut self.bridge, self.recorder.engine.as_mut());
+        // **Where it ended, read before the tee is closed**: closing it waits
+        // for the device's block under way (`ArrRec::last_block`), and the
+        // take ends at the press and not when that arrives.
         let end_s = self
             .recorder
             .transport
@@ -11353,6 +11409,7 @@ impl DesktopApp {
             Some(e) => (e.record_anchor(rec.anchor), Some(e.timebase().now())),
             None => (None, None),
         };
+        rec.close_tee(&mut self.bridge, self.recorder.engine.as_mut());
         let span = midi_take_span(MidiTake {
             start_s: rec.start_s,
             end_s,
@@ -41382,6 +41439,69 @@ mod arr_identity {
         assert_eq!(e.capture_dropped(), 0, "the tee dropped frames");
         assert!(rec.audio[0].frames == want, "the take is not input 40, sample for sample");
         assert_eq!(landed(&app, &rec), Some(3), "the take does not land on its track");
+    }
+
+    /// **A record that ends inside a device block waits for that block**,
+    /// and for no more than it: what was played since the last one is in
+    /// there. The block arrives on the third nap and is in the take, sample
+    /// for sample, and no fourth nap is asked for. A device that has stopped
+    /// calling is given up on when the nap says the time is gone, with the
+    /// take as it stood; an input that never handed anything over is not
+    /// waited for at all; and the wait itself is never past
+    /// [`TeeWait::MOST`], nor there for an engine no device calls.
+    ///
+    /// Revert check, run: `last_block` not waiting, as closing the tee did
+    /// not, failed "the wait did not end with the block it was for", `left:
+    /// 0`, `right: 3`.
+    #[test]
+    fn a_record_that_ends_inside_a_block_waits_for_it() {
+        const DEV: usize = 2;
+        let take = |blocks: usize| {
+            let (app, mut bridge, mut e, mut tx, _) = rig(desk(&[(3, "0", true)]), DEV);
+            let takes = ArrRec::press_takes(&app, &bridge);
+            ArrRec::open_tee(&takes.audio, &mut bridge, Some(&mut e));
+            let rec = ArrRec { start_s: 0.0, start_ns: 0, anchor: 0, hold: 0, midi: Vec::new(), audio: takes.audio };
+            let mut out = vec![0.0f32; BLOCK * 2];
+            for b in 0..blocks {
+                let _ = tx.write_chunk_uninit(BLOCK * DEV).map(|c| c.fill_from_iter(ramp_block(DEV, 0, b * BLOCK, BLOCK)));
+                e.render_offline(&mut out);
+            }
+            (rec, e, tx, bridge)
+        };
+        let ramp = |blocks: usize| -> Vec<f32> {
+            (0..blocks * BLOCK).flat_map(|f| [(f % 65_536) as f32 / 65_536.0; 2]).collect()
+        };
+        // The fifth block is under way when the record ends.
+        let (mut rec, mut e, mut tx, _) = take(4);
+        let mut naps = 0;
+        rec.last_block(&mut e, &mut |e| {
+            naps += 1;
+            if naps == 3 {
+                let _ = tx.write_chunk_uninit(BLOCK * DEV).map(|c| c.fill_from_iter(ramp_block(DEV, 0, 4 * BLOCK, BLOCK)));
+                e.render_offline(&mut vec![0.0f32; BLOCK * 2]);
+            }
+            naps < 50
+        });
+        assert_eq!(naps, 3, "the wait did not end with the block it was for");
+        assert!(rec.audio[0].frames == ramp(5), "the take does not hold the block that was under way when it ended");
+        // The device has stopped calling.
+        let (mut rec, mut e, _tx, mut bridge) = take(4);
+        let mut naps = 0;
+        rec.last_block(&mut e, &mut |_| {
+            naps += 1;
+            naps < 20
+        });
+        assert_eq!(naps, 20, "a device that has stopped calling was not given up on when the time was gone");
+        assert!(rec.audio[0].frames == ramp(4), "the take is not what the device had handed over");
+        assert!(!TeeWait::new(&e).nap(), "an engine no device calls was waited for");
+        rec.close_tee(&mut bridge, Some(&mut e));
+        // An input that never handed anything over.
+        let (mut rec, mut e, _tx, _) = take(0);
+        rec.last_block(&mut e, &mut |_| panic!("a dead input was waited for"));
+        let long = TeeWait { until: Some(std::time::Instant::now() + TeeWait::MOST) };
+        let t = std::time::Instant::now();
+        while long.nap() {}
+        assert!(t.elapsed() >= TeeWait::MOST, "the wait ended before its time");
     }
 
     /// **A record captures through a permuted, grown and shrunk desk, and
