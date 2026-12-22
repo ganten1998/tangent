@@ -312,6 +312,9 @@ fn a_hand_that_holds_something_else_lights_nothing() {
     b.app.open_midi_editor_for_test(1);
     b.frame(vec![]);
     assert!(b.app.midi_edit_on_canvas(), "the fixture's editor is not on the canvas");
+    let stop = b.at(Hit::Stop);
+    b.go(stop);
+    assert_eq!(b.shown(), Some((Hit::Stop, false)), "the editor is open, and not over it");
     b.app.midi_edit_rect = Some(b.app.last_band);
     b.go(stop);
     assert_eq!(b.shown(), None, "the editor is over it");
