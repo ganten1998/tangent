@@ -30,6 +30,10 @@ try is in the last column. The files to listen to are in
 | **The amp**: valve stages, spring, cabinet, microphone; its own panel; pedals | `design/amp-rework.md` | The owner's guitar through it. An old song that drives it hard is quieter now |
 | **Factory presets**: seventeen for the amp, each with its pedals, thirty for the keyboards, thirteen for the Analog | `design/presets-1979.md` | Ears. They were matched by measurement |
 | **Fifteen nature skins** in place of fifteen old ones, which are kept in `retired-themes/`. There were sixteen for a day: Centennial has its row back, and Moorland is in `retired-themes/` too | `spec/ui-spec.md` 15 | A look at each on the owner's screen |
+| **The transport buttons answer the hand**: a lip under the pointer, a press that goes down | `spec/ui-spec.md` 16 | A look. The knobs beside the row do not light, on purpose so far |
+| **A Melody note held down is heard**, with the mouse or L | `design/melody-m2-to-m5.md` | A long hold and a short one, on a real voice |
+| **The reed pianos' Reed knob** | `KEYS.md` | Ears, hard notes in the top octave most of all. The files are in `tangent-listen/6 reed knob` |
+| **A plugin's window is let go of while it is dragged** (macOS). The owner found the cause: without the tie to the main window and its guard there was no lag | `design/detached-windows.md` | The drag itself, a third-party window, a click on a bar without a drag |
 | **The transport buttons redrawn, and a border round each theory view** (Theory > Hide Theory Frames has the open one back) | `spec/ui-spec.md` 16 | The same. Follow MIDI is in that menu now, one step deeper |
 | **Plugin faces, the MIDI editor and the drumpad in windows of their own** | `design/detached-windows.md` | A window server: focus, a second display, fullscreen and back, Escape, quitting with one up |
 | **A withheld microphone is out of the room** through a folder, a bus or a track whose rack delays | `design/withheld-folder-residue.md` | The owner's own desk, monitoring off |
@@ -46,9 +50,8 @@ try is in the last column. The files to listen to are in
    late only past its whole length, and the system gives up at about 94.5
    percent of it.
 
-   So the log line was made to say what held the block up, and that is the
-   whole of what has been done about them. `blockwatch.rs` is the record a
-   late callback leaves and the words made of it. After
+   So the log line was made to say what held the block up. `blockwatch.rs` is
+   the record a late callback leaves and the words made of it. After
    `audio dropouts: N since this stream opened (+M just now)` the line has,
    for up to four late blocks, oldest first:
    - how long before the line it was, and how late it was called (what our own
@@ -59,7 +62,8 @@ try is in the last column. The files to listen to are in
      much was waiting;
    - the slowest bay that took over 200 us, by track, bay and the unit that was
      in it at the time, and what other such bays took;
-   - the lane pool, which reads `not measured` until the render tells it;
+   - the lane pool: how often the tracks were shared out in that block, what
+     the audio thread waited for the others, and how often its sleep ran out;
    - what the window thread was doing, and the length of the block before.
 
    Then when the system complained, the machine's load and memory and the
@@ -78,6 +82,15 @@ try is in the last column. The files to listen to are in
    lines are short, `in short until 10 minutes pass without a dropout`, with the
    number of late blocks and the verdicts. A plugin's state save over 20 ms has
    a line of its own (`plugin state:`), which names the bay as this one does.
+
+   One way for the audio thread to be held up was found and closed the same
+   day. While it waited for the last shared track it could hand its core to any
+   program on the Mac for up to ten milliseconds. On real-time threads, old and
+   new in turns over 16,000 blocks each, the old wait did so 104 times and once
+   came back 1.4 ms after the last track was done; the new one sleeps, is woken,
+   and was never later than 0.03 ms. No block missed its time with either, so
+   this is a proven fault and not a proven cause: `rtwork.rs`, `parker.rs`. The
+   next dropout's line is what to read.
 2. **A master plugin that delays, and a tight take.** The master's racks run
    once, so a take with monitoring on holds the player as late as those racks
    make the song, and a withheld input is in the take without them. Both want
@@ -100,8 +113,12 @@ try is in the last column. The files to listen to are in
    frame of the UI late.
 6. **What moves the interface between 44.1 and 48 kHz** is not known. The log
    names the other programs running audio when it moves.
-7. **Keys**: the electric grand's Pickup does little above a quarter.
-   `KEYS.md` lists the tone model's other gaps.
+7. **Keys**: the electric grand's Pickup does little above a quarter. And a
+   hard strike on a soft treble note that still rings jumps out on the reed
+   pianos, as it always has: at C6 by up to 16 dB on Reed 200 and 8 on Reed
+   Amp, against the same strike from silence. Mending it changes how the two
+   sound as they ship, so it is the owner's to ask for. `KEYS.md` lists this
+   and the tone model's other gaps.
 8. **Fixed-frequency operators on the DX7** bend with the rest. Whether the
    hardware's do has not been checked against one. An emulation question, not
    a fault anybody has heard.

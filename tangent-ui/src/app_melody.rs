@@ -239,6 +239,13 @@ impl TangentApp {
     /// other panels that have two are drawn.
     pub(super) fn draw_melody(&mut self, ctx: &egui::Context, ui: &mut egui::Ui) {
         self.melody_ui.rect = None;
+        // A release can be one nobody hears, as in a native drag or under the
+        // cover of a long job, and a note would go on without a hand on it.
+        if self.hand_is_provably_up() {
+            if let Some(p) = self.melody_ui.panel.as_mut() {
+                p.no_button_is_down();
+            }
+        }
         if self.melody_windowed() {
             self.show_melody_window(ctx);
         } else if self.melody_on_canvas() {
@@ -247,7 +254,9 @@ impl TangentApp {
             // Asked with the panel out: it answers for itself in there, and
             // what is wanted is whether anything stands over it.
             let p = self.melody_ui.panel.take();
-            let live = self.menu_state.is_none() && !self.menu_ate_press && !self.dialog_blocks_pointer(ctx);
+            // Nor is it anybody's under the cover, which keeps the button's
+            // and the keys' releases from it too.
+            let live = self.menu_state.is_none() && !self.menu_ate_press && !self.splash_up && !self.dialog_blocks_pointer(ctx);
             self.melody_ui.panel = p;
             let frame = Frame { live, keys: false, paired: self.primary_paired, reader: self.reader_mode(), window: false };
             self.melody_ui.rect = r.is_positive().then_some(r);

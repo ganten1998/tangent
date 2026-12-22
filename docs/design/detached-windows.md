@@ -462,13 +462,10 @@ buttons, in a window of a class that is ours, takes the window in hand. `tangent
 windows a class of their own for that (`TangentEditorWindow`), because
 `NSWindow` is shared with the plugins.
 
-By hand, to tell them apart. A build from before this section answers the most:
-
-- `TANGENT_CHILD_WINDOWS=0` leaves every face floating and unguarded. If the
-  faces drag well then, it was the child relation or its guard.
-- Melody's window dragged with a face open beside it. If Melody's window lags
-  then, and not alone, it is the passes.
-- `TANGENT_MOVE_HOOK=0`, from this section on, brings the pass a step back.
+By hand, on a build that has this section in it: whether a face now drags as
+Melody's window does, which nobody has tried yet. If one still lags,
+`TANGENT_CHILD_WINDOWS=0` says whether the tie is to blame after all, and
+`TANGENT_MOVE_HOOK=0` brings the pass a step back.
 
 On Windows and Linux nothing changed: a face there floats by its window level
 and is nobody's child, and the hand is not known (`Gesture::mouse_known`), so
