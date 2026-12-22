@@ -128,6 +128,13 @@ pub const TABLES: &[Table] = &[
         categories: &crate::units::amp_presets::CATEGORIES,
         sounds: amp_sounds,
     },
+    Table {
+        owns: |unit| unit == crate::builtin_fx::PHASER_PATH,
+        before_the_stamp: &[],
+        start: Some(crate::units::phaser_presets::START),
+        categories: &crate::units::phaser_presets::CATEGORIES,
+        sounds: phaser_sounds,
+    },
 ];
 
 /// The preset a fresh `unit` opens on, as its file ships, or nothing for a
@@ -213,6 +220,26 @@ fn analog_sounds() -> Vec<Sound> {
             values: f.values().into_iter().map(|(s, v)| (s.to_owned(), f64::from(v))).collect(),
             state: Vec::new(),
             start: false,
+        })
+        .collect()
+}
+
+fn phaser_sounds() -> Vec<Sound> {
+    let spec = crate::builtin_fx::spec_for(crate::builtin_fx::PHASER_PATH).map_or(&[][..], |spec| spec.params);
+    crate::units::phaser_presets::FACTORY
+        .iter()
+        .map(|f| {
+            let d = &f.dials;
+            let dials = [d.rate, d.depth, d.feedback, d.stages, d.stereo, d.mix];
+            Sound {
+                unit: crate::builtin_fx::PHASER_PATH.to_owned(),
+                name: f.name,
+                category: f.category,
+                about: f.about,
+                values: spec.iter().zip(dials).map(|(p, v)| (p.symbol.to_owned(), f64::from(v))).collect(),
+                state: Vec::new(),
+                start: f.name == crate::units::phaser_presets::START,
+            }
         })
         .collect()
 }
@@ -347,7 +374,7 @@ mod tests {
     /// nothing; and a unit that ships none has no folder made for it.
     #[test]
     fn a_fresh_folder_gets_every_preset_whole_and_once() {
-        for unit in [ANALOG, AMP, "keys:3"] {
+        for unit in [ANALOG, AMP, crate::builtin_fx::PHASER_PATH, "keys:3"] {
             let dir = scratch(&format!("fresh-{}", unit.trim_start_matches('@').replace(':', "-")));
             let ships = all(unit);
             assert_eq!(seed(unit, &dir), ships.len());
