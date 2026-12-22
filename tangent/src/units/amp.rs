@@ -1972,8 +1972,9 @@ mod tests {
 
     /// **What the amp costs**: under 1 % of a 256-frame block at 48 kHz, 53
     /// microseconds, at its defaults on the machine this is built on. The
-    /// unit it replaced took 2.5 there. Lower the bar as it gets cheaper,
-    /// never raise it.
+    /// unit it replaced took 2.5 there. It wants the machine to itself: with
+    /// a compiler on every core the clock drops by a quarter and it reads 58.
+    /// Lower the bar as it gets cheaper, never raise it.
     #[test]
     #[ignore = "a bench: run it by hand in release with --ignored --nocapture"]
     fn the_amp_costs_what_its_budget_says() {

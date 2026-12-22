@@ -82,6 +82,64 @@ What must be true, each a test with the number in it:
 - Cost is measured before and after with the units' bench, in release, and
   stays under 1 % of a 256-frame block at 48 kHz on the build machine.
 
+### What was built, and what it measures
+
+The sound is `units/amp.rs` with four files beside it: `valve.rs` (the
+triodes, the inverter and output pair, the supply), `spring.rs` (the tank),
+`cab.rs` (the speaker as a load, the cabinet and its microphone) and
+`halfband.rs` (up and down in rate). Each file's header says where its
+numbers come from. The scorecards print everything below:
+`cargo test --release -p tangent --bin tangent -- --ignored --nocapture scorecard the_amp_costs`.
+
+**Levels.** Digital full scale is 0.34 V at the jack, so a guitar recorded
+straight in with its strums near -6 dBFS is a guitar of 170 mV. The output
+pair gives out about 8 dB under full scale, and turning the volume up does not
+move that. A quiet signal comes out as loud as it did from the old amp, so
+full volume is about 6 dB over the default and no more.
+
+| sine | defaults, line out | full volume |
+|------|--------------------|-------------|
+| -18 dBFS, 110 / 220 / 1000 Hz | 1.03 / 0.43 / 0.49 % | 2.5 / 1.0 / 0.9 % |
+| -12 dBFS | 2.3 / 1.0 / 1.0 % | 17 / 3.2 / 2.7 % |
+| -6 dBFS  | 16 / 3.1 / 2.7 % | 35 / 11 / 8.8 % |
+
+At the defaults and -18 dBFS that is second harmonic (1.0 / 0.42 / 0.49 %)
+with a third of 0.25 / 0.06 / 0.03 %. **A -18 dBFS sine does not break up at
+full volume, it only warms**: the break-up starts near -12. Making it start
+sooner would mean an old session coming back louder or dirtier.
+
+**Nothing folds.** 5 kHz at full scale, volume and treble up: the worst
+product is 60.6 dB under the note at 44.1 kHz, 62.0 at 48 and 63.8 at 96, all
+with the spring and the cabinet in; line out, 64 and better. Three curves are
+read by their means over each step rather than by their values to get there.
+
+**In time.** The supply is 450 ohms into 75 uF, 34 ms either way. A held note
+gives 0.2 dB when clean and 1.3 at the worst. After 30 dB too much, the grids
+let a quiet note back to its own level in 0.35 s. The tank falls 60 dB in
+2.2 s; its first arrival is 37 ms after the click at the bottom and 46 at
+3.6 kHz.
+
+**Latency** is 4 frames at 44.1, 48, 88.2 and 96 kHz and 2 at 192, whatever
+the dials say, and a bypassed amp keeps it. The circuit runs at 176 to 192 kHz
+with a recursive halfband pair each way, whose delay is not the same at every
+frequency; the figure is the low end's, and 6 kHz is within a quarter of a
+frame of it.
+
+**Cost**, a 256-frame block at 48 kHz on the build machine: 47 us at the
+defaults (0.89 %), against 2.5 for the old amp. It is 40 with the spring and
+the cabinet out, 50 with the vibrato on, and 59 (1.1 %, over the bar) with
+every dial moving at once. Those are with the machine nearly free; with a
+compiler on every core its clock drops by a quarter and the defaults read 58.
+Closing the bar's last corner means solving the tone stack less often than
+every 32 frames while a tone knob moves.
+
+**Not from a data sheet but by ear or by judgment**: what full scale is worth
+at the jack and where the rail sits under it; 9.5 dB of feedback; the supply's
+450 ohms and 75 uF; the pair's idle; the spring's three trip times, its decay
+and where its driver gives out; how loud the Reverb dial's top is; the
+cabinet's section frequencies and depths, and how far apart the two cones'
+tolerances are.
+
 ## The panel (lane amp-face)
 
 **An amp, drawn in Tangent's own hand**: flat, ink on the surface, the
