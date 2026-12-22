@@ -88,6 +88,7 @@
 //! See `docs/RECORDER-PLAN.md` §5.
 
 use crate::fonts;
+use crate::moulded::{self, Cast, Mat, Sil};
 use crate::recorder::{
     DEFAULT_BPM,
     gain_text, gain_to_fader, timecode, DeviceLabel, ExportSpec, Level, Meters,
@@ -3561,17 +3562,12 @@ pub fn draw(painter: &Painter, rect: Rect, view: &RecorderView<'_>, s: &Settings
     let l = Layout::new(rect, view);
 
     draw_preview(painter, &l, view, &p);
-    draw_transport(painter, &l, view, &p);
-    draw_capture(painter, l.capture, view.state.is_active(), &p);
-    draw_folder(painter, l.project, &p);
+    draw_row(painter, &l, view, &p);
     draw_meter(painter, l.meter, view.meters, &p);
     draw_monitor(painter, &l, view, &p);
     // AFTER the monitor, which fills the LCD's face: the take's readout is
     // drawn on its glass.
     draw_readout(painter, &l, view, &p);
-    if !l.rolling {
-        draw_cog(painter, l.setup, &p);
-    }
     // In both layouts now - see `fill_faders`. `draw_knob` draws nothing in a
     // NOTHING rect, which is what an export leaves.
     draw_tempo(
@@ -3595,7 +3591,7 @@ pub fn draw(painter: &Painter, rect: Rect, view: &RecorderView<'_>, s: &Settings
     // the same one the compositor calls, so the border was burned into every
     // take. It rings the window now, from `TangentApp::paint`, which the
     // compositor never calls — see the comment there. A running take reads
-    // from the lit cassette (`draw_capture`).
+    // from the lit cassette (`Row::cassette`).
 }
 
 /// A control's chrome: a filled box with a hairline, so a thing you can click
@@ -3881,107 +3877,64 @@ fn draw_camera(
     painter.rect_stroke(r, 0.0, Stroke::new(1.0_f32, p.line), StrokeKind::Inside);
 }
 
-fn draw_transport(painter: &Painter, l: &Layout, view: &RecorderView<'_>, p: &Palette) {
-    // **Lit while a Play waits on a count's downbeat too.** Pressed during a
-    // count-in, Play starts the song on the downbeat, and a triangle left dark
-    // until then read as a press that had not registered. The Pause lit with
-    // it is the one that takes it back.
-    let playing = view.playing || view.play_pending;
-    if l.play.is_positive() {
-        // **The same kind of thing as record and stop**: a filled shape with a
-        // hairline, at the transport's own size — not a labelled row. A
-        // triangle of the record button's visual weight: an equilateral
-        // triangle of side D is 43% of the circle's ink, so it is drawn on the
-        // full rect where the square is inset.
-        let r = l.play;
-        let c = r.center();
-        let h = r.height() * 0.5;
-        let w = r.width() * 0.44;
-        // The triangle, lit while the transport rolls — PAUSE is its own
-        // button now, so this one never changes shape.
-        painter.add(egui::Shape::convex_polygon(
-            vec![
-                Pos2::new(c.x - w * 0.7, c.y - h),
-                Pos2::new(c.x - w * 0.7, c.y + h),
-                Pos2::new(c.x + w * 1.1, c.y),
-            ],
-            if playing {
-                PLAY_GREEN
-            } else {
-                toward(PLAY_GREEN, p.bg, 0.35)
-            },
-            Stroke::new(1.5_f32, p.line),
-        ));
-    }
-    if l.record.is_positive() {
-        let c = l.record.center();
-        let rad = l.record.width() * 0.5;
-        // Dimmed at rest and full red while the arrangement RECORDS — the
-        // same grammar as the play triangle, which is how one row says
-        // which of its machines is live.
-        let fill = if view.arr_recording {
-            p.rec
-        } else {
-            toward(p.rec, p.bg, 0.35)
-        };
-        painter.circle_filled(c, rad, fill);
-        painter.circle_stroke(c, rad, Stroke::new(1.5_f32, p.line));
-    }
-    // The two glyphs sit in rects of the SAME size — and that alone did not
-    // make them look the same size, which is the part the first attempt got
-    // wrong. The circle fills its rect; the square was inset another 9%, so it
-    // was 82% of the circle's diameter and read as the smaller control.
-    //
-    // A square of side D beside a circle of diameter D looks BIGGER, because it
-    // is 27% more ink. Equal AREA is the honest match: side = D * sqrt(pi)/2 =
-    // 0.886 D, which is the inset used below.
-    if l.pause.is_positive() {
-        // Two bars, the sign everything uses — dimmed like the resting
-        // triangle, in its green so the pair read as one machine.
-        let r = l.pause;
-        let c = r.center();
-        let bw = r.width() * 0.24;
-        let gap = bw * 0.7;
-        let col = toward(PLAY_GREEN, p.bg, if playing { 0.0 } else { 0.35 });
-        for side in [-1.0_f32, 1.0] {
-            painter.rect_filled(
-                Rect::from_center_size(
-                    Pos2::new(c.x + side * (gap + bw) * 0.5, c.y),
-                    Vec2::new(bw, r.height() * 0.86),
-                ),
-                1.0,
-                col,
-            );
-        }
-    }
-    if l.stop.is_positive() {
-        // Present in BOTH layouts, in the same place. A stop button that only
-        // appears once the take has started is one you have to find while your
-        // hands are on the keys.
-        //
-        // Drawn like the record button and not like a menu row: a filled shape
-        // with a hairline round it, at the same size. It used to sit inside a
-        // `control` box, which is the chrome every LABELLED row in this band
-        // wears — so the two transport buttons were not merely different sizes
-        // but different KINDS of thing.
-        //
-        // The square is inset a little because an inscribed square is 27%
-        // more ink than the circle it shares a diameter with, and equal
-        // measurements are not equal weight.
-        const STOP_INSET: f32 = (1.0 - 0.886) * 0.5;
-        let stop = l.stop.shrink(l.stop.width() * STOP_INSET);
-        // Lit while there is something for it to stop - the transport or
-        // the arrangement record. Not the take: the cassette ends that.
-        let live = view.playing || view.arr_recording;
-        painter.rect_filled(stop, 1.0, if live { p.ink } else { p.faint });
-        painter.rect_stroke(
-            stop,
-            1.0,
-            Stroke::new(1.5_f32, p.line),
-            StrokeKind::Inside,
-        );
-    }
-}
+// ── the transport row ──────────────────────────────────────────────────────
+//
+// **Record, play, stop, pause, the cassette, the folder, the cog and TAP are
+// objects**: moulded parts standing on the band under the light the knobs and
+// the pitch dial's recess are in. They were flat signs in one even outline,
+// beside a knob, two VU cards and a glass display that all look like things.
+// The shapes themselves are `moulded.rs`'s; what is here is what each sign is
+// and how bright it stands.
+
+/// How far a button at rest is dimmed into the band.
+const ROW_REST: f32 = 0.38;
+
+/// The same on a pale band. Fading a red into cream is what makes it pink, so
+/// there it fades less, and the step up to the lit colour is found by deepening
+/// that one instead. See [`sign_faces`].
+const ROW_REST_PALE: f32 = 0.26;
+
+/// How far a lit button stands off its own resting self in brightness, at the
+/// least. The row is read at arm's length and at ten points, and by people who
+/// cannot tell the red from the green: lit has to be told by more than hue.
+const LIT_STEP: f32 = 1.5;
+
+/// How far a lit button stands off the band, at the least. The cassette's
+/// floor is higher: see [`CASSETTE_LIT_FLOOR`].
+const LIT_FLOOR: f32 = 1.9;
+
+/// How far a resting button's face stands off the band, at the least. Its wall
+/// and its shadow are what the eye finds it by; this is that it is not a hole.
+const REST_FLOOR: f32 = 1.2;
+
+/// How far toward white the top of a LIT face goes on a dark band, which is
+/// what a lamp behind a coloured cap looks like. Not on a pale one, where lit
+/// means deeper and a white top would undo it.
+const LIT_TOP: f32 = 0.22;
+
+/// **Under this many device pixels a side a button gives up what is drawn ON
+/// it** - the cassette's window, the folder's second leaf, the outlines of the
+/// gear's teeth and the pause bars - and keeps its silhouette, one lit edge and
+/// its shadow. Detail two pixels wide is mud, and the smallest window on a 1x
+/// screen draws this row at ten and a half.
+const ROW_SMALL: f32 = 20.0;
+
+/// How far a button's paint may leave its own square, as a fraction of the
+/// square's side, and the least that is in points: the contact shadow, the
+/// light a lit one spills, and the hair by which the cassette and the gear
+/// stand proud of it. Everything below is sized to stay inside this, and
+/// `no_button_paints_past_its_reach` holds it there.
+#[cfg(test)]
+const ROW_REACH: (f32, f32) = (0.13, 2.5);
+
+/// The near-black moulding every knob on the panel is made of.
+const MOULDING: Color32 = Color32::from_rgb(0x14, 0x12, 0x12);
+
+/// How far the word TAP stands off the key it is printed on, at the least.
+const TAP_INK_FLOOR: f32 = 3.6;
+
+/// How far a held tempo's orange sinks into the band.
+const TAP_HELD: f32 = 0.55;
 
 /// Tape amber — the capture control's OWN colour, so it can never be
 /// mistaken for the arrangement's red.
@@ -3995,142 +3948,396 @@ const TAPE_AMBER: Color32 = Color32::from_rgb(0xC9, 0x8B, 0x3D);
 /// surface that has to read.
 const CASSETTE_LIT_FLOOR: f32 = 2.5;
 
-/// The lit plate behind the cassette: the lamp's colour faded this far into
-/// the band - a glow, not a second button.
-const CASSETTE_GLOW_T: f32 = 0.45;
-
-/// Lit body kept above and below each hub, in points - one pixel at 1x.
-const HUB_CLEAR: f32 = 1.0;
-/// The thinnest hub ring, for the hubs too small for a proper one.
-const HUB_HAIRLINE: f32 = 0.75;
-
-/// The cassette body's corner radius.
-const BODY_CR: f32 = 2.0;
-
-/// Below this side the plate's edge is left hard: a feather of a pixel only
-/// greys the edge of something this small.
-const CASSETTE_FEATHER_FROM: f32 = 12.0;
-const CASSETTE_FEATHER_MAX: f32 = 3.0;
-
-/// **The cassette's geometry, one answer for the painter and the tests.**
-///
-/// It was drawn with a 1.5-point rim and hubs of 22% of the body's height at
-/// every size - which at 10.5 points (the 100% window on a 1440-point laptop)
-/// left six or eight of the body's sixty-odd pixels showing amber: the rest
-/// was rim, hub hole and hairline. The owner's screen measured the icon's
-/// centre at 108,86,71 at rest and 115,92,72 during a take, a contrast of
-/// 1.09:1 - the take button did not "glow amber" at the size it is drawn.
-/// Colour could not fix that; the pixels had to be amber first.
-#[derive(Debug, Clone, Copy)]
-struct Cassette {
-    /// The lit plate, inside the button's own square.
-    plate: Rect,
-    plate_cr: f32,
-    /// The plate's soft edge, which also stays inside the square.
-    feather: f32,
-    body: Rect,
-    rim: f32,
-    hubs: [Pos2; 2],
-    hub: f32,
-    /// The hub's own ring, drawn INSIDE the hub: a hairline on the smallest
-    /// hubs, and none only where no hub is drawn.
-    ring: f32,
-}
-
-fn cassette(r: Rect) -> Cassette {
-    let d = r.width().min(r.height());
-    // The silhouette is unchanged.
-    let body = Rect::from_center_size(r.center(), Vec2::new(r.width() * 0.98, r.height() * 0.62));
-    // 1.05 points at the smallest button, 1.5 again from 15 points up.
-    let rim = (d * 0.1).clamp(1.0, 1.5);
-    // Never so big that a hub eats the lit body above and below it.
-    let hub = (body.height() * 0.22)
-        .min(body.height() * 0.5 - rim - HUB_CLEAR)
-        .max(0.0);
-    // Below 1.5 points a hairline, not nothing: on the light bands the
-    // resting hole is the band's own colour against a body 1.5:1 from it,
-    // and with no edge the owner's 10.5-point cassette read as a plain bar.
-    let ring = if hub >= 1.5 {
-        (hub * 0.4).min(1.0)
-    } else if hub > 0.5 {
-        HUB_HAIRLINE.min(hub)
-    } else {
-        0.0
-    };
-    let dx = body.width() * 0.24;
-    let feather = ((d - CASSETTE_FEATHER_FROM) * 0.5).clamp(0.0, CASSETTE_FEATHER_MAX);
-    let c = body.center();
-    Cassette {
-        // A centred feather ends exactly at the square's edge.
-        plate: r.shrink(feather * 0.5),
-        // Concentric with the body's own corners.
-        plate_cr: BODY_CR + (r.height() - body.height()) * 0.5,
-        feather,
-        body,
-        rim,
-        hubs: [Pos2::new(c.x - dx, c.y), Pos2::new(c.x + dx, c.y)],
-        hub,
-        ring,
-    }
-}
-
 /// The cassette's lamp colour on this band. See [`CASSETTE_LIT_FLOOR`].
 fn cassette_lit(bg: Color32) -> Color32 {
     distinct_surface_at(TAPE_AMBER, bg, CASSETTE_LIT_FLOOR)
 }
 
-/// **The cassette: dimmed at rest, and LIT - a glowing plate under it -
-/// while a take is capturing.** The play triangle's grammar, and the scope's
-/// glow-under, core-over idiom. The cassette is the only control that reaches
-/// a take, so whether one is running has to read at the smallest size the
-/// row is drawn. See [`Cassette`].
-fn draw_capture(painter: &Painter, r: Rect, active: bool, p: &Palette) {
-    if !r.is_positive() {
-        return;
+/// **A button's face on this band, at rest and lit.**
+///
+/// Lit is the colour itself, moved only where the band would swallow it; rest
+/// is that colour dimmed into the band. The two have to stand [`LIT_STEP`]
+/// apart, and which of them gives way where they do not depends on the band.
+/// On a dark one it is the resting face, because green and red and amber mean
+/// one thing everywhere in the app and lifting them toward white loses that.
+/// On a pale one it is the lit face, which deepens: fading the resting one
+/// further is how a record button turns into a pink disc.
+fn sign_faces(c: Color32, bg: Color32) -> (Color32, Color32) {
+    let mut lit = if c == TAPE_AMBER { cassette_lit(bg) } else { distinct_surface_at(c, bg, LIT_FLOOR) };
+    let dark = wants_light_ink(bg);
+    let from = if dark { ROW_REST } else { ROW_REST_PALE };
+    // Not so far that its brightness is the band's. A green on a mid grey is
+    // told from it by hue alone, and that is the one thing no button here is
+    // told by.
+    let mut rest = distinct_surface_at(toward(c, bg, from), bg, REST_FLOOR);
+    if !dark {
+        // To a third of the way to black and no further: past that a red lamp
+        // is a brown one.
+        let own = lit;
+        for i in 1..=12_u8 {
+            if contrast_ratio(lit, rest) >= LIT_STEP {
+                break;
+            }
+            lit = toward(own, Color32::BLACK, f32::from(i) * 0.03);
+        }
     }
-    let g = cassette(r);
-    let lit = cassette_lit(p.bg);
-    let glow = toward(lit, p.bg, CASSETTE_GLOW_T);
-    if active {
-        // The button's own square, lit, first - so the cassette sits on it.
-        painter.add(
-            egui::epaint::RectShape::filled(g.plate, g.plate_cr, glow).with_blur_width(g.feather),
+    for i in 1..=20_u8 {
+        if contrast_ratio(lit, rest) >= LIT_STEP {
+            break;
+        }
+        rest = distinct_surface_at(toward(c, bg, from + f32::from(i) * 0.02), bg, REST_FLOOR);
+    }
+    (rest, lit)
+}
+
+/// TAP's key, its collar and its word on this band. See [`Row::tap`].
+struct TapInk {
+    key: Color32,
+    collar: Color32,
+    word: Color32,
+}
+
+fn tap_ink(bg: Color32, held: bool) -> TapInk {
+    let (key, word) = if wants_light_ink(bg) {
+        // **The knob beside it, the other way round**: the tempo's orange round
+        // the knobs' own near-black. A little of the band in the black, as far
+        // as the word on it can spare.
+        let key = (0..=5_u8)
+            .map(|i| toward(MOULDING, bg, 0.25 - f32::from(i) * 0.05))
+            .find(|&k| contrast_ratio(k, TEMPO_CAP) >= TAP_INK_FLOOR)
+            .unwrap_or(MOULDING);
+        (key, distinct_surface_at(TEMPO_CAP, key, TAP_INK_FLOOR))
+    } else {
+        // On a pale band that key is a black slab, eleven to one off the band
+        // and the heaviest thing in the row by far. There it is the band's own
+        // colour, lifted, with the word deepened until it reads.
+        let key = toward(bg, Color32::WHITE, 0.30);
+        (key, distinct_surface_at(TEMPO_CAP, key, TAP_INK_FLOOR))
+    };
+    let sink = if held { TAP_HELD } else { 0.0 };
+    TapInk { key, collar: toward(TEMPO_CAP, bg, sink), word: toward(word, bg, sink) }
+}
+
+/// The row being drawn: one mesh, and the measures every part in it shares.
+/// `d` is the side of the square the layout gives each button.
+struct Row<'a> {
+    cast: Cast,
+    p: &'a Palette,
+    d: f32,
+    wall: f32,
+    chamfer: f32,
+    /// How far a part's shadow reaches, or its light.
+    reach: f32,
+    shadow: Color32,
+}
+
+impl<'a> Row<'a> {
+    fn new(cast: Cast, p: &'a Palette, d: f32) -> Self {
+        let px = cast.px();
+        Self {
+            p,
+            d,
+            // Points while there are points to spend, one pixel when there are
+            // not: a wall half a pixel wide is a grey blur round the part.
+            wall: (d * 0.055).max(px),
+            chamfer: (d * 0.085).max(px),
+            // The floor has the last word and this is not a `clamp`: a window
+            // zoomed out has pixels wider than the ceiling, and `clamp` panics
+            // where the two have crossed.
+            reach: (d * 0.06).min(1.6).max(px.max(0.9)),
+            shadow: moulded::shadow_on(p.bg, 1.45),
+            cast,
+        }
+    }
+
+    fn small(&self) -> bool {
+        self.d / self.cast.px() < ROW_SMALL
+    }
+
+    /// What the button in colour `c` is made of.
+    fn mat(&self, c: Color32, lit: bool) -> Mat {
+        let bg = self.p.bg;
+        let (rest, on) = sign_faces(c, bg);
+        if lit {
+            let m = Mat::new(on, moulded::step(on, Color32::BLACK, 2.2), 1.45, 1.06);
+            return if wants_light_ink(bg) { m.glowing(LIT_TOP) } else { m };
+        }
+        // **The wall stands a little under the BAND** where the part is lighter
+        // than the band, and so a dark red and a pale grey get the same outline.
+        // Measured from the face alone, record got a black line round it and
+        // the cog a grey one.
+        let depth = if luminance(rest) > luminance(bg) {
+            (contrast_ratio(rest, bg) * 1.4).min(3.4)
+        } else {
+            3.0
+        };
+        Mat::new(rest, toward(moulded::step(rest, Color32::BLACK, depth), bg, 0.12), 1.45, 1.12)
+    }
+
+    /// The shadow a part stands in, or the light it throws while it is lit.
+    fn seat(&mut self, s: &Sil, light: Option<Color32>) {
+        match light {
+            Some(c) => self.cast.soft(s, self.reach * 1.25, 0.0, c.gamma_multiply(0.36)),
+            None => self.cast.soft(s, self.reach, self.reach * 0.5, self.shadow),
+        }
+    }
+
+    fn part(&mut self, s: &Sil, m: &Mat) {
+        self.cast.part(s, m, self.wall, self.chamfer, 0.0);
+    }
+
+    /// `w` by `h` of the button's square about `c`, its edges on whole pixels.
+    fn sit(&self, c: Pos2, w: f32, h: f32) -> Rect {
+        moulded::snap(Rect::from_center_size(c, Vec2::new(w, h) * self.d), self.cast.px())
+    }
+
+    fn record(&mut self, r: Rect, lit: bool) {
+        let m = self.mat(self.p.rec, lit);
+        let s = Sil::circle(r.center(), self.d * 0.5, self.cast.px());
+        self.seat(&s, lit.then_some(m.face));
+        self.part(&s, &m);
+    }
+
+    fn play(&mut self, r: Rect, lit: bool) {
+        let mut m = self.mat(PLAY_GREEN, lit);
+        if self.small() {
+            // Two of its three edges are slants, and a dark outline a pixel
+            // wide is two pixels wide on a slant.
+            m = m.walled(toward(m.wall, m.face, 0.55));
+        }
+        let (c, d) = (r.center(), self.d);
+        // Off the middle to the right, as far as a triangle's weight is off the
+        // middle of its box to the left.
+        let (left, right, half, round) = (c.x - d * 0.38, c.x + d * 0.54, d * 0.52, d * 0.05);
+        let s = Sil::poly(
+            &[
+                (Pos2::new(left, c.y - half), round),
+                (Pos2::new(right, c.y), round),
+                (Pos2::new(left, c.y + half), round),
+            ],
+            2,
+            Pos2::new(c.x - d * 0.06, c.y),
         );
+        self.seat(&s, lit.then_some(m.face));
+        self.part(&s, &m);
     }
-    let body = if active { lit } else { toward(TAPE_AMBER, p.bg, 0.4) };
-    painter.rect_filled(g.body, BODY_CR, body);
-    painter.rect_stroke(g.body, BODY_CR, Stroke::new(g.rim, p.line), StrokeKind::Inside);
-    if g.hub > 0.5 {
-        // A window in the shell shows what is behind the tape: the lit plate
-        // while a take runs, the band at rest.
-        let hole = if active { glow } else { p.bg };
-        for c in g.hubs {
-            painter.circle_filled(c, g.hub, hole);
-            if g.ring > 0.0 {
-                painter.circle_stroke(c, g.hub - g.ring * 0.5, Stroke::new(g.ring, p.line));
+
+    /// **0.90 of the square and not all of it**: a square of the record
+    /// button's own width is 27 percent more ink than the circle, and equal
+    /// measurements are not equal weight.
+    fn stop(&mut self, r: Rect, lit: bool) {
+        let m = self.mat(self.p.ink, lit);
+        let s = Sil::rect(self.sit(r.center(), 0.90, 0.90), self.d * 0.06, 2);
+        // No light round this one. It is a key and not a lamp: it goes from
+        // dimmed to full ink, and a glow in ink is a smudge on any band.
+        self.seat(&s, None);
+        self.part(&s, &m);
+    }
+
+    fn pause(&mut self, r: Rect, lit: bool) {
+        let mut m = self.mat(PLAY_GREEN, lit);
+        if self.small() {
+            m = m.walled(toward(m.wall, m.face, 0.55));
+        }
+        // The pair is placed as one thing, so the gap is a whole number of
+        // pixels and the bars are one width. Never under two pixels of gap:
+        // the light of the two bars meets in one, and the sign is a tile.
+        let (c, px) = (r.center(), self.cast.px());
+        let bar = self.sit(c, 0.32, 0.92);
+        let gap = (self.d * 0.14 / px).round().max(2.0) * px;
+        let left = ((c.x - bar.width() - gap * 0.5) / px).round() * px;
+        let bars = [left, left + bar.width() + gap]
+            .map(|x| Sil::rect(Rect::from_min_size(Pos2::new(x, bar.top()), bar.size()), self.d * 0.08, 2));
+        for s in &bars {
+            self.seat(s, lit.then_some(m.face));
+        }
+        for s in &bars {
+            self.part(s, &m);
+        }
+    }
+
+    /// **The cassette: dimmed at rest, and LIT while a take is capturing.** It
+    /// is the only control that reaches a take, so whether one is running has
+    /// to read at the smallest size the row is drawn.
+    ///
+    /// It was drawn once with a rim and two hubs that at 10.5 points left six
+    /// or eight of the body's sixty-odd pixels showing amber, and the owner's
+    /// screen read the lit button 1.09:1 off the resting one. So the amber
+    /// comes first and what is cut out of it is what is left over: see
+    /// [`Row::reels`].
+    fn cassette(&mut self, r: Rect, lit: bool) {
+        let m = self.mat(TAPE_AMBER, lit);
+        let shell = self.sit(r.center(), 1.04, 0.74);
+        let s = Sil::rect(shell, self.d * 0.09, 2);
+        self.seat(&s, lit.then_some(m.face));
+        self.part(&s, &m);
+        let dark = toward(MOULDING, m.face, 0.10);
+        let (window, hubs, hub) = self.reels(shell);
+        let holes = match window {
+            Some(w) => {
+                self.cast.flat(&Sil::rect(w, w.height() * 0.5, 3), 0.0, dark, dark);
+                m.face
+            }
+            None => dark,
+        };
+        for at in hubs {
+            self.cast.flat(&Sil::circle(at, hub, self.cast.px()), 0.0, holes, holes);
+        }
+    }
+
+    /// The window in the shell with a reel at each end of it. Too small for
+    /// that, the window goes and the two reels are holes on the pixel grid.
+    fn reels(&self, shell: Rect) -> (Option<Rect>, [Pos2; 2], f32) {
+        let (c, d, px) = (shell.center(), self.d, self.cast.px());
+        if self.small() {
+            let out = ((d * 0.22) / px).round().max(2.0) * px;
+            return (None, [-out, out].map(|x| Pos2::new(c.x + x, c.y)), (d * 0.10).max(1.1 * px));
+        }
+        let window = self.sit(c, 0.68, 0.28);
+        let out = (window.width() - window.height()) * 0.5;
+        (Some(window), [-out, out].map(|x| Pos2::new(window.center().x + x, window.center().y)), d * 0.066)
+    }
+
+    /// The folder: a tab and a body, the sign every file manager uses, in the
+    /// band's own ink. Two leaves where there is room for the line between
+    /// them; under that it is one solid shape, because the front leaf's lit
+    /// edge cuts eight pixels into two stripes that are not a folder.
+    fn folder(&mut self, r: Rect) {
+        let front = self.mat(self.p.ink, false);
+        let (d, px) = (self.d, self.cast.px());
+        let all = self.sit(r.center(), 1.0, 0.80);
+        let round = d * 0.05;
+        let shoulder = all.top() + (d * 0.14 / px).round().max(1.0) * px;
+        let (tab, slope) = (all.left() + d * 0.40, (d * 0.10).max(px));
+        let s = Sil::poly(
+            &[
+                (all.left_top(), round),
+                (Pos2::new(tab, all.top()), round),
+                (Pos2::new(tab + slope, shoulder), 0.0),
+                (Pos2::new(all.right(), shoulder), round),
+                (all.right_bottom(), round),
+                (all.left_bottom(), round),
+            ],
+            2,
+            Pos2::new(all.left() + d * 0.25, all.center().y),
+        );
+        self.seat(&s, None);
+        if self.small() {
+            self.part(&s, &front);
+            return;
+        }
+        let back = Mat::new(moulded::step(front.face, Color32::BLACK, 1.5), front.wall, 1.45, 1.05);
+        self.part(&s, &back);
+        let leaf = Rect::from_min_max(
+            Pos2::new(all.left(), all.top() + (d * 0.28 / px).round() * px),
+            all.max,
+        );
+        self.part(&Sil::rect(leaf, round, 2), &front);
+    }
+
+    /// **The cog: solid, with stubby teeth.** The first cut drew a thin ring
+    /// and ran eight long thin spokes from it out to the edge, which is a
+    /// ship's wheel; the owner said so and was right. A gear is a SOLID body
+    /// whose teeth barely stand proud of it, short and wide, bored through the
+    /// middle, and with nothing in between for a spoke to be.
+    fn cog(&mut self, r: Rect) {
+        const TEETH: usize = 8;
+        let mut m = self.mat(self.p.ink, false);
+        let (mut c, d, px) = (r.center(), self.d, self.cast.px());
+        if self.small() {
+            // Teeth two pixels wide cannot also carry an outline, and they are
+            // four teeth and four smudges unless the gear is centred ON a
+            // pixel.
+            m = m.walled(toward(m.wall, m.face, 0.75));
+            c = Pos2::new(((c.x / px).floor() + 0.5) * px, ((c.y / px).floor() + 0.5) * px);
+        }
+        let (tip, root) = (d * 0.53, d * 0.40);
+        let mut v = [(c, 0.0_f32); TEETH * 4];
+        for (i, tooth) in v.chunks_exact_mut(4).enumerate() {
+            let a = std::f32::consts::TAU * i as f32 / TEETH as f32;
+            // Half a tooth's width, in radians, at its foot and at its tip.
+            for (at, (off, rad)) in tooth.iter_mut().zip([(-0.28_f32, root), (-0.21, tip), (0.21, tip), (0.28, root)]) {
+                let (s, k) = (a + off).sin_cos();
+                at.0 = c + Vec2::new(s, -k) * rad;
             }
         }
+        let s = Sil::poly(&v, 1, c);
+        self.seat(&s, None);
+        self.part(&s, &m);
+        // Bored through: the band behind it, in the shade of the wall above.
+        let hole = Sil::circle(c, d * 0.155, px);
+        self.cast.flat(&hole, 0.0, toward(self.p.bg, m.wall, 0.6), self.p.bg);
+    }
+
+    /// The TAP key, in a collar of the tempo's own orange so that it and the
+    /// knob read as one control. Its word is the caller's: a mesh has no text.
+    fn tap(&mut self, r: Rect, ink: &TapInk) {
+        let px = self.cast.px();
+        let s = Sil::rect(moulded::snap(r, px), 3.0, 2);
+        self.seat(&s, None);
+        self.cast.part(&s, &Mat::new(ink.key, ink.collar, 1.45, 1.12), 1.25_f32.max(px), px, 0.0);
     }
 }
 
-/// The folder: a tab and a body, the sign every file manager uses —
-/// dimmed like the resting transport, in the band's own ink.
-fn draw_folder(painter: &Painter, r: Rect, p: &Palette) {
-    if !r.is_positive() {
+/// Every button of the row and the TAP key. The tempo knob is `draw_tempo`'s.
+///
+/// At rest each is dimmed toward the band; play and pause light together while
+/// the transport rolls, record while the arrangement records, stop while there
+/// is something for it to stop, the cassette while a take runs. One row says
+/// which of its machines is live, in one grammar.
+fn draw_row(painter: &Painter, l: &Layout, view: &RecorderView<'_>, p: &Palette) {
+    // The side of the row's square, from whichever button is seated: an export
+    // seats only two of them.
+    let seated = [l.record, l.play, l.stop, l.pause, l.capture].into_iter().find(Rect::is_positive);
+    let Some(d) = seated.map(|r| r.width().min(r.height())) else {
         return;
+    };
+    // **Lit while a Play waits on a count's downbeat too.** Pressed during a
+    // count-in, Play starts the song on the downbeat, and a triangle left dark
+    // until then read as a press that had not registered. The Pause lit with
+    // it is the one that takes it back.
+    let playing = view.playing || view.play_pending;
+    let mut row = Row::new(Cast::new(painter), p, d);
+    if l.record.is_positive() {
+        row.record(l.record, view.arr_recording);
     }
-    let body = Rect::from_min_max(
-        Pos2::new(r.left() + r.width() * 0.06, r.top() + r.height() * 0.30),
-        Pos2::new(r.right() - r.width() * 0.06, r.bottom() - r.height() * 0.14),
-    );
-    let tab = Rect::from_min_max(
-        Pos2::new(body.left(), r.top() + r.height() * 0.16),
-        Pos2::new(body.left() + body.width() * 0.45, body.top() + 1.0),
-    );
-    let col = toward(p.ink, p.bg, 0.35);
-    painter.rect_filled(tab, 1.0, col);
-    painter.rect_filled(body, 1.5, col);
-    painter.rect_stroke(body, 1.5, Stroke::new(1.2_f32, p.line), StrokeKind::Inside);
+    if l.play.is_positive() {
+        row.play(l.play, playing);
+    }
+    if l.stop.is_positive() {
+        // Lit while there is something for it to stop - the transport or the
+        // arrangement record. Not the take: the cassette ends that.
+        row.stop(l.stop, view.playing || view.arr_recording);
+    }
+    if l.pause.is_positive() {
+        row.pause(l.pause, playing);
+    }
+    if l.capture.is_positive() {
+        row.cassette(l.capture, view.state.is_active());
+    }
+    if l.project.is_positive() {
+        row.folder(l.project);
+    }
+    // Below its floor the teeth merge into the body and it is a smudge of a
+    // circle, so nothing is drawn at all rather than something that reads as a
+    // fault. The layout asks the same question - see `cog_fits`.
+    if !l.rolling && cog_fits(l.setup) {
+        row.cog(l.setup);
+    }
+    let tap = tap_ink(p.bg, view.tempo_held);
+    if l.tempo_tap.is_positive() {
+        row.tap(l.tempo_tap, &tap);
+    }
+    row.cast.finish(painter);
+    if l.tempo_tap.is_positive() {
+        painter.text(
+            l.tempo_tap.center(),
+            Align2::CENTER_CENTER,
+            "TAP",
+            FontId::new((l.tempo_tap.height() * 0.62).clamp(7.0, 10.0), fonts::courier()),
+            tap.word,
+        );
+    }
 }
 
 // ── the monitor ────────────────────────────────────────────────────────────
@@ -4867,7 +5074,7 @@ fn fit_label<'t>(r: Rect, choices: &[&'t str], nominal: f32) -> (&'t str, f32) {
 /// [`shade`] does. Scaling would darken a faded icon on a cream band as well as
 /// on a walnut one, and on the cream band darker is more prominent — the "off"
 /// state would shout.
-fn toward(c: Color32, bg: Color32, t: f32) -> Color32 {
+pub(crate) fn toward(c: Color32, bg: Color32, t: f32) -> Color32 {
     let f = |a: u8, b: u8| (f32::from(a) + (f32::from(b) - f32::from(a)) * t).round() as u8;
     Color32::from_rgb(f(c.r(), bg.r()), f(c.g(), bg.g()), f(c.b(), bg.b()))
 }
@@ -5703,45 +5910,6 @@ fn draw_resync(painter: &Painter, r: Rect, p: &Palette) {
         p.ink,
         Stroke::NONE,
     ));
-}
-
-/// The settings cog: the way into the take-settings popup.
-///
-/// **Solid, with stubby teeth.** The first cut drew a thin ring and ran eight
-/// long thin spokes from it out to the edge, which is a ship's wheel — the
-/// owner said so and was right. A gear is a SOLID body whose teeth barely
-/// stand proud of it: the teeth are short and wide, the hub is a hole punched
-/// through the middle, and there is nothing in between for a spoke to be.
-fn draw_cog(painter: &Painter, r: Rect, p: &Palette) {
-    if !r.is_positive() {
-        return;
-    }
-    // Below this the teeth merge into the body and it is a smudge of a circle,
-    // so nothing is drawn at all rather than something that reads as a fault.
-    // The layout asks the same question and does not seat a cog it would not
-    // draw - see `cog_fits`.
-    if !cog_fits(r) {
-        return;
-    }
-    let c = r.center();
-    let rad = r.width().min(r.height()) * 0.5;
-    // The body: most of the circle. The teeth reach from inside it to the
-    // edge, so they read as bumps ON it rather than as arms coming OFF it.
-    let body = rad * 0.74;
-    painter.circle_filled(c, body, p.ink);
-    const TEETH: u8 = 8;
-    // Wide enough that eight of them nearly meet at the rim, which is what a
-    // gear looks like; a thin one is a spoke however short it is.
-    let tooth = Stroke::new(rad * 0.34, p.ink);
-    for i in 0..TEETH {
-        let a = std::f32::consts::TAU * f32::from(i) / f32::from(TEETH);
-        let (sn, cs) = a.sin_cos();
-        let d = Vec2::new(sn, -cs);
-        painter.line_segment([c + d * (body * 0.72), c + d * rad], tooth);
-    }
-    // The hub, punched through to the band behind it. Big enough to read as a
-    // hole at sixteen points, which is the size this is actually drawn at.
-    painter.circle_filled(c, rad * 0.30, p.bg);
 }
 
 // ── the effect knobs ────────────────────────────────────────────────────────
@@ -6591,7 +6759,7 @@ const TRANSPORT_SIDE: f32 = 0.82;
 const TRANSPORT_MIN_SIDE: f32 = 10.5;
 
 /// The smallest cog worth drawing, as a radius. Below it the teeth merge into
-/// the body - see [`draw_cog`].
+/// the body - see [`Row::cog`].
 const COG_MIN_R: f32 = 5.0;
 
 /// **Whether the settings cog can be drawn in `r`.** The layout and the
@@ -7034,7 +7202,7 @@ fn draw_knob(painter: &Painter, cell: Rect, k: &Knob<'_>, p: &Palette) {
         painter.line_segment([c + d * (rad * 1.09), c + d * (rad * 1.26)], tick);
     }
     // The body: near-black, like the moulding, filling the face it was given.
-    painter.circle_filled(c, rad, Color32::from_rgb(0x14, 0x12, 0x12));
+    painter.circle_filled(c, rad, MOULDING);
     // The cap, inset, in its own colour.
     let cap = rad * 0.64;
     // A dim knob keeps its position and loses its light: the cap at a third
@@ -7080,21 +7248,6 @@ fn draw_tempo(
     // other dial wears. The box below was the odd one out on the desk,
     // and the owner asked for one language.
     draw_knob(painter, l.tempo, &tempo_knob(bpm, typing, turning, held), p);
-    // The TAP chip, wearing the tempo's own orange so the pair reads as
-    // one control. Absent when the layout could not seat it. Dimmed with the
-    // knob while the tempo is held.
-    if l.tempo_tap.is_positive() {
-        let ink = if held { toward(TEMPO_CAP, p.bg, 0.55) } else { TEMPO_CAP };
-        painter.rect_filled(l.tempo_tap, 3.0, Color32::from_black_alpha(70));
-        painter.rect_stroke(l.tempo_tap, 3.0, Stroke::new(1.0_f32, ink), StrokeKind::Inside);
-        painter.text(
-            l.tempo_tap.center(),
-            Align2::CENTER_CENTER,
-            "TAP",
-            FontId::new((l.tempo_tap.height() * 0.62).clamp(7.0, 10.0), fonts::courier()),
-            ink,
-        );
-    }
 }
 
 /// The tempo knob as the painter draws it. **Dark while the tempo is held**
@@ -9446,7 +9599,7 @@ mod tests {
     /// The owner's report: at 100% on a 1440-point screen "the tangent window
     /// spawns a bit too small and cuts off the last and arguably most
     /// important button -- the settings". It was not cut off; at 900 points
-    /// every button shrank to 9.1 and `draw_cog` refused to paint under a
+    /// every button shrank to 9.1 and the cog's painter refused to paint under a
     /// 5-point radius while the click target stayed live. Between 794 and 889
     /// points the whole send grid was refused too, and took the master, the
     /// pitch dial and the tempo knob with it (they are sized from its first
@@ -11201,102 +11354,219 @@ mod tests {
         }
     }
 
-    /// Every rect the band seats the cassette in, rolling (the take's own
-    /// row), at every width the window allows.
-    fn capture_rects() -> Vec<Rect> {
-        let mut out = Vec::new();
-        let mut w = crate::settings::MIN_WINDOW.x;
-        while w <= 2600.0 {
-            out.push(Layout::new(band(w), &rolling()).capture);
-            w += 1.0;
-        }
-        out.retain(|r| r.is_positive());
-        out
+    /// The sides the row's square is drawn at, from its floor to a large
+    /// screen's, and the two sizes of pixel it is drawn on.
+    fn row_sizes() -> impl Iterator<Item = (f32, f32)> {
+        (0..=118_u16).flat_map(|i| {
+            let d = TRANSPORT_MIN_SIDE + f32::from(i) * 0.25;
+            [(d, 1.0_f32), (d, 0.5)]
+        })
     }
 
-    /// **A hub never eats the body it sits in**, so the amber is there to
+    /// **The reels never eat the shell they sit in**, so the amber is there to
     /// light at the smallest size the row draws. At 10.5 points the old hubs
     /// and rim left six or eight pixels of amber, and the owner's screen read
     /// the take button at 108,86,71 at rest against 115,92,72 lit.
+    ///
+    /// Proof it bites: hubs at 0.18 of the square, and it names the size.
     #[test]
-    fn a_hub_never_eats_the_body_it_sits_in() {
-        let mut rects = capture_rects();
-        let mut d = TRANSPORT_MIN_SIDE;
-        while d <= 40.0 {
-            rects.push(Rect::from_min_size(Pos2::new(100.3, 50.7), Vec2::splat(d)));
-            d += 0.25;
-        }
-        for r in rects {
-            let g = cassette(r);
-            assert!(
-                g.hub <= g.body.height() * 0.5 - g.rim - HUB_CLEAR + 1e-4,
-                "at {r:?} a hub leaves less than a point of lit body above and below it"
-            );
-            assert!(
-                (g.hubs[1].x - g.hubs[0].x) - 2.0 * g.hub >= 2.0,
-                "at {r:?} the hubs leave no lit body between them"
-            );
-            assert!(
-                g.body.height() - 2.0 * g.rim >= 0.6 * g.body.height(),
-                "at {r:?} the rim is most of the body"
-            );
-            assert!(
-                r.expand(1e-3).contains_rect(g.plate.expand(g.feather * 0.5)),
-                "at {r:?} the glow leaves its own button"
-            );
-            if r.width().min(r.height()) >= 20.0 {
-                assert!(g.ring >= 0.9, "at {r:?} there is room for the hub rings and none is drawn");
+    fn the_reels_never_eat_the_shell_they_sit_in() {
+        let p = palette(&Settings::default());
+        for (d, px) in row_sizes() {
+            let row = Row::new(Cast::at_pixel(px), &p, d);
+            let at = format!("at {d} points and {px}");
+            let shell = row.sit(Pos2::new(110.3, 60.7), 1.04, 0.74);
+            let face = shell.shrink(row.wall);
+            let (window, hubs, hub) = row.reels(shell);
+            let round = |r: f32| std::f32::consts::PI * r * r;
+            let dark = window.map_or(2.0 * round(hub), |w| w.area() - 2.0 * round(hub));
+            assert!(dark <= face.area() * 0.40, "{at} the holes are {:.2} of the face", dark / face.area());
+            for c in hubs {
+                assert!(
+                    face.shrink(px * 0.75).contains_rect(Rect::from_center_size(c, Vec2::splat(hub * 2.0))),
+                    "{at} a hub reaches the shell's edge"
+                );
             }
-            // Every hub that is drawn has an edge: at rest its hole is the
-            // band's colour, 1.5:1 from the body on the light bands.
-            if g.hub > 0.5 {
-                assert!(g.ring > 0.0, "at {r:?} a hub is drawn with no ring");
-                assert!(g.ring <= g.hub, "at {r:?} the ring is wider than its hub");
+            assert!(
+                hubs[1].x - hubs[0].x - 2.0 * hub >= 1.5 * px,
+                "{at} the two reels are one hole"
+            );
+        }
+    }
+
+    type OneButton = (&'static str, fn(&mut Row<'_>, Rect, bool));
+
+    /// Each button of the row by itself.
+    const BUTTONS: [OneButton; 8] = [
+        ("record", |row, r, lit| row.record(r, lit)),
+        ("play", |row, r, lit| row.play(r, lit)),
+        ("stop", |row, r, lit| row.stop(r, lit)),
+        ("pause", |row, r, lit| row.pause(r, lit)),
+        ("cassette", |row, r, lit| row.cassette(r, lit)),
+        ("folder", |row, r, _| row.folder(r)),
+        ("cog", |row, r, _| row.cog(r)),
+        ("tap", |row, r, held| {
+            let ink = tap_ink(row.p.bg, held);
+            row.tap(r, &ink);
+        }),
+    ];
+
+    /// **No button paints further out of its own square than [`ROW_REACH`]**,
+    /// at rest or lit, at any size the row is drawn; and at every width the
+    /// window allows that leaves clear band between any two of them. A lit
+    /// button's light on the one beside it is a second button half lit.
+    ///
+    /// Proof it bites: light that reaches twice as far, and it names the
+    /// cassette at the smallest size.
+    #[test]
+    fn no_button_paints_past_its_reach() {
+        let reach = |d: f32| (d * ROW_REACH.0).max(ROW_REACH.1);
+        for t in crate::theme::factory() {
+            let mut set = Settings::default();
+            t.apply(&mut set);
+            let p = palette(&set);
+            for (d, px) in row_sizes().step_by(if t.name == "Default" { 1 } else { 23 }) {
+                for (name, draw) in BUTTONS {
+                    for lit in [false, true] {
+                        // Off the pixel grid, where the layout puts most of them.
+                        let r = Rect::from_min_size(Pos2::new(100.3, 50.7), Vec2::splat(d));
+                        let mut row = Row::new(Cast::at_pixel(px), &p, d);
+                        draw(&mut row, r, lit);
+                        let paint = row.cast.bounds();
+                        assert!(
+                            r.expand(reach(d)).contains_rect(paint),
+                            "{name} (lit {lit}) at {d} points and {px} on {} paints {paint:?}, its square is {r:?}",
+                            t.name
+                        );
+                        assert!(paint.width() > d * 0.6, "{name} is hardly drawn at {d}");
+                    }
+                }
+            }
+        }
+        let mut least = f32::MAX;
+        let mut w = crate::settings::MIN_WINDOW.x;
+        while w <= 2600.0 {
+            for view in [furnished(), furnished_rolling()] {
+                let l = Layout::new(band(w), &view);
+                let row = [l.tempo_tap, l.record, l.play, l.stop, l.pause, l.capture, l.project, l.setup];
+                let seated: Vec<Rect> = row.into_iter().filter(Rect::is_positive).collect();
+                let out = reach(l.stop.width().min(l.stop.height()));
+                for pair in seated.windows(2) {
+                    least = least.min(pair[1].left() - pair[0].right());
+                    assert!(
+                        pair[0].right() + out < pair[1].left() - out,
+                        "at {w} the paint of {:?} meets the paint of {:?}",
+                        pair[0],
+                        pair[1]
+                    );
+                }
+            }
+            w += 1.0;
+        }
+        println!("the least clear band between two of them is {least:.1} points");
+    }
+
+    /// **The band draws at every zoom the window can be put to.** Cmd with minus
+    /// and Cmd with plus are egui's own and are live here, from a fifth to five,
+    /// and a window zoomed out has pixels bigger than the points a part is
+    /// measured in. `f32::clamp` panics when its floor passes its ceiling, and
+    /// at 0.6 pixels to the point the floor of a shadow's reach had.
+    ///
+    /// Proof it bites: put that reach back in a `clamp` and it panics at every
+    /// scale under 0.63.
+    #[test]
+    fn the_band_draws_at_every_zoom() {
+        let s = Settings::default();
+        let lit = || RecorderView { playing: true, arr_recording: true, ..furnished_rolling() };
+        for scale in moulded::ZOOMS {
+            let ctx = egui::Context::default();
+            fonts::install(&ctx, fonts::FontChoice::default(), None);
+            ctx.set_pixels_per_point(scale);
+            for across in [900.0_f32, 1440.0, 2560.0] {
+                for view in [furnished(), furnished_rolling(), lit()] {
+                    let out = ctx.run(Default::default(), |ctx| {
+                        let painter = ctx.layer_painter(egui::LayerId::background());
+                        draw(&painter, band(across / scale), &view, &s);
+                    });
+                    assert_eq!(out.pixels_per_point, scale, "the test asked for another scale");
+                    let parts = moulded::vertices(&out.shapes);
+                    assert!(!parts.is_empty(), "no row at {scale}");
+                    assert!(parts.iter().all(|v| v.is_finite()), "a part is nowhere at {scale}");
+                }
             }
         }
     }
 
-    /// **The lit cassette paints nothing outside its own button** - the row's
-    /// three-point gap to its neighbours stays empty - and it IS lit: one
-    /// plate in the glow colour, soft-edged only where there is room.
+    /// **The row costs what eight signs should**: no more than a quarter over
+    /// the flat ones it replaced, which were 1115 triangles in a 900-point
+    /// window and 1353 in a laptop's.
+    ///
+    /// Proof it bites: circles held to a fiftieth of a pixel, and it fails.
     #[test]
-    fn the_lit_cassette_paints_nothing_outside_its_own_button() {
-        let ctx = egui::Context::default();
+    fn the_row_is_as_cheap_as_the_signs_it_replaced() {
         let p = palette(&Settings::default());
-        let glow = toward(cassette_lit(p.bg), p.bg, CASSETTE_GLOW_T);
-        let rects = capture_rects();
-        let smallest = *rects
-            .iter()
-            .min_by(|a, b| a.width().min(a.height()).total_cmp(&b.width().min(b.height())))
-            .unwrap();
-        let largest = *rects
-            .iter()
-            .max_by(|a, b| a.width().min(a.height()).total_cmp(&b.width().min(b.height())))
-            .unwrap();
-        for r in [smallest, largest] {
-            for active in [false, true] {
-                let out = ctx.run(egui::RawInput::default(), |ctx| {
-                    let painter = Painter::new(ctx.clone(), egui::LayerId::background(), Rect::EVERYTHING);
-                    draw_capture(&painter, r, active, &p);
-                });
-                let mut plates = 0;
-                for c in &out.shapes {
-                    assert!(
-                        r.expand(1e-3).contains_rect(c.shape.visual_bounding_rect()),
-                        "at {r:?} (active {active}) a shape leaves the button: {:?}",
-                        c.shape.visual_bounding_rect()
-                    );
-                    if let egui::Shape::Rect(rs) = &c.shape {
-                        if rs.fill == glow {
-                            plates += 1;
-                            let soft = rs.blur_width > 0.0;
-                            assert_eq!(soft, r == largest, "at {r:?} the plate's edge is soft={soft}");
-                        }
+        for (w, px, was) in [(900.0, 1.0, 1115), (1440.0, 0.5, 1353), (2560.0, 0.5, 1496)] {
+            let d = Layout::new(band(w), &idle()).stop.height();
+            let all: usize = BUTTONS
+                .iter()
+                .map(|(_, draw)| {
+                    let mut row = Row::new(Cast::at_pixel(px), &p, d);
+                    draw(&mut row, Rect::from_min_size(Pos2::new(100.0, 50.0), Vec2::splat(d)), true);
+                    row.cast.triangles()
+                })
+                .sum();
+            println!("the row at {w} ({d} points): {all} triangles, {was} before");
+            assert!(all * 4 <= was * 5, "at {w} the row is {all} triangles, and was {was}");
+        }
+    }
+
+    /// **On every theme's band, in both modes, lit is told from resting by
+    /// brightness alone**, by [`LIT_STEP`] at the least and with no exception,
+    /// for each of the four colours the row is made of; what rests is still
+    /// there to be found; and TAP can be read on its key.
+    ///
+    /// Proof it bites: leave the last loop out of `sign_faces` and six themes'
+    /// record is under the step; print TAP in the bare orange and it fails on
+    /// the pale bands.
+    #[test]
+    fn lit_is_told_from_resting_by_brightness_on_every_band() {
+        let mut bad = Vec::new();
+        let mut least = [f32::MAX; 4];
+        for t in crate::theme::factory() {
+            for dark in [false, true] {
+                let mut set = Settings::default();
+                t.apply(&mut set);
+                set.dark_mode = dark;
+                let p = palette(&set);
+                for (what, c) in [("record", p.rec), ("play", PLAY_GREEN), ("stop", p.ink), ("cassette", TAPE_AMBER)] {
+                    let (rest, lit) = sign_faces(c, p.bg);
+                    let (step, stands, shines) =
+                        (contrast_ratio(lit, rest), contrast_ratio(rest, p.bg), contrast_ratio(lit, p.bg));
+                    least = [least[0].min(step), least[1].min(stands), least[2].min(shines), least[3]];
+                    if step < LIT_STEP || stands < REST_FLOOR - 0.01 || shines < LIT_FLOOR - 0.05 {
+                        bad.push(format!(
+                            "{} dark {dark}: {what} is {step:.2}:1 lit to rest, {stands:.2}:1 at rest and \
+                             {shines:.2}:1 lit off the band",
+                            t.name
+                        ));
                     }
                 }
-                assert_eq!(plates, usize::from(active), "at {r:?} active {active}: {plates} lit plates");
+                let tap = tap_ink(p.bg, false);
+                let word = contrast_ratio(tap.word, tap.key);
+                least[3] = least[3].min(word);
+                if word < TAP_INK_FLOOR {
+                    bad.push(format!("{} dark {dark}: TAP is {word:.2}:1 on its key", t.name));
+                }
+                let held = tap_ink(p.bg, true);
+                assert!(
+                    contrast_ratio(held.word, held.key) < word && held.key == tap.key,
+                    "{}: a held TAP is not dimmer",
+                    t.name
+                );
             }
         }
+        println!("least: lit to rest, rest to band, lit to band, TAP to key: {least:.2?}");
+        assert!(bad.is_empty(), "{}", bad.join("\n"));
     }
 
     /// The stock band, and every dark factory band, keeps the owner's amber
@@ -11607,6 +11877,8 @@ mod tests {
     /// Pause that takes it back.** Play pressed during a count-in starts the
     /// song on the downbeat, and nothing on the band showed it had been
     /// pressed: the triangle stayed dark over a song about to start.
+    ///
+    /// Proof it bites: leave `play_pending` out of `draw_row` and it fails.
     #[test]
     fn a_play_waiting_on_the_downbeat_lights_the_play_triangle() {
         for pending in [false, true] {
@@ -11617,33 +11889,109 @@ mod tests {
             let r = band(1300.0);
             let l = Layout::new(r, &view);
             assert!(l.play.is_positive() && l.pause.is_positive(), "no transport at this width");
-            let shapes = band_shapes(r, &view);
-            let triangle = shapes
-                .iter()
-                .find_map(|s| match s {
-                    egui::Shape::Path(path)
-                        if path.closed
-                            && path.points.len() == 3
-                            && path.points.iter().all(|pt| l.play.expand(1.0).contains(*pt)) =>
-                    {
-                        Some(path.fill)
-                    }
-                    _ => None,
-                })
-                .expect("the play triangle is not drawn");
-            assert_eq!(triangle == PLAY_GREEN, pending, "pending {pending}: the triangle is {triangle:?}");
-            let bars: Vec<Color32> = shapes
+            let (now, rest) = (brightest(r, &view), brightest(r, &furnished()));
+            for (what, at) in [("triangle", l.play), ("pause bars", l.pause)] {
+                assert_eq!(
+                    contrast_ratio(now(at), rest(at)) >= LIT_STEP,
+                    pending,
+                    "pending {pending}: the {what} went from {:?} to {:?}",
+                    rest(at),
+                    now(at)
+                );
+            }
+        }
+    }
+
+    /// **Each machine lights its own button and no other**: the transport play,
+    /// pause and stop; the arrangement record and stop; a take the cassette.
+    /// The row is read as one line of lamps, and a lamp that follows the wrong
+    /// machine is worse than one that is out.
+    ///
+    /// Proof it bites: hand the cassette `arr_recording` and the third row
+    /// fails.
+    #[test]
+    fn each_machine_lights_its_own_button_and_no_other() {
+        let r = band(1300.0);
+        let rest = brightest(r, &idle());
+        for (what, view, lamps) in [
+            ("nothing", idle(), [false; 5]),
+            ("playing", RecorderView { playing: true, ..idle() }, [false, true, true, true, false]),
+            ("recording", RecorderView { arr_recording: true, ..idle() }, [true, false, true, false, false]),
+            ("a take", rolling(), [false, false, false, false, true]),
+        ] {
+            let l = Layout::new(r, &view);
+            let now = brightest(r, &view);
+            let got = [l.record, l.play, l.stop, l.pause, l.capture]
+                .map(|at| contrast_ratio(now(at), rest(at)) >= LIT_STEP);
+            assert_eq!(got, lamps, "{what}: record, play, stop, pause, cassette");
+        }
+    }
+
+    /// The brightest thing the band paints inside a rectangle, for `view`. On
+    /// the stock band, where lit is brighter.
+    fn brightest(r: Rect, view: &RecorderView<'_>) -> impl Fn(Rect) -> Color32 {
+        let shapes = band_shapes(r, view);
+        move |at: Rect| {
+            shapes
                 .iter()
                 .filter_map(|s| match s {
-                    egui::Shape::Rect(rs) if l.pause.contains(rs.rect.center()) => Some(rs.fill),
+                    egui::Shape::Mesh(m) => Some(m),
                     _ => None,
                 })
-                .collect();
-            assert_eq!(bars.len(), 2, "the pause bars: {bars:?}");
-            assert!(
-                bars.iter().all(|c| (*c == PLAY_GREEN) == pending),
-                "pending {pending}: the pause bars are {bars:?}"
-            );
+                .flat_map(|m| &m.vertices)
+                .filter(|v| v.color.a() == 255 && at.contains(v.pos))
+                .map(|v| v.color)
+                .max_by(|a, b| luminance(*a).total_cmp(&luminance(*b)))
+                .expect("nothing is painted there")
+        }
+    }
+
+    /// **Render the transport row to files, so a person can look at it.** Not a
+    /// test of anything: an eye. At rest, rolling, recording, under a take and
+    /// held, one above the other, into `.scratch/shots/` at the top of the
+    /// checkout.
+    ///
+    ///     cargo test -p tangent-ui --lib recorder_panel::tests::draw_the_row \
+    ///       -- --ignored --nocapture
+    #[test]
+    #[ignore = "writes a picture for a person to look at"]
+    fn draw_the_row() {
+        use crate::face::fit;
+        for (name, dark) in [("Default", true), ("Hydra", true), ("Sandstone", false)] {
+            let mut set = Settings::default();
+            crate::theme::factory()
+                .into_iter()
+                .find(|t| t.name == name)
+                .expect("a factory theme")
+                .apply(&mut set);
+            set.dark_mode = dark;
+            let p = palette(&set);
+            let views = [
+                idle(),
+                RecorderView { playing: true, ..idle() },
+                RecorderView { playing: true, arr_recording: true, ..idle() },
+                rolling(),
+                RecorderView { tempo_held: true, ..idle() },
+            ];
+            let r = band(1440.0);
+            let l = Layout::new(r, &idle());
+            let strip = Rect::from_x_y_ranges(l.tempo.left()..=l.setup.right() + 12.0, l.tempo.y_range());
+            let size = Vec2::new(strip.width(), strip.height() * views.len() as f32);
+            let ctx = fit::a_ctx(fonts::FontChoice::default());
+            let look = crate::face::FaceStyle::new(p.bg, p.lcd, p.lcd_face);
+            let window = size + Vec2::new(0.0, crate::shell::CHROME_BAR_H);
+            let (w, h, rgba) = fit::shoot(&ctx, window, "", &look.s, &mut |ui| {
+                for (i, view) in views.iter().enumerate() {
+                    let at = Rect::from_min_size(Pos2::new(0.0, strip.height() * i as f32), strip.size());
+                    let painter = ui.painter().with_clip_rect(at);
+                    draw(&painter, r.translate(at.min - strip.min), view, &set);
+                }
+            });
+            let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../.scratch/shots");
+            std::fs::create_dir_all(&dir).expect("a folder for the pictures");
+            let out = dir.join(format!("row-{name}-{}.png", if dark { "dark" } else { "light" }));
+            fit::write_png(&out, &rgba, w, h);
+            println!("wrote {}", out.display());
         }
     }
 

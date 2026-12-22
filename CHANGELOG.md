@@ -147,6 +147,10 @@ Versions 1.x are the original Python/Qt app; 2.x is the Rust rewrite.
   were drawn in the panel's ink, which on a pale panel is near black, so they
   could hardly be told from the black ones; and a drum's name on a sounding
   key is written in an ink that key can carry.
+- **A skin keeps its pitch dial after a restart.** Every skin gives the pitch
+  dial a colour of its own, and that one colour was never saved: from the
+  next launch on the dial was the stock cream, whatever the skin. It is saved
+  now, and a skin you already wear gets its dial back by itself.
 - **Opening a file panel on macOS can no longer take Tangent down.** A
   click, or a change of focus, that landed in the moment a panel was coming
   up (Insert Media, Open, Load Kit) could close the whole program, with
@@ -331,10 +335,6 @@ Versions 1.x are the original Python/Qt app; 2.x is the Rust rewrite.
   light themes that ship and could go nearly white, and so vanish, on a light
   theme of your own.
 
-- **The pitch dial keeps its theme's colour.** It was the one colour the
-  settings file did not save, so after a restart it could come back in the
-  Default theme's.
-
 - **An input's name can be read on the mixer in every theme.** The word on
   the chip was written in the strip's colour of ink, so a theme with dark
   strips and a pale chip put cream on cream. The input's name, "NO INPUT",
@@ -343,6 +343,24 @@ Versions 1.x are the original Python/Qt app; 2.x is the Rust rewrite.
 
 ### Changed
 
+- **The transport buttons are moulded, like the knobs beside them.** Record,
+  play, stop, pause, the cassette, the folder, the gear and TAP were flat
+  signs. They are small parts now, standing on the panel under one light,
+  with the same places, sizes and meanings. A button at rest is dimmed, and
+  the gear, which used to be the brightest thing in the row, is now dimmed
+  with them; a lit one is brighter, or deeper on the pale skins, by enough to
+  tell without the colour, in every skin. The cassette is a cassette, TAP is a
+  key in the tempo knob's orange, and in a small window the detail goes and
+  the signs stay.
+- **The theory band's elements are framed.** The circle of fifths, the
+  Tonnetz, the harmonic triangles and the sheet music each stand in a frame of
+  their own, with clear ground between them, in the skin's own line colour.
+  The diagrams are the size they were. A note that sounds is a raised disc, a
+  chord on the Tonnetz is outlined on every side, the rest of the lattice
+  steps back and stays out from under the title, and the root's ring can be
+  seen on every skin, light and dark. To have the open view back, right-click
+  and choose Theory > Hide Theory Frames; it is exactly the view it was.
+  Follow MIDI is in the same menu now.
 - **Sixteen new themes, drawn from nature.** Half of the thirty-two are new,
   each one taken from a scene in nature, made to be calm to work in for
   hours, the arrangement in dark mode first of all: Moorland, Fern, Pinewood
@@ -350,17 +368,17 @@ Versions 1.x are the original Python/Qt app; 2.x is the Rust rewrite.
   and Squall from cold water; Daybreak, Afterglow and Dune from the sky at
   either end of the day; Nebula and Orchid from the stars; Salvia and
   Fittonia from the garden; and Ember, which is lava. Each has its own set of
-  track colours, and every one of them shows on that theme's lanes. They take the places of Ochre, Centennial, Zinc,
-  Moss, Prism, Phosphor, Paperback, Malachite, Sodium, Lapis, Chartres,
-  Overprint, Toffee, Confetti, Lamplight and Ditto. If you are wearing one of
-  those you go on wearing it, and so does every project that names it, until
-  you pick another; choose Save Theme As... while it is on screen and it stays
-  in your menu for good. All sixteen are also in the source, in
-  `docs/retired-themes`, as files to copy into the `user themes` folder. A colour you gave a track
-  yourself does not change. A track that takes its colour from an old theme
-  now takes it from the one in its place. If a theme of your own has one of
-  the new names, give yours another: the one that ships is what opens under
-  that name.
+  track colours, and every one of them shows on that theme's lanes. They take
+  the places of Ochre, Centennial, Zinc, Moss, Prism, Phosphor, Paperback,
+  Malachite, Sodium, Lapis, Chartres, Overprint, Toffee, Confetti, Lamplight
+  and Ditto. If you are wearing one of those you go on wearing it, and so does
+  every project that names it, until you pick another; choose Save Theme As...
+  while it is on screen and it stays in your menu for good. All sixteen are
+  also in the source, in `docs/retired-themes`, as files to copy into the
+  `user themes` folder. A colour you gave a track yourself does not change. A
+  track that takes its colour from an old theme now takes it from the one in
+  its place. If a theme of your own has one of the new names, give yours
+  another: the one that ships is what opens under that name.
 
 - **The amp has a panel, and its pedals are pedals.** The amp's window used
   to be nine rows of sliders over seven chips. It is an amp now: one strip

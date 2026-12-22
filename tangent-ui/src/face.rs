@@ -2566,6 +2566,11 @@ pub(crate) mod fit {
             let egui::epaint::Primitive::Mesh(m) = &prim.primitive else {
                 continue;
             };
+            // What the card's scissor does: a painter narrowed to its own cell
+            // is relied on not to reach the next one, and a picture that let it
+            // showed faults the window does not have.
+            let clip = prim.clip_rect;
+            let shows = |x: f32, y: f32| clip.contains(egui::pos2(x / SHOT_SCALE, y / SHOT_SCALE));
             for tri in m.indices.chunks_exact(3) {
                 // **The tessellator's vertices are in POINTS, and this
                 // buffer is in device pixels.** `Context::tessellate` takes
@@ -2609,7 +2614,7 @@ pub(crate) mod fit {
                         let w0 = area(v[1], v[2], fx, fy) / denom;
                         let w1 = area(v[2], v[0], fx, fy) / denom;
                         let w2 = area(v[0], v[1], fx, fy) / denom;
-                        if w0 < 0.0 || w1 < 0.0 || w2 < 0.0 {
+                        if w0 < 0.0 || w1 < 0.0 || w2 < 0.0 || !shows(fx, fy) {
                             continue;
                         }
                         let col = |f: fn(&egui::epaint::Vertex) -> f32| {

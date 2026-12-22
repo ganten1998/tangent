@@ -6193,7 +6193,7 @@ impl TangentApp {
     /// The staff is one of the theory band's cells, so this asks the theory
     /// panel where that cell is rather than working it out again.
     fn staff_note_at(&self, band: Rect, pos: Pos2) -> Option<u8> {
-        let (_, cell) = theory_panel::cells(band, &self.settings.theory_views())
+        let (_, cell) = theory_panel::cells(band, &self.settings.theory_views(), self.settings.theory_frames)
             .into_iter()
             .find(|(v, _)| *v == theory_panel::View::Staff)?;
         // The same shrink the panel applies before handing the cell to the
@@ -8405,6 +8405,7 @@ impl TangentApp {
             fretboard_on: self.settings.show_fretboard,
             theory: self.settings.theory_views(),
             theory_follows_midi: self.settings.theory_follow_midi,
+            theory_frames: self.settings.theory_frames,
             wood: self.settings.fretboard_wood().key(),
             recorder_on: self.settings.show_recorder,
             camera_pane_on: self.settings.show_camera_pane,
@@ -8964,7 +8965,7 @@ impl TangentApp {
                 // thing they are printed on rather than from a list of subjects
                 // that are mostly about the piano.
                 self.menu_over_staff = theory_rect.is_some_and(|r| {
-                    theory_panel::cells(r, &self.settings.theory_views())
+                    theory_panel::cells(r, &self.settings.theory_views(), self.settings.theory_frames)
                         .into_iter()
                         .any(|(v, cell)| v == theory_panel::View::Staff && cell.contains(pos))
                 });
@@ -9438,6 +9439,7 @@ impl TangentApp {
                     if let Some(hit) = theory_panel::hit_test(
                         r,
                         &self.settings.theory_views(),
+                        self.settings.theory_frames,
                         self.settings.staff_key,
                         pos,
                     ) {
@@ -40576,6 +40578,10 @@ fn matches_stock(d: &crate::arrangement::DeskSnap, shipped: &[(usize, &str)]) ->
                 self.settings.theory_follow_midi = !self.settings.theory_follow_midi;
                 self.save_settings();
             }
+            MenuAction::ToggleTheoryFrames => {
+                self.settings.theory_frames = !self.settings.theory_frames;
+                self.save_settings();
+            }
             MenuAction::ToggleTheoryView(v) => {
                 self.settings.toggle_theory_view(v);
                 self.save_settings();
@@ -63767,7 +63773,7 @@ mod tests {
             // Middle line of the treble staff, which is B4.
             let band = app.last_theory;
             assert!(band.is_positive(), "the theory band is not showing");
-            let (_, cell) = theory_panel::cells(band, &app.settings.theory_views())
+            let (_, cell) = theory_panel::cells(band, &app.settings.theory_views(), app.settings.theory_frames)
                 .into_iter()
                 .find(|(v, _)| *v == theory_panel::View::Staff)
                 .expect("the staff has a cell");

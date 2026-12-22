@@ -1304,6 +1304,11 @@ pub struct Settings {
     /// Anybody who wants it to hold still turns it off, and it stays off —
     /// which is the direction that survives being wrong.
     pub theory_follow_midi: bool,
+    /// Each element of the theory band in a moulded frame of its own. **On for
+    /// everybody**, a file from before there were frames included; off is the
+    /// open view, a hairline between two elements and nothing round them. See
+    /// `theory_panel`'s header.
+    pub theory_frames: bool,
     /// The camera preview, as a PANE OF THE WINDOW beside the theory band.
     ///
     /// **This is where the camera lives now, and it is why the video is just
@@ -2340,7 +2345,7 @@ impl Default for Settings {
             interval_text_color: Rgb::new(0xE8, 0xDC, 0xC0),
             fx_knob_color: Rgb::new(0x6C, 0x9B, 0xD2),
             master_knob_color: Rgb::new(0xE8, 0x3A, 0x4E),
-            varispeed_color: Rgb::new(0xE8, 0xDC, 0xC0),
+            varispeed_color: STOCK_DIAL,
             velocity_loud_color: Rgb::new(0xff, 0x8d, 0x89),
             velocity_quiet_color: Rgb::new(0x40, 0xbd, 0x51),
             meter_bg_color: Rgb::new(0x0B, 0x0E, 0x0A),
@@ -2412,6 +2417,7 @@ impl Default for Settings {
                 .to_owned(),
             theory_order: String::new(),
             theory_follow_midi: true,
+            theory_frames: true,
             staff_set: "grand".to_owned(),
             staff_note_names: true,
             staff_key: 0,
@@ -2799,6 +2805,18 @@ impl ResetScope {
             }
         }
     }
+}
+
+/// The pitch dial as it ships: the app's own cream.
+const STOCK_DIAL: Rgb = Rgb { r: 0xE8, g: 0xDC, b: 0xC0 };
+
+/// The pitch dial of the theme called `name`, one that ships or one that used
+/// to, or the stock one where there is no such theme: what a settings file that
+/// does not name the dial's colour means.
+fn theme_dial(name: &str) -> Rgb {
+    let named = |all: Vec<crate::theme::Theme>| all.into_iter().find(|t| t.name == name);
+    let theme = named(crate::theme::factory()).or_else(|| named(crate::theme::retired()));
+    theme.and_then(|t| t.varispeed).unwrap_or(STOCK_DIAL)
 }
 
 impl Settings {
@@ -3247,7 +3265,6 @@ impl Settings {
         take_color(&mut map, "interval_text_color", &mut s.interval_text_color);
         take_color(&mut map, "fx_knob_color", &mut s.fx_knob_color);
         take_color(&mut map, "master_knob_color", &mut s.master_knob_color);
-        take_color(&mut map, "varispeed_color", &mut s.varispeed_color);
         take_color(&mut map, "velocity_loud_color", &mut s.velocity_loud_color);
         take_color(&mut map, "velocity_quiet_color", &mut s.velocity_quiet_color);
         take_color(&mut map, "meter_bg_color", &mut s.meter_bg_color);
@@ -3278,6 +3295,10 @@ impl Settings {
                 s.theme_name = t.to_owned();
             }
         }
+        // Behind the theme's name, because a file that says nothing about the
+        // dial means the dial that theme has: see where it is written.
+        s.varispeed_color = theme_dial(&s.theme_name);
+        take_color(&mut map, "varispeed_color", &mut s.varispeed_color);
 
         if let Some(n) = map.shift_remove("monitor_width").and_then(|v| v.as_i64()) {
             // A stored width outside anything a display has is a file to
@@ -3409,6 +3430,7 @@ impl Settings {
             }
         }
         take_bool(&mut map, "theory_follow_midi", &mut s.theory_follow_midi);
+        take_bool(&mut map, "theory_frames", &mut s.theory_frames);
         if let Some(Value::Array(v)) = map.shift_remove("plugin_paths") {
             s.plugin_paths = v
                 .into_iter()
@@ -5197,6 +5219,12 @@ impl Settings {
             "theory_follow_midi".into(),
             Value::Bool(self.theory_follow_midi),
         );
+        // **Written only once it is off**, like `drumpad_window` only once it is
+        // on: whoever has not touched it writes the file they always wrote,
+        // byte for byte, and has the frames for having said nothing.
+        if !self.theory_frames {
+            map.insert("theory_frames".into(), Value::Bool(false));
+        }
         map.insert("staff_set".into(), Value::String(self.staff_set.clone()));
         // Absent rather than null when there is none, the same rule the custom
         // tuning follows, so an older build never meets a key it cannot read.
@@ -5942,12 +5970,13 @@ impl Settings {
         if !self.background_meters {
             map.insert("background_meters".into(), Value::Bool(false));
         }
-        // **The varispeed dial's face**, at the END like every additive key,
-        // and only when it is not the shipped bone. It was read here from
-        // the day it became a role and never written, so a themed dial came
-        // back bone at every launch that did not open a session wearing the
-        // same theme.
-        if self.varispeed_color != Self::default().varispeed_color {
+        // **The pitch dial's colour**, at the END like every additive key. It
+        // was read from the day it existed and never written, so a skin lost
+        // its dial at every launch. Written only when it is not the theme's
+        // own, which is what a file without it is read as: the files those
+        // builds left behind come right by themselves, and every file nobody
+        // has recoloured keeps its exact bytes.
+        if self.varispeed_color != theme_dial(&self.theme_name) {
             map.insert("varispeed_color".into(), Value::String(self.varispeed_color.to_hex()));
         }
         for (k, v) in &self.extra {
@@ -6309,6 +6338,7 @@ impl Settings {
         self.fretboard_capo = fresh.fretboard_capo;
         self.capo_style = fresh.capo_style.clone();
         self.theory_follow_midi = fresh.theory_follow_midi;
+        self.theory_frames = fresh.theory_frames;
         self.staff_set = fresh.staff_set.clone();
         self.staff_note_names = fresh.staff_note_names;
         self.staff_key = fresh.staff_key;
@@ -7190,23 +7220,6 @@ mod tests {
             for b in &roots[i + 1..] {
                 assert_ne!(a, b);
             }
-        }
-    }
-
-    /// **Every colour a theme can name survives the settings file.** The file
-    /// is what the next launch wears, so a role that is read and not written
-    /// is a colour somebody loses. Walked over every factory theme and every
-    /// role, by the theme's own `capture`, so a role added later is asked too.
-    ///
-    /// Revert check: `varispeed_color` was exactly that role; take its line
-    /// out of `to_map` and Valentine's dial comes back bone here.
-    #[test]
-    fn every_themes_colours_survive_the_settings_file() {
-        for theme in crate::theme::factory() {
-            let mut s = Settings::default();
-            theme.apply(&mut s);
-            let back = Settings::from_map(s.to_map());
-            assert_eq!(crate::theme::Theme::capture(&theme.name, &back), theme);
         }
     }
 
@@ -8179,6 +8192,64 @@ mod tests {
         );
         // And the stamp does not leak into `extra`, which would write it twice.
         assert_eq!(json.matches("settings_version").count(), 1, "{json}");
+    }
+
+    /// **The theory band's frames are on for everybody and off for whoever
+    /// turned them off.** A file from before there were any has them, saying
+    /// nothing about them writes nothing, and off survives the file and is
+    /// undone by the reset its neighbours are undone by.
+    ///
+    /// Proof it bites: default it to false and the first line fails, leave the
+    /// read out and "off" comes back on, leave it out of the reset and the last
+    /// line fails.
+    #[test]
+    fn the_theory_frames_are_on_unless_somebody_turned_them_off() {
+        assert!(Settings::default().theory_frames && Settings::first_launch().theory_frames);
+        assert!(Settings::from_json(r#"{"theory_follow_midi": true}"#).theory_frames);
+        assert!(!Settings::default().to_json().contains("theory_frames"), "the default writes itself down");
+
+        let off = Settings { theory_frames: false, ..Settings::default() };
+        let mut back = Settings::from_json(&off.to_json());
+        assert!(!back.theory_frames, "the open view did not survive the file");
+        assert!(!back.extra.contains_key("theory_frames"), "the key was read and not claimed");
+        back.reset(ResetScope::Playing);
+        assert!(back.theory_frames, "a reset left the frames off");
+    }
+
+    /// **A theme is still the theme after a restart**, in every one of its
+    /// colours. The pitch dial's was read from the file and never written to it,
+    /// so a skin was right on the day it was picked and had the stock cream
+    /// dial from the next launch on.
+    ///
+    /// A file those builds left behind says which theme it wore and nothing of
+    /// the dial, and gets that theme's own; a dial somebody coloured by hand is
+    /// kept, the stock cream on another theme included.
+    ///
+    /// The themes that used to ship are asked too, being still worn.
+    ///
+    /// Proof it bites, counted over the thirty-two that shipped when it was
+    /// written: leave the write out and 63 of the 96 files come back in another
+    /// dial, read an absent one as the stock cream and 31 do.
+    #[test]
+    fn a_theme_comes_back_from_the_file_in_all_its_colours() {
+        let mut bad = Vec::new();
+        for theme in crate::theme::factory().into_iter().chain(crate::theme::retired()) {
+            let mut s = Settings::default();
+            theme.apply(&mut s);
+            let colours = |s: &Settings| crate::theme::Theme::capture(&theme.name, s);
+            for dial in [s.varispeed_color, Rgb::new(1, 2, 3), Settings::default().varispeed_color] {
+                s.varispeed_color = dial;
+                let back = Settings::from_json(&s.to_json());
+                if colours(&back) != colours(&s) {
+                    bad.push(format!("{}: {:?} came back as {:?}", theme.name, colours(&s), colours(&back)));
+                }
+                assert!(!back.extra.contains_key("varispeed_color"), "the key was read and not claimed");
+            }
+        }
+        assert!(bad.is_empty(), "{} files\n{}", bad.len(), bad[0]);
+        // The default says nothing about it, so a file nobody has recoloured
+        // keeps its exact bytes.
+        assert!(!Settings::default().to_json().contains("varispeed_color"));
     }
 
     /// **`TANGENT_SETTINGS_PATH` is process-global, and tests are not.**
