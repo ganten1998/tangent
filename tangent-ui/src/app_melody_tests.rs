@@ -280,6 +280,164 @@ fn in_fullscreen_it_is_a_panel_and_owns_what_is_done_on_it() {
     assert!(app.melody_ui.panel.is_none());
 }
 
+/// Where a control of the panel is, by the id it has on both surfaces.
+fn control(ctx: &egui::Context, id: egui::Id) -> Pos2 {
+    ctx.read_response(id).unwrap_or_else(|| panic!("{id:?} is not on the panel")).rect.center()
+}
+
+/// **The panel's controls answer the mouse on both surfaces**: a dial turns,
+/// SNAP and STACK turn over, and X closes.
+///
+/// Revert check, performed: with the panel drawn before
+/// `handle_main_interaction`, which lays one widget over the whole canvas, the
+/// PITCH dial of the fullscreen panel stood at 0 under a drag of 48 points.
+#[test]
+fn the_panels_controls_answer_on_both_surfaces() {
+    let chip = |tip: &'static str| egui::Id::new(("melody chip", tip));
+    for (look, tag) in [(Look::FULL, "melody-press-full"), (Look::AWAY, "melody-press-window")] {
+        let (ctx, mut app) = song(tag);
+        app.open_bay_face(bay(0));
+        frame(&ctx, &mut app, vec![], look);
+        frame(&ctx, &mut app, vec![], look);
+        assert_eq!(app.melody_on_canvas(), look.fullscreen);
+        let was = app.hist_at;
+        let dial = control(&ctx, egui::Id::new(("melody dial", 0_usize)));
+        drag(&ctx, &mut app, dial, dial - Vec2::new(0.0, 48.0), look);
+        let center = melody::macros(&melody::doc(&app.arrangement), TrackId(700)).center;
+        assert!(center > 0.1, "the PITCH dial stands at {center} (fullscreen {})", look.fullscreen);
+        assert_eq!(app.hist_at, was + 1);
+        for (tip, read) in [
+            ("notes moved in time land on the grid (G)", (|s| s.melody_snap) as fn(&Settings) -> bool),
+            ("each track in a lane of its own", |s| s.melody_stacked),
+        ] {
+            let (at, was) = (control(&ctx, chip(tip)), read(&app.settings));
+            drag(&ctx, &mut app, at, at, look);
+            assert_ne!(read(&app.settings), was, "{tip:?} did not turn over (fullscreen {})", look.fullscreen);
+        }
+        let x = control(&ctx, egui::Id::new("melody close"));
+        drag(&ctx, &mut app, x, x, look);
+        assert!(app.melody_ui.panel.is_none(), "X did not close it (fullscreen {})", look.fullscreen);
+    }
+}
+
+/// **Under the panel nothing hears a key**, wherever the pointer is: not the
+/// clip that is picked, the track, the playhead or a question of the
+/// timeline's, and not the mixer. Each key is first shown to do its work with
+/// no panel there, and undo and Space, which are no surface's, still do theirs
+/// with one.
+///
+/// Revert check, performed: with the shortcut table let through, S was heard
+/// with the pointer on the panel; with `melody_on_canvas` out of
+/// `dialog_blocks_keys`, Q was with the pointer in the margin.
+#[test]
+fn under_the_panel_nothing_hears_a_key() {
+    let down = |key, modifiers| Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers };
+    let keys: [(&str, Event); 8] = [
+        ("S", down(Key::S, Modifiers::NONE)),
+        ("Q", down(Key::Q, Modifiers::NONE)),
+        ("cut", Event::Cut),
+        ("paste", Event::Paste(String::new())),
+        ("Cmd+T", down(Key::T, Modifiers::COMMAND)),
+        ("Shift+Delete", down(Key::Delete, Modifiers::SHIFT)),
+        ("Alt+Backspace", down(Key::Backspace, Modifiers::ALT)),
+        ("Shift+Right", down(Key::ArrowRight, Modifiers::SHIFT)),
+    ];
+    // The song, its rows, its moments, and whether a question or the playhead
+    // was moved by the key.
+    let hit = |ctx: &egui::Context, app: &mut TangentApp, event: &Event| {
+        let state = |app: &TangentApp| (app.arrangement.to_json(), app.settings.rows.len(), app.hist_at);
+        while app.take_recorder_request().is_some() {}
+        let was = state(app);
+        frame(ctx, app, vec![event.clone()], Look::FULL);
+        frame(ctx, app, vec![], Look::FULL);
+        let sought = std::iter::from_fn(|| app.take_recorder_request()).any(|r| matches!(r, recorder::RecorderRequest::Locate(_)));
+        state(app) != was || app.dialog.is_some() || sought
+    };
+    let ready = |tag: &str, at: Option<Pos2>, open: bool, mixer: bool| {
+        let (ctx, mut app) = song(tag);
+        (app.arr_selected, app.recorder.position_s) = (Some(1), 1.0);
+        frame(&ctx, &mut app, vec![Event::PointerMoved(SCREEN.to_pos2() * 0.5)], Look::FULL);
+        frame(&ctx, &mut app, vec![Event::Copy], Look::FULL);
+        if open {
+            app.open_bay_face(bay(0));
+        }
+        (app.mixer_open, app.arrangement_open) = (mixer, !mixer);
+        let moved = at.map_or(Event::PointerGone, Event::PointerMoved);
+        frame(&ctx, &mut app, vec![moved], Look::FULL);
+        frame(&ctx, &mut app, vec![], Look::FULL);
+        assert_eq!(app.melody_on_canvas(), open);
+        (ctx, app)
+    };
+    let (middle, margin) = (Some(SCREEN.to_pos2() * 0.5), Some(Pos2::new(4.0, SCREEN.y * 0.5)));
+    for (word, event) in &keys {
+        let (ctx, mut app) = ready("melody-under-0", middle, false, false);
+        assert!(hit(&ctx, &mut app, event), "fixture: {word} does nothing with no panel there");
+        for mixer in [false, true] {
+            for at in [middle, margin, None] {
+                let (ctx, mut app) = ready("melody-under-1", at, true, mixer);
+                assert!(!hit(&ctx, &mut app, event), "{word} was heard under the panel, pointer {at:?}, mixer {mixer}");
+                assert_eq!(app.arr_selected, Some(1), "{word} changed what is picked under the panel");
+            }
+        }
+    }
+    for at in [middle, margin, None] {
+        let (ctx, mut app) = ready("melody-under-2", at, true, false);
+        let (n, h) = note(&mut app, 1);
+        drag(&ctx, &mut app, n, n - Vec2::new(0.0, h * 2.0), Look::FULL);
+        frame(&ctx, &mut app, vec![at.map_or(Event::PointerGone, Event::PointerMoved)], Look::FULL);
+        let was = app.hist_at;
+        key(&ctx, &mut app, Key::Z, Modifiers::COMMAND, Look::FULL);
+        assert_eq!((app.hist_at, melody::edits(&app.arrangement.clips[0])), (was - 1, None), "undo was not heard, pointer {at:?}");
+        while app.take_recorder_request().is_some() {}
+        key(&ctx, &mut app, Key::Space, Modifiers::NONE, Look::FULL);
+        let plays = std::iter::from_fn(|| app.take_recorder_request()).filter(|r| matches!(r, recorder::RecorderRequest::Play)).count();
+        assert_eq!(plays, 1, "Space did not play once, pointer {at:?}");
+    }
+}
+
+/// **Tab goes round the panel and nothing under it**: in reader mode the stops
+/// are its controls and its notes, and an arrow on a dial turns the dial.
+///
+/// Revert check, performed: with `canvas_is_read` asking reader mode alone,
+/// the first Tab was on a control of the canvas.
+#[test]
+fn tab_goes_round_the_panel_and_nothing_under_it() {
+    let (ctx, mut app) = song("melody-tab");
+    app.settings.screen_reader_mode = true;
+    app.open_bay_face(bay(0));
+    for _ in 0..3 {
+        frame(&ctx, &mut app, vec![], Look::MAIN);
+    }
+    assert!(app.melody_on_canvas(), "fixture: reader mode has it over the canvas");
+    let mut stops = Vec::new();
+    for _ in 0..60 {
+        key(&ctx, &mut app, Key::Tab, Modifiers::NONE, Look::MAIN);
+        assert!(app.a11y_on.is_none(), "Tab {} is on a control under the panel", stops.len() + 1);
+        let Some(id) = ctx.memory(|m| m.focused()) else { continue };
+        if stops.contains(&id) {
+            break;
+        }
+        stops.push(id);
+    }
+    let r = app.melody_ui.rect.expect("it was drawn");
+    for id in &stops {
+        let at = control(&ctx, *id);
+        assert!(r.contains(at), "a stop at {at:?} is outside the panel {r:?}");
+    }
+    let notes: Vec<_> = (0..4_usize).map(|i| egui::Id::new(("melody note", 1_u64, i))).collect();
+    assert!(notes.iter().all(|n| stops.contains(n)), "{} stops, and not every note among them", stops.len());
+    let dial = egui::Id::new(("melody dial", 0_usize));
+    ctx.memory_mut(|m| m.request_focus(dial));
+    frame(&ctx, &mut app, vec![], Look::MAIN);
+    key(&ctx, &mut app, Key::ArrowUp, Modifiers::NONE, Look::MAIN);
+    frame(&ctx, &mut app, vec![], Look::MAIN);
+    // Walking to a note picked it, so the dial is that note's.
+    let e = melody::edits(&app.arrangement.clips[0]).expect("an arrow on the PITCH dial did nothing");
+    let turned: Vec<_> = e.notes.iter().filter_map(|n| n.ovr.and_then(|o| o.center)).collect();
+    assert!(turned.len() == 1 && turned[0] > 0.0, "the PITCH dial is at {turned:?}");
+    assert!(e.notes.iter().all(|n| n.shift_c == 0), "the arrow moved a note from a dial");
+}
+
 /// **A gesture in the hand when its surface goes is let go where it was**, so
 /// a window closed on it loses nothing.
 ///

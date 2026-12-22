@@ -204,7 +204,7 @@ impl TangentApp {
             let last = self.with_melody(|p, song| p.close(song)).flatten();
             self.melody_answers(last.into_iter().collect());
         }
-        if windowed || self.dialog_blocks_keys(ctx) || self.menu_state.is_some() || self.text_entry_active() {
+        if windowed || self.keys_are_elsewhere(ctx) || self.menu_state.is_some() || self.text_entry_active() {
             return;
         }
         let asks = self.with_melody(|p, song| {

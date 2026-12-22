@@ -470,6 +470,13 @@ fn is_general(a: KeyAction) -> bool {
     )
 }
 
+/// **Whether a binding is heard with a panel over the whole canvas**: the
+/// ones that mean the same on every surface, and the theme, which every
+/// window of its own carries too.
+pub fn is_every_surfaces(a: KeyAction) -> bool {
+    is_general(a) || a == KeyAction::CycleTheme
+}
+
 /// A section heading row: an empty key column, drawn bold by the card.
 fn heading(word: &'static str) -> (&'static str, &'static str) {
     ("", word)
@@ -479,7 +486,7 @@ fn card_rows(gates: Gates, view: HelpView) -> Vec<(&'static str, &'static str)> 
     // The theme is the piano's own row on the piano's card, and one of the
     // few keys of the desk's that a window of its own carries.
     let general =
-        |a: KeyAction| is_general(a) || (view.is_window() && a == KeyAction::CycleTheme);
+        |a: KeyAction| if view.is_window() { is_every_surfaces(a) } else { is_general(a) };
     let describe_on = |&(_, label, action, _): &(
         Key,
         &'static str,
