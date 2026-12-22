@@ -637,6 +637,16 @@ fn button_down() -> bool {
     NSEvent::pressedMouseButtons() != 0
 }
 
+/// [`MOVE_SETTLES`], or what a test puts in its place: a test's own thread can
+/// be kept off the processor for longer than any rest is.
+fn move_settles() -> f64 {
+    #[cfg(test)]
+    if let Some(pretend) = move_hook_tests::SETTLES.with(std::cell::Cell::get) {
+        return pretend;
+    }
+    MOVE_SETTLES
+}
+
 thread_local! {
     /// A window of ours is moving under a hand, and winit has not been told
     /// yet: from [`did_move`] to [`came_to_rest`], which brings the pass that
@@ -662,7 +672,7 @@ unsafe extern "C-unwind" fn did_move(this: *mut AnyObject, _cmd: Sel, _note: *mu
             return came_to_rest(this, rest, none);
         }
         MOVING.with(|m| m.set(true));
-        let () = msg_send![this, performSelector: rest, withObject: none, afterDelay: MOVE_SETTLES];
+        let () = msg_send![this, performSelector: rest, withObject: none, afterDelay: move_settles()];
     }
 }
 
@@ -1741,6 +1751,8 @@ mod move_hook_tests {
     thread_local! {
         /// The button as the test says it is; the real one is somebody's.
         pub(super) static BUTTON: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
+        /// How long a rest is, where the test says so.
+        pub(super) static SETTLES: std::cell::Cell<Option<f64>> = const { std::cell::Cell::new(None) };
     }
 
     /// winit's `windowDidMove:`, as far as this goes: one `Moved` a call.
@@ -1774,7 +1786,8 @@ mod move_hook_tests {
     /// throwaway class with the one method takes the place of winit's delegate
     /// and is patched by the same function, and the run loop is turned by hand.
     /// Revert check, performed: with `did_move` telling winit at once, it was
-    /// told sixty times; with `MOVING` never set it failed at that line.
+    /// told sixty times; with `MOVING` never set it failed at that line; with
+    /// the wait of the step before left to run, it was told sixty times at rest.
     #[test]
     fn a_drag_is_told_once_when_the_window_stands_still() {
         let name = std::ffi::CString::new(format!("TangentMoveProbe{}", std::process::id())).expect("a class name");
@@ -1797,37 +1810,39 @@ mod move_hook_tests {
         };
         let turn = |seconds: f64| unsafe { CFRunLoopRunInMode(kCFRunLoopDefaultMode, seconds, 0) };
         let button = |down| BUTTON.with(|b| b.set(Some(down)));
-        // A machine busy with something else can hold this thread between two
-        // steps for longer than a rest is, and the word it then gets is true.
-        // Such a drag says nothing either way and is made again.
-        let drag = || {
-            let mut longest = 0.0f64;
-            for _ in 0..60 {
-                let at = std::time::Instant::now();
-                step();
-                turn(0.001);
-                longest = longest.max(at.elapsed().as_secs_f64());
+        let settles = |s: Option<f64>| SETTLES.with(|c| c.set(s));
+        let told = || TOLD.load(Ordering::Relaxed);
+        // Until the word is there, however busy the machine is, and then as
+        // long again as another one would have taken.
+        let rest = |want: usize| {
+            let until = std::time::Instant::now() + std::time::Duration::from_secs(30);
+            while told() < want && std::time::Instant::now() < until {
+                turn(MOVE_SETTLES);
             }
-            longest < MOVE_SETTLES
+            turn(MOVE_SETTLES * 3.0);
         };
         button(true);
-        let mut before = 0;
-        let steady = (0..20).any(|_| {
-            turn(MOVE_SETTLES * 3.0);
-            before = TOLD.load(Ordering::Relaxed);
-            drag()
-        });
-        assert!(steady, "twenty drags, and this thread was held up in every one");
-        let told = || TOLD.load(Ordering::Relaxed) - before;
+        // A rest nobody can reach by being held up between two steps.
+        settles(Some(3_600.0));
+        for _ in 0..60 {
+            step();
+            turn(0.001);
+        }
         assert_eq!(told(), 0, "told while the window was still moving");
         // And a pass made for another reason knows it is under a drag, so that
         // a plugin's window asks for no frames of its own.
         assert!(MOVING.with(std::cell::Cell::get), "a drag nobody was told of");
-        turn(MOVE_SETTLES * 3.0);
+        // Every step does away with the wait of the one before it: sixty with
+        // the run loop not turned in between, so that none can run out early.
+        settles(None);
+        for _ in 0..60 {
+            step();
+        }
+        rest(1);
         assert_eq!(told(), 1, "the desk has to hear once where the window came to rest");
         assert!(!MOVING.with(std::cell::Cell::get), "at rest, and the meters breathe again");
         step();
-        turn(MOVE_SETTLES * 3.0);
+        rest(2);
         assert_eq!(told(), 2, "and again after the next drag");
         // The last step can come after the release, and says it at once; the
         // wait the drag had started says nothing more.
