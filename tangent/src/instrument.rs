@@ -70431,10 +70431,37 @@ mod late_blocks {
         assert!(r.blocks.len() as u64 + r.more >= 10, "{} records of the ten late blocks", r.blocks.len());
     }
 
+    /// The output callback's body before it was watched, statement for
+    /// statement, for [`what_the_watch_costs`] to count against.
+    fn unwatched_callback<T>(renderer: &mut Renderer, scratch: &mut [f32], data: &mut [T], info: &cpal::OutputCallbackInfo)
+    where
+        T: cpal::SizedSample + cpal::FromSample<f32>,
+    {
+        flush_denormals();
+        let (dev_ch, rate) = (2usize, f64::from(RATE));
+        let now = renderer.timebase.now();
+        let heard = now + output_delay_ns(info);
+        let mut done = 0usize;
+        while done + dev_ch <= data.len() {
+            let cap = renderer.max_callback_frames();
+            let frames = ((data.len() - done) / dev_ch).min(cap);
+            let samples = frames * dev_ch;
+            let ahead = ((done / dev_ch) as f64 / rate * 1e9) as Nanos;
+            renderer.render(&mut scratch[..samples], now + ahead, heard + ahead);
+            for (d, s) in data[done..done + samples].iter_mut().zip(&scratch[..samples]) {
+                *d = T::from_sample(*s);
+            }
+            done += samples;
+        }
+        for d in data[done..].iter_mut() {
+            *d = T::from_sample(0.0f32);
+        }
+    }
+
     /// **What the watch costs**, for `/usr/bin/time -l` and its count of
     /// instructions: not a test, and run by hand. `TANGENT_WATCH_COST` names
-    /// the run: `call` is the callback on an empty desk, `render` the same
-    /// render and copy without the watch, and `bays` a playing desk of 96
+    /// the run: `call` is the callback on an empty desk, `render` the callback's
+    /// body as it stood before there was a watch, and `bays` a playing desk of 96
     /// stand-ins, counted with the timer in `run_rack` and then with it taken
     /// out. One thread, a fixed number of blocks of 64 frames.
     #[test]
@@ -70459,14 +70486,12 @@ mod late_blocks {
                 }
             }
             "render" => {
-                let mut scratch = vec![0.0f32; FRAMES * 2];
+                let mut scratch = vec![0.0f32; MAX_CALLBACK_FRAMES * 2];
                 for _ in 0..blocks {
-                    let due = std::hint::black_box(now_ns() + 10_000_000);
+                    let due = now_ns() + 10_000_000;
                     let at = cpal::StreamInstant::new((due / 1_000_000_000) as i64, (due % 1_000_000_000) as u32);
                     let info = cpal::OutputCallbackInfo::new(cpal::OutputStreamTimestamp { callback: at, playback: at });
-                    let now = r.timebase.now();
-                    r.render(&mut scratch, now, now + output_delay_ns(&info));
-                    out.copy_from_slice(&scratch);
+                    unwatched_callback(&mut r, &mut scratch, &mut out, &info);
                 }
             }
             "bays" => {
