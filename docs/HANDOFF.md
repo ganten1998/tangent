@@ -1350,8 +1350,10 @@ folder, or starting over). Say so when reporting: keeping something unnamed is
 a decision, and it is the owner's to reverse.
 
 `Key` is now offered whenever ANY theory diagram is up, not just the notation —
-see below. `Follow MIDI` is the one theory row with no key of its own, so it
-stayed; deleting it would have left no way to stop the band chasing the piano.
+see below. `Follow MIDI` has no key of its own, so it stayed; deleting it would
+have left no way to stop the band chasing the piano. It shares a `Theory` hover
+with the row that takes the frames off the band's elements, the other theory
+toggle with no key.
 
 ### The key signature drives the harmonic triangles
 

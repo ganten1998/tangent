@@ -257,6 +257,22 @@ Versions 1.x are the original Python/Qt app; 2.x is the Rust rewrite.
 
 ### Changed
 
+- **The transport buttons are moulded, like the knobs beside them.** Record,
+  play, stop, pause, the cassette, the folder, the gear and TAP were flat
+  signs. They are small parts now, standing on the panel under one light,
+  with the same places, sizes and meanings. A button at rest is dimmed; a lit
+  one is brighter, or deeper on the pale skins, by enough to tell without the
+  colour, in every skin. The cassette is a cassette, TAP is a key in the tempo
+  knob's orange, and in a small window the detail goes and the signs stay.
+- **The theory band's elements are framed.** The circle of fifths, the
+  Tonnetz, the harmonic triangles and the sheet music each stand in a frame of
+  their own, with clear ground between them, in the skin's own line colour.
+  The diagrams are the size they were. A note that sounds is a raised disc, a
+  chord on the Tonnetz is outlined on every side, the rest of the lattice
+  steps back and stays out from under the title, and the root's ring can be
+  seen on every skin, light and dark. To have the open view back, right-click
+  and choose Theory > Hide Theory Frames; it is exactly the view it was.
+  Follow MIDI is in the same menu now.
 - **The amp has a panel, and its pedals are pedals.** The amp's window used
   to be nine rows of sliders over seven chips. It is an amp now: one strip
   of dials with the volume the largest, a grille with the speakers showing

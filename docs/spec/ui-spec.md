@@ -391,3 +391,53 @@ gates they answer to are `scripts/palgen.py --themes` and `--redo`.
 Retired by name, bytes kept in the strip table: Carbon (2026-09-02), and
 Studio, Aurora, Blueprint, Porcelain, Dusk, Iris, Nocturne (2026-09-18). A
 saved `theme_name` of any of them falls back to Default.
+
+---
+
+## 16. The transport row and the theory band (Tangent)
+
+Neither exists in the Python app. What is written here is what the tests hold;
+the numbers live in the code, beside the reason for each.
+
+**One light, straight above, for both.** A part is a wall, a chamfer lit on its
+upper slopes and shaded on its lower ones, and a face a little lighter at the
+top, over a contact shadow: `moulded.rs`. Every tone is a measured step of
+contrast from the colour it stands on, so all the themes get the same edge.
+
+### 16.1 The transport row
+
+Record, play, stop, pause, the cassette (the take), the folder and the gear,
+after the tempo knob and TAP. `recorder_panel.rs`, `draw_row`.
+
+- The layout gives each button one square, 10.5 points at the least, and that
+  square is what a press answers to. Paint may leave it by a stated reach and
+  never meets the next button's.
+- **Lit:** play and pause while the transport rolls or waits on a count's
+  downbeat, record while the arrangement records, stop while there is something
+  for it to stop, the cassette while a take runs. The folder and the gear are
+  never lit. Under a take the folder and the gear are not drawn.
+- At rest a button is its colour dimmed into the band. Lit is 1.5:1 off that in
+  brightness at the least, in every theme: brighter on a dark band, deeper on a
+  pale one.
+- TAP wears a collar of the tempo knob's orange: round the knobs' near-black on
+  a dark band, round the band's own colour lifted on a pale one. The word is at
+  least 3.6:1 on its key. A held tempo dims both.
+- Under 20 device pixels a side the folder is one shape with a tab, the
+  cassette is two holes and no window, and the gear's teeth and the pause bars
+  lose their outline.
+
+### 16.2 The theory band
+
+One element per view that is on, left to right in the band's own order.
+`theory_panel.rs`.
+
+- **`theory_frames`**, true by default and for a file without the key; written
+  only once it is off. Theory > Hide Theory Frames in the menu.
+- **On:** each element in a frame, a rail in the theme's line colour held
+  between 2.7:1 and 3.4:1 against the page, two points wide in a 1440-point
+  window and never under two device pixels. The gaps between two frames, and
+  between a frame and the band's edge, are one width.
+- **Off:** the open view, one page with a hairline between two elements, as it
+  was before there were frames. A test holds it to the same painter calls.
+- The elements are one size in the two, and `hit_test` is the inverse of the
+  drawing in both.
