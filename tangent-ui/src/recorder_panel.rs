@@ -8160,6 +8160,47 @@ mod tests {
         let _ = met_hit_test(tiny, anchor, Pos2::new(5.0, 5.0));
     }
 
+    /// **Every panel the band opens is laid out and drawn in a window of any
+    /// size, and stays on it.** Each has a width it would rather not go under,
+    /// and `clamp` panics where that is more than the window has.
+    ///
+    /// Proof it bites: the floor of `SetupLayout`'s width, or of
+    /// `VariLayout`'s, not bowed to the window's.
+    #[test]
+    fn the_bands_panels_fit_a_window_of_any_width() {
+        let ctx = egui::Context::default();
+        fonts::install(&ctx, fonts::FontChoice::default(), None);
+        let (view, set) = (idle(), Settings::default());
+        for w in [30.0, 112.0, 199.0, 200.0, 300.0, 373.0, 379.0, 380.0, 381.0, 560.0, 1300.0] {
+            for h in [20.0, 64.0, 213.0, 320.0, 900.0] {
+                let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(w, h));
+                for across in [0.0, 0.5, 1.0] {
+                    let anchor = Rect::from_center_size(Pos2::new(w * across, h * 0.2), Vec2::splat(12.0));
+                    let on = |what: &str, panel: Rect| {
+                        assert!(screen.expand(0.01).contains_rect(panel), "{what} is at {panel:?} in {w} by {h}");
+                    };
+                    let _ = ctx.run(egui::RawInput { screen_rect: Some(screen), ..Default::default() }, |ctx| {
+                        let p = Painter::new(ctx.clone(), egui::LayerId::background(), screen);
+                        for shape in [SetupShape::Machine, SetupShape::Take, SetupShape::Rolling] {
+                            on("the setup", setup_popup_rect(screen, anchor, shape));
+                            draw_setup(&p, screen, anchor, &view, &set, shape);
+                            let _ = setup_hit_test(screen, anchor, &view, screen.center(), shape);
+                        }
+                        on("the range", vari_popup_rect(screen, anchor));
+                        let (v, ss) = (crate::varispeed::Varispeed::default(), crate::motor::StartStop::default());
+                        draw_vari_range(&p, screen, anchor, v, ss, None, &set);
+                        let _ = vari_hit_test(screen, anchor, screen.center());
+                        for fx in Fx::ALL {
+                            on("an effect", fx_popup_rect(screen, anchor));
+                            draw_fx(&p, screen, anchor, fx, &|_| 0.5, &|_| String::new(), None, false, &set);
+                        }
+                        on("the metronome", met_popup_rect(screen, anchor));
+                    });
+                }
+            }
+        }
+    }
+
     /// **BEATS and NOTE fit every size the panel takes, and nothing in
     /// those two rows overlaps.**
     ///
@@ -13758,7 +13799,11 @@ impl SetupLayout {
         if !screen.is_positive() {
             return Self::NONE;
         }
-        let w = (screen.width() * SETUP_W.0).clamp(SETUP_W.1, SETUP_W.2.min(screen.width()));
+        // The floor bows to the window, for the reason `MetLayout::new` gives:
+        // a window at its narrowest, zoomed in to one and a half, is 373
+        // points wide, and `clamp` panics on a floor above its ceiling.
+        let w = (screen.width() * SETUP_W.0)
+            .clamp(SETUP_W.1.min(screen.width()), SETUP_W.2.min(screen.width()));
         // **Each shape is as tall as the rows it actually shows, AT THE SAME
         // ROW SIZE.** A take panel with the machine's height would be two
         // thirds empty, which reads as a panel that failed to load; a panel
@@ -14507,7 +14552,8 @@ impl VariLayout {
         }
         // Narrower and shorter than an effect's: two rows, not four, and
         // nothing in them but a word and a number.
-        let w = (screen.width() * 0.16).clamp(200.0, 300.0_f32.min(screen.width()));
+        // The floor bows to the window here too, see `MetLayout::new`.
+        let w = (screen.width() * 0.16).clamp(200.0_f32.min(screen.width()), 300.0_f32.min(screen.width()));
         // **One section's height, and the panel is two sections.** The range
         // keeps the top one on the proportions it always had, and the tape's
         // start and stop takes the same proportions in the one below. The

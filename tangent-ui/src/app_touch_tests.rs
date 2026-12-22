@@ -642,3 +642,46 @@ fn a_filmed_band_never_shows_the_hand() {
         }
     }
 }
+
+/// **What the band opens stays open at any zoom.** A window of the least size
+/// is 560 points wide, and a zoom of 1.5 makes 373 of them, which is less than
+/// the gear's panel would like: the panel is as wide as the window then.
+///
+/// Proof it bites: the floor of `SetupLayout`'s width as it was, 380 points
+/// whatever the window, and the app is gone at the first zoom past 1.4.
+#[test]
+fn a_panel_of_the_band_lives_through_every_zoom() {
+    use recorder_panel::SetupShape;
+    type Open = fn(&mut TangentApp);
+    let panels: [(&str, Open); 5] = [
+        ("the gear's", |a| (a.setup_open, a.setup_shape) = (true, SetupShape::Machine)),
+        ("the cassette's", |a| (a.setup_open, a.setup_shape) = (true, SetupShape::Take)),
+        ("the red button's", |a| (a.setup_open, a.setup_shape) = (true, SetupShape::Rolling)),
+        ("an effect's", |a| a.fx_open = Some(recorder_panel::Fx::Reverb)),
+        ("the pitch range's", |a| a.vari_open = true),
+    ];
+    let mut bad = Vec::new();
+    for (what, open) in panels {
+        let mut b = Bench::new("row-zoom");
+        // egui's own steps, up to the most it goes to.
+        for tenths in 10..=50 {
+            let window = Rect::from_min_size(Pos2::ZERO, crate::settings::MIN_WINDOW * 10.0 / tenths as f32);
+            open(&mut b.app);
+            let drawn = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                for _ in 0..2 {
+                    b.t += 1.0 / 60.0;
+                    let input = egui::RawInput { screen_rect: Some(window), ..b.input(vec![]) };
+                    let _ = b.ctx.run(input, |ctx| b.app.frame(ctx));
+                }
+            }));
+            if drawn.is_err() {
+                bad.push(format!("{what} panel at {tenths} tenths, {} points wide", window.width()));
+                break;
+            }
+            // An effect and the range go with a dial there is no room for.
+            let gone = !b.app.setup_open && b.app.fx_open.is_none() && !b.app.vari_open;
+            assert!(!gone || tenths > 10, "{what} panel closed by itself");
+        }
+    }
+    assert!(bad.is_empty(), "{}", bad.join("\n"));
+}
