@@ -27,7 +27,7 @@ try is in the last column.
 | **The amp**: valve stages, spring, cabinet, microphone; its own panel; pedals; factory tones | `design/amp-rework.md` | The owner's guitar through it. An old song that drives it hard is quieter now |
 | **Factory presets** for the amp, the keyboards and the Analog | `design/presets-1979.md` | Ears. They were matched by measurement |
 | **Sixteen nature skins** in place of sixteen old ones, which are kept in `retired-themes/` | `spec/ui-spec.md` 15 | A look at each on the owner's screen |
-| **The transport buttons redrawn, and a border round each theory view** | `DESIGN.md` | The same |
+| **The transport buttons redrawn, and a border round each theory view** (Theory > Hide Theory Frames has the open one back) | `spec/ui-spec.md` 16 | The same. Follow MIDI is in that menu now, one step deeper |
 | **Plugin faces, the MIDI editor and the drumpad in windows of their own** | `design/detached-windows.md` | A window server: focus, a second display, fullscreen and back, Escape, quitting with one up |
 | **A withheld microphone is out of the room** through a folder, a bus or a track whose rack delays | `design/withheld-folder-residue.md` | The owner's own desk, monitoring off |
 | **A closed lid is known for asleep**, and a dead output is retried less and less often | `instrument::RebuildPace` | An afternoon with the lid shut |

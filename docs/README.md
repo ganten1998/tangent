@@ -20,6 +20,7 @@ measurements; what it says about the present is out of date.
 | `ARTIFACT-README.md` | The `README.txt` inside every download. |
 | `AUDIT-5.1-WORKLIST.md` | The list from the 5.1 audit, ticked, and the findings settled for good. |
 | `design/` | One page per larger piece of work: what was decided, why, and as built. |
+| `retired-themes/` | The sixteen themes that gave up their places in December 2026, as files. The app reads them: a session that names one still opens in it. |
 
 ## History
 
