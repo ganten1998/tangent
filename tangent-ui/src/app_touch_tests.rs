@@ -511,8 +511,8 @@ fn a_press_never_sticks() {
         ("the focus went", |b| b.focused = false, |b| b.focused = true),
         (
             "the window was hidden",
-            |b| b.app.set_os_visibility(crate::host::Visibility { gone: true, known: true, ..Default::default() }),
-            |b| b.app.set_os_visibility(crate::host::Visibility::default()),
+            |b| b.windows.entry(ViewportId::ROOT).or_default().minimized = Some(true),
+            |b| b.windows.entry(ViewportId::ROOT).or_default().minimized = None,
         ),
         ("the cover came up", |b| b.app.set_splash_up(true), |b| b.app.set_splash_up(false)),
         (
