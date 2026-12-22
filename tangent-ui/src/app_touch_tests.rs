@@ -468,7 +468,9 @@ fn a_tap_in_one_frame_is_seen_and_the_app_rests_after_it() {
 /// each when the last one asked, the hold takes the frame of the release, the
 /// one egui draws after any event, and the one that ends it.
 ///
-/// Proof it bites: asked for with `request_repaint`, the hold is a loop.
+/// Proof it bites: asked for with `request_repaint`, the hold is a loop;
+/// without the frame's length put back, the last frame comes early and has to
+/// ask for another.
 #[test]
 fn the_hold_costs_one_frame() {
     let ctx = egui::Context::default();
@@ -500,8 +502,8 @@ fn the_hold_costs_one_frame() {
 /// and the button comes up all the same, and stays up when the window comes
 /// back with egui still holding the press.
 ///
-/// Proof it bites: with nothing in `gone` but the button, each of the four is
-/// named; with `held` read afresh each frame, each comes back down.
+/// Proof it bites: with `gone` out of `sense_row`, each of the four is named;
+/// with `held` read afresh each frame, each that lasted one frame is.
 #[test]
 fn a_press_never_sticks() {
     type Then = fn(&mut Bench);
@@ -509,8 +511,8 @@ fn a_press_never_sticks() {
         ("the focus went", |b| b.focused = false, |b| b.focused = true),
         (
             "the window was hidden",
-            |b| b.app.sight = crate::host::Sight::Hidden,
-            |b| b.app.sight = crate::host::Sight::Focused,
+            |b| b.app.set_os_visibility(crate::host::Visibility { gone: true, known: true, ..Default::default() }),
+            |b| b.app.set_os_visibility(crate::host::Visibility::default()),
         ),
         ("the cover came up", |b| b.app.set_splash_up(true), |b| b.app.set_splash_up(false)),
         (
@@ -523,7 +525,7 @@ fn a_press_never_sticks() {
     ];
     let mut bad = Vec::new();
     for (what, went, back) in ends {
-        for on in [Hit::Stop, Hit::ProjectMenu] {
+        for (on, briefly) in [(Hit::Stop, false), (Hit::ProjectMenu, false), (Hit::Stop, true)] {
             let mut b = Bench::new("row-sticks");
             let at = b.at(on);
             b.press(at);
@@ -532,15 +534,20 @@ fn a_press_never_sticks() {
             b.frame(vec![]);
             assert_eq!(b.shown(), Some((on, true)), "{on:?} came up by itself");
             went(&mut b);
-            b.wait();
-            if b.shown().is_some_and(|s| s.1) {
-                bad.push(format!("{on:?} is still down after {what}"));
+            if briefly {
+                // For one frame, inside the time a tap is shown for.
+                b.frame(vec![]);
+            } else {
+                b.wait();
+                if b.shown().is_some_and(|s| s.1) {
+                    bad.push(format!("{on:?} is still down after {what}"));
+                }
+                assert_eq!(b.asks(), 0, "{on:?} after {what}: frames are asked for");
             }
-            assert_eq!(b.asks(), 0, "{on:?} after {what}: frames are asked for");
             back(&mut b);
             b.wait();
             if b.shown().is_some_and(|s| s.1) {
-                bad.push(format!("{on:?} is down again after {what}"));
+                bad.push(format!("{on:?} is down after {what} and came back (briefly {briefly})"));
             }
         }
     }
