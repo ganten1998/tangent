@@ -823,7 +823,7 @@ fn microphone(
         });
     }
     let key = id.with("held");
-    if resp.dragged() {
+    if resp.dragged_by(egui::PointerButton::Primary) {
         // The first frame of a drag owes the whole way from the press: the
         // few points a hand travels before a press is a drag are travel too,
         // and without them the mic trails the pointer for the whole gesture.
@@ -992,14 +992,18 @@ fn board(
     let mut carried: Option<(usize, Rect, Option<usize>)> = None;
     let mut resps = Vec::with_capacity(AMP_PEDALS);
     for (i, (t, seat)) in tenants.iter().zip(seats).enumerate() {
-        let resp = ui.interact(seat, ui.id().with(("amp-pedal", i)), if t.empty { Sense::click() } else { Sense::click_and_drag() });
+        let sense = if t.empty { Sense::click() } else { Sense::click_and_drag() };
+        let resp = ui.interact(seat, ui.id().with(("amp-pedal", i)), sense);
         let foot = (!chips && !t.empty)
             .then(|| ui.interact(footswitch_at(seat), ui.id().with(("amp-foot", i)), Sense::click()));
-        if resp.dragged() || resp.drag_stopped() {
+        // The left button only: the right one is reaching for the menu, and
+        // a menu press that slipped a few points must not move a pedal.
+        let dropped = resp.drag_stopped_by(egui::PointerButton::Primary);
+        if resp.dragged_by(egui::PointerButton::Primary) || dropped {
             let (from, now) = ui.input(|p| (p.pointer.press_origin(), p.pointer.latest_pos()));
             if let Some(now) = now {
                 let over = landing(&seats, lay.floor, now).filter(|&to| to != i);
-                if resp.drag_stopped() {
+                if dropped {
                     face::keep(&mut out, over.map(|to| FaceAction::MovePedal { from: i, to }));
                 } else {
                     let dx = now.x - from.unwrap_or(now).x;
@@ -1878,6 +1882,8 @@ mod tests {
         asks: Vec<FaceAction>,
         /// What a screen reader was given to say, since the last key.
         said: Vec<String>,
+        /// The button it presses with.
+        with: egui::PointerButton,
         out: Option<egui::FullOutput>,
     }
 
@@ -1887,7 +1893,7 @@ mod tests {
         fn on(live: FaceLive) -> Self {
             let st = style_of(&crate::settings::Settings::default());
             let ctx = face::fit::a_ctx(fonts::FontChoice::default());
-            let mut h = Self { ctx, live, st, t: 0.0, asks: Vec::new(), said: Vec::new(), out: None };
+            let mut h = Self { ctx, live, st, t: 0.0, asks: Vec::new(), said: Vec::new(), with: egui::PointerButton::Primary, out: None };
             h.frame(vec![], egui::Modifiers::NONE);
             h.frame(vec![], egui::Modifiers::NONE);
             h.asks.clear();
@@ -1931,7 +1937,7 @@ mod tests {
         }
 
         fn button(&mut self, at: Pos2, pressed: bool, m: egui::Modifiers) {
-            let press = egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: m };
+            let press = egui::Event::PointerButton { pos: at, button: self.with, pressed, modifiers: m };
             self.frame(vec![egui::Event::PointerMoved(at), press], m);
         }
 
@@ -2263,6 +2269,9 @@ mod tests {
         assert_eq!(hand.drag(&carry(grip(4))), vec![FaceAction::MovePedal { from: 1, to: 4 }]);
         assert_eq!(hand.drag(&carry(grip(1) + Vec2::new(20.0, 6.0))), vec![]);
         assert_eq!(hand.drag(&carry(Pos2::new(grip(4).x, 120.0))), vec![]);
+        // And the right button is the menu's, however far it slips.
+        hand.with = egui::PointerButton::Secondary;
+        assert_eq!(hand.drag(&carry(grip(4))), vec![], "the right button moved a pedal");
     }
 
     /// The longest names a hosted pedal can bring, and the two shapes they
