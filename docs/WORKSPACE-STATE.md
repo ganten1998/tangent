@@ -67,9 +67,8 @@ try is in the last column. The files to listen to are in
    frame of the UI late.
 6. **What moves the interface between 44.1 and 48 kHz** is not known. The log
    names the other programs running audio when it moves.
-7. **Keys**: the reed piano's Reed knob does next to nothing, and the electric
-   grand's Pickup does little above a quarter. `KEYS.md` lists the tone
-   model's other gaps.
+7. **Keys**: the electric grand's Pickup does little above a quarter.
+   `KEYS.md` lists the tone model's other gaps.
 8. **Fixed-frequency operators on the DX7** bend with the rest. Whether the
    hardware's do has not been checked against one. An emulation question, not
    a fault anybody has heard.
