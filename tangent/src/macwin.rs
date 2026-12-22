@@ -106,12 +106,13 @@
 
 #![cfg(target_os = "macos")]
 
+use std::ffi::c_void;
 use std::sync::atomic::{AtomicPtr, Ordering};
 
 use objc2::runtime::{AnyClass, AnyObject, Bool, NSObject, NSObjectProtocol, ProtocolObject, Sel};
 use objc2::{define_class, msg_send, sel, DefinedClass, MainThreadOnly};
 use objc2_app_kit::{
-    NSApplication, NSEvent, NSFloatingWindowLevel, NSModalResponse, NSModalResponseOK,
+    NSApplication, NSEvent, NSEventMask, NSFloatingWindowLevel, NSModalResponse, NSModalResponseOK,
     NSNormalWindowLevel, NSOpenPanel, NSOpenSavePanelDelegate, NSTextField, NSView, NSWindow,
     NSWindowLevel, NSWindowOcclusionState, NSWindowOrderingMode,
 };
@@ -284,6 +285,7 @@ pub fn publish(
     };
     refresh_curve(height_at, w_floor);
     let hooked = install(&window);
+    install_move_hook();
     adopt_floating(&window);
     guard_child_frames(&window);
     Facts {
@@ -559,6 +561,121 @@ fn install(window: &NSWindow) -> bool {
     ok
 }
 
+/// How long a window has to stand still, in seconds, before its move is told.
+const MOVE_SETTLES: f64 = 0.1;
+
+/// winit's own `windowDidMove:`, which [`did_move`] stands in front of.
+static WINIT_DID_MOVE: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
+
+type DidMove = unsafe extern "C-unwind" fn(*mut AnyObject, Sel, *mut AnyObject);
+
+/// **A window under the hand costs no repaint.** Once per process, for every
+/// window winit makes: the main window, a plugin's face, Melody's window.
+///
+/// The window server carries a dragged window by itself. winit reports each
+/// step as `Moved`, and eframe answers each with a full pass of the main window
+/// and of every window it has open, one present each, though nothing in any of
+/// them has changed: a pass reads a window's place from the window itself. A
+/// heavy face made every step of its own drag that much dearer, and the drag
+/// of any window beside it. So `Moved` is told once, when the window has stood
+/// still for [`MOVE_SETTLES`]: the one pass the desk needs to write down where
+/// its windows are. What moves on its own, a meter or the playhead, goes on
+/// asking for its frames as before.
+///
+/// `TANGENT_MOVE_HOOK=0` leaves winit as it was, for a comparison by hand.
+fn install_move_hook() {
+    thread_local! {
+        static DONE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    }
+    if DONE.with(|d| d.replace(true)) || std::env::var("TANGENT_MOVE_HOOK").as_deref() == Ok("0") {
+        return;
+    }
+    if let Some(cls) = AnyClass::get(c"WinitWindowDelegate") {
+        tell_moves_at_rest(cls);
+    }
+}
+
+/// Puts [`did_move`] in front of a class's `windowDidMove:`. Answers whether
+/// it did; a class with no such method is left as it is.
+fn tell_moves_at_rest(cls: &AnyClass) -> bool {
+    let raw = std::ptr::from_ref(cls).cast_mut();
+    // SAFETY: both functions have the signature the encoding describes, an
+    // object and nothing back, and `Imp` is `extern "C-unwind"`. The original
+    // is stored before anything can call for it: this is the main thread, and
+    // AppKit sends these there.
+    unsafe {
+        let imp = |f: DidMove| std::mem::transmute::<DidMove, unsafe extern "C-unwind" fn()>(f);
+        let Some(method) = cls.instance_method(sel!(windowDidMove:)) else {
+            return false;
+        };
+        WINIT_DID_MOVE.store(method.implementation() as *mut c_void, Ordering::Release);
+        if !objc2::ffi::class_addMethod(raw, sel!(tangentWindowCameToRest:), imp(came_to_rest), c"v@:@".as_ptr()).as_bool() {
+            return false;
+        }
+        objc2::ffi::class_replaceMethod(raw, sel!(windowDidMove:), imp(did_move), c"v@:@".as_ptr());
+    }
+    true
+}
+
+/// Starts the wait again: a window that is still moving is not told of.
+///
+/// # Safety
+///
+/// Called by AppKit on the main thread, on a live delegate. The run loop holds
+/// the delegate until the wait is over, so a window closed in the meantime is
+/// at worst one late event for a window eframe no longer knows, which it
+/// ignores.
+unsafe extern "C-unwind" fn did_move(this: *mut AnyObject, _cmd: Sel, _note: *mut AnyObject) {
+    let rest = sel!(tangentWindowCameToRest:);
+    let none = std::ptr::null_mut::<AnyObject>();
+    // SAFETY: see above; both are `NSObject`'s own.
+    unsafe {
+        let () = msg_send![objc2::class!(NSObject), cancelPreviousPerformRequestsWithTarget: this, selector: rest, object: none];
+        let () = msg_send![this, performSelector: rest, withObject: none, afterDelay: MOVE_SETTLES];
+    }
+}
+
+/// The wait is over: winit is told, by its own method.
+///
+/// # Safety
+///
+/// As [`did_move`]. winit's method does not read the notification.
+unsafe extern "C-unwind" fn came_to_rest(this: *mut AnyObject, _cmd: Sel, _none: *mut AnyObject) {
+    let original = WINIT_DID_MOVE.load(Ordering::Acquire);
+    if !original.is_null() {
+        // SAFETY: the implementation read off this class for this selector.
+        unsafe { std::mem::transmute::<*mut c_void, DidMove>(original)(this, sel!(windowDidMove:), std::ptr::null_mut()) }
+    }
+}
+
+/// Puts [`drag_window`] on the class of a window that has just been adopted.
+/// `class_addMethod` refuses where the class has the method already, so asking
+/// for every window is asking once a class.
+fn hook_drags(window: &NSWindow) {
+    let Some(cls) = own_class(window) else {
+        return;
+    };
+    // SAFETY: `drag_window` has the signature the encoding describes, and
+    // `Imp` is `extern "C-unwind"`.
+    unsafe {
+        objc2::ffi::class_addMethod(
+            std::ptr::from_ref(cls).cast_mut(),
+            sel!(performWindowDragWithEvent:),
+            std::mem::transmute::<DragWindow, unsafe extern "C-unwind" fn()>(drag_window),
+            c"v@:@".as_ptr(),
+        );
+    }
+}
+
+/// The window's class, if it is one of the two that are this program's:
+/// winit's, and the one `tangent_host::editor` puts a third-party plugin's
+/// editor in. A native panel, or a window a plugin made itself, is neither.
+/// Asked by kind and not by name: AppKit slips a class of its own under a
+/// window it observes.
+fn own_class(window: &NSWindow) -> Option<&'static AnyClass> {
+    [c"WinitWindow", c"TangentEditorWindow"].into_iter().filter_map(AnyClass::get).find(|cls| window.isKindOfClass(cls))
+}
+
 /// **The hook. A table lookup and nothing else.**
 ///
 /// # Safety
@@ -694,6 +811,18 @@ struct WindowFacts {
     /// nothing to bring forward. `childWindows` is back-to-front, so this is
     /// its `lastObject`.
     topmost_child: bool,
+    /// Whether [`take_in_hand`] took it from the main window for a drag.
+    carried: Carried,
+}
+
+/// Where a child window stands between its place under the main window and the
+/// hand that is dragging it. See [`take_in_hand`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Carried {
+    No,
+    InHand,
+    /// The hand has let go and the main window is owed its child back.
+    LetGo,
 }
 
 /// What to do with one window.
@@ -784,6 +913,15 @@ fn verdict(w: WindowFacts) -> Verdict {
     // adopted then.
     if !w.visible {
         return Verdict::Leave;
+    }
+    match w.carried {
+        Carried::No => {}
+        // Ours, and out of the main window's hold on purpose.
+        Carried::InHand => return Verdict::Leave,
+        // Whatever its level by now: a question asked during the drag puts a
+        // face down a rung, and an orphan at the normal level is one the main
+        // window can cover for good.
+        Carried::LetGo => return Verdict::Adopt,
     }
     if w.level == NSFloatingWindowLevel {
         return if w.parent == Parentage::Ours {
@@ -907,8 +1045,10 @@ fn adopt_floating(main: &NSWindow) {
     // `childWindows` is back-to-front, so the LAST one is the frontmost.
     let front_child = main.childWindows().and_then(|c| c.lastObject());
     let windows = app.windows();
+    look_at_carried(&windows);
     for i in 0..windows.count() {
         let window = windows.objectAtIndex(i);
+        let addr = objc2::rc::Retained::as_ptr(&window) as usize;
         let parent = match window.parentWindow() {
             None => Parentage::Orphan,
             Some(p) if is_main(&p) => Parentage::Ours,
@@ -929,6 +1069,7 @@ fn adopt_floating(main: &NSWindow) {
             visible: window.isVisible(),
             key_arrived: key_is_new && same(&key),
             topmost_child: same(&front_child),
+            carried: CARRIED.with(|c| c.borrow().iter().find(|c| c.addr == addr).map_or(Carried::No, Carry::stands)),
         };
         match verdict(facts) {
             Verdict::Leave => continue,
@@ -950,7 +1091,132 @@ fn adopt_floating(main: &NSWindow) {
         // main window with no way back.
         if window.parentWindow().is_some_and(|p| is_main(&p)) {
             window.setLevel(NSNormalWindowLevel);
+            hook_drags(&window);
+            let back = CARRIED.with(|c| {
+                let mut c = c.borrow_mut();
+                c.iter().position(|c| c.addr == addr).map(|at| c.swap_remove(at))
+            });
+            // A window raised while this one was in the hand, a question most
+            // of all, was in front of it and stays in front of it.
+            if let (Some(back), Some(front)) = (back, &front_child) {
+                if back.below != 0 && !same(&front_child) && objc2::rc::Retained::as_ptr(front) as usize != back.below {
+                    main.removeChildWindow(front);
+                    // SAFETY: as above, for a window that was this child's sibling.
+                    unsafe { main.addChildWindow_ordered(front, NSWindowOrderingMode::Above) };
+                }
+            }
         }
+    }
+}
+
+/// A child window that is out of the main window's hold for a drag.
+struct Carry {
+    addr: usize,
+    /// The front child it left behind, by address; 0 for none.
+    below: usize,
+    frame: NSRect,
+    hand: Hand,
+    held: bool,
+}
+
+impl Carry {
+    fn stands(&self) -> Carried {
+        if self.held {
+            Carried::InHand
+        } else {
+            Carried::LetGo
+        }
+    }
+}
+
+thread_local! {
+    static CARRIED: std::cell::RefCell<Vec<Carry>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// **A face in the hand is a window like Melody's.**
+///
+/// Melody's window and a plugin's face go through one shell, are sent the same
+/// commands in a drag and cost the same passes; measured side by side, Melody's
+/// passes are the dearer ones. The owner's hand said one drags perfectly and
+/// the others lag, and what is left between them is that a face is a CHILD of
+/// the main window: AppKit keeps it in the parent's ordering and movement
+/// groups in the window server, and places it relative to the parent. A window
+/// under a hand needs neither. So a face is let go of by the main window for as
+/// long as the hand has it, floating, so that it stays in front, and is adopted
+/// again by the ordinary sweep once it has come to rest.
+///
+/// Only the front child: one with something standing over it, a question that
+/// holds it, keeps its place under that.
+fn take_in_hand(window: &NSWindow) {
+    if !adoption_armed() {
+        return;
+    }
+    let Some(main) = window.parentWindow() else {
+        return;
+    };
+    if !std::ptr::eq(objc2::rc::Retained::as_ptr(&main), TARGET.load(Ordering::Acquire)) {
+        return;
+    }
+    let front = || main.childWindows().and_then(|c| c.lastObject());
+    if !front().is_some_and(|f| std::ptr::eq(objc2::rc::Retained::as_ptr(&f), window)) {
+        return;
+    }
+    // Up before out, so that there is no moment at which the main window
+    // could cover it.
+    window.setLevel(NSFloatingWindowLevel);
+    main.removeChildWindow(window);
+    let carry = Carry {
+        addr: std::ptr::from_ref(window) as usize,
+        below: front().map_or(0, |f| objc2::rc::Retained::as_ptr(&f) as usize),
+        frame: window.frame(),
+        hand: Hand::default(),
+        held: true,
+    };
+    CARRIED.with(|c| c.borrow_mut().push(carry));
+}
+
+/// One look at every window that is being carried. One that has closed is
+/// forgotten.
+fn look_at_carried(windows: &objc2_foundation::NSArray<NSWindow>) {
+    if CARRIED.with(|c| c.borrow().is_empty()) {
+        return;
+    }
+    let button = NSEvent::pressedMouseButtons() != 0;
+    let at = std::time::Instant::now();
+    CARRIED.with(|c| {
+        c.borrow_mut().retain_mut(|c| {
+            let window = (0..windows.count())
+                .map(|i| windows.objectAtIndex(i))
+                .find(|w| objc2::rc::Retained::as_ptr(w) as usize == c.addr);
+            let Some(window) = window else {
+                return false;
+            };
+            let now = window.frame();
+            c.held = c.hand.holds(button, !same_rect(c.frame, now), at);
+            c.frame = now;
+            true
+        });
+    });
+}
+
+/// `-[NSWindow performWindowDragWithEvent:]` as AppKit has it.
+type DragWindow = unsafe extern "C-unwind" fn(*mut AnyObject, Sel, *mut AnyObject);
+
+/// Every native drag of an adopted window starts here, before the window server
+/// has the window: `StartDrag` from the in-house bar ends in this one call, and
+/// so does AppKit's own answer to a press on a third-party editor's title bar.
+///
+/// # Safety
+///
+/// Called by winit or AppKit on the main thread, on a live window of a class
+/// from [`own_class`].
+unsafe extern "C-unwind" fn drag_window(this: *mut AnyObject, cmd: Sel, event: *mut AnyObject) {
+    // SAFETY: the method is added to a subclass of `NSWindow` and no other.
+    take_in_hand(unsafe { &*this.cast::<NSWindow>() });
+    if let Some(method) = <NSWindow as objc2::ClassType>::class().instance_method(cmd) {
+        // SAFETY: AppKit's own implementation of this selector, which neither
+        // class overrides.
+        unsafe { std::mem::transmute::<unsafe extern "C-unwind" fn(), DragWindow>(method.implementation())(this, cmd, event) }
     }
 }
 
@@ -981,11 +1247,19 @@ const MAX_REPAIRS: u8 = 3;
 /// The window's own resize is not a move: only the origin is guarded, and
 /// only while the size stands.
 ///
+/// **A hand is known by its press, not by the button at the moment of the
+/// look.** A look comes when something is painted: up to a quarter of a second
+/// apart at rest. The button is up again at the first look after a drag, so
+/// asking only "is it down now" took the last stretch of every drag for a move
+/// nobody asked for and pulled the window back over it: a frame's worth on a
+/// face that was painting, the whole drag on a quick one, and always on a
+/// plugin that draws itself, whose moves paint nothing here. [`Watched`] keeps
+/// the press instead, until the window has had time to come to rest.
+///
 /// Bounded by [`MAX_REPAIRS`], read back through [`REPAIRS`], and keyed by
 /// bare address the way `adopt_floating` keys its edge — an address reused
 /// by a new window is one wrong anchor for one frame.
 fn guard_child_frames(main: &NSWindow) {
-    use objc2_foundation::NSRect;
     use std::cell::{Cell, RefCell};
     use std::collections::HashMap;
     if !adoption_armed() {
@@ -993,17 +1267,19 @@ fn guard_child_frames(main: &NSWindow) {
     }
     thread_local! {
         static LAST_MAIN: Cell<Option<NSRect>> = const { Cell::new(None) };
-        static ANCHORS: RefCell<HashMap<usize, (NSRect, u8)>> = RefCell::new(HashMap::new());
+        static WATCHED: RefCell<HashMap<usize, Watched>> = RefCell::new(HashMap::new());
     }
+    watch_presses();
+    let pressed = PRESSED.with(std::cell::RefCell::take);
     let main_now = main.frame();
     let main_moved = LAST_MAIN.with(|m| {
         let moved = m.get().is_some_and(|prev| !same_rect(prev, main_now));
         m.set(Some(main_now));
         moved
     });
-    let hand = NSEvent::pressedMouseButtons() != 0;
+    let button = NSEvent::pressedMouseButtons() != 0;
     let Some(children) = main.childWindows() else {
-        ANCHORS.with(|a| a.borrow_mut().clear());
+        WATCHED.with(|w| w.borrow_mut().clear());
         return;
     };
     let mut seen: Vec<usize> = Vec::new();
@@ -1011,35 +1287,143 @@ fn guard_child_frames(main: &NSWindow) {
         let window = children.objectAtIndex(i);
         let addr = objc2::rc::Retained::as_ptr(&window) as usize;
         seen.push(addr);
-        let now = window.frame();
-        let busy = hand || main_moved || window.inLiveResize();
-        ANCHORS.with(|a| {
-            let mut a = a.borrow_mut();
-            match a.get_mut(&addr) {
-                None => {
-                    a.insert(addr, (now, 0));
-                }
-                Some((anchor, repairs)) => {
-                    if busy {
-                        *anchor = now;
-                        *repairs = 0;
-                    } else if unrequested_move(*anchor, now) {
-                        if *repairs < MAX_REPAIRS {
-                            window.setFrameOrigin(anchor.origin);
-                            *repairs += 1;
-                            REPAIRS.fetch_add(1, Ordering::Relaxed);
-                        } else {
-                            *anchor = now;
-                            *repairs = 0;
-                        }
-                    } else {
-                        *anchor = now;
-                    }
-                }
-            }
-        });
+        let look = Look {
+            now: window.frame(),
+            excused: main_moved || window.inLiveResize(),
+            button,
+            pressed: pressed.contains(&addr),
+            at: std::time::Instant::now(),
+        };
+        // The corner grip sizes a window from here, a step of the hand at a
+        // time, and AppKit places a child relative to its parent at each one.
+        // Its first step takes it in hand as a drag does.
+        let sized = WATCHED.with(|w| w.borrow().get(&addr).is_some_and(|w| resized(w.anchor, look.now)));
+        if sized && button && !look.excused && own_class(&window).is_some() {
+            take_in_hand(&window);
+        }
+        // Decided first and moved after: `setFrameOrigin` calls out to the
+        // window's delegate, and no borrow may be held across that.
+        let put_back = WATCHED.with(|w| w.borrow_mut().entry(addr).or_insert_with(|| Watched::new(look.now)).look(look));
+        if let Some(anchor) = put_back {
+            window.setFrameOrigin(anchor.origin);
+            REPAIRS.fetch_add(1, Ordering::Relaxed);
+        }
     }
-    ANCHORS.with(|a| a.borrow_mut().retain(|k, _| seen.contains(k)));
+    WATCHED.with(|w| w.borrow_mut().retain(|k, _| seen.contains(k)));
+}
+
+/// How long a window has to stand still with the button up before the hand has
+/// let go of it. The window server carries it, and its last word can arrive
+/// after the release.
+const HAND_SETTLES: std::time::Duration = std::time::Duration::from_millis(200);
+
+/// A hand that has taken a window.
+#[derive(Clone, Copy, Default)]
+struct Hand {
+    /// The first look since that found the button up and the window still.
+    still: Option<std::time::Instant>,
+}
+
+impl Hand {
+    /// Whether the window is still the hand's. Movement alone keeps it so: the
+    /// button is a second witness, not the only one.
+    fn holds(&mut self, button: bool, moved: bool, at: std::time::Instant) -> bool {
+        if button || moved {
+            self.still = None;
+            return true;
+        }
+        at.duration_since(*self.still.get_or_insert(at)) < HAND_SETTLES
+    }
+}
+
+/// One child window at one look.
+#[derive(Clone, Copy)]
+struct Look {
+    now: NSRect,
+    /// The parent moved since the last look, or AppKit is resizing this window.
+    excused: bool,
+    /// A mouse button is down at this moment.
+    button: bool,
+    /// The mouse was pressed in this window since the last look.
+    pressed: bool,
+    at: std::time::Instant,
+}
+
+/// What is remembered of a child window from one look to the next.
+struct Watched {
+    anchor: NSRect,
+    repairs: u8,
+    hand: Option<Hand>,
+}
+
+impl Watched {
+    fn new(anchor: NSRect) -> Self {
+        Self { anchor, repairs: 0, hand: None }
+    }
+
+    /// Takes one look. `Some` is where the window has to be put back to.
+    fn look(&mut self, l: Look) -> Option<NSRect> {
+        let moved = unrequested_move(self.anchor, l.now);
+        // The second half needs no word from `watch_presses`: a window that
+        // moves while a button is down is in a hand.
+        if l.pressed || (l.button && moved) {
+            self.hand = Some(Hand::default());
+        }
+        let held = self.hand.as_mut().is_some_and(|h| h.holds(l.button, moved, l.at));
+        if !held {
+            self.hand = None;
+        }
+        if held || l.button || l.excused {
+            self.repairs = 0;
+        } else if moved {
+            if self.repairs < MAX_REPAIRS {
+                self.repairs += 1;
+                return Some(self.anchor);
+            }
+            self.repairs = 0;
+        }
+        self.anchor = l.now;
+        None
+    }
+}
+
+thread_local! {
+    /// The windows the left button went down in since the last look, by
+    /// address. Compared and never dereferenced.
+    static PRESSED: std::cell::RefCell<Vec<usize>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// Notes which window of this program a press lands in, for
+/// [`guard_child_frames`]. A local monitor and not the frame loop, because a
+/// third-party editor's window is AppKit's own: a drag of it is no event of
+/// ours and paints nothing. The event is handed on untouched.
+fn watch_presses() {
+    thread_local! {
+        static WATCHING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    }
+    let Some(mtm) = MainThreadMarker::new() else {
+        return;
+    };
+    if WATCHING.with(|w| w.replace(true)) {
+        return;
+    }
+    let note = block2::RcBlock::new(move |event: std::ptr::NonNull<NSEvent>| -> *mut NSEvent {
+        // SAFETY: AppKit hands the block a live event for the length of the call.
+        if let Some(window) = unsafe { event.as_ref() }.window(mtm) {
+            let addr = objc2::rc::Retained::as_ptr(&window) as usize;
+            PRESSED.with(|p| {
+                let mut p = p.borrow_mut();
+                if !p.contains(&addr) {
+                    p.push(addr);
+                }
+            });
+        }
+        event.as_ptr()
+    });
+    // SAFETY: the block returns the event it was given, which is what "let it
+    // through" is. The monitor is never removed: it lives as long as the app.
+    let monitor = unsafe { NSEvent::addLocalMonitorForEventsMatchingMask_handler(NSEventMask::LeftMouseDown, &note) };
+    std::mem::forget(monitor);
 }
 
 fn same_rect(a: NSRect, b: NSRect) -> bool {
@@ -1048,6 +1432,10 @@ fn same_rect(a: NSRect, b: NSRect) -> bool {
         && close(a.origin.y, b.origin.y)
         && close(a.size.width, b.size.width)
         && close(a.size.height, b.size.height)
+}
+
+fn resized(a: NSRect, b: NSRect) -> bool {
+    (a.size.width - b.size.width).abs() >= 0.5 || (a.size.height - b.size.height).abs() >= 0.5
 }
 
 /// A frame that moved without resizing: the one shape a Space switch
@@ -1064,6 +1452,7 @@ fn unrequested_move(anchor: NSRect, now: NSRect) -> bool {
 mod frame_guard_tests {
     use super::*;
     use objc2_foundation::{NSPoint, NSRect, NSSize};
+    use std::time::{Duration, Instant};
 
     fn rect(x: f64, y: f64, w: f64, h: f64) -> NSRect {
         NSRect::new(NSPoint::new(x, y), NSSize::new(w, h))
@@ -1081,11 +1470,165 @@ mod frame_guard_tests {
         assert!(!unrequested_move(home, home));
         assert!(same_rect(home, rect(100.2, 200.0, 640.1, 480.0)));
     }
+
+    /// A row of looks at one window: `(ms, x, button, pressed)`. Returns where
+    /// the window is told to go back to at each one.
+    fn looks(row: &[(u64, f64, bool, bool)]) -> Vec<Option<f64>> {
+        let start = Instant::now();
+        let mut w = Watched::new(rect(100.0, 200.0, 640.0, 480.0));
+        row.iter()
+            .map(|&(ms, x, button, pressed)| {
+                w.look(Look {
+                    now: rect(x, 200.0, 640.0, 480.0),
+                    excused: false,
+                    button,
+                    pressed,
+                    at: start + Duration::from_millis(ms),
+                })
+                .map(|r| r.origin.x)
+            })
+            .collect()
+    }
+
+    /// **Where the hand lets go is where the window stays**, however little of
+    /// the drag was looked at. Revert check, performed: with the hand
+    /// forgotten at the release, the first of these was put back to 160.
+    #[test]
+    fn a_window_let_go_of_stays_where_it_was_let_go() {
+        // A face that paints through the drag: the last stretch falls between
+        // the last look with the button down and the first without.
+        let painted = [(0, 100.0, true, true), (33, 160.0, true, false), (66, 240.0, false, false), (99, 252.0, false, false)];
+        assert_eq!(looks(&painted), [None; 4]);
+        // A quick drag of a window that paints nothing here: taken, carried
+        // and let go between two looks.
+        assert_eq!(looks(&[(0, 100.0, false, false), (250, 900.0, false, true), (500, 900.0, false, false)]), [None; 3]);
+        // The press was never told of, and one look saw the button down.
+        assert_eq!(looks(&[(0, 130.0, true, false), (250, 700.0, false, false), (500, 700.0, false, false)]), [None; 3]);
+    }
+
+    /// A long drag with rests in it, and a read of the button that is wrong
+    /// all through it: movement alone keeps the hand. Revert check,
+    /// performed: with the button as the only witness it fails at "moving".
+    #[test]
+    fn a_hand_is_not_lost_in_the_middle_of_a_drag() {
+        let start = Instant::now();
+        let mut hand = Hand::default();
+        let ms = |ms| start + Duration::from_millis(ms);
+        assert!(hand.holds(true, false, ms(0)));
+        assert!(hand.holds(true, false, ms(5000)), "held still with the button down");
+        assert!((0..200).all(|i| hand.holds(false, true, ms(5000 + i * 16))), "moving");
+        assert!(hand.holds(false, false, ms(9000)), "the first still look only starts the wait");
+        assert!(hand.holds(false, false, ms(9100)));
+        assert!(!hand.holds(false, false, ms(9200)), "let go");
+    }
+
+    /// What the guard is for still holds: a jump with no hand near the window
+    /// is undone, also once an old press has been forgotten, and three times
+    /// is enough.
+    #[test]
+    fn a_jump_no_hand_made_is_still_put_back() {
+        assert_eq!(looks(&[(0, 100.0, false, false), (250, 1800.0, false, false)]), [None, Some(100.0)]);
+        let after_a_drag = [
+            (0, 100.0, false, true),
+            (100, 300.0, false, false),
+            (350, 300.0, false, false),
+            (600, 300.0, false, false),
+            (850, 1800.0, false, false),
+            (1100, 300.0, false, false),
+        ];
+        assert_eq!(looks(&after_a_drag), [None, None, None, None, Some(300.0), None]);
+        let insisting: Vec<_> = (0..5).map(|i| (i * 250, 1800.0, false, false)).collect();
+        assert_eq!(looks(&insisting), [Some(100.0), Some(100.0), Some(100.0), None, None]);
+    }
+}
+
+#[cfg(test)]
+mod move_hook_tests {
+    use super::*;
+    use objc2::ClassType;
+    use std::sync::atomic::AtomicUsize;
+
+    #[link(name = "CoreFoundation", kind = "framework")]
+    extern "C" {
+        static kCFRunLoopDefaultMode: *const c_void;
+        fn CFRunLoopRunInMode(mode: *const c_void, seconds: f64, return_after_one: u8) -> i32;
+    }
+
+    static TOLD: AtomicUsize = AtomicUsize::new(0);
+
+    /// winit's `windowDidMove:`, as far as this goes: one `Moved` a call.
+    unsafe extern "C-unwind" fn tell(_this: *mut AnyObject, _cmd: Sel, _note: *mut AnyObject) {
+        TOLD.fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// **The classes the hooks are put on are the ones they were written for.**
+    /// winit's names and selectors, read off the vendored source, and AppKit's
+    /// method as this machine has it: an object in and nothing back. A winit
+    /// that renames either class, or takes the drag into a method of its own,
+    /// would leave the hooks silently dead.
+    #[test]
+    fn the_drag_hooks_have_something_to_stand_on() {
+        let class = include_str!("../vendor/winit/src/platform_impl/macos/window.rs");
+        assert!(class.contains("const NAME: &'static str = \"WinitWindow\";"));
+        assert!(!class.contains("performWindowDragWithEvent"), "winit answers the drag itself now");
+        let delegate = include_str!("../vendor/winit/src/platform_impl/macos/window_delegate.rs");
+        assert!(delegate.contains("const NAME: &'static str = \"WinitWindowDelegate\";"));
+        assert!(delegate.contains("#[method(windowDidMove:)]"));
+        assert!(delegate.contains("self.window().performWindowDragWithEvent(&event);"), "a drag starts somewhere else now");
+        let editor = include_str!("../../tangent-host/src/editor.rs");
+        assert!(editor.contains("#[name = \"TangentEditorWindow\"]"));
+        let method = NSWindow::class().instance_method(sel!(performWindowDragWithEvent:)).expect("AppKit has it");
+        assert_eq!((method.arguments_count(), method.return_type().to_str()), (3, Ok("v")));
+    }
+
+    /// **Sixty steps of a drag are one word to the app, said at the end.**
+    ///
+    /// Each word is a full pass of every window there is. No window here: a
+    /// throwaway class with the one method takes the place of winit's delegate
+    /// and is patched by the same function, and the run loop is turned by hand.
+    /// Revert check, performed: with `did_move` telling winit at once, it was
+    /// told sixty times.
+    #[test]
+    fn a_drag_is_told_once_when_the_window_stands_still() {
+        let name = std::ffi::CString::new(format!("TangentMoveProbe{}", std::process::id())).expect("a class name");
+        // SAFETY: a fresh name under NSObject, given its method and registered
+        // before any use, and never disposed.
+        let cls: &AnyClass = unsafe {
+            let cls = objc2::ffi::objc_allocateClassPair(NSObject::class(), name.as_ptr(), 0);
+            assert!(!cls.is_null(), "could not allocate the probe class");
+            let imp = std::mem::transmute::<DidMove, unsafe extern "C-unwind" fn()>(tell);
+            assert!(objc2::ffi::class_addMethod(cls, sel!(windowDidMove:), imp, c"v@:@".as_ptr()).as_bool());
+            objc2::ffi::objc_registerClassPair(cls);
+            &*cls
+        };
+        assert!(tell_moves_at_rest(cls));
+        assert!(!tell_moves_at_rest(NSObject::class()), "a class that hears no moves is left alone");
+        // SAFETY: `new` on an NSObject subclass with no ivars.
+        let window: *mut AnyObject = unsafe { msg_send![cls, new] };
+        let step = || unsafe {
+            let () = msg_send![&*window, windowDidMove: std::ptr::null_mut::<AnyObject>()];
+        };
+        let turn = |seconds: f64| unsafe { CFRunLoopRunInMode(kCFRunLoopDefaultMode, seconds, 0) };
+        for _ in 0..60 {
+            step();
+            turn(0.001);
+        }
+        assert_eq!(TOLD.load(Ordering::Relaxed), 0, "told while the window was still moving");
+        turn(MOVE_SETTLES * 3.0);
+        assert_eq!(TOLD.load(Ordering::Relaxed), 1, "the desk has to hear once where the window came to rest");
+        step();
+        turn(MOVE_SETTLES * 3.0);
+        assert_eq!(TOLD.load(Ordering::Relaxed), 2, "and again after the next drag");
+        // SAFETY: made above, and nothing waits on it any more.
+        unsafe {
+            let () = msg_send![&*window, release];
+        }
+    }
 }
 
 #[cfg(test)]
 mod adopt_tests {
-    use super::{verdict, Parentage, Verdict, WindowFacts};
+    use super::{verdict, Carried, Parentage, Verdict, WindowFacts};
     use objc2_app_kit::{
         NSFloatingWindowLevel, NSModalPanelWindowLevel, NSNormalWindowLevel, NSWindowLevel,
     };
@@ -1101,6 +1644,24 @@ mod adopt_tests {
             visible: true,
             key_arrived: false,
             topmost_child: false,
+            carried: Carried::No,
+        }
+    }
+
+    /// **A face in the hand is left out of the main window's hold, and always
+    /// gets it back.** Without the `InHand` arm the next pass would adopt it
+    /// in the middle of its drag, and without `LetGo` a face put down a rung
+    /// during the drag would stay an orphan the main window can cover. Revert
+    /// check, performed: with both arms empty the first answer was `Adopt`.
+    #[test]
+    fn a_face_in_the_hand_is_adopted_once_it_is_let_go() {
+        for level in [NSFloatingWindowLevel, NSNormalWindowLevel] {
+            let held = WindowFacts { carried: Carried::InHand, key_arrived: true, ..at(level) };
+            assert_eq!(verdict(held), Verdict::Leave, "level {level}, in the hand");
+            let free = WindowFacts { carried: Carried::LetGo, ..at(level) };
+            assert_eq!(verdict(free), Verdict::Adopt, "level {level}, let go");
+            // Off the screen with the app hidden: it waits, and stays owed.
+            assert_eq!(verdict(WindowFacts { visible: false, ..free }), Verdict::Leave);
         }
     }
 

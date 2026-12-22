@@ -382,3 +382,56 @@ question it owns, `detached::allowed`.
 - **Not built:** remembering where a face stood after it is closed (a second
   face is born a step down and right of the first), and a tap per face,
   which is the engine's.
+
+## A window under the hand, 2026-12-22 (macOS)
+
+The owner's report: plugin windows lag when dragged, Melody's does not. Both
+kinds go through `shell::surface`, and `tangent-ui/src/app_windrag_tests.rs`
+drives both as real child windows, a step at a time, writing down every
+command and counting every pass. What it showed:
+
+| | a face (`dialogs`) | Melody (`detached`) |
+|---|---|---|
+| sent in a drag of sixty steps | one `StartDrag` | one `StartDrag` |
+| sent a step of the corner grip | one `InnerSize` | one `InnerSize` |
+| place, size, level or title said again | never | never |
+| instructions a pass, main window and child | 3.7 M (Comp) to 10.5 M (Amp) | 14.2 M |
+| place in the window server | a CHILD of the main window | a window of its own |
+
+So it is neither what a face is sent nor what it costs to draw. What is left
+is the last row, which `tangent::macwin` does (`adopt_floating`), and the
+guard that goes with it (`guard_child_frames`). Three things follow, all in
+`macwin.rs`:
+
+- **A face in the hand is not a child** (`take_in_hand`). `StartDrag` ends in
+  `performWindowDragWithEvent:`, and there, before the window server has the
+  window, the main window lets go of it and it floats. The grip's first step
+  does the same. `adopt_floating` takes it back once the button is up and it
+  has stood still for `HAND_SETTLES`, whatever its level is by then, and puts
+  a question raised during the drag back in front of it. Only the front child
+  is let go: a face with a question over it keeps its place under it.
+- **A move is told once, at rest** (`install_move_hook`). winit reports every
+  step of a drag as `Moved` and eframe answers each with a pass of the main
+  window and of every window it has, though a move changes nothing in any of
+  them. For every window of ours, Melody's and the main one included, winit
+  now hears of a move when the window has stood still for a tenth of a
+  second. That one pass is what a window's remembered place is written from.
+- **The guard knows a hand by its press** (`Watched`), and not by the button
+  at the moment of the look, which is up again at the first look after a
+  drag. It took the last stretch of a drag for a move nobody asked for and
+  pulled the window back over it.
+
+A third-party plugin's window is AppKit's own: titled, dragged by its title
+bar, painted by the plugin. Nothing of ours is sent to it or painted for a
+move of it, so what we pass and paint cannot slow it. It is a child of the
+main window like a face, and the guard was the one thing here that moved it.
+It is let go of for a drag in the same way: a press on a title bar ends in the
+same `performWindowDragWithEvent:`, and `tangent_host::editor` gives these
+windows a class of their own (`TangentEditorWindow`) to hang that on, because
+`NSWindow` is shared with the plugins.
+
+By hand, to tell the three apart: `TANGENT_CHILD_WINDOWS=0` leaves every face
+floating and unguarded, `TANGENT_MOVE_HOOK=0` brings the pass a step back.
+
+On Windows and Linux nothing changed: a face there floats by its window level
+and is nobody's child.

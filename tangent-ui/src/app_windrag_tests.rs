@@ -307,7 +307,7 @@ fn carried(mut d: Desk) -> (Vec<ViewportCommand>, usize) {
 /// The window server carries a window it has been handed. A place sent back
 /// is a second hand on it. Revert check, performed: with
 /// `dialogs::held_geometry` handing back the window's own place each frame,
-/// a face was sent sixty `OuterPosition`s here.
+/// a face was sent an `OuterPosition` at every step here.
 #[test]
 fn a_face_is_carried_with_the_one_command_melodys_window_is() {
     let first = carried(melody().settle());
@@ -318,7 +318,8 @@ fn a_face_is_carried_with_the_one_command_melodys_window_is() {
 }
 
 /// **The corner grip is one size a step, on a face as on Melody's window**,
-/// and nothing besides.
+/// and nothing besides. Revert check, performed: with the bar's grip asking
+/// twice a step, a face was sent 40 sizes to Melody's 20.
 #[test]
 fn a_grip_sizes_a_face_as_it_sizes_melodys_window() {
     let sized = |d: Desk| {

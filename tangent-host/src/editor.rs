@@ -581,6 +581,20 @@ mod mac {
         }
     );
 
+    define_class!(
+        // SAFETY: NSWindow may be subclassed, and this adds nothing to it: no
+        // method, no ivar, no Drop.
+        #[unsafe(super(NSWindow))]
+        #[thread_kind = MainThreadOnly]
+        // **A class of its own, for its name alone.** `tangent::macwin` lets a
+        // plugin's window go from the main window while a hand drags it, and
+        // hangs that on the window's class. NSWindow itself is shared with
+        // every plugin in the process and is not ours to hang anything on.
+        // `macwin::own_class` spells this name too.
+        #[name = "TangentEditorWindow"]
+        struct EditorWindow;
+    );
+
     impl CloseWatcher {
         fn new(mtm: MainThreadMarker, state: Rc<State>) -> Retained<Self> {
             let this = Self::alloc(mtm).set_ivars(state);
@@ -725,19 +739,21 @@ mod mac {
             let style = NSWindowStyleMask::Titled
                 | NSWindowStyleMask::Closable
                 | NSWindowStyleMask::Miniaturizable;
+            let fresh = EditorWindow::alloc(mtm).set_ivars(());
             // SAFETY: AppKit's designated NSWindow initialiser, on the main
             // thread, with a fully-formed rect and style. Unsafe in objc2
             // solely because of the `releasedWhenClosed` obligation discharged
             // immediately below.
-            let window = unsafe {
-                NSWindow::initWithContentRect_styleMask_backing_defer(
-                    NSWindow::alloc(mtm),
-                    content,
-                    style,
-                    NSBackingStoreType::Buffered,
-                    false,
-                )
+            let window: Retained<EditorWindow> = unsafe {
+                objc2::msg_send![
+                    super(fresh),
+                    initWithContentRect: content,
+                    styleMask: style,
+                    backing: NSBackingStoreType::Buffered,
+                    defer: false,
+                ]
             };
+            let window: Retained<NSWindow> = window.into_super();
             // **THE memory-management trap in this file.** A programmatically
             // created NSWindow defaults to `releasedWhenClosed: YES`, so the
             // close button releases the window — and we are holding the only
