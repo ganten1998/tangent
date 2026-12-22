@@ -64,7 +64,8 @@ const PATCH_BYTES: usize = 256 * 1024 * 1024;
 const MOST_PATHS: usize = 20_000;
 
 /// The word a voice's own time stage goes by among the warp's fits, in the
-/// clip a render is made from and so in its key. No document holds it.
+/// clip a render is made from and so in its key: this, and behind it what was
+/// heard ([`Sung::voice_fit`]). No document holds it.
 const VOICE_FIT: &str = "voice";
 
 /// How long an edit has to stand still under a held button before it is
@@ -168,8 +169,8 @@ impl Sung {
     /// its bits. Empty when the pitch is as sung, so a clip whose notes only
     /// moved in time keeps the spelling every warp has.
     ///
-    /// The time half needs no word here: it is IN the warp the key already
-    /// spells out (see [`Self::clip`]).
+    /// The time half needs no word here: the warp the key already spells out
+    /// holds its map, and its fit names what was heard ([`Self::voice_fit`]).
     pub(crate) fn tag(&self, rate: u32) -> String {
         let Some(pitch) = self.pitch else {
             return String::new();
@@ -185,6 +186,15 @@ impl Sung {
         )
     }
 
+    /// **What the time half adds to a render's key** besides its map: the
+    /// listening. Where a voice is crossed over, and how far, is read off the
+    /// melody, the levels and the notes that were heard, so the same moves on
+    /// another range, or by another listener, are another render.
+    fn voice_fit(&self) -> String {
+        let a = &self.heard.analysis;
+        format!("{VOICE_FIT}:{}:{:016x}:{:?}:{}", tangent_melody::ALGO, a.content, self.heard.range, a.rate)
+    }
+
     /// **The clip as its warp stage reads it**: the plan's own moves under the
     /// clip's quantize, as one map, or the clip itself when nothing moved in
     /// time.
@@ -195,7 +205,7 @@ impl Sung {
     pub(crate) fn clip<'a>(&self, clip: &'a ArrClip, rate: u32, frames: usize) -> Cow<'a, ArrClip> {
         match self.moved(clip, rate, frames) {
             Some(warp) if !past_the_ceiling(frames, &warp) => {
-                Cow::Owned(ArrClip { warp, warp_rate: rate, warp_fit: VOICE_FIT.to_owned(), ..clip.clone() })
+                Cow::Owned(ArrClip { warp, warp_rate: rate, warp_fit: self.voice_fit(), ..clip.clone() })
             }
             _ => Cow::Borrowed(clip),
         }
@@ -288,7 +298,7 @@ impl Sung {
         path: &Path,
         renders: &mut HashMap<StretchKey, Arc<Clip>>,
     ) -> Option<Arc<Clip>> {
-        if clip.warp_fit != VOICE_FIT {
+        if !clip.warp_fit.starts_with(VOICE_FIT) {
             return None;
         }
         let rate = voice.rate;
