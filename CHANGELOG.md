@@ -379,24 +379,25 @@ Versions 1.x are the original Python/Qt app; 2.x is the Rust rewrite.
   seen on every skin, light and dark. To have the open view back, right-click
   and choose Theory > Hide Theory Frames; it is exactly the view it was.
   Follow MIDI is in the same menu now.
-- **Sixteen new themes, drawn from nature.** Half of the thirty-two are new,
-  each one taken from a scene in nature, made to be calm to work in for
-  hours, the arrangement in dark mode first of all: Moorland, Fern, Pinewood
-  and Lichen from the hills and the woods; Stillwater, Meltwater, Causeway
-  and Squall from cold water; Daybreak, Afterglow and Dune from the sky at
-  either end of the day; Nebula and Orchid from the stars; Salvia and
-  Fittonia from the garden; and Ember, which is lava. Each has its own set of
-  track colours, and every one of them shows on that theme's lanes. They take
-  the places of Ochre, Centennial, Zinc, Moss, Prism, Phosphor, Paperback,
-  Malachite, Sodium, Lapis, Chartres, Overprint, Toffee, Confetti, Lamplight
-  and Ditto. If you are wearing one of those you go on wearing it, and so does
-  every project that names it, until you pick another; choose Save Theme As...
-  while it is on screen and it stays in your menu for good. All sixteen are
-  also in the source, in `docs/retired-themes`, as files to copy into the
-  `user themes` folder. A colour you gave a track yourself does not change. A
-  track that takes its colour from an old theme now takes it from the one in
-  its place. If a theme of your own has one of the new names, give yours
-  another: the one that ships is what opens under that name.
+- **Fifteen new themes, drawn from nature.** Nearly half of the thirty-two
+  are new, each one taken from a scene in nature, made to be calm to work in
+  for hours, the arrangement in dark mode first of all: Fern, Pinewood and
+  Lichen from the woods; Stillwater, Meltwater, Causeway and Squall from cold
+  water; Daybreak, Afterglow and Dune from the sky at either end of the day;
+  Nebula and Orchid from the stars; Salvia and Fittonia from the garden; and
+  Ember, which is lava. Each has its own set of track colours, and every one
+  of them shows on that theme's lanes. They take the places of Ochre, Zinc,
+  Moss, Prism, Phosphor, Paperback, Malachite, Sodium, Lapis, Chartres,
+  Overprint, Toffee, Confetti, Lamplight and Ditto; the other seventeen,
+  Centennial among them, are as they were. If you are wearing one that left
+  you go on wearing it, and so does every project that names it, until you
+  pick another; choose Save Theme As... while it is on screen and it stays in
+  your menu for good. All fifteen are also in the source, in
+  `docs/retired-themes`, as files to copy into the `user themes` folder. A
+  colour you gave a track yourself does not change. A track that takes its
+  colour from an old theme now takes it from the one in its place. If a theme
+  of your own has one of the new names, give yours another: the one that
+  ships is what opens under that name.
 
 - **The amp has a panel, and its pedals are pedals.** The amp's window used
   to be nine rows of sliders over seven chips. It is an amp now: one strip
