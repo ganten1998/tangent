@@ -1,6 +1,6 @@
 # Tangent workspace and next steps
 
-Updated 2026-12-21. This is the one page that is kept current. It says where
+Updated 2026-12-22. This is the one page that is kept current. It says where
 the work stands, what is known to be wrong, and what is next; it wins over any
 page that disagrees with it. `CHANGELOG.md` says what each build changed.
 
@@ -11,7 +11,9 @@ page that disagrees with it. `CHANGELOG.md` says what each build changed.
   the owner's Mac is a build of main, signed and not notarized.
 - One normal checkout, no lane checkouts, no branch held back.
 - `scripts/check.sh` is the gate: thirteen legs side by side, about four
-  minutes on a free machine. While Tangent itself is open, run cargo and the
+  minutes on a free machine. It builds for this Mac only: Linux, FreeBSD and
+  Windows were last built in November 2026 and want a build and a test run
+  before the next release. While Tangent itself is open, run cargo and the
   gate under `taskpolicy -c utility`, and make sure the helper that does it
   really prefixes the command. It lowers what a build does to a session and
   does not remove it (see the dropouts below).
@@ -19,13 +21,14 @@ page that disagrees with it. `CHANGELOG.md` says what each build changed.
 ## Built in December 2026, and what each still wants
 
 Each was built and tested without anybody playing it. What a person has to
-try is in the last column.
+try is in the last column. The files to listen to are in
+`~/Library/Caches/tangent-listen/`, numbered in the order to take them.
 
 | What | Page | Wants |
 |---|---|---|
 | **Tangent Melody**: opens on a clip under it, moves notes in pitch and time, tunes a track by its dials | `design/melody-m2-to-m5.md` | A real voice. The listening files, the two renderers by ear, a long take, a glued clip opened |
-| **The amp**: valve stages, spring, cabinet, microphone; its own panel; pedals; factory tones | `design/amp-rework.md` | The owner's guitar through it. An old song that drives it hard is quieter now |
-| **Factory presets** for the amp, the keyboards and the Analog | `design/presets-1979.md` | Ears. They were matched by measurement |
+| **The amp**: valve stages, spring, cabinet, microphone; its own panel; pedals | `design/amp-rework.md` | The owner's guitar through it. An old song that drives it hard is quieter now |
+| **Factory presets**: seventeen for the amp, each with its pedals, thirty for the keyboards, thirteen for the Analog | `design/presets-1979.md` | Ears. They were matched by measurement |
 | **Sixteen nature skins** in place of sixteen old ones, which are kept in `retired-themes/` | `spec/ui-spec.md` 15 | A look at each on the owner's screen |
 | **The transport buttons redrawn, and a border round each theory view** (Theory > Hide Theory Frames has the open one back) | `spec/ui-spec.md` 16 | The same. Follow MIDI is in that menu now, one step deeper |
 | **Plugin faces, the MIDI editor and the drumpad in windows of their own** | `design/detached-windows.md` | A window server: focus, a second display, fullscreen and back, Escape, quitting with one up |
