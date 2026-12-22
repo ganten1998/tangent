@@ -525,7 +525,6 @@ W7 may move each lane's fader, pan, peak and stem-column work into its own hand,
 - `done` is a count, and `MarkDone` adds its whole batch on drop.
 - The stale-round guarantee is unchanged.
 - The pool forks only for 2 or more lanes (a join measures 6 us).
-- The uncontended mutex in `LanePool::run` is out of scope.
 
 Since 2026-12-22:
 
@@ -538,10 +537,15 @@ Since 2026-12-22:
   (`Gate::publish`). Each worker sleeps in a place of its own, and a round
   wakes at most as many as it has lanes beside the caller's own.
 - A live engine forks a chunk only when its lanes and nodes are worth it
-  (`fork_gate.rs`): above two fifths of the chunk's deadline, back to one
-  thread after a second under a quarter, and always for the first second
-  after a start, a locate, a plan or a rack swap. A bounce, and
-  `TANGENT_FANOUT=force`, fork as before.
+  (`fork_gate.rs`): above two fifths of the time there is for them, back to
+  one thread after a second under a quarter. The time there is for them is
+  the chunk's deadline less what the last callback spent on everything else
+  (the fold, the room, the master).
+- And always for a second from the chunk on which something new comes in,
+  whatever the figure says: a start, a loop's wrap, a locate, a plan, a rack
+  swap, a change of the grain or of the varispeed, a lane that has not
+  rendered for one to two seconds, or a note on a lane that has not been
+  played for as long. A bounce, and `TANGENT_FANOUT=force`, fork as before.
 
 ### 7.11 Masks and clamps
 

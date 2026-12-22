@@ -24327,7 +24327,7 @@ impl Renderer {
         // **Fork this chunk, or not**: once, here, for the lanes below and
         // for every level after them. What the lanes cost is the same sum
         // the probe takes, so one pair of clock reads serves both.
-        self.judge_fork(frames, wanted.len());
+        self.judge_fork(frames, &wanted, wrap_from.is_some());
         let judged = self.fork_is_judged();
         if !wanted.is_empty() {
             let desk = DeskRef {
@@ -24477,6 +24477,7 @@ impl Renderer {
             };
             // **The fan-out, only onto threads that are really real-time**
             // (`fork_pool`, the one gate the level runs ask too).
+            let walk_began = judged.then(Instant::now);
             match self.fork_pool() {
                 Some(pool) => pool.run_list(&wanted, &|lane, hand| render(lane, hand)),
                 None => {
@@ -24485,8 +24486,8 @@ impl Renderer {
                     }
                 }
             }
-            if judged {
-                self.fork_load.add_lanes(probe_all_ns.load(Ordering::Relaxed), wanted.len());
+            if let Some(began) = walk_began {
+                self.fork_load.add(probe_all_ns.load(Ordering::Relaxed), began.elapsed().as_nanos() as u64);
             }
             // **Close the slot each lane's render opened.** Done here, after
             // the fork has joined, because `keep` finishes the ring's key and
@@ -26111,8 +26112,10 @@ impl Renderer {
     }
 
     /// **Decide whether the chunk ahead forks**, from what the last one's
-    /// lanes and nodes cost. See `crate::fork_gate`.
-    fn judge_fork(&mut self, frames: usize, lanes: usize) {
+    /// lanes and nodes cost and from what is new in this one. `wrapped` is
+    /// the chunk after a loop's end, where every lane's ring is empty. See
+    /// `crate::fork_gate`.
+    fn judge_fork(&mut self, frames: usize, wanted: &[u32], wrapped: bool) {
         if !self.fork_is_judged() {
             return;
         }
@@ -26123,13 +26126,33 @@ impl Renderer {
             let per_second = self.rate * speed;
             if per_second > 0.0 { (frames as f64 / per_second * 1e9) as u64 } else { 0 }
         };
+        // The decide walk has left each lane the notes its block holds.
+        let lanes = &self.spine.lanes;
+        let struck = |ch: u32| {
+            lanes.get(ch as usize).and_then(Option::as_deref).is_some_and(|l| l.peek().notes.iter().any(|n| n.on))
+        };
+        let rt = &self.shared.rt;
         let ahead = crate::fork_gate::ChunkAhead {
-            lanes,
+            lanes: wanted,
+            struck: &struck,
             chunk_ns: ns(frames, self.vs_now.r0.max(self.vs_now.r1)),
             callback_ns: ns(self.vs_now.dev, 1.0),
-            starts: self.roll_began,
-            // A plan applied, a plugin swapped into a rack, and a locate.
-            world: [self.plan.gen, self.shared.swaps.load(Ordering::Relaxed), self.seen_req],
+            starts: self.roll_began || wrapped,
+            world: [
+                // A plan applied, a plugin swapped into a rack, and a locate.
+                self.plan.gen,
+                self.shared.swaps.load(Ordering::Relaxed),
+                self.seen_req,
+                // And how far ahead the lanes render: the setting, and the
+                // varispeed, under which none does. The chunk it lets go on
+                // fills every lane's ring at once, as a loop's wrap does.
+                u64::from(self.shared.grain.load(Ordering::Relaxed)) << 1 | u64::from(self.vs_now.engaged),
+            ],
+            last: crate::fork_gate::Callback {
+                count: rt.blocks.load(Ordering::Relaxed),
+                took_ns: rt.last_ns.load(Ordering::Relaxed),
+                had_ns: rt.deadline_ns.load(Ordering::Relaxed),
+            },
         };
         self.fork_load.judge(&ahead);
     }
@@ -26831,6 +26854,7 @@ impl Renderer {
                 }
             };
             let pool = self.level_pool(list.len());
+            let level_began = judged.then(Instant::now);
             #[cfg(test)]
             let forked = pool.is_some();
             match pool {
@@ -26841,8 +26865,8 @@ impl Renderer {
                     }
                 }
             }
-            if judged {
-                self.fork_load.add_nodes(spent_ns.load(Ordering::Relaxed));
+            if let Some(began) = level_began {
+                self.fork_load.add(spent_ns.load(Ordering::Relaxed), began.elapsed().as_nanos() as u64);
             }
             #[cfg(test)]
             if forked {
@@ -30098,7 +30122,7 @@ impl Engine {
             fork_round: 0,
             fanout: pool,
             fanout_any: false,
-            fork_load: crate::fork_gate::ForkLoad::new(),
+            fork_load: crate::fork_gate::ForkLoad::new(tangent_ui::desk_id::MAX_ROWS),
             level_fork: true,
             #[cfg(test)]
             level_forks: 0,
@@ -37731,7 +37755,7 @@ mod tests {
             fork_round: 0,
             fanout: None,
             fanout_any: false,
-            fork_load: crate::fork_gate::ForkLoad::new(),
+            fork_load: crate::fork_gate::ForkLoad::new(tangent_ui::desk_id::MAX_ROWS),
             level_fork: true,
             #[cfg(test)]
             level_forks: 0,

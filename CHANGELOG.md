@@ -371,10 +371,12 @@ Versions 1.x are the original Python/Qt app; 2.x is the Rust rewrite.
   heard.
 - **Tracks are shared between cores when it helps, and not otherwise.** A
   song whose tracks need only a small part of the buffer's time is played on
-  one core and the others are left asleep. As soon as the tracks need more
-  they are shared as before, and so is the first second after you press play,
-  jump somewhere else, load an effect or change the desk. What you hear and
-  what you export are the same, to the sample.
+  one core and the others are left asleep. When the tracks need more, or the
+  master and the room leave them less, they are shared as before. So is a
+  second of the song from every moment something new comes in: when you press
+  play, jump somewhere else, load an effect or change the desk, when a loop
+  goes round, and when a track that was resting has its next clip or its next
+  note. What you hear and what you export are the same, to the sample.
 - **The transport buttons are moulded, like the knobs beside them.** Record,
   play, stop, pause, the cassette, the folder, the gear and TAP were flat
   signs. They are small parts now, standing on the panel under one light,
