@@ -121,6 +121,10 @@ Versions 1.x are the original Python/Qt app; 2.x is the Rust rewrite.
 - **A name or a number left open in the drumpad's window no longer holds the
   main window's keys.** Click anywhere in the main window and it is taken,
   as it is when the drumpad is inside the main window.
+- **The MIDI editor closes when you open another project.** Left open over the
+  lanes, it could come up on a clip of the new project that nobody had opened.
+  And Escape puts away the editor's humanize and note menus before it touches
+  what you have selected, as it did for the swing menu.
 - **Closing the drumpad while trimming a sample can be undone.** The trim
   stayed but undo skipped over it.
 - **Leaving screen-reader mode no longer turns on separate windows on a

@@ -15240,10 +15240,10 @@ fn matches_stock(d: &crate::arrangement::DeskSnap, shipped: &[(usize, &str)]) ->
     /// into another, as copied automation nodes do - with no source: its
     /// paste asks the host for no states (`TrackCopy::from_id`).
     fn forget_document_tracks(&mut self) {
-        // The MIDI editor's window names its clip by id, and stands beside
-        // whatever the main window does, an open among them. The last
+        // The MIDI editor names its clip by id, in a window of its own or on
+        // the canvas, and the next document mints the same ids. The last
         // document's part goes with the last document.
-        if self.midi_edit_windowed || self.midi_edit_waiting {
+        if self.midi_edit.is_some() {
             self.close_midi_editor();
         }
         self.selected_channel = None;
@@ -27445,7 +27445,11 @@ fn matches_stock(d: &crate::arrangement::DeskSnap, shipped: &[(usize, &str)]) ->
             return;
         }
         if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
-            if self.swing_menu.take().is_some() {
+            // The menu hanging over the editor is the nearest layer, whichever
+            // of the three it is.
+            let menus = (self.swing_menu.is_some(), self.humanize_menu.is_some(), self.note_menu.is_some());
+            if menus != (false, false, false) {
+                self.me_menus_away();
                 return;
             }
             // **Escape LETS GO before it leaves**, which is what puts the bare
@@ -86367,6 +86371,45 @@ mod tests {").expect("the tests module")];
         let _ = run_frame(&ctx, &mut app);
         let _ = run_frame(&ctx, &mut app);
         assert!(!crate::detached::up(&ctx, MIDI_EDITOR_WINDOW), "the window outlived the editor it showed");
+    }
+
+    /// **Escape peels the humanize menu and the note menu as it peels the
+    /// swing menu**: the menu, and nothing behind it.
+    ///
+    /// Revert check, performed: with only the swing menu asked about, the
+    /// selection went first and the menu stood on.
+    #[test]
+    fn escape_puts_away_whichever_of_the_editors_menus_is_up() {
+        let hung = Some(Rect::from_min_size(Pos2::new(40.0, 40.0), Vec2::new(90.0, 60.0)));
+        for humanize in [true, false] {
+            let (ctx, mut app, _) = editor_in_its_window();
+            if let Some(st) = app.midi_edit.as_mut() {
+                st.selected = vec![0];
+            }
+            if humanize {
+                app.humanize_menu = hung;
+            } else {
+                app.note_menu = hung;
+            }
+            editor_key(&ctx, &mut app, egui::Key::Escape, egui::Modifiers::NONE);
+            assert!(app.humanize_menu.is_none() && app.note_menu.is_none(), "one Escape left the menu up");
+            let selected = app.midi_edit.as_ref().map(|st| st.selected.len());
+            assert_eq!(selected, Some(1), "one Escape peeled the menu and the selection");
+        }
+    }
+
+    /// **The editor over the lanes goes with its document too.** The next
+    /// document mints the same clip ids, so an editor kept across an open was
+    /// one on a part nobody had opened.
+    ///
+    /// Revert check, performed: with only the windowed editor closed, the
+    /// canvas one stood open over the next document.
+    #[test]
+    fn the_editor_on_the_canvas_goes_with_the_document_it_was_opened_in() {
+        let (_ctx, mut app, _) = editor_over_two_notes(false);
+        assert!(app.midi_edit.is_some() && !app.midi_edit_windowed, "fixture: the editor is not on the canvas");
+        app.forget_document_tracks();
+        assert!(app.midi_edit.is_none(), "the last document's part is still open over the lanes");
     }
 
     /// **The desk's keys pressed in the editor's window reach the desk
