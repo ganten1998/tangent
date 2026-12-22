@@ -2294,6 +2294,20 @@ pub(crate) mod fit {
                     }
                 })
             }),
+            // What stands in those seats: our own units in their colours and
+            // two hosted plugins with long names, every other one bypassed,
+            // so all of a pedal's looks are on the one board.
+            pedal_paths: if pedals {
+                std::array::from_fn(|i| match i {
+                    1 => "/x/Vintage Tape Echo Deluxe Anniversary II.vst3".to_owned(),
+                    4 => "/x/Supercalifragilistic.vst3".to_owned(),
+                    _ if i + 1 == crate::recorder::AMP_PEDALS => String::new(),
+                    _ => crate::recorder::AMP_DEFAULT_BOARD[i].to_owned(),
+                })
+            } else {
+                Default::default()
+            },
+            pedals_off: std::array::from_fn(|i| pedals && i % 2 == 1),
             preset_rows: vec![crate::ports::PresetRow {
                 name: "a saved sound".to_owned(),
                 path: "/p/a.tanfx".to_owned(),
@@ -2358,7 +2372,16 @@ pub(crate) mod fit {
         ),
         ("@tangent-comp", 7, &[], false, Vec2::new(400.0, 430.0), Vec2::new(640.0, 688.0)),
         ("@tangent-denoise", 6, &[0, 5], false, Vec2::new(400.0, 360.0), Vec2::new(640.0, 576.0)),
-        ("@tangent-amp", 9, &[0, 5], true, Vec2::new(540.0, 360.0), Vec2::new(864.0, 576.0)),
+        // Every id the panel places, whether or not the engine has appended
+        // it yet, the tape's bargain above.
+        (
+            crate::faces_amp::AMP_PATH,
+            crate::faces_amp::ID_CEILING,
+            crate::faces_amp::STEPPED,
+            true,
+            Vec2::new(600.0, 440.0),
+            Vec2::new(960.0, 704.0),
+        ),
         ("@tangent-drive", 4, &[3], false, Vec2::new(400.0, 360.0), Vec2::new(640.0, 576.0)),
         ("@tangent-trem", 3, &[], false, Vec2::new(400.0, 360.0), Vec2::new(640.0, 576.0)),
         ("@tangent-chorus", 5, &[], false, Vec2::new(400.0, 360.0), Vec2::new(640.0, 576.0)),

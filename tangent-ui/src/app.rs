@@ -34948,6 +34948,13 @@ fn matches_stock(d: &crate::arrangement::DeskSnap, shipped: &[(usize, &str)]) ->
         live.pedals_off = pedal_board_of(sb).map_or([false; recorder::AMP_PEDALS], |owner| {
             std::array::from_fn(|p| pedal_bay(owner, p).is_some_and(|pb| self.bay_bypassed(pb)))
         });
+        // And what each one IS, by its path, beside the label cut from it:
+        // the pedal's colour and the whole of its name come from here.
+        live.pedal_paths = live.pedals.as_ref().and(pedal_board_of(sb)).map_or_else(Default::default, |owner| {
+            std::array::from_fn(|p| {
+                pedal_bay(owner, p).and_then(|pb| self.plugin(pb)).map(str::to_owned).unwrap_or_default()
+            })
+        });
         match live.face.path.as_str() {
             "@tangent-eq" => {
                 let dt = ctx.input(|i| i.stable_dt);
@@ -37814,8 +37821,33 @@ fn matches_stock(d: &crate::arrangement::DeskSnap, shipped: &[(usize, &str)]) ->
         if !carried.is_empty() {
             self.arrangement.automation = Automation::from_curves(stay);
         }
+        // **Out of circuit is a fact about the plugin, so it travels too.** A
+        // bay that changes tenant drops its bypass, which is right for a
+        // newcomer and wrong for a unit that only moved: a bypassed insert
+        // dragged one bay along came back in circuit, and on a pedalboard
+        // that arrives switched off, putting two pedals in another order
+        // would have switched both of them on.
+        let (off_a, off_b) = (self.bay_bypassed(a), self.bay_bypassed(b));
         self.set_plugin(a, pb.as_deref());
         self.set_plugin(b, pa.as_deref());
+        self.set_bay_bypass(a, off_b && pb.is_some());
+        self.set_bay_bypass(b, off_a && pa.is_some());
+        // And a pedal's window standing over the amp goes with its pedal,
+        // rather than turning into the window of the one it traded with.
+        let mut followed = None;
+        if let Some(st) = self.pedal_stack.as_mut() {
+            let to = if st.pedal == a { b } else { a };
+            if (st.pedal == a || st.pedal == b) && matches!(st.dialog, Some(Dialog::InsertFace { .. })) {
+                st.pedal = to;
+                if let Some(Dialog::InsertFace { bay, .. }) = st.dialog.as_mut() {
+                    *bay = to;
+                }
+                followed = Some(to);
+            }
+        }
+        if let Some(sb) = followed {
+            self.aim_tap(sb, true);
+        }
         // **And the plugins themselves move, settings and all** (design 8:
         // "bay moves become explicit SeatBay relabels"). The trade is handed
         // to the host as relabels, so each plugin's playing settings follow
@@ -37911,10 +37943,11 @@ fn matches_stock(d: &crate::arrangement::DeskSnap, shipped: &[(usize, &str)]) ->
     /// and a plate, all at their defaults, between a guitar and the first
     /// note played through it. The owner's words on the shipped build: they
     /// "should be off by default for beta testing". Off means BYPASSED and
-    /// not absent: every pedal is loaded, named on its chip, openable in its
+    /// not absent: every pedal is loaded, named on its box, openable in its
     /// own window and one shift-click from being in circuit, which is only
-    /// honest because the state can be SEEN (`faces_amp` strikes a bypassed
-    /// chip through, and the pedal's face carries a BYPASS button).
+    /// honest because the state can be SEEN (`faces_amp` puts a bypassed
+    /// pedal's lamp out and quiets its box, its footswitch is the switch, and
+    /// the pedal's own face carries a BYPASS button).
     ///
     /// **At the GESTURE, inside `set_insert`, and never at a load.** The
     /// host used to seed whenever an amp LOADED into a bay whose board was
@@ -40504,6 +40537,24 @@ fn matches_stock(d: &crate::arrangement::DeskSnap, shipped: &[(usize, &str)]) ->
                 // with no board goes nowhere rather than somewhere wrong.
                 if let Some(owner) = pedal_board_of(bay) {
                     self.open_pedal_window(bay, owner, pedal, alt, shift);
+                }
+            }
+            // **A pedal dragged along its board**, by the verb a rack's own
+            // bays trade by (`land_bay_carry`): a loaded seat swaps and an
+            // empty one is moved into. Both ends are the one track's, so the
+            // rack's third meaning, a copy, has nothing to mean here. Nothing
+            // is written on this side: the settings each pedal is playing at
+            // travel with it, and only the host can ask it for them.
+            DialogAction::MovePedal { bay, from, to } => {
+                let seat = |p: usize| pedal_board_of(bay).and_then(|owner| pedal_bay(owner, p));
+                if let (Some(from), Some(to)) = (seat(from), seat(to)) {
+                    if from != to && self.plugin(from).is_some() {
+                        self.request_recorder(if self.plugin(to).is_some() {
+                            recorder::RecorderRequest::SwapInserts { a: from, b: to }
+                        } else {
+                            recorder::RecorderRequest::MoveInsert { from, to }
+                        });
+                    }
                 }
             }
             DialogAction::OpenPedalPicker { bay, pedal } => {
@@ -76773,7 +76824,7 @@ mod tests {").expect("the tests module")];
     fn a_pedal_opens_its_own_window_over_the_amps() {
         let (ctx, mut app) = a_desk_with_an_amp_face();
         assert!(app.pedal_stack.is_none(), "a pedal window was up before anything was pressed");
-        click_word(&ctx, &mut app, "drive", egui::Modifiers::NONE);
+        click_word(&ctx, &mut app, "DRIVE", egui::Modifiers::NONE);
 
         // The amp is still where it was — not swapped, not closed.
         assert!(
@@ -76811,7 +76862,7 @@ mod tests {").expect("the tests module")];
     #[test]
     fn closing_a_pedal_leaves_the_amp_standing_and_closing_the_amp_takes_it() {
         let (ctx, mut app) = a_desk_with_an_amp_face();
-        click_word(&ctx, &mut app, "drive", egui::Modifiers::NONE);
+        click_word(&ctx, &mut app, "DRIVE", egui::Modifiers::NONE);
         assert!(app.pedal_stack.is_some(), "no pedal window to close");
 
         // Escape, which inline is one key both windows can hear. The top one
@@ -76835,7 +76886,7 @@ mod tests {").expect("the tests module")];
 
         // Now the other half. Open it again, then let one of the seventy
         // writers of `self.dialog` have the slot.
-        click_word(&ctx, &mut app, "drive", egui::Modifiers::NONE);
+        click_word(&ctx, &mut app, "DRIVE", egui::Modifiers::NONE);
         assert!(app.pedal_stack.is_some(), "the pedal window did not reopen");
         app.dialog = Some(Dialog::About { supporter: false });
         let _ = frame_words(&ctx, &mut app, egui::Modifiers::NONE, Vec::new());
@@ -76862,7 +76913,7 @@ mod tests {").expect("the tests module")];
     #[test]
     fn neither_plugin_window_puts_the_desk_down() {
         let (ctx, mut app) = a_desk_with_an_amp_face();
-        click_word(&ctx, &mut app, "drive", egui::Modifiers::NONE);
+        click_word(&ctx, &mut app, "DRIVE", egui::Modifiers::NONE);
         assert!(
             app.dialog.as_ref().is_some_and(|d| !d.is_modal()),
             "the amp window went modal"
@@ -76953,7 +77004,7 @@ mod tests {").expect("the tests module")];
         let (ctx, mut app) = a_desk_with_an_amp_face();
         let seat = crate::desk_legacy::amp_pedal_seat(0, 2);
         while app.take_recorder_request().is_some() {}
-        click_word(&ctx, &mut app, "drive", egui::Modifiers::NONE);
+        click_word(&ctx, &mut app, "DRIVE", egui::Modifiers::NONE);
         let mut armed_pedal = false;
         while let Some(r) = app.take_recorder_request() {
             armed_pedal |= r
@@ -77001,7 +77052,7 @@ mod tests {").expect("the tests module")];
     #[test]
     fn a_question_raised_by_the_pedal_window_still_freezes_the_desk() {
         let (ctx, mut app) = a_desk_with_an_amp_face();
-        click_word(&ctx, &mut app, "drive", egui::Modifiers::NONE);
+        click_word(&ctx, &mut app, "DRIVE", egui::Modifiers::NONE);
         // The control first: an ordinary pedal window leaves the desk live.
         let (before, after) = pull_the_first_fader(&ctx, &mut app);
         assert!(after > before, "the plain pedal window froze the desk");
@@ -77051,7 +77102,7 @@ mod tests {").expect("the tests module")];
         for n in 1..4 {
             app.add_bare_track(n);
         }
-        click_word(&ctx, &mut app, "drive", egui::Modifiers::NONE);
+        click_word(&ctx, &mut app, "DRIVE", egui::Modifiers::NONE);
         assert!(app.pedal_stack.is_some(), "no pedal window to reorder under");
         let mut order: Vec<usize> = (0..crate::desk_lift::V32_CHANNELS).collect();
         order.remove(0);
@@ -77191,6 +77242,93 @@ mod tests {").expect("the tests module")];
         assert!(app.pedal_stack.is_none(), "alt on an empty chip opened something");
     }
 
+    /// **The footswitch is one undo moment**, as a shift-click on a rack bay
+    /// is: one press, and one Ctrl+Z puts the pedal back in circuit with
+    /// everything before it still standing.
+    #[test]
+    fn a_footswitch_is_one_undo_moment() {
+        let seat = crate::desk_legacy::amp_pedal_seat(0, 2);
+        let (_ctx, mut app) = a_desk_with_an_amp_face();
+        app.commit_view_change();
+        let bay = bay_at(&app, 0, 0);
+        app.apply_dialog_action(DialogAction::OpenPedalFace { bay, pedal: 2, alt: false, shift: true });
+        assert!(app.insert_bypassed(seat, 0), "the footswitch did not take the pedal out");
+        app.undo();
+        assert!(!app.insert_bypassed(seat, 0), "one undo did not put the pedal back in circuit");
+        assert_eq!(app.insert(seat, 0), Some("@tangent-drive"), "that undo took more than the footswitch back");
+        app.redo();
+        assert!(app.insert_bypassed(seat, 0), "redo did not press the footswitch again");
+    }
+
+    /// **A pedal dragged along the board asks for the trade a rack's bays
+    /// make**: a move onto an empty seat, a swap with a pedal standing in
+    /// the way, and nothing at all from an empty seat or onto its own.
+    #[test]
+    fn a_pedal_dragged_along_the_board_asks_for_the_bays_own_trade() {
+        use recorder::RecorderRequest as R;
+        let (_ctx, mut app) = a_desk_with_an_amp_face();
+        let amp = bay_at(&app, 0, 0);
+        let pedal = |app: &TangentApp, p: usize| bay_at(app, crate::desk_legacy::amp_pedal_seat(0, p), 0);
+        let ask = |app: &mut TangentApp, from: usize, to: usize| -> Vec<R> {
+            while app.take_recorder_request().is_some() {}
+            app.apply_dialog_action(DialogAction::MovePedal { bay: amp, from, to });
+            std::iter::from_fn(|| app.take_recorder_request()).collect()
+        };
+        let (two, five) = (pedal(&app, 2), pedal(&app, 5));
+        let got = ask(&mut app, 2, 5);
+        assert!(
+            matches!(got.as_slice(), [R::MoveInsert { from, to }] if (*from, *to) == (two, five)),
+            "onto an empty seat it asked for {} things",
+            got.len()
+        );
+        app.set_insert(crate::desk_legacy::amp_pedal_seat(0, 5), 0, Some("@tangent-echo"));
+        let got = ask(&mut app, 2, 5);
+        assert!(
+            matches!(got.as_slice(), [R::SwapInserts { a, b }] if (*a, *b) == (two, five)),
+            "onto another pedal it asked for {} things",
+            got.len()
+        );
+        assert!(ask(&mut app, 2, 2).is_empty(), "a pedal traded with itself");
+        assert!(ask(&mut app, 1, 2).is_empty(), "an empty seat was moved");
+    }
+
+    /// **A unit that moves takes its bypass with it, and its open window.**
+    ///
+    /// Revert check, performed: without the carry in `trade_bays` the moved
+    /// pedal comes back in circuit, and without the window's half the drive's
+    /// window becomes a window onto the seat it left.
+    #[test]
+    fn a_bypassed_pedal_stays_bypassed_when_it_moves() {
+        let seat = |p: usize| crate::desk_legacy::amp_pedal_seat(0, p);
+        let (ctx, mut app) = a_desk_with_an_amp_face();
+        click_word(&ctx, &mut app, "DRIVE", egui::Modifiers::NONE);
+        let (two, five) = (bay_at(&app, seat(2), 0), bay_at(&app, seat(5), 0));
+        assert_eq!(stacked_face(&app), Some(two), "fixture: the drive's window is not open");
+        app.set_insert(seat(5), 0, Some("@tangent-echo"));
+        assert!(app.toggle_bay_bypass(two), "fixture: the drive was already out of circuit");
+
+        app.trade_bays(two, five);
+        assert_eq!((app.insert(seat(2), 0), app.insert(seat(5), 0)), (Some("@tangent-echo"), Some("@tangent-drive")));
+        assert_eq!(
+            (app.bay_bypassed(two), app.bay_bypassed(five)),
+            (false, true),
+            "the bypass stayed on the seat, or was dropped, instead of going with the pedal"
+        );
+        assert_eq!(stacked_face(&app), Some(five), "the drive's window did not go with the drive");
+        let _ = frame_words(&ctx, &mut app, egui::Modifiers::NONE, Vec::new());
+        assert_eq!(stacked_face(&app), Some(five), "the window it followed was swept away");
+
+        // One moment: one undo, and both facts are where they were.
+        app.undo();
+        assert_eq!((app.insert(seat(2), 0), app.insert(seat(5), 0)), (Some("@tangent-drive"), Some("@tangent-echo")));
+        assert_eq!((app.bay_bypassed(two), app.bay_bypassed(five)), (true, false), "undo left the bypass behind");
+
+        // Onto an empty seat, where there is nothing to trade it for.
+        app.set_insert(seat(5), 0, None);
+        app.trade_bays(two, five);
+        assert_eq!((app.bay_bypassed(two), app.bay_bypassed(five)), (false, true));
+    }
+
     /// Press on channel 0's fader, pull it up fifty points, let go — as a
     /// hand does, one event at a time. Returns the gain before and after.
     fn pull_the_first_fader(ctx: &egui::Context, app: &mut TangentApp) -> (f64, f64) {
@@ -77312,7 +77450,7 @@ mod tests {").expect("the tests module")];
     #[test]
     fn one_key_with_a_pedal_window_over_the_amp_acts_once() {
         let (ctx, mut app) = a_desk_with_an_amp_face();
-        click_word(&ctx, &mut app, "drive", egui::Modifiers::NONE);
+        click_word(&ctx, &mut app, "DRIVE", egui::Modifiers::NONE);
         assert!(app.pedal_stack.is_some(), "fixture: no pedal window over the amp");
         let key = |key, pressed| egui::Event::Key {
             key,

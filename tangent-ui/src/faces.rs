@@ -56,7 +56,7 @@ pub const SUITE_UNITS: [(&str, &str, &str); 15] = [
     (
         "@tangent-amp",
         "Tangent Amp",
-        "warm and clean, solved from the blackface schematic",
+        "a clean tube combo, with a speaker in it and a mic in front",
     ),
     (
         "@tangent-drive",
@@ -341,6 +341,15 @@ pub struct FaceLive {
     /// lives and nothing about its state. Appended at the END, this struct's
     /// law.
     pub start_stop: Option<crate::motor::StartStop>,
+    /// **What stands in each of the seven seats, by its stored path**, empty
+    /// for an empty one, beside [`pedals`](Self::pedals)' short labels and
+    /// indexed as they are. A label is ten characters with the prefix gone,
+    /// so it cannot say whether "comp" is ours or somebody's bundle, and it
+    /// has already thrown away the name a pedal has room to print. Pushed by
+    /// the app for the amp and for no other face; a face nobody pushed it to
+    /// draws the labels on neutral boxes. Appended at the END, this struct's
+    /// law.
+    pub pedal_paths: [String; crate::recorder::AMP_PEDALS],
 }
 
 /// One row of the IR browser: a folder to walk into, or an impulse to load.
@@ -406,6 +415,7 @@ pub fn is_ir_file(name: &str) -> bool {
 
 /// What a face asked for. `Set` speaks the unit's own stable ids; the
 /// preset wishes carry only names and paths — the app owns every request.
+#[derive(Debug, Clone, PartialEq)]
 pub enum FaceAction {
     Set { id: u32, value: f32 },
     SavePreset { name: String },
@@ -554,6 +564,11 @@ pub enum FaceAction {
     /// desk's, per project, under the varispeed dial's range; the face owns
     /// nothing of it and asks to be taken there.
     OpenStartStop,
+    /// **A pedal was dragged along the board and let go over another seat.**
+    /// Appended at the END, this enum's law. The app answers with the verb a
+    /// rack's own bays trade by: a move onto an empty seat, a swap with the
+    /// pedal standing in it.
+    MovePedal { from: usize, to: usize },
 }
 
 /// What a slider row asked for, as the action the face raises: a value is
@@ -1013,8 +1028,8 @@ pub(crate) fn preset_foot_height_of(ui: &egui::Ui, verbs: StripVerbs) -> f32 {
 /// The two footer rows are appended HERE rather than drawn by each panel,
 /// which is what makes them promises rather than habits: a face added
 /// tomorrow gets both without being told, and the one panel that has to
-/// RESERVE room for them (`faces_amp::amp_floor_cost`) has one place to
-/// read. [`draws_its_own_bypass`] names the two exceptions and why.
+/// RESERVE room for them has one place to read ([`preset_foot_height`]).
+/// [`draws_its_own_bypass`] names the two exceptions and why.
 pub fn draw(ui: &mut egui::Ui, st: &FaceStyle, live: &mut FaceLive) -> Option<FaceAction> {
     let path = live.face.path.clone();
     let mut action = match path.as_str() {
@@ -1070,16 +1085,11 @@ pub fn draw(ui: &mut egui::Ui, st: &FaceStyle, live: &mut FaceLive) -> Option<Fa
 /// the first face to have one and the rect is part of `IrLayout`. Adding a
 /// second would be two switches onto one flag on one panel.
 ///
-/// The AMP is out on room. Its panel is a measured budget — nine rows,
-/// three captions, a board and the preset strip under them — and at the 540
-/// by 360 window `dialogs::FACE_SIZES` opens it at, on JetBrains Mono,
-/// `the_amp_is_whole_at_its_own_window_on_every_font` measures ONE point of
-/// headroom. A row here would push the save strip off the bottom of the
-/// window, where the desktop path puts no scroll area under it, which is
-/// exactly the fault that test exists to catch. The amp's own bypass is
-/// where it has always been: shift-click its bay in the mixer, or in the
-/// arrangement's header chips. The seven pedals in front of it — the units
-/// this row was actually asked for — each get one on their own face.
+/// The AMP's is its pilot lamp, at the far end of its control panel: lit
+/// while the amp is in circuit, and pressing it is the switch
+/// (`faces_amp`). It had none for as long as its panel was rows with a point
+/// of room to spare; now the thing that says the state is the thing that
+/// changes it, and a row under the pedals would be the second switch again.
 fn draws_its_own_bypass(path: &str) -> bool {
     matches!(path, "@tangent-ir" | crate::faces_amp::AMP_PATH)
 }
@@ -3153,7 +3163,7 @@ mod tests {
             ("@tangent-eq", 15usize),
             ("@tangent-imager", 3),
             ("@tangent-comp", 7),
-            ("@tangent-amp", 9),
+            ("@tangent-amp", crate::faces_amp::ID_CEILING),
             ("@tangent-ir", 2),
             (crate::faces_tape::TAPE_PATH, crate::faces_tape::ID_CEILING),
             // The generic rows, on a sentinel no unit is, so the renderer

@@ -2341,6 +2341,11 @@ pub enum DialogAction {
     /// window that asked, so the app closes that window and no other; the
     /// setting itself is the project's.
     OpenStartStop { bay: crate::desk_id::SeatBay },
+    /// **A pedal was dragged from one seat of an amp's board to another.**
+    /// Appended at the END, this enum's law. `bay` is the amp face's own, as
+    /// in [`Self::OpenPedalFace`]; the app resolves whose board it is and
+    /// asks the host for the trade a rack's bays make.
+    MovePedal { bay: crate::desk_id::SeatBay, from: usize, to: usize },
 }
 
 /// **The `path` that means "raise the file chooser for this bay" rather
@@ -6172,7 +6177,12 @@ fn export_min_size(size: Vec2) -> Vec2 {
 /// [`FACE_IR`] is the exception and says why in its own note.
 const FACE_SIZES: &[(&str, Vec2, Vec2, Vec2)] = &[
     // unit, share of the screen, floor, ceiling
-    ("@tangent-amp", Vec2::new(0.464, 0.477), Vec2::new(540.0, 360.0), Vec2::new(864.0, 576.0)),
+    // **The amp is a strip of dials, a grille and a floor of pedals**
+    // (`faces_amp`): about 760 by 560 on a 14-inch laptop, which shows all
+    // three at the height they were drawn at. The floor is the narrowest its
+    // twelve controls read at on one strip, tall enough that the pedals are
+    // still pedals; the grille is what a shorter window takes back.
+    ("@tangent-amp", Vec2::new(0.503, 0.57), Vec2::new(600.0, 440.0), Vec2::new(960.0, 704.0)),
     // The analog is a whole panel — five sections of dials, three rows of
     // switches, the preset strip — and the brief's sizes (§6): the floor
     // is a promise `faces_analog` holds on every font.
@@ -9011,6 +9021,9 @@ fn show_on(
                                         alt,
                                         shift,
                                     }),
+                                    crate::faces::FaceAction::MovePedal { from, to } => {
+                                        Some(DialogAction::MovePedal { bay, from, to })
+                                    }
                                     crate::faces::FaceAction::OpenWizard => {
                                         // **Leave a way back before the wand
                                         // takes the slot.** The wizard adopts
@@ -21117,13 +21130,14 @@ at: None,
     ///
     /// The tape's floor grew from 400 by 360 to 400 by 520 when it took a
     /// panel of its own; the promise it keeps is that it never opens smaller
-    /// than its panel needs.
+    /// than its panel needs. The amp's grew from 540 by 360 to 600 by 440 for
+    /// the same reason, when it became a panel over a pedalboard.
     #[test]
     fn a_face_is_sized_from_the_screen_between_its_floor_and_its_ceiling() {
         // Every face that has a size of its own, with the size it used to
         // open at. The floor IS that size, which is the promise being kept.
         let was = [
-            ("@tangent-amp", Vec2::new(540.0, 360.0)),
+            ("@tangent-amp", Vec2::new(600.0, 440.0)),
             ("@tangent-eq", Vec2::new(470.0, 470.0)),
             ("@tangent-imager", Vec2::new(340.0, 480.0)),
             ("@tangent-comp", Vec2::new(400.0, 430.0)),
@@ -22914,21 +22928,44 @@ at: None,
         }
     }
 
-    /// **The amp keeps its footer for the preset strip.** The other half of
-    /// the exemption above, and the reason it is one: the amp's panel is a
-    /// measured budget with a single point of headroom at the 540 by 360
-    /// window it opens at, so a bypass row there would push the save strip
-    /// off the bottom of a window with no scroll area under it —
-    /// `face::tests::every_face_fits_the_window_it_opens_at` is the sweep
-    /// that would catch it, and this is the reason written where somebody
-    /// adding the row would look.
+    /// **The amp's bypass is its pilot lamp**, and there is one of it: no
+    /// BYPASS row under the pedals, and a press on the lamp asks for the
+    /// state the amp is not in, for the bay the window is over.
+    ///
+    /// The amp had no switch of its own while its panel was rows with a point
+    /// of room to spare. Revert check, performed: take the lamp's answer away
+    /// and neither press asks for anything.
     #[test]
-    fn the_amp_face_leaves_its_bypass_to_the_bay() {
-        let mut slot = Slot::new(a_unit_face(crate::faces_amp::AMP_PATH, false));
+    fn the_amps_lamp_is_its_bypass() {
+        for off in [false, true] {
+            let mut slot = Slot::new(a_unit_face(crate::faces_amp::AMP_PATH, off));
+            assert!(!slot.says("BYPASS"), "the amp has two switches for one flag");
+            let asked = slot.click(if off { "bypassed" } else { "on" });
+            assert!(
+                matches!(asked, Some(DialogAction::SetInsertBypass { bay, on }) if bay == tb(0, 0) && on != off),
+                "the lamp of an amp with bypass {off} did not ask for the other state"
+            );
+        }
+    }
+
+    /// **A pedal carried to another seat names both of them**, over the bay
+    /// the amp's window was opened on.
+    #[test]
+    fn a_pedal_dragged_in_the_amps_window_asks_to_move() {
+        let mut slot = Slot::new(an_amp_face(2, "@tangent-drive"));
+        let from = slot.word_at("drive");
+        // The plus of the last seat, which is the furthest to the right.
+        let to = slot
+            .settle()
+            .into_iter()
+            .filter(|(_, _, s)| s == "+")
+            .map(|(r, ..)| r.center())
+            .max_by(|a, b| a.x.total_cmp(&b.x))
+            .expect("an empty seat");
+        let asked = slot.drag(from, to);
         assert!(
-            !slot.says("BYPASS"),
-            "the amp grew a bypass row; its window has one point of room and \
-             the preset strip is standing in it"
+            matches!(asked, Some(DialogAction::MovePedal { bay, from: 2, to: 6 }) if bay == tb(0, 0)),
+            "dragging the pedal to the last seat did not ask to move it there"
         );
     }
 
