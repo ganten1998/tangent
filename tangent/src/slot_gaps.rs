@@ -316,7 +316,7 @@ fn live(app: &mut TangentApp, host: &mut Host) -> (Engine, Bridge) {
         assert_eq!(at, Some(Slot(row as u32)), "fixture: row {row}'s lane is not its own slot");
     }
     let doc = app.clip_doc().expect("a project");
-    let (placed, midi, unread) = crate::desktop::export_clip_placement(app.arrangement(), &app.frozen_lanes(), RATE, |rel| {
+    let (placed, midi, unread) = crate::desktop::export_clip_placement(app.arrangement(), &app.frozen_lanes(), RATE, &Default::default(), |rel| {
         Arrangement::resolve(&doc, rel)
     });
     assert!(unread.is_empty(), "the live engine could not read {unread:?}");

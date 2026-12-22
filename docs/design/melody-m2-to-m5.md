@@ -149,6 +149,47 @@ content, the range and `ALGO` (analysis) and by `Plan::pitch_sig` on top
 window draws the plan at once. Rapid changes render only what the hand
 stopped on (`stretch_step`'s rule).
 
+**The host as built (2026-12-21)**, where the words above left a choice. All
+of it is `tangent/src/melody_host.rs`; the desktop asks it per clip.
+
+- **One chain, not two that agree.** `stretched_clip_audio` takes the clip's
+  edit (`Sung`, `None` without one) and runs pitch, warp and stretch. The live
+  desk's render IS that function, run on a thread, so a file cannot differ
+  from what was heard. `clip_audio` still answers for the clip without its
+  Melody: that is what a bypass plays that instant and what an edited clip
+  plays until its first render lands.
+- **A crew of its own**, two or three threads. The decoders' crew raises the
+  "Loading audio" cover while it works and takes its jobs in line, and a note
+  let go must do neither. One thread never listens, and a render the hand is
+  waiting for goes to the head of the line.
+- **By region.** `render::region`'s patches are kept under the content hash,
+  both rates, the range, `ALGO` and `region_key`, in 256 MB at most, the one
+  longest unused going first. A render copies the decode, lays the patches it
+  has and makes the ones it lacks on up to four threads.
+- **Keys.** A moved voice adds `|melody:...` to the end of the warp's and the
+  stretch's keys, and the pitch stage alone is `(file, -1, that)`. A plan with
+  no pitch in it adds nothing; a plan with no move in time leaves the clip's
+  own map alone; a plan with neither is no `Sung` at all, and the clip plays
+  the decoded `Arc`.
+- **Moves in time are always stretched, never sliced**: a slice leaves a hole
+  where a note got longer.
+- **Listening** is once per content, rate and range. The answer is kept in
+  the project's `state/melody-<hash>-<rate>-<range>-<algo>.bin`, about 250 KB
+  for three minutes, checked by a sum and dropped when the file it is about
+  is gone or holds other sound. Notes are split at the attacks `transient`
+  finds with its dial in the middle, never where the quantize window left it.
+- **A hand still moving** is one with a button down in any window and an edit
+  under 40 ms old. A key, an undo and a release render at once.
+- **An export at another rate** uses the desk's analysis and `at_rate`. A clip
+  not listened to yet is listened to there and then. A realtime export, which
+  records what plays, waits to be asked again while a render is owed.
+- **Gluing** marks the new clip `baked` with no rows: they come from the first
+  look at the new file. A freeze touches no clip, so unfreezing needs nothing.
+- **What it does not do.** Two clips cut from one file and then edited apart
+  each hold a whole file's render, as two quantizes do. A stretch dragged on a
+  tuned clip is quiet until it lands, as on any clip. A clip dragged into the
+  sampler is the file as recorded.
+
 **The window.** A client of `detached.rs`, resizable, its size and place
 remembered per machine; in fullscreen and reader mode it is a panel in the
 canvas. Every track with a live Melody is in it: overlaid in the tracks' own

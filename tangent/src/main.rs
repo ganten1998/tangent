@@ -148,6 +148,10 @@ mod bus_e2e;
 /// and in an export: docs/design/unlimited-tracks.md, W7-slot-gaps.
 #[cfg(all(test, feature = "recorder"))]
 mod slot_gaps;
+/// What the clips under a Tangent Melody play: listened to, planned and
+/// rendered off the audio thread.
+#[cfg(feature = "recorder")]
+mod melody_host;
 /// The plugin-state shelves, named by identity, and the one copy of the
 /// legacy global shelf into those names. docs/design/unlimited-tracks.md,
 /// section 6.6 and C10.

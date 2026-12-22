@@ -138,6 +138,10 @@ pub struct Furnish<'a> {
     pub refused: Vec<String>,
     /// The clips and frozen files that could not be read, each a sentence.
     pub unread: Vec<String>,
+    /// The clips' Tangent Melody edits, as the desk is playing them
+    /// (`MelodyHost::songbook`). `None` works them out here, from the app and
+    /// the files, so no road can build an engine that forgets them.
+    pub melody: Option<crate::melody_host::Songbook>,
 }
 
 /// **An offline engine and the bridge that furnished it.** The bridge is the
@@ -417,8 +421,11 @@ pub fn full_build_with(
     }
     // ── the clips, at the EXPORT rate - see `export_clip_placement` ──
     if let Some(doc_path) = app.clip_doc() {
+        let book = ctx.melody.take().unwrap_or_else(|| {
+            crate::melody_host::MelodyHost::default().songbook(app, None, &std::collections::HashMap::new(), rate)
+        });
         let (placed, midi_placed, unread) =
-            export_clip_placement(app.arrangement(), &app.frozen_lanes(), rate, |rel| {
+            export_clip_placement(app.arrangement(), &app.frozen_lanes(), rate, &book, |rel| {
                 tangent_ui::arrangement::Arrangement::resolve(&doc_path, rel)
             });
         ctx.unread.extend(unread);
@@ -4831,7 +4838,7 @@ mod tests {
         let mut b = Bridge::new();
         b.sync(&app, &mut e);
         let doc_path = app.clip_doc().expect("the clips' document");
-        let (placed, midi, _) = export_clip_placement(app.arrangement(), &app.frozen_lanes(), RATE, |rel| {
+        let (placed, midi, _) = export_clip_placement(app.arrangement(), &app.frozen_lanes(), RATE, &Default::default(), |rel| {
             Arrangement::resolve(&doc_path, rel)
         });
         e.set_clips_slotted(b.slot_clips(placed));
@@ -5017,7 +5024,7 @@ mod tests {
             let mut b = Bridge::new();
             b.sync(&app, &mut e);
             let doc_path = app.clip_doc().expect("the clips' document");
-            let (placed, midi, _) = export_clip_placement(app.arrangement(), &app.frozen_lanes(), RATE, |rel| {
+            let (placed, midi, _) = export_clip_placement(app.arrangement(), &app.frozen_lanes(), RATE, &Default::default(), |rel| {
                 Arrangement::resolve(&doc_path, rel)
             });
             e.set_clips_slotted(b.slot_clips(placed));
@@ -5097,7 +5104,7 @@ mod tests {
             e.set_builtin_voice(slot, factory_voice(app, row));
         }
         let doc_path = app.clip_doc().expect("the clips' document");
-        let (placed, midi, unread) = export_clip_placement(app.arrangement(), &app.frozen_lanes(), RATE, |rel| {
+        let (placed, midi, unread) = export_clip_placement(app.arrangement(), &app.frozen_lanes(), RATE, &Default::default(), |rel| {
             Arrangement::resolve(&doc_path, rel)
         });
         assert!(unread.is_empty(), "the live engine could not read {unread:?}");
