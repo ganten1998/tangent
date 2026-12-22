@@ -8,8 +8,8 @@
 //!
 //! - **pitch**: per-hop deltas in cents over regions of source frames, for
 //!   [`crate::render::render`] (pitch only, frame-preserving);
-//! - **time**: anchors in source frames, for the host's existing warp, which
-//!   composes them with the clip's own quantize warp (D9) and renders time.
+//! - **time**: anchors in source frames, which the host composes with the
+//!   clip's own quantize warp (D9) and `render::time` renders.
 //!
 //! The macro math (DESIGN-INPUTS 3.2), per note `n` and voiced hop `t`:
 //! `Delta_n(t) = m_n + p (T_n - (c_n + m_n)) - q g_n(t) D_n(t)`, zero on

@@ -52,6 +52,8 @@
 //!   does: [`plan::TimeMap`] converts.
 
 pub mod analysis;
+#[cfg(any(test, feature = "synth"))]
+pub mod clicks;
 mod detmath;
 pub mod fft;
 pub mod model;
