@@ -10,6 +10,9 @@
 //! collide in this file.
 
 pub mod amp;
+/// The amp's factory presets, as data; `crate::factory` writes them out.
+#[cfg(feature = "recorder")]
+pub mod amp_presets;
 pub mod bitcrush;
 pub(crate) mod cab;
 /// Wraps DSP that lives in the recorder-gated `effects` module, so the

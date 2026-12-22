@@ -2,8 +2,8 @@
 //! the unit's folder.**
 //!
 //! A unit's sounds are written in the source, beside the unit, in the words
-//! of its own panel (`keys::presets`, `analog::presets`). This is the one
-//! place that turns them into what a preset is everywhere else: an ordinary
+//! of its own panel (`keys::presets`, `analog::presets`,
+//! `units::amp_presets`). This is the one place that turns them into what a preset is everywhere else: an ordinary
 //! `.tangentpreset` file with every knob in it, a `factory` line so a reader
 //! can tell it from the user's own, and the `about` line the menu shows.
 //! Once it has landed it is the user's, to rename, delete or save over.
@@ -18,7 +18,7 @@
 
 use std::path::Path;
 
-use tangent_ui::preset::{keys_sound, keys_unit, keys_values, Preset, PRESET_EXT, PRESET_VERSION};
+use tangent_ui::preset::{board_key, keys_sound, keys_unit, keys_values, BoardSeat, Preset, PRESET_EXT, PRESET_VERSION};
 
 /// One preset as it ships.
 pub struct Sound {
@@ -29,8 +29,8 @@ pub struct Sound {
     pub about: &'static str,
     /// Every knob, by the symbol the unit's presets spell it with.
     pub values: Vec<(String, f64)>,
-    /// What it holds that is not a knob, as [`Preset::state`] does. Neither
-    /// keyboard has any.
+    /// What it holds that is not a knob of its own, as [`Preset::state`]
+    /// does: the pedals in front of the amp. Neither keyboard has any.
     pub state: Vec<(String, String)>,
 }
 
@@ -79,6 +79,9 @@ pub const TABLES: &[Table] = &[
         before_the_stamp: &crate::analog::presets::BEFORE_THE_STAMP,
         sounds: analog_sounds,
     },
+    // The amp shipped none before these, so a folder with no stamp in it is
+    // the user's own saves and is owed all of them.
+    Table { owns: |unit| unit == crate::builtin_fx::AMP_PATH, before_the_stamp: &[], sounds: amp_sounds },
 ];
 
 fn keys_sounds() -> Vec<Sound> {
@@ -103,6 +106,37 @@ fn analog_sounds() -> Vec<Sound> {
             about: f.about,
             values: f.values().into_iter().map(|(s, v)| (s.to_owned(), f64::from(v))).collect(),
             state: Vec::new(),
+        })
+        .collect()
+}
+
+/// The amp's, with the board in front of each. Every knob of the amp and of
+/// every pedal is written, the ones at rest too: a preset is what it was the
+/// day it shipped, whatever a later build makes a knob's default.
+pub(crate) fn amp_sounds() -> Vec<Sound> {
+    let whole = |path: &str, set: &[(&str, f32)]| -> Vec<(String, f32)> {
+        let params = crate::builtin_fx::spec_for(path).map_or(&[][..], |spec| spec.params);
+        params
+            .iter()
+            .map(|p| (p.symbol.to_owned(), set.iter().find(|(s, _)| *s == p.symbol).map_or(p.default, |(_, v)| *v)))
+            .collect()
+    };
+    crate::units::amp_presets::FACTORY
+        .iter()
+        .map(|f| Sound {
+            unit: crate::builtin_fx::AMP_PATH.to_owned(),
+            name: f.name,
+            about: f.about,
+            values: whole(crate::builtin_fx::AMP_PATH, f.amp).into_iter().map(|(s, v)| (s, f64::from(v))).collect(),
+            state: f
+                .board
+                .iter()
+                .enumerate()
+                .map(|(place, seat)| {
+                    let lines = whole(seat.path, seat.set).into_iter().map(|(s, v)| (s, v.to_string())).collect();
+                    (board_key(place), BoardSeat { path: seat.path.to_owned(), on: seat.on, lines }.text())
+                })
+                .collect(),
         })
         .collect()
 }
@@ -146,6 +180,7 @@ mod tests {
     use std::path::PathBuf;
 
     const ANALOG: &str = crate::builtin_fx::ANALOG_PATH;
+    const AMP: &str = crate::builtin_fx::AMP_PATH;
 
     /// A folder of this test's own, not made yet.
     fn scratch(tag: &str) -> PathBuf {
@@ -187,11 +222,11 @@ mod tests {
     /// **A fresh folder gets the whole set, as presets a panel can load.**
     /// Each unit's in one go, under the names they ship by, with every knob
     /// of the unit spelled by its own symbol, tagged `factory` and carrying
-    /// its line; a second asking writes nothing; and a unit that ships none
-    /// has no folder made for it.
+    /// its line, and an amp's with its whole board; a second asking writes
+    /// nothing; and a unit that ships none has no folder made for it.
     #[test]
     fn a_fresh_folder_gets_every_preset_whole_and_once() {
-        for unit in [ANALOG, "keys:3"] {
+        for unit in [ANALOG, AMP, "keys:3"] {
             let dir = scratch(&format!("fresh-{}", unit.trim_start_matches('@').replace(':', "-")));
             let ships = all(unit);
             assert_eq!(seed(unit, &dir), ships.len());
@@ -214,6 +249,8 @@ mod tests {
                 spelled.sort();
                 assert_eq!(spelled, symbols, "{}: not every knob, or one that is not there", s.name);
                 assert_eq!(tangent_ui::preset::safe_stem(s.name), s.name, "a name that is not its own file name");
+                assert_eq!(p.state, s.state, "{} lost what is not a knob", s.name);
+                assert_eq!(tangent_ui::preset::board_of(&p.state).is_some(), unit == AMP, "{}: its board", s.name);
             }
             assert_eq!(seed(unit, &dir), 0, "a second asking wrote the set again");
             let _ = std::fs::remove_dir_all(&dir);
