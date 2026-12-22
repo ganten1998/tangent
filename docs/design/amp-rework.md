@@ -198,6 +198,13 @@ stands in each place, its switch and its knobs. The format, what a load does
 to the board and to undo, and the eighteen with their measurements are in
 [presets-1979.md](presets-1979.md).
 
+Three things a load asked of the pedals hold for a hand on them too. A
+pedal's knob travels to where it is put over 480 frames instead of stepping
+there at the next block. Its footswitch fades over 960 instead of cutting, and
+once it is out the pedal is emptied, so it comes back without what was ringing
+in it. And a knob turned on a pedal that is off, or on an amp that is bypassed,
+is where it was left when it comes back on.
+
 ## What a fresh amp opens on
 
 **Front Door**, the first of them: clean, a little warm, a breath of the
@@ -230,10 +237,3 @@ the microphone to the side and back.
 It is about 4 dB quieter than the guitar and could not be made louder where it
 is: on the low guitar, where a clean amp is loudest, it is half a dB under it,
 and the presets are held within 3 dB of each other there.
-
-Three things a load asked of the pedals hold for a hand on them too. A
-pedal's knob travels to where it is put over 480 frames instead of stepping
-there at the next block. Its footswitch fades over 960 instead of cutting, and
-once it is out the pedal is emptied, so it comes back without what was ringing
-in it. And a knob turned on a pedal that is off, or on an amp that is bypassed,
-is where it was left when it comes back on.
