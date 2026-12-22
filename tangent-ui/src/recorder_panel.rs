@@ -14099,7 +14099,7 @@ impl SetupLayout {
 // first row, that it steps through named divisions rather than sliding.
 
 /// Which effect a panel belongs to.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Fx {
     Reverb,
     Delay,

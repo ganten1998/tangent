@@ -349,7 +349,7 @@ fn bad(text: &str, why: &'static str) -> BadId {
 
 /// Plain decimal digits only, then the canonical check: `std`'s integer
 /// parsers take a leading `+`, which this grammar does not.
-fn digits<T: FromStr>(s: &str) -> Option<T> {
+pub(crate) fn digits<T: FromStr>(s: &str) -> Option<T> {
     if s.is_empty() || !s.bytes().all(|b| b.is_ascii_digit()) {
         return None;
     }

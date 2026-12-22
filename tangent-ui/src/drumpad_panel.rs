@@ -227,7 +227,7 @@ pub enum Hit {
 }
 
 /// The inspector's draggable values.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Param {
     Gain,
     Pan,

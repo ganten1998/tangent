@@ -106,6 +106,9 @@ pub mod varispeed;
 /// down, and how long each takes. The setting only; the engine is the motor.
 pub mod motor;
 pub mod confetti;
+/// The names a MIDI assignment is saved by: which control, which knob of the
+/// controller, and how the one moves the other.
+pub mod control_name;
 pub mod splash;
 pub mod staff;
 pub mod shell;
