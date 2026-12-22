@@ -124,8 +124,13 @@ was voiced again. Held by the tests in the same file:
 Output is what levels them; Volume is tone. The echoes are in seconds, not
 beats: Outer Loop's dotted eighth is one at 112 beats a minute, and its Time
 is there to be turned. On the real guitar the seventeen now lie 2.7 dB apart
-and stay under -1.6 dBFS. Another guitar, or the same one in another hand,
-will find other differences: these are the four that were measured.
+and stay under -1.5 dBFS.
+
+What still differs is the pickup. The same verse from the one by the bridge
+lies 9.5 dB apart and a solo high on the neck 15, with Afternoon Shade
+quietest and Dry Lake loudest on both: a preset with its top taken off has
+little to say about a guitar that is all top. That is tone, and no Output
+settles it.
 
 ## The keyboards'
 
