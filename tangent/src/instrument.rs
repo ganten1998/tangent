@@ -13515,8 +13515,37 @@ fn offline_width() -> u16 {
     }
 }
 
+/// **The speakers' half of the out loop as it was**, every channel of the
+/// device walked for every frame, for the test that holds the loop to it.
+#[cfg(test)]
+fn out_loop_as_it_was(
+    src: &[f32],
+    cue: [f32; 2],
+    frame: &mut [f32],
+    out: &mut [f32],
+    (peak_l, peak_r, sumsq_l, sumsq_r, clipped): (&mut f32, &mut f32, &mut f64, &mut f64, &mut bool),
+) {
+    map_frame(src, frame);
+    for c in 0..frame.len() {
+        out[c] = frame[c] + cue.get(c).copied().unwrap_or(0.0);
+        let mag = frame[c].abs();
+        if mag >= CLIP_LEVEL {
+            *clipped = true;
+        }
+        if c == 0 {
+            *peak_l = peak_l.max(mag);
+            *sumsq_l += f64::from(mag) * f64::from(mag);
+        } else if c == 1 {
+            *peak_r = peak_r.max(mag);
+            *sumsq_r += f64::from(mag) * f64::from(mag);
+        }
+    }
+}
+
 #[cfg(test)]
 thread_local! {
+    /// Render through [`out_loop_as_it_was`].
+    static OUT_LOOP_AS_IT_WAS: Cell<bool> = const { Cell::new(false) };
     /// See [`offline_width`]. Per thread, so a test that widens it widens
     /// only its own engines.
     pub(crate) static OFFLINE_WIDTH: Cell<u16> = const { Cell::new(2) };
@@ -16678,6 +16707,15 @@ impl Renderer {
             // `click_taped` and `click_out` — for the same reason: what is
             // worth hearing and what is worth keeping are not always the same
             // signal.
+            //
+            // **The mix and the cue are written to the MAIN PAIR, and every
+            // other jack is silenced here, once.** They used to be walked too,
+            // frame by frame, to be given a zero each: on an interface of
+            // twenty outputs that was two thirds of this loop.
+            if let Some(seg) = out.get_mut(done * dev_ch..(done + n) * dev_ch) {
+                seg.fill(0.0);
+            }
+            let main = dev_ch.min(TAP_CHANNELS);
             for i in 0..n {
                 let frame_index = done + i;
                 let at2 = i * TAP_CHANNELS;
@@ -16757,19 +16795,23 @@ impl Renderer {
                 self.reastream_scratch[ra_at] = src[0] + cue_l;
                 self.reastream_scratch[ra_at + 1] = src.get(1).copied().unwrap_or(src[0]) + cue_r;
                 let at = frame_index * dev_ch;
-                map_frame(src, &mut self.frame[..dev_ch]);
-                for c in 0..dev_ch {
+                map_frame(src, &mut self.frame[..main]);
+                #[cfg(test)]
+                let main = if OUT_LOOP_AS_IT_WAS.with(Cell::get) {
+                    let sums = (&mut peak_l, &mut peak_r, &mut sumsq_l, &mut sumsq_r, &mut clipped);
+                    out_loop_as_it_was(src, [cue_l, cue_r], &mut self.frame[..dev_ch], &mut out[at..at + dev_ch], sums);
+                    0
+                } else {
+                    main
+                };
+                for c in 0..main {
                     // **The click and the preview live on the MAIN PAIR
                     // only** — the same two channels `map_frame` gives the
-                    // mix; everything past them is zero-filled. Adding them
+                    // mix; everything past them is silent. Adding them
                     // on every channel lit all twelve outputs of the
                     // tester's Babyface at once — phones, ADAT, the lot —
                     // which is where "deafeningly loud" auditions came from.
-                    let cue = match c {
-                        0 => cue_l,
-                        1 => cue_r,
-                        _ => 0.0,
-                    };
+                    let cue = if c == 0 { cue_l } else { cue_r };
                     let s = self.frame[c] + cue;
                     out[at + c] = s;
                     // **The meter and the clip lamp read the PROGRAM, not
@@ -16787,7 +16829,7 @@ impl Renderer {
                     if c == 0 {
                         peak_l = peak_l.max(mag);
                         sumsq_l += f64::from(mag) * f64::from(mag);
-                    } else if c == 1 {
+                    } else {
                         peak_r = peak_r.max(mag);
                         sumsq_r += f64::from(mag) * f64::from(mag);
                     }
@@ -39040,6 +39082,93 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// **What reaches the device, the meters and the clip lamp is what the
+    /// walk over every channel gave them**, to the bit: a mono device, a pair,
+    /// three outputs and the owner's twenty, with and without a channel on
+    /// jacks of its own, over blocks of 1 to 512 frames, a click and an
+    /// audition playing over a mix loud enough to clip now and then.
+    ///
+    /// The device's buffer is handed over full of an old block, as a driver
+    /// may do. The callback silences it on the way in and the loop its own
+    /// stretch; with both gone, a jack nobody uses still holds the old block.
+    #[test]
+    fn the_out_loop_gives_every_device_what_it_always_did() {
+        let mut seed = 0x51ED_2705_u32;
+        let mut noise = |amp: f32| {
+            seed ^= seed << 13;
+            seed ^= seed >> 17;
+            seed ^= seed << 5;
+            (seed as f32 / u32::MAX as f32 * 2.0 - 1.0) * amp
+        };
+        let clip = |samples: Vec<f32>| {
+            Arc::new(tangent_record::decode::Clip { samples, rate: RATE as u32, source: PathBuf::from("c.wav") })
+        };
+        const FRAMES: usize = 8_192;
+        let song = clip((0..FRAMES * 2).map(|_| noise(1.6)).collect());
+        let audition = clip((0..FRAMES * 2).map(|_| noise(0.3)).collect());
+        let blocks = [1, 2, 3, 7, 64, 100, 255, 256, 257, 511, 512];
+        let (mut lit, mut dark, mut jacks) = (0, 0, 0);
+        for dev_ch in [1_usize, 2, 3, 20] {
+            for routed in [false, true] {
+                let played = |as_it_was: bool| {
+                    let (mut r, _tx, shared) = renderer_with_midi(dev_ch);
+                    let (mut to_audio, _from) = r.hijack_track_rings();
+                    let placed = Placed {
+                        clip: Arc::clone(&song),
+                        strip: 1,
+                        start: 0,
+                        offset: 0,
+                        len: FRAMES as u64,
+                        fade_in: 0,
+                        fade_out: 0,
+                        gain: 1.0,
+                    };
+                    assert!(to_audio.push(vec![placed]).is_ok(), "no room for the clip");
+                    r.preview = Some(Arc::clone(&audition));
+                    r.preview_pos = 0;
+                    if routed {
+                        // Jacks 3/4 where there are four, the third alone
+                        // where there are three, else on top of the pair.
+                        let (first, stereo) = match dev_ch {
+                            20 => (2, true),
+                            3 => (2, false),
+                            _ => (0, dev_ch == 2),
+                        };
+                        shared.routes[0].store(pack_route(1, first, true, stereo), Ordering::Relaxed);
+                        shared.route_gain[0].store(0.5f32.to_bits(), Ordering::Relaxed);
+                        shared.route_count.store(1, Ordering::Release);
+                    }
+                    shared.metro_on.store(true, Ordering::Relaxed);
+                    shared.transport_at.store(0, Ordering::Relaxed);
+                    shared.transport_req.store(1, Ordering::Release);
+                    shared.rolling.store(true, Ordering::Relaxed);
+                    OUT_LOOP_AS_IT_WAS.with(|was| was.set(as_it_was));
+                    let mut got = Vec::new();
+                    for frames in blocks {
+                        let mut out = vec![9.0_f32; frames * dev_ch];
+                        r.render(&mut out, 0, 0);
+                        let meters = [&shared.peak_l, &shared.peak_r, &shared.rms_l, &shared.rms_r].map(|m| m.swap(0, Ordering::Relaxed));
+                        let lamp = shared.clipped.swap(false, Ordering::Relaxed);
+                        got.push((out.iter().map(|s| s.to_bits()).collect::<Vec<u32>>(), meters, lamp));
+                    }
+                    OUT_LOOP_AS_IT_WAS.with(|was| was.set(false));
+                    got
+                };
+                let (now, was) = (played(false), played(true));
+                for ((now, was), frames) in now.iter().zip(&was).zip(blocks) {
+                    let what = format!("{dev_ch} channels, routed {routed}, {frames} frames");
+                    assert!(now.0 == was.0, "{what}: the device got something else");
+                    assert_eq!(now.1, was.1, "{what}: the meters read something else");
+                    assert_eq!(now.2, was.2, "{what}: the clip lamp says something else");
+                    if now.2 { lit += 1 } else { dark += 1 }
+                    jacks += usize::from(dev_ch == 20 && now.0.chunks_exact(20).any(|f| f[2] != 0 && f[3] != 0));
+                    assert!(now.0.chunks_exact(dev_ch).all(|f| f.iter().skip(4).all(|s| *s == 0)), "{what}: a jack nobody uses is not silent");
+                }
+            }
+        }
+        assert!(lit > 0 && dark > 0 && jacks > 0, "lit {lit}, dark {dark}, on jacks {jacks}: not everything was heard");
     }
 
     /// **A fresh install makes a sound.**

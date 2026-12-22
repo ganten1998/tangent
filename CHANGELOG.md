@@ -206,6 +206,11 @@ Versions 1.x are the original Python/Qt app; 2.x is the Rust rewrite.
   the zoom at 150% or more, opening one of them, or zooming in with one open,
   took the whole program down. They are now as wide as the window when it has
   less room than they would like.
+- **Files read in at the same moment are no longer mistaken for each
+  other.** On a Mac, opening a project reads several files at once, and two
+  that had to be converted (an MP3, a mono file, one at another sample rate)
+  could be handed the same temporary file. It was rare, and one of the clips
+  then stayed silent or played the other file's audio.
 - **An import that fails because the disk is full says so.** Bringing in a
   compressed file on a full disk ended in "ExtAudioFileWrite failed (-40)",
   and the file stayed refused after you had made room, until the project was
@@ -481,6 +486,15 @@ Versions 1.x are the original Python/Qt app; 2.x is the Rust rewrite.
   which it now does within a quarter of a second.
 - **The metronome running on its own and the IR Wizard follow the meters'
   pace** while the window is in the background.
+- **Tangent uses less processor.** The Drive pedal, the Denoiser on every
+  setting and the last step to an interface with many outputs do the same
+  work with less, and every sample is the one it was. The network stream
+  rests while it is switched off.
+- **While an audio device is open, Tangent asks macOS not to nap it.** This is
+  a precaution: no case of it has been seen. It does not keep the Mac awake by
+  itself; an open audio device does that, as it always has. It replaces
+  `TANGENT_ACTIVITY=1`, which asked for this and, by mistake, for the Mac to
+  stay awake as well; set `TANGENT_ACTIVITY=0` to turn it off.
 - **An audio clip can go on a MIDI track.** Dropping an audio file on a
   MIDI track, choosing Insert Media on one, and dragging an audio clip, or
   a group of clips, onto one all refused ("a MIDI lane cannot take an audio

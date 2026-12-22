@@ -39,6 +39,7 @@
 //! silence so the sound stays where it was played; sliding later samples
 //! earlier would drift the take against its own MIDI file.
 
+use crate::background::{self, Class};
 use crate::clock::Nanos;
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -267,9 +268,9 @@ impl Encoder {
         let (tx, rx) = sync_channel::<Frame>(QUEUE);
         // The writer owns the pipe for the whole take. It ends when the
         // channel closes, which `finish` does by dropping the sender.
-        let writer = std::thread::Builder::new()
-            .name("tangent-encode".into())
-            .spawn(move || {
+        // It runs for as long as the take does, and behind it.
+        let writer =
+            background::spawn("tangent-encode", Class::Utility, move || {
                 let mut alive = true;
                 // The last picture written, kept so a gap can be filled with
                 // it. One buffer, reused: the padding costs no allocation and

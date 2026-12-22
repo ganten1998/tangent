@@ -1042,6 +1042,62 @@ fn a_render_never_waits_for_a_listening() {
     }
 }
 
+/// **Everything the crew does is work somebody waits for**: a listening, a
+/// render a project opening asked for and one of a clip that was just
+/// changed. Asked of the system by the worker itself, as it takes each up.
+/// Undone (the crew hired at `Utility`), all three are done at `Utility`.
+#[test]
+#[cfg(target_os = "macos")]
+fn every_job_is_done_as_one_somebody_waits_for() {
+    let source = Arc::new(Clip { samples: vec![0.0; 8], rate: RATE, source: PathBuf::new() });
+    let heard = Arc::new(Listened {
+        analysis: Arc::new(Analysis::empty(RATE, 4, 0)),
+        range: Range::Voice,
+        drifts: Drifts::default(),
+    });
+    let render = || {
+        let plan = Plan { pitch: Vec::new(), anchors: vec![plan::TimeAnchor { src: 0, dst: 1 }] };
+        let sung = Sung::new(&heard, plan, &Arc::default()).expect("an edit");
+        sung.stop.store(true, Ordering::Relaxed);
+        let key = (PathBuf::new(), 0, String::new());
+        Job::Render { key, clip: on_take(0.0), path: PathBuf::new(), source: Arc::clone(&source), sung }
+    };
+    let hear = Job::Listen {
+        ear: (PathBuf::new(), Range::Voice),
+        source: Arc::clone(&source),
+        known: None,
+        shelf: None,
+        edited: Vec::new(),
+        stop: Arc::new(AtomicBool::new(true)),
+    };
+    let (mut crew, wake) = (Crew::default(), egui::Context::default());
+    for (job, now) in [(render(), true), (render(), false), (hear, false)] {
+        crew.hand(job, now, &wake);
+    }
+    let until = Instant::now() + Duration::from_secs(30);
+    while locked(&crew.board.was).len() < 3 && Instant::now() < until {
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    let was = locked(&crew.board.was).clone();
+    assert_eq!(was.iter().filter(|(listening, _)| *listening).count(), 1, "{was:?}");
+    assert_eq!(was.len(), 3, "{was:?}");
+    assert!(was.iter().all(|(_, class)| *class == Some(Class::UserInitiated)), "{was:?}");
+}
+
+/// **The window's own thread is told how to say it may wait**, by there being
+/// a desk at all. Undone (nobody telling it), there is nothing to call.
+#[test]
+#[cfg(target_os = "macos")]
+fn the_windows_thread_can_say_that_it_may_wait() {
+    let _host = MelodyHost::default();
+    let quietly = *tangent_ui::melody_panel::QUIETLY.get().expect("the window's thread was told nothing");
+    let said = std::thread::spawn(move || {
+        quietly();
+        background::own_class()
+    });
+    assert_eq!(said.join().expect("its answer"), Some(Class::Utility));
+}
+
 /// **A render nobody wants any more is dropped where it stands**: no region of
 /// it is made and nothing is stretched, so the one that replaced it is not
 /// behind it in the line.

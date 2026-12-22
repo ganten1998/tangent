@@ -2687,56 +2687,150 @@ mod save_panel_tests {
     }
 }
 
-/// **Tell macOS this process is doing work that cannot be scheduled late.**
+/// **Tell macOS this process is doing work that cannot be scheduled late**,
+/// from the moment an engine opens to the moment it closes.
 ///
-/// Nothing in this app has ever said so. With no declared activity the system
-/// is free to apply App Nap to it — priority reduction, TIMER THROTTLING and
-/// I/O throttling, per Apple's own Energy Efficiency Guide — and to coalesce
-/// its timers with everybody else's. The CoreAudio IO thread is real-time and
-/// safe from that, but nothing else here is: the take writer and the capture
-/// ring drain both poll on a four-millisecond loop (`record::POLL`) at default
-/// QoS, and a coalesced four-millisecond timer is a ring that overruns.
+/// With no declared activity the system is free to apply App Nap to the
+/// process: priority reduction, TIMER THROTTLING and I/O throttling, per
+/// Apple's own Energy Efficiency Guide, and to coalesce its timers with
+/// everybody else's. The CoreAudio IO thread is real-time and safe from
+/// that, but nothing else here is: the take writer and the capture ring's
+/// drain both poll on a four-millisecond loop (`record::POLL`), and a
+/// coalesced four-millisecond timer is a ring that overruns.
 ///
-/// `NSActivityUserInitiatedAllowingIdleSystemSleep | NSActivityLatencyCritical`
-/// and deliberately not plain `NSActivityUserInitiated`: the plain one carries
-/// `NSActivityIdleSystemSleepDisabled`, which would stop the Mac idle-sleeping
-/// for as long as Tangent is open. That is a visible change to somebody's
-/// machine and it is not what is being asked for here — what is being asked
-/// for is to not be napped and not be coalesced.
-///
-/// **OFF unless `TANGENT_ACTIVITY=1`.** This ships as an experiment, not a
-/// behaviour change: with it unset the process behaves exactly as every build
-/// before it, on every macOS version, so the build carries it without
-/// carrying its risk. Run it from a terminal to try it:
+/// **A precaution, and not the mending of a fault.** No case of App Nap has
+/// been seen in this app. `TANGENT_ACTIVITY=0` turns it off, for a machine
+/// where it has to be told from something else:
 ///
 /// ```text
-/// TANGENT_ACTIVITY=1 /Applications/Tangent.app/Contents/MacOS/tangent
+/// TANGENT_ACTIVITY=0 /Applications/Tangent.app/Contents/MacOS/tangent
 /// ```
 ///
-/// The token is leaked on purpose: an activity ends when its token is
-/// released, and this one is meant to last as long as the process.
-pub fn hold_latency_critical() {
-    if std::env::var("TANGENT_ACTIVITY").as_deref() != Ok("1") {
-        return;
+/// **It does not keep the Mac awake by itself**, and the Mac does not go to
+/// sleep under an engine either: `coreaudiod` keeps it awake for whoever has a
+/// device open. `pmset -g assertions` lists that, and nothing under the reason
+/// given here.
+///
+/// Called on the main thread with whether there is an engine now: by
+/// `start_engine` as it seats one and by `retire_engine` as it drops one.
+/// Asked twice for the same thing, it does nothing the second time.
+pub fn hold_latency_critical(engine: bool) {
+    let wanted = engine && held_by_default(std::env::var("TANGENT_ACTIVITY").ok().as_deref());
+    LATENCY_HOLD.with_borrow_mut(|held| {
+        if wanted && held.is_none() {
+            *held = Some(LatencyHold::begin());
+            log::info!(
+                "an engine is open: told macOS this process is latency-critical (no App Nap, no \
+                 timer coalescing). This does not keep the Mac awake by itself"
+            );
+        } else if !wanted && held.take().is_some() {
+            log::info!("the engine is closed: macOS may treat this process as any other again");
+        }
+    });
+}
+
+/// `TANGENT_ACTIVITY=0` is the off switch, and nothing else is.
+fn held_by_default(said: Option<&str>) -> bool {
+    said.map(str::trim) != Some("0")
+}
+
+/// What is declared: `NSActivityUserInitiatedAllowingIdleSystemSleep` with
+/// `NSActivityLatencyCritical`.
+///
+/// **The bit that must not be in it is `NSActivityIdleSystemSleepDisabled`**,
+/// which would keep the Mac awake for as long as Tangent is open. It is bit
+/// 20, so it lies INSIDE the low three bytes `NSActivityUserInitiated` is
+/// written with, and has to be taken out of them. This used to be the three
+/// bytes whole, on the belief that the bit was somewhere above.
+const LATENCY_ACTIVITY: u64 = {
+    const USER_INITIATED: u64 = 0x00FF_FFFF;
+    const IDLE_SYSTEM_SLEEP_DISABLED: u64 = 1 << 20;
+    const LATENCY_CRITICAL: u64 = 0xFF_0000_0000;
+    (USER_INITIATED & !IDLE_SYSTEM_SLEEP_DISABLED) | LATENCY_CRITICAL
+};
+
+/// The activity, for as long as this lives.
+struct LatencyHold {
+    token: objc2::rc::Retained<ProtocolObject<dyn NSObjectProtocol>>,
+}
+
+impl LatencyHold {
+    fn begin() -> Self {
+        use objc2_foundation::{NSActivityOptions, NSProcessInfo, NSString};
+        let reason = NSString::from_str("Tangent is running an audio engine");
+        let token = NSProcessInfo::processInfo()
+            .beginActivityWithOptions_reason(NSActivityOptions(LATENCY_ACTIVITY), &reason);
+        Self { token }
     }
-    use objc2_foundation::{NSActivityOptions, NSProcessInfo, NSString};
-    // `NSActivityUserInitiated` is `0x00FFFFFF | NSActivityIdleSystemSleepDisabled`,
-    // and the "allowing idle system sleep" spelling is that with the sleep bit
-    // masked back out — so it is exactly the low three bytes. Written as the
-    // literal the headers define rather than assembled from the flag set,
-    // because the flag this must NOT carry is the one it would be assembled
-    // from.
-    const USER_INITIATED_ALLOWING_IDLE_SLEEP: u64 = 0x00FF_FFFF;
-    const LATENCY_CRITICAL: u64 = 0xFF00_0000_00;
-    let options =
-        NSActivityOptions(USER_INITIATED_ALLOWING_IDLE_SLEEP | LATENCY_CRITICAL);
-    let reason = NSString::from_str("Tangent is running an audio engine");
-    let token = NSProcessInfo::processInfo().beginActivityWithOptions_reason(options, &reason);
-    std::mem::forget(token);
-    log::info!(
-        "TANGENT_ACTIVITY=1: told macOS this process is latency-critical \
-         (App Nap and timer coalescing off; idle sleep still allowed)"
-    );
+}
+
+impl Drop for LatencyHold {
+    fn drop(&mut self) {
+        // SAFETY: the token is the one `beginActivityWithOptions` handed out,
+        // and it is ended here and nowhere else.
+        unsafe { objc2_foundation::NSProcessInfo::processInfo().endActivity(&self.token) };
+    }
+}
+
+thread_local! {
+    /// The one hold there is, on the main thread with the engine.
+    static LATENCY_HOLD: std::cell::RefCell<Option<LatencyHold>> = const { std::cell::RefCell::new(None) };
+}
+
+#[cfg(test)]
+mod latency_tests {
+    use super::*;
+
+    fn held() -> bool {
+        LATENCY_HOLD.with_borrow(Option::is_some)
+    }
+
+    /// **The token exists exactly while an engine does**, however often either
+    /// is said, and only `TANGENT_ACTIVITY=0` keeps it from existing. With the
+    /// closing call made to do nothing, the third line fails.
+    #[test]
+    fn the_hold_is_there_while_an_engine_is() {
+        if std::env::var_os("TANGENT_ACTIVITY").is_some() {
+            return;
+        }
+        assert!(!held(), "held before there was an engine");
+        for (engine, times) in [(true, 2), (false, 2), (true, 1), (false, 1)] {
+            for _ in 0..times {
+                hold_latency_critical(engine);
+                assert_eq!(held(), engine);
+            }
+        }
+        for (said, on) in [(None, true), (Some("1"), true), (Some(""), true), (Some("0"), false), (Some(" 0 "), false)] {
+            assert_eq!(held_by_default(said), on, "TANGENT_ACTIVITY={said:?}");
+        }
+    }
+
+    /// **The hold itself does not keep the Mac awake.** Bit 20 would, and bit
+    /// 40 does the same for the display (`NSProcessInfo.h`). The three low
+    /// bytes taken whole carry the first.
+    #[test]
+    fn the_hold_does_not_keep_the_mac_awake() {
+        assert_eq!(LATENCY_ACTIVITY & ((1 << 20) | (1 << 40)), 0, "it keeps the Mac awake");
+        assert_eq!(LATENCY_ACTIVITY & 0xFF_0000_0000, 0xFF_0000_0000, "it is not latency-critical");
+    }
+
+    /// **The two calls sit where an engine is seated and where one is
+    /// dropped**, the one place there is for each. A source scan: both are in
+    /// methods of an app that cannot be built in a test.
+    #[test]
+    fn the_hold_opens_and_closes_with_the_engine() {
+        let whole = include_str!("desktop.rs").replace("\r\n", "\n");
+        let src = &whole[..whole.find("\nmod tests {").expect("the tests module")];
+        for (engine, held) in [("self.recorder.engine = Some(e);", "true"), ("self.recorder.engine = None;", "false")] {
+            let call = format!(
+                "\n{engine}\n#[cfg(target_os = \"macos\")]\ncrate::macwin::hold_latency_critical({held});\n"
+            );
+            let flat: String = src.lines().map(|l| format!("{}\n", l.trim_start())).collect();
+            assert_eq!(flat.matches(&format!("\n{engine}\n")).count(), 1, "`{engine}` is not in one place");
+            assert_eq!(flat.matches(&call).count(), 1, "the latency hold does not follow `{engine}`");
+        }
+        assert_eq!(src.matches("hold_latency_critical(").count(), 2, "it is called from somewhere else as well");
+    }
 }
 
 // ───────────────────────────────────────────────────────────────────────────

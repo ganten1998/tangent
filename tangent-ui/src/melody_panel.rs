@@ -87,6 +87,12 @@ const FINE_C: i32 = 10;
 /// The playhead, in the red every other timeline here draws it in.
 const PLAYHEAD: Color32 = Color32::from_rgb(0xE8, 0x3A, 0x4E);
 
+/// **How a thread of this window's says that nobody is waiting for it**,
+/// called as the first thing it does. The binary sets it: how much a thread
+/// matters is a word with the system, and this crate knows none. Unset, the
+/// thread runs as any other does.
+pub static QUIETLY: std::sync::OnceLock<fn()> = std::sync::OnceLock::new();
+
 // ── words ──────────────────────────────────────────────────────────────────
 
 const SHARPS: [&str; 12] = ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"];
@@ -2010,6 +2016,9 @@ impl Panel {
         let (tx, rx) = mpsc::channel();
         let (analysis, rows, back) = (Arc::clone(&s.analysis), s.edits.clone(), ctx.clone());
         let work = move || {
+            if let Some(quietly) = QUIETLY.get() {
+                quietly();
+            }
             let mut drifts = Drifts::default();
             let all = TrackMacros { correct: 1.0, ..TrackMacros::default() };
             let still = tangent_melody::plan::LinearMap { start_s: 0.0, offset_frames: 0.0, rate: analysis.rate, speed: 1.0 };

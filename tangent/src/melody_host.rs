@@ -34,6 +34,7 @@ use tangent_melody::analysis::{self, Analysis, Options, Range};
 use tangent_melody::model::{ClipEdits, TrackMacros, VibratoMode, EDITS_V};
 use tangent_melody::plan::{self, Drifts, LinearMap, PitchRegion, Plan};
 use tangent_melody::render::{self, Backend, Patch};
+use tangent_record::background::{self, Class};
 use tangent_record::decode::Clip;
 use tangent_ui::arrangement::{ArrClip, Arrangement};
 use tangent_ui::desk_id::{Node, TrackId};
@@ -301,7 +302,7 @@ impl Sung {
         };
         std::thread::scope(|s| {
             for _ in 1..owed.len().min(hands()) {
-                s.spawn(work);
+                background::beside(s, work);
             }
             if !owed.is_empty() {
                 work();
@@ -643,10 +644,26 @@ fn work(job: Job) -> Option<Done> {
 /// **The threads that listen and render**, hired by the first job and let go
 /// when the desk goes. One of them never listens, so a note let go while a
 /// folder of takes is being heard waits for nobody.
-#[derive(Default)]
+///
+/// All of it is work somebody waits for, a project's first listening as much
+/// as the note just let go: until it is done the notes are not on the screen
+/// and the clip plays as it was recorded.
 struct Crew {
     board: Arc<Board>,
     hired: usize,
+}
+
+impl Default for Crew {
+    /// Nobody is hired yet. The window's own thread is a helper like these, in
+    /// a crate that may not know how a thread says so, and it is told here:
+    /// a desk has its crew before it has a window, and a listening can reach
+    /// that window without the crew (`MelodyHost::hear_now`).
+    fn default() -> Self {
+        let _ = tangent_ui::melody_panel::QUIETLY.set(|| {
+            background::set_class(Class::Utility);
+        });
+        Self { board: Arc::default(), hired: 0 }
+    }
 }
 
 #[derive(Default)]
@@ -656,6 +673,10 @@ struct Board {
     done: Mutex<Vec<Done>>,
     /// Rung for every answer: see [`Crew::answer`].
     posted: Condvar,
+    /// What each worker was, by its own account, when it took a job up, and
+    /// whether that was a listening.
+    #[cfg(test)]
+    was: Mutex<Vec<(bool, Option<Class>)>>,
 }
 
 #[derive(Default)]
@@ -675,8 +696,10 @@ impl Crew {
     fn hire(&mut self, wake: &egui::Context) {
         for n in self.hired..Self::workers() {
             let (board, wake) = (Arc::clone(&self.board), wake.clone());
-            let hired = std::thread::Builder::new().name(format!("melody-{n}")).spawn(move || {
+            let hired = background::spawn(format!("melody-{n}"), Class::UserInitiated, move || {
                 while let Some(job) = board.next(n > 0) {
+                    #[cfg(test)]
+                    locked(&board.was).push((matches!(job, Job::Listen { .. }), background::own_class()));
                     if let Some(done) = work(job) {
                         board.post(done);
                         wake.request_repaint();

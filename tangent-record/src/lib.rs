@@ -18,6 +18,8 @@
 //! host.
 
 pub mod audio;
+/// Starting a thread, or a child, that says how much it matters.
+pub mod background;
 pub mod camera;
 pub mod clock;
 pub mod decode;

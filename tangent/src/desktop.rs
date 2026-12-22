@@ -10188,7 +10188,11 @@ impl DesktopApp {
                         let reference =
                             self.ir.reference.as_ref().map(|r| r.capture.clone());
                         let (tx, rx) = mpsc::channel();
-                        std::thread::spawn(move || {
+                        // A thread that will not start drops the sender,
+                        // which is the failure read below. The wizard stands
+                        // at "deconvolving" until the answer is here.
+                        let waited = tangent_record::background::Class::UserInitiated;
+                        let _ = tangent_record::background::spawn("tangent-ir", waited, move || {
                             let _ = tx.send(process_ir_capture(
                                 &capture, &p.sweep, reference.as_deref(), p.pre, p.rate,
                                 p.f1, p.f2, p.duration,
@@ -16589,6 +16593,8 @@ impl DesktopApp {
         self.report_dropouts(true);
         self.save_plugin_states_as_loaded();
         self.recorder.engine = None;
+        #[cfg(target_os = "macos")]
+        crate::macwin::hold_latency_critical(false);
         self.recorder.inserts_loaded = InsertLedger::new();
         self.forget_counts();
     }
@@ -17398,6 +17404,8 @@ impl DesktopApp {
                 self.recorder.out_block_logged = None;
                 self.recorder.out_block_wobble = false;
                 self.recorder.engine = Some(e);
+                #[cfg(target_os = "macos")]
+                crate::macwin::hold_latency_critical(true);
                 self.engine_epoch = self.engine_epoch.wrapping_add(1);
                 self.bridge.engine_replaced();
                 self.recorder.engine_error = None;
@@ -24755,6 +24763,11 @@ impl DecodePool {
             let done = self.done_tx.clone();
             let decoder = Arc::clone(&self.decoder);
             let wake = wake.clone();
+            // **No class on purpose** (`tangent_record::background`). As a
+            // utility thread it gives way to whatever else the Mac is doing,
+            // and a person is waiting: with the machine full, a project of
+            // twenty files took 16.8 s to read where it had taken 0.8 s. The
+            // stretch somebody has just asked for is made here as well.
             let spawned = std::thread::Builder::new()
                 .name(format!("tangent-decode-{n}"))
                 .spawn(move || loop {
@@ -27731,6 +27744,31 @@ mod tests {
             assert_eq!(done.rate, 48_000);
         }
         assert!(pool.working_on().is_some(), "the cover has a name to show");
+    }
+
+    /// **A decode worker has the class every thread starts with**: a project
+    /// opening waits for the crew, and at a lower one it is many times slower
+    /// on a busy Mac (see `DecodePool::hire`). Asked of the system from inside
+    /// the decode. With the crew hired at `Utility`, four answers of
+    /// `Some(Utility)`.
+    #[test]
+    #[cfg(target_os = "macos")]
+    fn a_decode_worker_is_of_the_default_class() {
+        use tangent_record::background::{own_class, Class};
+        let seen: Arc<Mutex<Vec<Option<Class>>>> = Arc::default();
+        let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let (inner, noted) = (counting_decoder(calls), Arc::clone(&seen));
+        let asked = move |path: &std::path::Path, rate: u32| {
+            noted.lock().expect("the list").push(own_class());
+            inner(path, rate)
+        };
+        let mut pool = DecodePool::with_decoder(2, Arc::new(asked));
+        let ctx = egui::Context::default();
+        for i in 0..4 {
+            pool.submit(Warm::Clip(std::path::PathBuf::from(format!("/takes/{i}.wav"))), Work::Decode, 48_000, &ctx);
+        }
+        assert_eq!(drain_until(&mut pool, 48_000, 4).len(), 4);
+        assert_eq!(*seen.lock().expect("the list"), [None::<Class>; 4]);
     }
 
     /// **A result from another generation or another rate is dropped on
