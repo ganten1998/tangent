@@ -369,6 +369,19 @@ fn every_way_a_hold_ends_is_the_end_of_it() {
     assert_eq!(loud(&rig.play(20)), 0.0);
 }
 
+/// **A held note is made at the class of the rest of what somebody waits for
+/// in Melody**, and its helpers are the thread's own (`background::beside`).
+/// Undone (a plain thread), it has no class.
+#[test]
+#[cfg(target_os = "macos")]
+fn a_held_note_is_made_for_somebody_who_waits() {
+    let mut rig = Rig::new("hold-class", on_take(0.0));
+    rig.press(1, 2);
+    rig.until_it_sounds();
+    let was = locked(&rig.hold.bench.was).clone();
+    assert!(!was.is_empty() && was.iter().all(|c| *c == Some(Class::UserInitiated)), "{was:?}");
+}
+
 /// **An idle desk pays nothing for it**: no thread is hired and nothing is
 /// asked for until a note is held.
 #[test]

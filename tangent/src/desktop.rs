@@ -5010,8 +5010,9 @@ pub(crate) fn audio_clip_passes(
 /// **`sung` is the clip's Tangent Melody edit**, `None` for a clip without
 /// one, and no caller may leave it out: this is the one chain a sung clip is
 /// rendered through, live (`melody_host`'s crew runs this very function) and
-/// in every file. Its pitch stage stands in front of the warp and its moves
-/// in time are part of the warp's own map.
+/// in every file. Its pitch stage stands in front of the warp, its moves in
+/// time are part of the warp's own map, and a map with such moves in it is
+/// rendered by the voice's own time stage (`Sung::timed`).
 #[cfg(feature = "recorder")]
 pub(crate) fn stretched_clip_audio(
     clip: &tangent_ui::arrangement::ArrClip,
@@ -5027,6 +5028,7 @@ pub(crate) fn stretched_clip_audio(
     let heard = sung.map(|s| s.clip(clip, rate, frames));
     let clip = heard.as_deref().unwrap_or(clip);
     let tag = sung.map_or(String::new(), |s| s.tag(rate));
+    let take = Arc::clone(&decoded);
     let decoded = match sung {
         Some(s) => s.pitched(decoded, path, cache),
         None => decoded,
@@ -5044,7 +5046,13 @@ pub(crate) fn stretched_clip_audio(
     // stretch then carries the whole result to the song's, which is what
     // somebody who quantized a take and then changed the tempo means. The
     // other order would quantize against a grid that no longer exists.
-    let decoded = warped_clip_audio(clip, decoded, path, cache, &tag);
+    //
+    // **A voice whose notes moved has a time stage of its own** in the warp's
+    // place, over the same map: see `Sung::timed`.
+    let decoded = match sung.and_then(|s| s.timed(clip, &take, &decoded, path, cache)) {
+        Some(moved) => moved,
+        None => warped_clip_audio(clip, decoded, path, cache, &tag),
+    };
     let Some((key, mode)) = stretch_key(clip, path) else {
         return decoded;
     };

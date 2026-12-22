@@ -38,6 +38,13 @@ use crate::warp::Fit;
 /// How much of the take is rendered on either side of a note, seconds: more
 /// than any stage reads past the piece it is on.
 const ROUND_S: f64 = 0.3;
+/// **How far past that a piece goes to have the song's moves in time whole**,
+/// seconds: a move may run from one note through the rest after it, and half
+/// of one is played another way than the whole. Moves can hang together over
+/// the length of a take, and further than this nobody hears the difference.
+const REACH_S: f64 = 3.0;
+/// What the time stage hears of the take on either side of a move, seconds.
+const BESIDE_S: f64 = 0.1;
 /// A press waits this long for the note as the song plays it before the take
 /// as it was recorded stands in for it.
 const PATIENCE: Duration = Duration::from_millis(60);
@@ -90,6 +97,9 @@ struct Bench {
     order: Mutex<(Option<Box<Order>>, bool)>,
     bell: Condvar,
     made: Mutex<Vec<Made>>,
+    /// The class its thread answered to while it made something.
+    #[cfg(test)]
+    was: Mutex<Vec<Option<Class>>>,
 }
 
 /// A press as the host sees it.
@@ -251,9 +261,12 @@ impl HoldDesk {
     fn hand(&mut self, order: Order, wake: &egui::Context) {
         if !self.hired {
             let (bench, wake) = (Arc::clone(&self.bench), wake.clone());
-            let hired = std::thread::Builder::new().name("melody-hold".to_owned()).spawn(move || {
+            // Somebody is holding a button down and listening for it.
+            let hired = background::spawn("melody-hold", Class::UserInitiated, move || {
                 let mut maker = Maker::default();
                 while let Some(order) = bench.next() {
+                    #[cfg(test)]
+                    locked(&bench.was).push(background::own_class());
                     maker.serve(&order, &mut |made| {
                         locked(&bench.made).push(made);
                         wake.request_repaint();
@@ -416,7 +429,16 @@ impl Maker {
             let note = o.held(&o.source.samples[start * STEREO..end * STEREO], steady, sings.recorded, &|f| f.checked_sub(start));
             say(Made { note: Arc::new(note), stand_in: true });
         }
-        let made: Vec<(&PitchRegion, Arc<Vec<Patch>>)> = mine
+        // And of the rest of the piece, which only the time stage hears, what
+        // the song has made of it already.
+        let (from, to) = (piece.from as u64, (piece.from + piece.audio.frames()) as u64);
+        let beside: Vec<(&PitchRegion, Arc<Vec<Patch>>)> = plan
+            .pitch
+            .iter()
+            .filter(|r| r.start < to && r.end > from && !mine.iter().any(|m| std::ptr::eq(*m, *r)))
+            .filter_map(|r| Some((r, o.patches.get(&key(r))?)))
+            .collect();
+        let mut made: Vec<(&PitchRegion, Arc<Vec<Patch>>)> = mine
             .into_iter()
             .map(|region| {
                 let key = key(region);
@@ -432,6 +454,8 @@ impl Maker {
                 (region, patches)
             })
             .collect();
+        made.extend(beside);
+        made.sort_by_key(|(r, _)| r.start);
         let audio = piece.played(o, &analysis, &made, verdict);
         // Where the note stands in what came out, inside the clip's trim.
         let place = |f: usize| (piece.heard_at(f).round().max(0.0) as usize).min(audio.frames());
@@ -584,43 +608,106 @@ struct Piece {
     from: usize,
     hop: usize,
     audio: Arc<Clip>,
-    /// Where a frame of the take is heard.
+    /// Where a frame of the take is heard, and where the piece begins there:
+    /// both before the clip's stretch.
     way: melody::Way,
+    zero: f64,
     /// Its own moves and its own quantize. **Where the plan moves any note of
     /// the clip, the song renders the clip's quantize as part of the plan's
-    /// moves and not by its own fit** ([`Sung::clip`]), so a piece with none of
-    /// them in it has its quantize for moves.
+    /// moves and not by its own fit** ([`Sung::clip`]): then these are the
+    /// song's own anchors, and `warp` is empty.
     moves: Vec<(u64, u64)>,
     warp: Vec<(u64, u64)>,
+    /// What the clip's stretch is given of it, once it is moved.
+    keep: std::ops::Range<usize>,
     stretch: f64,
     /// Nothing of it moves in time.
     stands: bool,
+}
+
+/// Where the song's map has frame `f` of the take, as its time stage reads it:
+/// what is behind the last anchor keeps its own length.
+fn lands(map: &[(u64, u64)], f: usize) -> i64 {
+    let f = f as i64;
+    let next = map.partition_point(|k| k.0 as i64 <= f);
+    let pair = |i: usize| map.get(i).map(|k| (k.0 as i64, k.1 as i64));
+    let (from, to) = if next == 0 { (0, 0) } else { pair(next - 1).unwrap_or((0, 0)) };
+    match pair(next) {
+        Some((a, b)) if a > from => to + ((f - from) as f64 * (b - to) as f64 / (a - from) as f64).round() as i64,
+        _ => to + f - from,
+    }
+}
+
+/// **`[a, b)` and what is left of the moves its ends are in the middle of**,
+/// as far as `reach` on either side. An end in a stretch that keeps its own
+/// length is where it is.
+fn whole_moves(map: &[(u64, u64)], a: usize, b: usize, reach: usize) -> (usize, usize) {
+    let mut knots: Vec<(usize, usize)> = map.iter().map(|k| (k.0 as usize, k.1 as usize)).collect();
+    if knots.first().is_some_and(|k| k.0 > 0 && k.1 > 0) {
+        knots.insert(0, (0, 0));
+    }
+    let moves = |i: usize| knots[i + 1].0 - knots[i].0 != knots[i + 1].1 - knots[i].1;
+    let (mut lo, mut hi) = (a, b);
+    let mut i = knots.partition_point(|k| k.0 <= a);
+    while i > 0 && i < knots.len() && knots[i].0 > knots[i - 1].0 && moves(i - 1) && a - knots[i - 1].0 <= reach {
+        lo = knots[i - 1].0;
+        i -= 1;
+    }
+    let mut i = knots.partition_point(|k| k.0 < b);
+    while i > 0 && i < knots.len() && knots[i].0 > knots[i - 1].0 && moves(i - 1) && knots[i].0 - b <= reach {
+        hi = knots[i].0;
+        i += 1;
+    }
+    (lo, hi)
 }
 
 impl Piece {
     fn round(o: &Order, analysis: &Analysis, plan: &Plan, start: usize, end: usize) -> Self {
         let (rate, frames) = (o.source.rate, o.source.frames());
         let round = (ROUND_S * f64::from(rate)) as usize;
+        let way = melody::Way::new(&o.clip, plan, rate, frames as u64);
+        let map = melody::warp_with(&o.clip, plan, rate, frames as u64).filter(|m| !super::past_the_ceiling(frames, m));
+        let (a, b) = (start.saturating_sub(round), (end + round).min(frames));
+        let (lo, hi) = map.as_ref().map_or((a, b), |m| whole_moves(m, a, b, (REACH_S * f64::from(rate)) as usize));
+        let beside = (BESIDE_S * f64::from(rate)) as usize;
         // Four hops are a whole number of frames at every rate there is.
         let step = analysis.hop_frames().max(1.0e-9);
-        let hop = (start.saturating_sub(round) as f64 / step / 4.0).floor() as usize * 4;
+        let first = if lo < a { a.min(lo.saturating_sub(beside)) } else { a };
+        let hop = (first as f64 / step / 4.0).floor() as usize * 4;
         let from = ((hop as f64 * step).round() as usize).min(start);
-        let to = (end + round).min(frames);
+        let to = if hi > b { (hi + beside).min(frames) } else { b };
         let samples = o.source.samples[from * STEREO..to * STEREO].to_vec();
         let audio = Arc::new(Clip { samples, rate, source: o.source.source.clone() });
-        let way = melody::Way::new(&o.clip, plan, rate, frames as u64);
-        let (mut moves, mut warp) = way.between(from as u64, to as u64);
-        if moves.is_empty() && plan.anchors.iter().any(|a| a.src != a.dst) {
-            std::mem::swap(&mut moves, &mut warp);
+        let Some(map) = map else {
+            let (moves, warp) = way.between(from as u64, to as u64);
+            let stands = moves.is_empty() && warp.is_empty() && way.stretch() == 1.0;
+            let zero = way.at(from as f64);
+            return Self { from, hop, audio, zero, stretch: way.stretch(), way, moves, warp, keep: 0..usize::MAX, stands };
+        };
+        // The song's own anchors, counted from the piece's start. What is in
+        // front of the first whole move is a copy, and so is what is behind the
+        // last, as long as it is in the take.
+        let zero = lands(&map, lo) - (lo - from) as i64;
+        let mut moves: Vec<(u64, u64)> = Vec::new();
+        let inside = map.iter().map(|k| k.0 as usize).filter(|k| *k > lo && *k < hi);
+        for k in std::iter::once(lo).chain(inside).chain((hi < frames).then_some(hi)) {
+            moves.push(((k - from) as u64, (lands(&map, k) - zero).max(0) as u64));
         }
-        let stands = moves.is_empty() && warp.is_empty() && way.stretch() == 1.0;
-        Self { from, hop, audio, stretch: way.stretch(), way, moves, warp, stands }
+        if moves.iter().all(|m| m.0 == m.1) {
+            moves.clear();
+        }
+        // The stretch gets as much as it always had: it costs by the second.
+        let at = |f: usize| (lands(&map, f) - zero).max(0) as usize;
+        let keep = if lo < a { at(a) } else { 0 }..if hi > b { at(b) } else { usize::MAX };
+        let stands = moves.is_empty() && way.stretch() == 1.0;
+        let zero = (zero + keep.start as i64) as f64;
+        Self { from, hop, audio, zero, stretch: way.stretch(), way, moves, warp: Vec::new(), keep, stands }
     }
 
     /// Where a frame of the take is heard, in frames of what [`Self::played`]
     /// answers.
     fn heard_at(&self, f: usize) -> f64 {
-        (self.way.at(f as f64) - self.way.at(self.from as f64)) * self.stretch
+        (self.way.at(f as f64) - self.zero) * self.stretch
     }
 
     /// The stretch of it the clip's trim leaves, where there is one.
@@ -628,7 +715,7 @@ impl Piece {
         let clip = &o.clip;
         let len = if clip.loop_s > 1.0e-6 && (clip.len_s <= 0.0 || clip.loop_s < clip.len_s) { clip.loop_s } else { clip.len_s };
         let rate = f64::from(o.source.rate);
-        let before = self.way.at(self.from as f64) * self.stretch;
+        let before = self.zero * self.stretch;
         let at = |s: f64| (s * rate - before).round().max(0.0) as usize;
         let to = if len > 0.0 { at(clip.offset_s + len) } else { usize::MAX };
         (clip.offset_s > 0.0 || len > 0.0).then(|| (at(clip.offset_s), to))
@@ -681,7 +768,12 @@ impl Piece {
             warp_rate: rate,
             ..whole.clone()
         };
-        let audio = stretched_clip_audio(&moved, Arc::clone(&self.audio), &o.path, &mut HashMap::new(), sung.as_ref());
+        let mut audio = stretched_clip_audio(&moved, Arc::clone(&self.audio), &o.path, &mut HashMap::new(), sung.as_ref());
+        let keep = self.keep.start.min(audio.frames())..self.keep.end.min(audio.frames());
+        if keep.start < keep.end && keep != (0..audio.frames()) {
+            let samples = audio.samples[keep.start * STEREO..keep.end * STEREO].to_vec();
+            audio = Arc::new(Clip { samples, rate, source: audio.source.clone() });
+        }
         let stretched = ArrClip { stretch_mode: verdict.stretched.key().to_owned(), ..whole };
         stretched_clip_audio(&stretched, audio, &o.path, &mut HashMap::new(), None)
     }

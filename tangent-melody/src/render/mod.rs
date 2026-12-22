@@ -1,10 +1,9 @@
-//! **The pitch renderers.**
+//! **The renderers**: pitch here, and time in [`time`].
 //!
-//! Pitch only and frame-preserving: the output has exactly the input's
+//! These are pitch only and frame-preserving: the output has exactly the input's
 //! length, every frame outside the plan's regions is the source's own bits
-//! (R2), and time edits are not this module's business (the host's warp
-//! renders them after this stage). Two backends behind one call, because no
-//! head-to-head test of them on SUNG pitch edits exists (DESIGN-INPUTS 3.1):
+//! (R2). Two backends behind one call, because no head-to-head test of them
+//! on SUNG pitch edits exists (DESIGN-INPUTS 3.1):
 //!
 //! - [`Backend::Psola`]: epoch-synchronous TD-PSOLA (Moulines and
 //!   Charpentier 1990) on the voiced frames of each region, marks from
@@ -28,6 +27,9 @@
 //! renders are therefore the same waveform up to how each one makes it, and
 //! a run rendered by either ends in step with the source.
 //!
+//! Time comes after pitch and is a stage of its own, [`time`]: it plays what
+//! these made, or the source, from other places and never makes a sound.
+//!
 //! Ownership: the render lane owns this file and the ones below it. The
 //! contract is [`Backend`] and the signature and laws of [`render`]; the
 //! submodules' functions are the lane's to reshape.
@@ -37,6 +39,7 @@ pub mod envelope;
 pub mod epochs;
 pub mod psola;
 mod spectrum;
+pub mod time;
 pub mod vocoder;
 
 use crate::analysis::Analysis;
