@@ -1250,6 +1250,12 @@ pub struct PresetLoaded {
     /// every one of its knobs, and a place whose pedal this machine does not
     /// have is empty, which the host has said.
     pub board: Option<Vec<SeatLoaded>>,
+    /// **What the unit keeps that is no knob, sample or impulse**: a
+    /// denoiser's learned levels, by their own symbols, as they are to be
+    /// heard. Empty for every other unit, and for a preset saved before
+    /// anything was learned, which leaves the bay's own alone. Appended at the
+    /// END, this struct's law.
+    pub extra: Vec<(String, String)>,
 }
 
 /// **Where every one of a unit's presets stands**, pushed with its rows, for

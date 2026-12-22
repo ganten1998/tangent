@@ -19174,6 +19174,7 @@ fn preset_as_loaded(
         sample: preset_sample(unit, &p.state),
         impulse: preset_impulse(unit, &p.state),
         board,
+        extra: crate::board::learned_levels(unit, &p.state),
     };
     (loaded, missing.unwrap_or_default())
 }

@@ -121,6 +121,9 @@ pub(super) struct Steps {
     /// is another sample, and the host is told (`take_media_rewritten`).
     spent: HashSet<PathBuf>,
     rewritten: Vec<PathBuf>,
+    /// Which of the sampler presets' files is the one a bay plays, as far as
+    /// the disk has been asked (`sample_stands`).
+    pub(super) one_sample: std::cell::RefCell<HashMap<(PathBuf, PathBuf), bool>>,
     /// The file a bay was asked to play, while the host still pushes the one
     /// before it, and for how many more pushes.
     extras: HashMap<SeatBay, (Vec<(String, String)>, u8)>,

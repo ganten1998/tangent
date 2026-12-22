@@ -8,6 +8,7 @@
 //! knobs as well, because the moment's own words name every plugin on the
 //! desk and none of its settings.
 
+use super::preset_files::levels_stand;
 use super::{pedal_bay, pedal_board_of, TangentApp};
 use crate::desk_id::SeatBay;
 use crate::ports::{BaySettings, PresetLoaded, SeatLoaded};
@@ -199,10 +200,9 @@ impl TangentApp {
     }
 
     /// Whether landing `p` on the unit standing at `stands` would change
-    /// nothing: its knobs, the impulse it names, and an amp's pedals, those
-    /// that are out of circuit too, because a load puts them back as well. A
-    /// sampler's preset brings a file into the project each time it lands and
-    /// is never one the panel is on.
+    /// nothing: its knobs, the impulse it names, the levels a denoiser had
+    /// learned, the file a sampler plays, and an amp's pedals, those that are
+    /// out of circuit too, because a load puts them back as well.
     fn stands_on(&self, stands: &BaySettings, p: &PresetLoaded) -> bool {
         // Below what any knob's reading shows, above what a number loses on
         // its way through a file.
@@ -229,7 +229,7 @@ impl TangentApp {
             _ => true,
         };
         let impulse = || p.impulse.is_empty() || stands.extra.iter().any(|(k, v)| k == "ir_path" && *v == p.impulse);
-        p.sample.is_empty() && knobs(stands, &p.values) && impulse() && board
+        knobs(stands, &p.values) && impulse() && board && levels_stand(stands, p) && self.sample_stands(stands, p)
     }
 
     /// **Init on a unit that opens on a preset**: that preset landed as a

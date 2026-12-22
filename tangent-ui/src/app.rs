@@ -43,6 +43,8 @@ use std::time::{Duration, Instant};
 
 #[path = "app_board.rs"]
 mod board;
+#[path = "app_preset_files.rs"]
+mod preset_files;
 #[path = "app_step.rs"]
 mod step;
 
@@ -34976,6 +34978,7 @@ fn matches_stock(d: &crate::arrangement::DeskSnap, shipped: &[(usize, &str)]) ->
         self.preset_sounds.insert(unit, sounds);
     }
 
+        self.forget_one_samples();
     /// What the host last found for `unit`. Empty until it has pushed.
     pub fn preset_rows(&self, unit: &str) -> &[crate::ports::PresetRow] {
         self.preset_rows.get(unit).map(Vec::as_slice).unwrap_or(&[])
@@ -47640,6 +47643,8 @@ impl TangentApp {
                         .file_name()
                         .map(|n| n.to_string_lossy().into_owned())
                         .unwrap_or_else(|| loaded.sample.clone());
+                // **And what a denoiser had learned** when it was saved.
+                self.land_preset_levels(sb, &loaded);
                     // **Audio only, as the browser's own road asks** (the
                     // `PickSample` arm): a preset can come from anybody, and
                     // what it names is copied into the project.
@@ -51404,6 +51409,7 @@ mod tests {
     #[test]
     fn saving_a_keys_preset_sends_that_sounds_unit_and_every_knob() {
         let root = project_scratch("keyssave");
+            ..Default::default()
         let (_ctx, mut app) = headless_with(Caps::DESKTOP, Settings::default());
         app.bootstrap_project(&root.join("Projects"));
         let (strip, sound) = (3, 4);
@@ -59889,6 +59895,7 @@ mod tests {
     ///
     /// The preset names its file absolutely (the host's half is `desktop`'s
     /// `a_sampler_preset_names_its_sample_wherever_it_is_loaded`), and loading
+            ..Default::default()
     /// one turned the knobs and never loaded the file: a sampler patch came
     /// back with its envelope over whatever the bay happened to hold. The file
     /// now comes into this project's `media/` and the bay is bound to the
@@ -59951,6 +59958,7 @@ mod tests {
         // The frame the preset lands on: its knobs, and not its file yet.
         let first = run_frame(&ctx, &mut app);
         let knobs = drain(&mut app, first);
+            ..Default::default()
         let early = app.take_sampler_load();
         // The next frame: its file, copied into this project, bound relative.
         let second = run_frame(&ctx, &mut app);
@@ -60026,6 +60034,7 @@ mod tests {
         assert!(!copied, "a preset copied a file that is not audio into the project");
         assert_eq!(bound, None, "a file that is not audio was bound to the sampler");
         assert!(said.contains("notes.txt"), "the refusal was silent: {said}");
+            ..Default::default()
     }
 
     /// **A convolver preset binds the impulse it plays, after its knobs**, on
@@ -60090,6 +60099,7 @@ mod tests {
         let turned = asked.iter().position(|r| {
             matches!(r, recorder::RecorderRequest::SetInsertParam { bay: b, id: 0, .. } if *b == sb)
         });
+                ..Default::default()
         let bound = asked.iter().position(|r| {
             matches!(r, recorder::RecorderRequest::SetInsertIr { bay: b, path } if *b == sb && *path == plate)
         });
@@ -97197,3 +97207,8 @@ mod step_tests;
 #[cfg(test)]
 #[path = "app_windrag_tests.rs"]
 mod windrag_tests;
+/// **What a preset holds that is no knob** (`app_preset_files.rs`).
+#[cfg(test)]
+#[path = "app_preset_files_tests.rs"]
+mod preset_files_tests;
+

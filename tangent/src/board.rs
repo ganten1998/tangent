@@ -52,12 +52,7 @@ pub(crate) fn preset_board(
             .filter_map(|(symbol, v)| Some((symbol.clone(), v.parse::<f64>().ok().filter(|v| v.is_finite())?)))
             .collect();
         let extra = match seat.path.as_str() {
-            DENOISE_PATH => seat
-                .lines
-                .iter()
-                .filter(|(symbol, v)| is_extra_symbol(DENOISE_PATH, symbol) && v.parse::<f32>().is_ok_and(f32::is_finite))
-                .cloned()
-                .collect(),
+            DENOISE_PATH => learned_levels(DENOISE_PATH, &seat.lines),
             IR_PATH => Some(preset_impulse(IR_PATH, &seat.lines))
                 .filter(|path| !path.is_empty())
                 .map(|path| ("ir_path".to_owned(), path))
@@ -69,6 +64,16 @@ pub(crate) fn preset_board(
         seats.push(SeatLoaded { path: seat.path, on: seat.on, values, extra });
     }
     Some((seats, missing))
+}
+
+/// **The levels a denoiser's preset was saved with**, out of a preset's own
+/// lines or out of a place on an amp's board: what it had learned, line by
+/// line, those that read as a number. Nothing for any other unit.
+pub(crate) fn learned_levels(unit: &str, lines: &[(String, String)]) -> Vec<(String, String)> {
+    let level = |(symbol, v): &&(String, String)| {
+        is_extra_symbol(DENOISE_PATH, symbol) && v.parse::<f32>().is_ok_and(f32::is_finite)
+    };
+    if unit == DENOISE_PATH { lines.iter().filter(level).cloned().collect() } else { Vec::new() }
 }
 
 /// What a pedal is called when it is not here to be asked: a bundle by its
@@ -206,5 +211,22 @@ mod tests {
         assert_eq!(extra(DENOISE_PATH, "t3=-61.5"), [("t3".to_owned(), "-61.5".to_owned())]);
         assert!(extra(DENOISE_PATH, "t3=loud").is_empty());
         assert!(extra(crate::builtin_fx::HWINSERT_PATH, "send=1,2").is_empty());
+    }
+
+    /// **What a denoiser learned comes out of its preset whole**, both halves
+    /// of it and nothing else; and no other unit's preset hands a line on.
+    ///
+    /// Undone (`learned_levels` answering nothing), the levels a save wrote
+    /// are lost at the load, as they were.
+    #[test]
+    fn a_denoisers_levels_come_out_of_its_preset() {
+        let line = |k: &str, v: &str| (k.to_owned(), v.to_owned());
+        let state = [line("t0", "-61.5"), line("k0", "0.5"), line("t31", "NaN"), line("t32", "1"), line("ir_path", "/x.wav")];
+        assert_eq!(learned_levels(DENOISE_PATH, &state), [line("t0", "-61.5"), line("k0", "0.5")]);
+        assert!(learned_levels(IR_PATH, &state).is_empty());
+        // And the load is where they go: a save writes them, so a load that
+        // does not read them loses them.
+        let host = include_str!("desktop.rs");
+        assert!(host.contains("extra: crate::board::learned_levels(unit, &p.state),"));
     }
 }
