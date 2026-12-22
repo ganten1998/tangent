@@ -678,6 +678,10 @@ pub struct TangentApp {
     /// against a host name, and captured once at construction so a frame
     /// cannot be half-drawn under one set of rules and half under another.
     caps: Caps,
+    /// **Whether the host gives child windows at all**, as it said when the
+    /// app was made. Reader mode takes `caps.child_windows` for as long as it
+    /// is on, and this is what it gives back.
+    host_child_windows: bool,
     /// Which lanes have their automation row open, and which parameter each
     /// is showing.
     ///
@@ -4574,6 +4578,10 @@ impl TangentApp {
         // dialog a reader cannot see; with `child_windows` off it is drawn
         // inline instead. See `Settings::screen_reader_mode`.
         let mut caps = caps;
+        // Kept before the reader takes it: turning reader mode off gives back
+        // what the HOST allows, which on a host without child windows is
+        // none (`apply_menu_action`).
+        let host_child_windows = caps.child_windows;
         if settings.screen_reader_mode {
             caps.child_windows = false;
         }
@@ -4641,6 +4649,7 @@ impl TangentApp {
             audio_setup: None,
             cameras: None,
             caps,
+            host_child_windows,
             pending_reset: None,
             pending_undo_reset: None,
             scratch_warning: None,
@@ -24092,26 +24101,16 @@ fn matches_stock(d: &crate::arrangement::DeskSnap, shipped: &[(usize, &str)]) ->
     /// note-off, the gestures, the hover. Esc, the ×, a press outside and
     /// the toggle key all come through here, so no path can strand a note.
     fn close_drumpad(&mut self) {
-        if let Some(pad) = self.drumpad_down.take() {
-            self.request_recorder(recorder::RecorderRequest::PadHit {
-                pad: pad as u8,
-                on: false,
-            });
-        }
-        // A knob let go by the closing (Esc, with the hand still on it) ends
-        // as its release would: one moment, and the sidecar written.
-        if self.drumpad_grab.take().is_some_and(|g| g.moved) {
-            self.drumpad_edited();
-        }
-        self.drumpad_move = None;
+        // A gesture let go by the closing (Esc, or the key, with the hand
+        // still on a knob or a trim handle) ends as its release would: one
+        // moment, and the sidecar written. The trim's was dropped here, so
+        // its change rode whatever the user did next.
+        self.drumpad_lets_go();
         self.pad_menu = None;
-        self.pad_trim_drag = None;
-        self.pad_carry = None;
         self.drumpad_num = None;
         self.pad_name_typing = None;
         // And whatever the explorer was auditioning goes quiet.
         self.request_recorder(recorder::RecorderRequest::PreviewStop);
-        self.drumpad_hover = None;
         self.drumpad_open = false;
         self.drumpad_rect = None;
     }
@@ -24175,13 +24174,14 @@ fn matches_stock(d: &crate::arrangement::DeskSnap, shipped: &[(usize, &str)]) ->
         self.drumpad_was_windowed = now;
     }
 
-    /// **The drumpad changed surface with a hand on it**: the chip, or
-    /// fullscreen beginning or ending under a held knob. The release the
-    /// gesture is owed will arrive on the surface that saw the press, which
-    /// is no longer the one reading, so it is let go now, the way
-    /// `close_drumpad` lets it go, and the drumpad stays open: the pressed
-    /// pad's note-off, a turned knob's moment and its sidecar, a trim's
-    /// moment (as Escape lands it), and the carries and the hover dropped.
+    /// **The drumpad lets go of whatever the hand holds on it**, on the two
+    /// roads that take the panel away from the hand: it closed
+    /// (`close_drumpad`), or it changed surface, by the chip or by fullscreen
+    /// beginning or ending under a held knob, where the release the gesture
+    /// is owed will arrive on the surface that saw the press and is no longer
+    /// the one reading. The pressed pad's note-off, a turned knob's moment
+    /// and its sidecar, a trim's moment (as Escape lands it), and the carries
+    /// and the hover dropped.
     /// The pad menu and a field being typed are not gestures; they move with
     /// the panel.
     fn drumpad_lets_go(&mut self) {
@@ -24337,17 +24337,75 @@ fn matches_stock(d: &crate::arrangement::DeskSnap, shipped: &[(usize, &str)]) ->
         (self.primary_paired, self.shift_down, self.alt_down) = latched;
     }
 
-    /// **A knob let go where the window's pass could not see it**: the
+    /// **A gesture let go where the window's pass could not see it**: the
     /// window's half of `end_desk_drags_let_go_unseen`, on the window's own
     /// pointer. A question up mid-drag stops the window reading its input,
-    /// and the release would otherwise never end the drag; it ends as its
-    /// release would, one moment.
+    /// and the release would otherwise never end the drag; see
+    /// `drumpad_drops_unseen` for how each ends.
     fn drumpad_end_unseen(&mut self, ctx: &egui::Context) {
         if ctx.input(|i| !i.pointer.any_down() && !i.pointer.any_released()) {
-            if let Some(grab) = self.drumpad_grab {
-                self.drumpad_let_go(grab);
+            self.drumpad_drops_unseen();
+        }
+    }
+
+    /// **What the pads' hand held when its release went by unseen**, on
+    /// either surface: the knob ends as its release would, one moment; the
+    /// pad under the finger gets the note-off it is owed, or the surfaces
+    /// under the panel stood down until some later release; and a pad being
+    /// carried to another is DROPPED, not landed, because where it was let go
+    /// is not known. That is the mixer's rule for its strip and its insert
+    /// bays (`end_desk_drags_let_go_unseen`).
+    fn drumpad_drops_unseen(&mut self) {
+        if let Some(grab) = self.drumpad_grab {
+            self.drumpad_let_go(grab);
+        }
+        if let Some(pad) = self.drumpad_down.take() {
+            self.request_recorder(recorder::RecorderRequest::PadHit {
+                pad: pad as u8,
+                on: false,
+            });
+        }
+        self.pad_carry = None;
+    }
+
+    /// **A press in the main window commits what is being typed on the pads
+    /// in their own window**, as any press commits it on the canvas. The
+    /// window hears no press but its own, so a pad's name or a knob's number
+    /// left open there stayed open, and while one is open it holds every
+    /// shortcut the main window has (`text_entry_active`).
+    ///
+    /// The pad menu stays up: it holds nobody's keys, and the press was not
+    /// aimed at the window it hangs in.
+    fn drumpad_commits_typing_elsewhere(&mut self, ctx: &egui::Context) {
+        if self.drumpad_windowed
+            && (self.drumpad_num.is_some() || self.pad_name_typing.is_some())
+            && ctx.input(|i| i.pointer.any_pressed())
+        {
+            self.drumpad_commit_number();
+            self.drumpad_commit_name();
+        }
+    }
+
+    /// The knob number being typed, taken as it stands: a figure that reads
+    /// as a number turns the knob to it, one moment; anything else changes
+    /// nothing.
+    fn drumpad_commit_number(&mut self) {
+        if let Some((param, buf)) = self.drumpad_num.take() {
+            if let Ok(v) = buf.parse::<f32>() {
+                self.drumpad_set(param, v);
+                self.drumpad_edited();
             }
         }
+    }
+
+    /// The pad's name being typed, taken as it stands, one moment.
+    fn drumpad_commit_name(&mut self) {
+        let Some(name) = self.pad_name_typing.take() else { return };
+        let Some(pad) = self.pad_menu else { return };
+        if let Some(kit) = self.drumpad_mut() {
+            kit.pads[pad].name = name.trim().to_owned();
+        }
+        self.drumpad_edited();
     }
 
     /// **What the pads' window said, acted on**, each down the road the main
@@ -25217,16 +25275,9 @@ fn matches_stock(d: &crate::arrangement::DeskSnap, shipped: &[(usize, &str)]) ->
             if pressed {
                 commit = true;
             }
-            if commit || cancel {
-                if commit {
-                    if let Ok(v) = buf.parse::<f32>() {
-                        self.drumpad_set(param, v);
-                        self.drumpad_edited();
-                    }
-                }
-                self.drumpad_num = None;
-            } else if let Some(slot) = self.drumpad_num.as_mut() {
-                slot.1 = buf;
+            self.drumpad_num = (!cancel || commit).then_some((param, buf));
+            if commit {
+                self.drumpad_commit_number();
             }
             if !pressed {
                 return;
@@ -25283,16 +25334,9 @@ fn matches_stock(d: &crate::arrangement::DeskSnap, shipped: &[(usize, &str)]) ->
                 if pressed {
                     commit = true;
                 }
-                if commit || cancel {
-                    if commit {
-                        if let Some(kit) = self.drumpad_mut() {
-                            kit.pads[pad].name = buf.trim().to_owned();
-                        }
-                        self.drumpad_edited();
-                    }
-                    self.pad_name_typing = None;
-                } else {
-                    self.pad_name_typing = Some(buf);
+                self.pad_name_typing = (!cancel || commit).then_some(buf);
+                if commit {
+                    self.drumpad_commit_name();
                 }
                 if !pressed {
                     return;
@@ -25429,7 +25473,11 @@ fn matches_stock(d: &crate::arrangement::DeskSnap, shipped: &[(usize, &str)]) ->
                     }
                 }
             } else {
-                if active {
+                // Only on a release this pass SAW: one a question or a menu
+                // swallowed is dropped (`drumpad_drops_unseen`), or the first
+                // frame after it, button up, traded the pads wherever the
+                // hand had wandered since.
+                if active && released {
                     // `from` is a KEY (armed through `drumpad_key_of`);
                     // `pad_at` answers a SLOT — map it before comparing or
                     // swapping, or the drop trades key 4+s with key s: the
@@ -39695,7 +39743,10 @@ fn matches_stock(d: &crate::arrangement::DeskSnap, shipped: &[(usize, &str)]) ->
                 // guessed wrong, which is exactly the machine somebody
                 // would be reaching for the row on.
                 self.reader_was_detected = false;
-                self.caps.child_windows = !on;
+                // What the host allows, and never more: a host without child
+                // windows got them here, and the next dialog went to a
+                // window nobody could make.
+                self.caps.child_windows = !on && self.host_child_windows;
                 // Whatever is open is open in the WRONG kind of surface now.
                 self.dialog = None;
                 self.menu_state = None;
@@ -42779,8 +42830,8 @@ impl TangentApp {
     /// frame with no button down and no release: the lanes' and the
     /// editor's rule (see `arrangement_input`), for the four drags that live
     /// outside them - the mixer's fader, an effect panel's row, the
-    /// metronome panel's tempo and a drum pad's knob - and for two carries,
-    /// the mixer's strip and an insert bay.
+    /// metronome panel's tempo and a drum pad's knob - and for three
+    /// carries, the mixer's strip, an insert bay and a drum pad.
     ///
     /// Each reads its release behind a gate - a dialog raised mid-drag, a
     /// menu, a band popup, the input menu - and a release that arrived
@@ -42804,15 +42855,13 @@ impl TangentApp {
         if std::mem::take(&mut self.met_drag) {
             self.arr_save_edits();
         }
-        // **The canvas panel's knob only.** A knob held in the pads' own
-        // window is held in another pointer stream: the main window sees no
-        // button down for the whole of that drag, and ending it here would
-        // let go of every knob the frame after it was grabbed. The window's
-        // pass sweeps its own (`drumpad_end_unseen`).
+        // **The canvas panel's hand only.** A knob or a pad held in the
+        // pads' own window is held in another pointer stream: the main window
+        // sees no button down for the whole of that drag, and ending it here
+        // would let go of every knob the frame after it was grabbed. The
+        // window's pass sweeps its own (`drumpad_end_unseen`).
         if !self.drumpad_windowed {
-            if let Some(grab) = self.drumpad_grab {
-                self.drumpad_let_go(grab);
-            }
+            self.drumpad_drops_unseen();
         }
         // **And the carries that needed the pointer to see they were let
         // go**: a strip on its way to another place on the mixer
@@ -43389,6 +43438,10 @@ impl TangentApp {
         // **And the desk's drags whose release went by unseen end now**,
         // ahead of the gates that hid it - see the function.
         self.end_desk_drags_let_go_unseen(&ctx);
+        // **And a press here commits what is being typed on the pads in
+        // their own window**, before anything asks whether a field has the
+        // keys.
+        self.drumpad_commits_typing_elsewhere(&ctx);
 
         // **The Welcome card waits for the splash.** It is a separate OS
         // window and the splash is a layer inside this one, so the layer
@@ -70449,6 +70502,37 @@ mod tests {
         assert!(app.caps.child_windows, "the windows did not come back");
     }
 
+    /// **Leaving reader mode gives back what the HOST allows**, and no more:
+    /// a host that has no child windows still has none, whether the reader
+    /// was switched on this session or was on in the file it started from,
+    /// and a desktop that started with the reader on gets its windows.
+    ///
+    /// Revert check, performed: with the switch setting `child_windows` to
+    /// `!on` alone, the host without child windows came out of reader mode
+    /// with them.
+    #[test]
+    fn leaving_reader_mode_gives_back_what_the_host_allows() {
+        let ctx = egui::Context::default();
+        for host in [false, true] {
+            for started_on in [false, true] {
+                let caps = Caps { child_windows: host, ..Caps::DESKTOP };
+                let settings = Settings { screen_reader_mode: started_on, show_welcome: false, ..Settings::default() };
+                let (_, mut app) = headless_with(caps, settings);
+                assert_eq!(app.caps.child_windows, host && !started_on, "fixture: host {host}, reader {started_on}");
+                if !started_on {
+                    app.apply_menu_action(&ctx, MenuAction::ToggleScreenReaderMode);
+                }
+                assert!(app.reader_mode() && !app.caps.child_windows, "reader mode kept child windows");
+                app.apply_menu_action(&ctx, MenuAction::ToggleScreenReaderMode);
+                assert!(!app.reader_mode());
+                assert_eq!(
+                    app.caps.child_windows, host,
+                    "out of reader mode (on at the start: {started_on}) on a host whose child windows are {host}"
+                );
+            }
+        }
+    }
+
     /// **A drag that has not moved must not move the control.**
     ///
     /// Every band knob is dragged RELATIVELY, from wherever it already
@@ -84360,6 +84444,155 @@ mod tests {").expect("the tests module")];
             causes(&ctx)
         );
         assert!(crate::detached::up(&ctx, DRUMPAD_WINDOW), "the window went while it rested");
+    }
+
+    /// **A pad carried to another and let go UNSEEN is dropped, not landed**,
+    /// on either surface: a question comes up mid-carry and swallows the
+    /// release, and the first frame after it reads a hand with nothing down,
+    /// wherever it has got to. The mixer's carries have had this since
+    /// 2026-11-11 (`a_mixer_carry_let_go_unseen_is_dropped_wherever_the_pointer_is`).
+    /// The pad under the finger gets its note-off with it. Let go in plain
+    /// sight, the same carry trades the two pads.
+    ///
+    /// Revert check, performed: with the landing asking `active` alone and
+    /// the sweeps leaving the carry be, the pads were traded on both
+    /// surfaces by a release nobody saw.
+    #[test]
+    fn a_pad_carry_let_go_unseen_is_dropped_on_either_surface() {
+        for windowed in [false, true] {
+            for seen in [true, false] {
+                let (ctx, mut app) = if windowed {
+                    pads_in_their_window()
+                } else {
+                    let (ctx, mut app) = headless_with_band(Caps::DESKTOP);
+                    app.open_drumpad();
+                    app.drumpad_mut().expect("the panel stands on a row").pads[36].path = "media/kick.wav".to_owned();
+                    let _ = run_frame(&ctx, &mut app);
+                    let _ = run_frame(&ctx, &mut app);
+                    (ctx, app)
+                };
+                let what = format!("windowed {windowed}, let go in sight {seen}");
+                let rect = if windowed { pads_window_rect(&app) } else { app.drumpad_rect.expect("the canvas panel") };
+                let (from, to) = (pad_centre(&app, rect, 36), pad_centre(&app, rect, 41));
+                let kit = app.drumpad().clone();
+                let _ = pad_hits(&mut app);
+                press(&ctx, &mut app, from);
+                move_to(&ctx, &mut app, from + (to - from) * 0.5);
+                assert!(app.pad_carry.is_some_and(|c| c.2), "{what}: fixture: the pad was not picked up");
+                if seen {
+                    move_to(&ctx, &mut app, to);
+                    release(&ctx, &mut app, to);
+                    assert_eq!(app.drumpad().pads[41].path, "media/kick.wav", "{what}: fixture: the carry did not land");
+                    continue;
+                }
+                app.dialog = Some(Dialog::About { supporter: false });
+                release(&ctx, &mut app, from + (to - from) * 0.5);
+                app.dialog = None;
+                move_to(&ctx, &mut app, to);
+                pointer_frame(&ctx, &mut app, Vec::new());
+                assert!(*app.drumpad() == kit, "{what}: a carry nobody saw let go traded the pads");
+                assert!(app.pad_carry.is_none(), "{what}: the carry outlived a release it never saw");
+                assert_eq!(pad_hits(&mut app), vec![(36, true), (36, false)], "{what}: the pad was struck or left sounding");
+            }
+        }
+    }
+
+    /// **A press in the main window commits what is being typed on the pads
+    /// in their own window**, and the main window's keys are its own again
+    /// on that same frame. A knob's number and a pad's name, one undo moment
+    /// each; the pad menu, which holds nobody's keys, stays up.
+    ///
+    /// The bare context hands the window's pass the same press (see the note
+    /// above these tests), and the window commits on its own press as it
+    /// always did. So what is asserted is the ORDER: Tab, in the very frame
+    /// of the press, switches the view, which it cannot while the field is
+    /// still open when the main window's keys are read.
+    ///
+    /// Revert check, performed: without the call to
+    /// `drumpad_commits_typing_elsewhere` in `paint`, Tab did nothing.
+    #[test]
+    fn a_press_in_the_main_window_commits_what_is_typed_in_the_pads_window() {
+        for name in [false, true] {
+            let (ctx, mut app) = pads_in_their_window();
+            app.undo_commit();
+            let before = app.hist_at;
+            let param = crate::drumpad_panel::Param::Gain;
+            if name {
+                app.pad_menu = Some(36);
+                app.pad_name_typing = Some("Low kick".to_owned());
+            } else {
+                app.drumpad_num = Some((param, "0.5".to_owned()));
+            }
+            assert!(app.text_entry_active(), "fixture: the open field does not hold the keys");
+            let view = (app.mixer_open, app.arrangement_open);
+            let at = Pos2::new(4.0, 896.0);
+            pads_frame(
+                &ctx,
+                &mut app,
+                vec![
+                    egui::Event::PointerMoved(at),
+                    egui::Event::PointerButton {
+                        pos: at,
+                        button: egui::PointerButton::Primary,
+                        pressed: true,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                    pads_key(egui::Key::Tab, egui::Modifiers::NONE),
+                ],
+                true,
+                false,
+                egui::Modifiers::NONE,
+            );
+            assert!(app.drumpad_num.is_none() && app.pad_name_typing.is_none(), "name {name}: the field stayed open");
+            assert_ne!((app.mixer_open, app.arrangement_open), view, "name {name}: the main window's Tab was held by a field the press had left");
+            if name {
+                assert_eq!(app.drumpad().pads[36].name, "Low kick", "the name was not taken");
+            } else {
+                assert!((app.drumpad_get(param) - 0.5).abs() < 1e-3, "the number was not taken");
+            }
+            assert!(app.hist_at > before, "name {name}: the commit left no undo moment");
+            assert!(app.drumpad_open, "name {name}: the press closed the pads");
+        }
+    }
+
+    /// **Closing the drumpad under a trim handle lands the trim**, one
+    /// moment, as it lands a knob: the drumpad's own key pressed with the
+    /// hand on the handle, on either surface.
+    ///
+    /// Revert check, performed: with `close_drumpad` dropping the trim as it
+    /// did, the close left 0 moments and the trim had no step back.
+    #[test]
+    fn closing_the_drumpad_mid_trim_leaves_one_moment() {
+        for windowed in [false, true] {
+            let (ctx, mut app) = pads_in_their_window();
+            if !windowed {
+                app.settings.drumpad_window = false;
+                let _ = run_frame(&ctx, &mut app);
+                let _ = run_frame(&ctx, &mut app);
+            }
+            let rect = if windowed { pads_window_rect(&app) } else { app.drumpad_rect.expect("the canvas panel") };
+            app.pad_menu = Some(36);
+            app.undo_commit();
+            let _ = run_frame(&ctx, &mut app);
+            let before = app.hist_at;
+            let slot = app.pad_menu_slot().expect("the menu's pad is not on the page shown");
+            let menu = pad_menu_rect(crate::drumpad_panel::Layout::new(rect).pads[slot], rect);
+            let wave = pad_menu_wave(menu);
+            let end = app.drumpad().pads[36].params.trim_end;
+            press(&ctx, &mut app, Pos2::new(wave.left() + wave.width() * end - 1.0, wave.center().y));
+            move_to(&ctx, &mut app, wave.center());
+            assert_eq!(app.pad_trim_drag, Some(true), "windowed {windowed}: fixture: the press took no trim handle");
+            let trimmed = app.drumpad().pads[36].params.trim_end;
+            assert!((trimmed - end).abs() > 1e-3, "windowed {windowed}: fixture: the handle did not follow the hand");
+            app.apply_key_action(&ctx, keys::KeyAction::ToggleDrumpad);
+            assert!(!app.drumpad_open, "windowed {windowed}: fixture: the key did not close the pads");
+            assert_eq!(app.hist_at, before + 1, "windowed {windowed}: the trim left {} moments", app.hist_at - before);
+            app.undo();
+            assert!(
+                (app.drumpad().pads[36].params.trim_end - end).abs() < 1e-6,
+                "windowed {windowed}: one Ctrl+Z did not put the trim back"
+            );
+        }
     }
 
     /// **The pads open where they were last put**: the choice and the place
