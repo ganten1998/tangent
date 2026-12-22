@@ -4486,7 +4486,8 @@ fn midi_clip_pedal(
 
 #[cfg(feature = "recorder")]
 /// **A MIDI clip's wheel, with its loop spelled out**, in clip-relative
-/// frames, and the clip's id the engine breaks an overlap's tie by.
+/// frames, and the clip's start and id, which the engine tells overlapping
+/// clips apart by (`tangent_ui::arrangement::wheel_speaks_over`).
 ///
 /// [`midi_clip_pedal`]'s twin for the same two customers, playback and the
 /// offline bounce, and it writes no expansion of its own either: that is
@@ -4505,7 +4506,7 @@ fn midi_clip_bend(clip: &tangent_ui::arrangement::ArrClip, rate: f64) -> crate::
     // `clip_bend_level` binary-searches this; stable, so two movements that
     // round onto one frame keep their order and the later one stands.
     edges.sort_by_key(|e| e.at);
-    crate::instrument::ClipBends { id: clip.id, edges }
+    crate::instrument::ClipBends { id: clip.id, start_s: clip.start_s, edges }
 }
 
 #[cfg(feature = "recorder")]

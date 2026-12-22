@@ -1363,6 +1363,18 @@ pub fn clip_bend_in_song_time(clip: &ArrClip) -> Vec<ArrBend> {
     out
 }
 
+/// **Whether clip `a` has a lane's wheel over clip `b` where the two
+/// overlap**: it started last, ties going to the higher id. Each is the
+/// clip's start in song seconds and its id.
+///
+/// One rule for glue, the MIDI export and playback alike. Playback ordered
+/// the clips by the FRAME they start on, and two that start within a frame of
+/// each other share one, so the id broke a tie glue did not see and the two
+/// could give the wheel to different clips.
+pub fn wheel_speaks_over(a: (f64, u64), b: (f64, u64)) -> bool {
+    a > b
+}
+
 /// **A lane's wheel, its clips joined the way playback joins them**: at
 /// every instant the clip that STARTED LAST among those the instant falls
 /// inside speaks, ties going to the higher id, from where its own wheel
@@ -1412,7 +1424,7 @@ pub fn lane_bend_in_song_time<'a>(clips: impl IntoIterator<Item = &'a ArrClip>) 
             }
             // Read only inside the clip, as the engine reads it: from its
             // start, and not at its end, where its own return lands.
-            if t >= start - 1.0e-9 && t < end - 1.0e-9 && speaker.is_none_or(|(s, sid, _)| (*start, *id) > (s, sid)) {
+            if t >= start - 1.0e-9 && t < end - 1.0e-9 && speaker.is_none_or(|(s, sid, _)| wheel_speaks_over((*start, *id), (s, sid))) {
                 speaker = Some((*start, *id, held[i]));
             }
         }

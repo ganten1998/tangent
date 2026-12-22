@@ -148,6 +148,9 @@ Versions 1.x are the original Python/Qt app; 2.x is the Rust rewrite.
   and the sampler kept it, so a layered track came apart. All three now
   keep it. A track disarmed under a held wheel goes back to centre, and one
   armed under it starts bent.
+- **Overlapping MIDI clips that start almost together glue as they play.**
+  Where two clips with pitch bends started within one sample of each other,
+  playback could follow one clip's wheel and glue the other's.
 
 ### Changed
 

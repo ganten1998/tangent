@@ -696,7 +696,9 @@ whatever its kind, and plays it through that track's instrument.
   split, glue, stretch and a tempo change, and read from and written to
   `.mid`. Three rules are its own. Where clips overlap on a lane the one
   that started last speaks (ties to the higher id), since a wheel has no
-  highest to join by (`lane_bend_in_song_time` for glue and the export).
+  highest to join by (`lane_bend_in_song_time` for glue and the export;
+  `wheel_speaks_over` is the one comparison, asked of the clips' starts in
+  seconds by playback too).
   The live wheel and the clip's add, clamped; while the clips' part is
   centre the live messages go through untouched, which keeps a lane with no
   wheel in its clips the bits it was. And a movement on a loop's very first

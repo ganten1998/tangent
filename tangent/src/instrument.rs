@@ -6373,17 +6373,21 @@ pub struct ClipPedal {
     pub value: u8,
 }
 
-/// **One MIDI clip's pitch wheel, placed**: its movements and the clip's id.
+/// **One MIDI clip's pitch wheel, placed**: its movements, and the clip's
+/// start and id.
 ///
-/// The id is there for the one rule the wheel does not share with the pedal:
-/// where clips overlap on a lane the one that started last speaks, and two
-/// that start on one frame are told apart by it, the later id speaking
-/// (`Renderer::clip_bend_level`). The pedal joins by the highest level and
-/// needs no such thing.
+/// The two are there for the one rule the wheel does not share with the
+/// pedal: where clips overlap on a lane the one that started last speaks, and
+/// two that start together are told apart by the id
+/// (`tangent_ui::arrangement::wheel_speaks_over`, which glue asks too). The
+/// pedal joins by the highest level and needs no such thing.
 #[derive(Clone, Default)]
 pub struct ClipBends {
     /// The clip's id in the document.
     pub id: u64,
+    /// Where the clip starts in the document, in song seconds: finer than
+    /// the frame it is placed on.
+    pub start_s: f64,
     /// Sorted by `at`, each pass of a loop spelled out, the clip's end
     /// recentring where it was left off centre.
     pub edges: Vec<ClipBend>,
@@ -20937,13 +20941,16 @@ impl Renderer {
     /// the clips and a clip's end.
     ///
     /// **Where clips overlap, the one that started last speaks**, ties to the
-    /// higher id, from where its own wheel stands (centre for a clip that
+    /// higher id (`wheel_speaks_over`, glue's rule and the export's, asked of
+    /// the clips' starts in SECONDS: two that start within a frame of each
+    /// other start on one frame here, and still did not start together), from
+    /// where its own wheel stands (centre for a clip that
     /// holds none): the one place the wheel parts from the pedal, whose
     /// clips take the loudest opinion. A wheel has no loudest. The order the
     /// schedule happens to list the clips in moves nothing, for the reason
     /// the pedal's `max` gave.
     fn clip_bend_level(clips: &[PlacedMidi], gens: &[u32], first: Option<&[u32]>, gen: u32, ch: usize, at: u64) -> i16 {
-        let mut speaks: Option<(u64, u64, i16)> = None;
+        let mut speaks: Option<((f64, u64), i16)> = None;
         for i in lane_range(first, ch, clips.len()) {
             let mc = &clips[i];
             if mc.strip != ch || !Schedule::<PlacedMidi>::plays(gens, i, gen) {
@@ -20952,14 +20959,15 @@ impl Renderer {
             if at < mc.start || at >= mc.start.saturating_add(mc.len) {
                 continue;
             }
-            if speaks.is_some_and(|(start, id, _)| (start, id) >= (mc.start, mc.bend.id)) {
+            let this = (mc.bend.start_s, mc.bend.id);
+            if speaks.is_some_and(|(held, _)| !tangent_ui::arrangement::wheel_speaks_over(this, held)) {
                 continue;
             }
             let edges = &mc.bend.edges;
             let end = edges.partition_point(|e| e.at <= at - mc.start);
-            speaks = Some((mc.start, mc.bend.id, end.checked_sub(1).map_or(0, |i| edges[i].value)));
+            speaks = Some((this, end.checked_sub(1).map_or(0, |i| edges[i].value)));
         }
-        speaks.map_or(0, |(_, _, v)| v)
+        speaks.map_or(0, |(_, v)| v)
     }
 
     /// **Where a lane's clips may move its wheel inside a span**: the frames
@@ -68058,7 +68066,7 @@ mod clip_wheel {
             len,
             notes: Arc::new(notes.iter().map(|&(at, dur, key)| ClipNote { at, dur, key, vel: 110 }).collect()),
             pedal: Arc::new(Vec::new()),
-            bend: Arc::new(ClipBends { id, edges: bend.iter().map(|&(at, value)| ClipBend { at, value }).collect() }),
+            bend: Arc::new(ClipBends { id, start_s: start as f64 / 48_000.0, edges: bend.iter().map(|&(at, value)| ClipBend { at, value }).collect() }),
         }
     }
 
@@ -68678,20 +68686,23 @@ mod clip_wheel {
     /// started last speaks for as long as it lasts, and the one under it
     /// speaks again from where its own wheel stands when it ends. And two
     /// that start on one frame, listed either way round: the higher id
-    /// speaks.
+    /// speaks when they start together, and the later one, whatever its id,
+    /// when a third of a frame parts them.
     ///
     /// Revert check, run: the speaker chosen as the clip that started first
     /// (`clip_bend_level`'s comparison turned round) failed "two
     /// overlapping clips against the one glue makes of them: first differs
     /// at frame 24001", the frame after the second clip's start, where the
-    /// DX7's glide first moves.
+    /// DX7's glide first moves. And the speaker chosen by the clips' start
+    /// FRAMES (`(mc.start as f64, mc.bend.id)`), as it was, failed "two clips
+    /// a third of a frame apart against the one glue makes of them".
     #[test]
     fn overlapping_clips_play_as_they_glue() {
         use tangent_ui::arrangement::{lane_bend_in_song_time, ArrBend, ArrClip, ClipKind};
         let s = |f: u64| f as f64 / 48_000.0;
         let arr = |p: &PlacedMidi| ArrClip {
             kind: ClipKind::Midi,
-            start_s: s(p.start),
+            start_s: p.bend.start_s,
             len_s: s(p.len),
             id: p.bend.id,
             bend: p.bend.edges.iter().map(|e| ArrBend { at_s: s(e.at), value: e.value }).collect(),
@@ -68727,6 +68738,18 @@ mod clip_wheel {
             let both = render(engine(Inst::Dx7, parts.clone()), EXPORT, until, &[]);
             let one = render(engine(Inst::Dx7, vec![glued(&parts)]), EXPORT, until, &[]);
             assert_same(&both, &one, 0, 0, until, "two clips from one frame against the one glue makes of them");
+        }
+        // Two from one frame that did not start together: the later speaks,
+        // though its id is the lower.
+        let late = |p: &PlacedMidi, id: u64, by: f64| PlacedMidi {
+            bend: Arc::new(ClipBends { id, start_s: p.bend.start_s + by, edges: p.bend.edges.clone() }),
+            ..p.clone()
+        };
+        let (early, later) = (late(&low, 4, 0.0), late(&high, 3, 1.0 / 144_000.0));
+        for parts in [vec![early.clone(), later.clone()], vec![later.clone(), early.clone()]] {
+            let both = render(engine(Inst::Dx7, parts.clone()), EXPORT, until, &[]);
+            let one = render(engine(Inst::Dx7, vec![glued(&parts)]), EXPORT, until, &[]);
+            assert_same(&both, &one, 0, 0, until, "two clips a third of a frame apart against the one glue makes of them");
         }
     }
 
