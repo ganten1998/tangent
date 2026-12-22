@@ -16353,6 +16353,8 @@ impl DesktopApp {
     fn retire_engine(&mut self) {
         self.save_plugin_states_as_loaded();
         self.recorder.engine = None;
+        #[cfg(target_os = "macos")]
+        crate::macwin::hold_latency_critical(false);
         self.recorder.inserts_loaded = InsertLedger::new();
         self.forget_counts();
     }
@@ -17161,6 +17163,8 @@ impl DesktopApp {
                 self.recorder.out_block_logged = None;
                 self.recorder.out_block_wobble = false;
                 self.recorder.engine = Some(e);
+                #[cfg(target_os = "macos")]
+                crate::macwin::hold_latency_critical(true);
                 self.engine_epoch = self.engine_epoch.wrapping_add(1);
                 self.bridge.engine_replaced();
                 self.recorder.engine_error = None;

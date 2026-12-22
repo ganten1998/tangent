@@ -932,12 +932,6 @@ fn main() {
     // Everything the logger says from here on is on disk.
     attach_log_file();
 
-    // **After the log is on disk**, so the line it writes is kept, and before
-    // anything opens a device. Off unless `TANGENT_ACTIVITY=1`; see the
-    // function for what it declares and what it deliberately does not.
-    #[cfg(target_os = "macos")]
-    macwin::hold_latency_critical();
-
     if !acquire_single_instance() {
         // **The terminal first**, as the panic hook does. A message box on
         // Linux goes through a portal or a zenity subprocess, and on a box
