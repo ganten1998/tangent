@@ -52,6 +52,23 @@ Versions 1.x are the original Python/Qt app; 2.x is the Rust rewrite.
 
 ### Fixed
 
+- **Opening a file panel on macOS can no longer take Tangent down.** A
+  click, or a change of focus, that landed in the moment a panel was coming
+  up (Insert Media, Open, Load Kit) could close the whole program, with
+  whatever was not saved. It now waits its turn and is acted on when the
+  panel has gone.
+- **An import that fails because the disk is full says so.** Bringing in a
+  compressed file on a full disk ended in "ExtAudioFileWrite failed (-40)",
+  and the file stayed refused after you had made room, until the project was
+  opened again. Tangent now says that the disk is full, asks for the file
+  again by itself when there is space, and writes every file it could not
+  read in its log.
+- **A microphone you are not monitoring stays out of the speakers inside a
+  folder with a plugin that looks ahead.** With monitoring off, an armed
+  microphone in a folder whose rack held the denoiser was heard anyway, three
+  milliseconds against itself: hollow, and up to 6 dB louder than with
+  monitoring on. It is now silent, through a folder in a folder too, and a
+  clip beside it plays exactly as it did. Takes were never affected.
 - **Live monitoring through one interface is a buffer closer.** On macOS,
   with the input and the output on the same interface, Tangent kept one
   spare buffer of the live input between the two that it never needed, so a

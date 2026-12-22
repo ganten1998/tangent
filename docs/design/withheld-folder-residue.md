@@ -1,10 +1,10 @@
 # A withheld input under a folder rack: what the room plays, and what to do
 
-Written 2026-11-09. **Choice E is built (2026-11-10), on the branch
-`fix/withheld-folder-delay`, and is not merged**: the owner is watching for
-the doubled microphone to come back by itself first, and the build on main
-only reports the condition in the log (`fix/residue-said`). What E changed
-and what it left is at the foot.
+Written 2026-11-09. **Choice E is built (2026-11-10) and merged
+(2026-12-21).** It was held for six weeks while the owner watched for the
+doubled microphone to come back by itself; the log named the condition at most
+launches in that time, and the owner ended the watch. What E changed and what
+it left is at the foot.
 
 ## The fault, measured
 

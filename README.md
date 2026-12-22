@@ -58,8 +58,7 @@ FreeBSD 15 on amd64.
   take that loses its video still keeps its audio and MIDI. macOS encodes
   natively; the Windows and Linux downloads carry their own encoder.
 - Audio Setup picks the system and the device: Core Audio on macOS, WASAPI
-  or ASIO on Windows, ALSA or JACK on Linux, and OSS (through ALSA's
-  shim) or JACK on FreeBSD.
+  or ASIO on Windows, ALSA or JACK on Linux, and OSS or JACK on FreeBSD.
 
 ### Arrange
 
@@ -131,7 +130,7 @@ FreeBSD 15 on amd64.
 
 ### See what you play
 
-![Tangent naming a C major 13, with the circle of fifths, a Tonnetz and the harmonic triangles above it](docs/img/screenshot-theory.png)
+![Tangent naming a C major 9, with the circle of fifths, a Tonnetz and the harmonic triangles above it](docs/img/screenshot-theory.png)
 
 - **Chord naming** as you play: 95 chord patterns against all 12 roots, from
   triads to altered dominants, slash chords and rootless voicings, plus 28
@@ -142,7 +141,8 @@ FreeBSD 15 on amd64.
   The staff reads in six clefs or as a grand staff, in all fifteen key
   signatures.
 - **A guitar neck** under the piano that places what you hold where a
-  guitarist would play it, in seven tunings with a capo. With Keytoggle on
+  guitarist would play it, in twelve tunings (basses and seven- and
+  eight-string guitars among them) with a capo. With Keytoggle on
   you can click the neck to build a shape and read its chord.
 - **Teach it your names.** *Teach Chord Name...* pins your name to a voicing;
   *Correct Chord Name...* shifts how it reads similar voicings.
