@@ -423,6 +423,8 @@ pub(crate) mod tests {
     /// it forks for the first second, then renders alone, and forks again on
     /// the chunk a locate lands in. The same desk walked, and forked
     /// throughout, is the same bits.
+    /// Undone (`fork_pool` not asking the gate): the block after the first
+    /// second was shared all the same.
     #[test]
     fn a_judged_desk_goes_back_to_one_thread_and_moves_no_sample() {
         if std::env::var_os("TANGENT_FANOUT").is_some() {
