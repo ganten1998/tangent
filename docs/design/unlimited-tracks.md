@@ -533,6 +533,11 @@ Since 2026-12-22:
   (`parker.rs`), woken by the hand that finishes last. It never yields: on
   macOS a yield drops a real-time thread to the lowest priority for up to
   10 ms.
+- A live engine forks a chunk only when its lanes and nodes are worth it
+  (`fork_gate.rs`): above two fifths of the chunk's deadline, back to one
+  thread after a second under a quarter, and always for the first second
+  after a start, a locate, a plan or a rack swap. A bounce, and
+  `TANGENT_FANOUT=force`, fork as before.
 
 ### 7.11 Masks and clamps
 

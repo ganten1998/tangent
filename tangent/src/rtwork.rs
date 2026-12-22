@@ -510,6 +510,13 @@ mod elsewhere {
 }
 
 
+#[cfg(test)]
+thread_local! {
+    /// How many rounds this thread has handed to the workers of any pool: how
+    /// a test tells a chunk that was shared from one that was not.
+    pub(crate) static FORKED_HERE: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
 /// One dispatch for the pool: the work, the list it walks, and how many
 /// hands share the walk.
 ///
@@ -869,6 +876,8 @@ impl LanePool {
             serial();
             return;
         }
+        #[cfg(test)]
+        FORKED_HERE.with(|n| n.set(n.get() + 1));
         // **The round is decided here and PUBLISHED LAST.** The cursor is
         // stamped with it below, the workers read it back off the condvar,
         // and a claim is refused unless the two agree. The bump itself stays

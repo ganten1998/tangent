@@ -13931,6 +13931,10 @@ struct Renderer {
     /// engines to disagree about threading and agree about audio. A session
     /// leaves it false and the readiness gate decides.
     fanout_any: bool,
+    /// **What the lanes and nodes have been costing**, and so whether a live
+    /// chunk forks at all: a cheap desk is rendered on this thread and the
+    /// workers sleep. Not asked for a bounce. See `crate::fork_gate`.
+    fork_load: crate::fork_gate::ForkLoad,
     /// **Whether a post-fork level may fork** (design 7.8): its live nodes
     /// through the same pool, on the same readiness gate, as the lane
     /// render. On by default; `Engine::set_level_fork` turns it off, which
@@ -24320,6 +24324,11 @@ impl Renderer {
         let probe_strict_ns = AtomicU64::new(0);
         let probe_loose_ns = AtomicU64::new(0);
         let probe_freed_ns = AtomicU64::new(0);
+        // **Fork this chunk, or not**: once, here, for the lanes below and
+        // for every level after them. What the lanes cost is the same sum
+        // the probe takes, so one pair of clock reads serves both.
+        self.judge_fork(frames, wanted.len());
+        let judged = self.fork_is_judged();
         if !wanted.is_empty() {
             let desk = DeskRef {
                 clips: &self.clips,
@@ -24448,8 +24457,9 @@ impl Renderer {
                 };
                 // `Instant::now` on Apple silicon is a commpage read: no
                 // syscall, no lock, no allocation. It is still only paid
-                // when the probe is on.
-                let started = probe.then(Instant::now);
+                // when the probe is on, or when what the lanes cost decides
+                // whether the next chunk forks.
+                let started = (probe || judged).then(Instant::now);
                 *folds = render_lane(&mut seats, &mut io, &plan, &desk);
                 if let Some(started) = started {
                     let ns = started.elapsed().as_nanos() as u64;
@@ -24474,6 +24484,9 @@ impl Renderer {
                         render(ch as usize, 0);
                     }
                 }
+            }
+            if judged {
+                self.fork_load.add_lanes(probe_all_ns.load(Ordering::Relaxed), wanted.len());
             }
             // **Close the slot each lane's render opened.** Done here, after
             // the fork has joined, because `keep` finishes the ring's key and
@@ -26065,7 +26078,8 @@ impl Renderer {
     /// gate, one spelling for it and the level runs. Only onto threads that
     /// are really real-time: `ready` counts the workers that took the policy
     /// AND joined the device's workgroup; short of the full width, the
-    /// measurement says forking is slower than not, so the work walks.
+    /// measurement says forking is slower than not, so the work walks. And
+    /// on a live engine only when the work is worth it (`judge_fork`).
     fn fork_pool(&self) -> Option<&LanePool> {
         self.fanout.as_ref().filter(|p| {
             p.width() > 0
@@ -26075,10 +26089,49 @@ impl Renderer {
                     // is what a session runs on: fork only onto workers the
                     // kernel really scheduled. `fanout_any` is the null
                     // test's door, and nothing else sets it.
-                    Fanout::WhenReady => self.fanout_any || p.ready() >= p.width(),
+                    Fanout::WhenReady => {
+                        (self.fanout_any || p.ready() >= p.width())
+                            && (!self.fork_is_judged() || self.fork_load.forks())
+                    }
                     Fanout::Force => true,
                 }
         })
+    }
+
+    /// **Whether what the lanes cost decides the fork.** Only on a live
+    /// engine running as it ships: a bounce and the null tests
+    /// (`fanout_any`) fork whatever a chunk costs, and `TANGENT_FANOUT`
+    /// says always or never.
+    fn fork_is_judged(&self) -> bool {
+        #[cfg(test)]
+        if self.fanout_any && self.fanout.is_some() && crate::fork_gate::judge_plain_pools() {
+            return fanout_mode() == Fanout::WhenReady;
+        }
+        !self.fanout_any && self.fanout.is_some() && fanout_mode() == Fanout::WhenReady
+    }
+
+    /// **Decide whether the chunk ahead forks**, from what the last one's
+    /// lanes and nodes cost. See `crate::fork_gate`.
+    fn judge_fork(&mut self, frames: usize, lanes: usize) {
+        if !self.fork_is_judged() {
+            return;
+        }
+        // **Time as the device counts it.** Under the varispeed a chunk of
+        // program is played at the pass's ratio, so at double speed the same
+        // frames have half as long to be ready.
+        let ns = |frames: usize, speed: f64| {
+            let per_second = self.rate * speed;
+            if per_second > 0.0 { (frames as f64 / per_second * 1e9) as u64 } else { 0 }
+        };
+        let ahead = crate::fork_gate::ChunkAhead {
+            lanes,
+            chunk_ns: ns(frames, self.vs_now.r0.max(self.vs_now.r1)),
+            callback_ns: ns(self.vs_now.dev, 1.0),
+            starts: self.roll_began,
+            // A plan applied, a plugin swapped into a rack, and a locate.
+            world: [self.plan.gen, self.shared.swaps.load(Ordering::Relaxed), self.seen_req],
+        };
+        self.fork_load.judge(&ahead);
     }
 
     /// **The pool a level of `live` nodes forks onto**: the lane render's,
@@ -26754,6 +26807,9 @@ impl Renderer {
             };
             let lanes: &[Option<Box<Lane>>] = &self.spine.lanes;
             let hands = &self.hands;
+            // What the nodes cost, for the next chunk's `judge_fork`.
+            let judged = self.fork_is_judged();
+            let spent_ns = AtomicU64::new(0);
             let work = |slot: usize, hand: usize| {
                 let gen = lanes.get(slot).and_then(Option::as_deref).map_or(0, |l| l.gen);
                 let Some(lane) = crate::lane_bank::claim_lane(lanes, Slot(slot as u32), gen, round) else {
@@ -26768,7 +26824,11 @@ impl Renderer {
                 let Some(scratch) = (unsafe { hands.get(hand) }) else {
                     return;
                 };
+                let started = judged.then(Instant::now);
                 run_node(slot, frames, body, scratch, &desk);
+                if let Some(started) = started {
+                    spent_ns.fetch_add(started.elapsed().as_nanos() as u64, Ordering::Relaxed);
+                }
             };
             let pool = self.level_pool(list.len());
             #[cfg(test)]
@@ -26780,6 +26840,9 @@ impl Renderer {
                         work(s as usize, 0);
                     }
                 }
+            }
+            if judged {
+                self.fork_load.add_nodes(spent_ns.load(Ordering::Relaxed));
             }
             #[cfg(test)]
             if forked {
@@ -30035,6 +30098,7 @@ impl Engine {
             fork_round: 0,
             fanout: pool,
             fanout_any: false,
+            fork_load: crate::fork_gate::ForkLoad::new(),
             level_fork: true,
             #[cfg(test)]
             level_forks: 0,
@@ -37667,6 +37731,7 @@ mod tests {
             fork_round: 0,
             fanout: None,
             fanout_any: false,
+            fork_load: crate::fork_gate::ForkLoad::new(),
             level_fork: true,
             #[cfg(test)]
             level_forks: 0,

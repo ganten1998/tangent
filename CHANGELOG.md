@@ -369,6 +369,12 @@ Versions 1.x are the original Python/Qt app; 2.x is the Rust rewrite.
   the moment the last track is done. That closes one way for a busy Mac to
   hold a block up. It is not known to have been behind any dropout you have
   heard.
+- **Tracks are shared between cores when it helps, and not otherwise.** A
+  song whose tracks need only a small part of the buffer's time is played on
+  one core and the others are left asleep. As soon as the tracks need more
+  they are shared as before, and so is the first second after you press play,
+  jump somewhere else, load an effect or change the desk. What you hear and
+  what you export are the same, to the sample.
 - **The transport buttons are moulded, like the knobs beside them.** Record,
   play, stop, pause, the cassette, the folder, the gear and TAP were flat
   signs. They are small parts now, standing on the panel under one light,

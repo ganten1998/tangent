@@ -50,6 +50,10 @@ mod rtwork;
 /// wake, and never costs a real-time thread its priority.
 #[cfg(feature = "recorder")]
 mod parker;
+/// Whether a chunk's lanes are worth sharing with the pool, or cost less
+/// than the sharing does.
+#[cfg(feature = "recorder")]
+mod fork_gate;
 /// Six-operator FM, and real DX7 cartridges to feed it. The default patch is
 /// written in the source: no samples, no data, no licence questions.
 #[cfg(feature = "recorder")]
