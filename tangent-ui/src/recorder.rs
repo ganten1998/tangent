@@ -2588,10 +2588,13 @@ pub enum RecorderRequest {
         extra: Vec<(String, String)>,
     },
     /// Read the preset at `path` and answer with
-    /// [`crate::ports::PresetLoaded`] via `TangentApp::set_preset_loaded`.
-    /// `unit` is who is asking, so a file that names a different unit is
-    /// refused rather than applied to the wrong knobs.
-    LoadPreset { unit: String, path: String },
+    /// [`crate::ports::PresetLoaded`] via `TangentApp::set_preset_loaded`,
+    /// or with `TangentApp::preset_refused` when it does not read. `bay` is
+    /// the bay that is asking, which the answer names: two amps on two tracks
+    /// are one unit, and a window may be shut by then. `unit` is what stands
+    /// in it, so a file that names a different unit is refused rather than
+    /// applied to the wrong knobs.
+    LoadPreset { bay: crate::desk_id::SeatBay, unit: String, path: String },
     /// Remove the preset at `path`. The host refuses paths that resolve
     /// outside the preset root — a delete is the one request here that
     /// must never follow user text anywhere it points.

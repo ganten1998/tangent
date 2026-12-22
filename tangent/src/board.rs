@@ -13,7 +13,7 @@ use tangent_ui::recorder::AMP_PEDALS;
 
 use crate::builtin_fx::{is_extra_symbol, preset_values, spec_for, state_text, DENOISE_PATH, IR_PATH};
 use crate::desktop::{is_instrument_sentinel, preset_impulse};
-use crate::engine_bridge::Bridge;
+use crate::engine_bridge::{Bridge, EngineBay};
 use crate::instrument::Engine;
 use crate::shelf::{shelve_displaced, DisplacedShelf};
 
@@ -91,7 +91,7 @@ pub(crate) fn missing_line(preset: &str, missing: &[String]) -> Option<String> {
 }
 
 /// **Settings landed on their bays**, before the reconcile loads anything:
-/// an amp preset's, its undo's, its redo's.
+/// a preset's, its undo's, its redo's.
 ///
 /// A bay whose plugin is playing already is turned knob by knob, so what is
 /// ringing rings on through the units' own ramps. A plugin on its way in is
@@ -102,24 +102,35 @@ pub(crate) fn missing_line(preset: &str, missing: &[String]) -> Option<String> {
 /// back to and the shelf holds only the last.
 ///
 /// Answers the bays that hold the right plugin and have to be built again
-/// for it: what is not a knob (an impulse) is read when a unit is built.
+/// for it: what is not a knob (an impulse) is read when a unit is built. Only
+/// what the unit keeps counts (`is_extra_symbol`). A face carries more than
+/// that, such as the levels at a hardware insert's jacks, and a unit rebuilt
+/// because a level had moved would click at every preset and every undo.
+///
+/// `due` says a bay is waiting to be built again already, for a file bound
+/// since the last frame. What plays there is on its way out and what replaces
+/// it is read from the state written as the file was bound, so a knob turned
+/// on it now would be lost with it: these go in through the shelf as well.
 pub(crate) fn land_settings(
     app: &mut TangentApp,
     bridge: &Bridge,
     mut engine: Option<&mut Engine>,
     displaced: &mut DisplacedShelf,
+    due: impl Fn(EngineBay) -> bool,
     settings: Vec<BaySettings>,
 ) -> Vec<SeatBay> {
     let mut rebuild = Vec::new();
     for s in settings {
         let Some(spec) = spec_for(&s.path) else { continue };
+        let keeps: Vec<(String, String)> = s.extra.iter().filter(|(k, _)| is_extra_symbol(&s.path, k)).cloned().collect();
         let named = |symbol: &str| s.values.iter().find(|(k, v)| k == symbol && v.is_finite()).map(|(_, v)| *v);
         let playing = engine.as_deref_mut().zip(bridge.engine_bay(s.bay)).filter(|(e, at)| {
-            app.plugin(s.bay) == Some(s.path.as_str())
+            !due(*at)
+                && app.plugin(s.bay) == Some(s.path.as_str())
                 && e.insert_at(at.0, at.1).and_then(|l| l.bundle.to_str()) == Some(s.path.as_str())
         });
         if let Some((e, at)) = playing {
-            if e.builtin_extra_at(at.0, at.1) == s.extra.as_slice() {
+            if e.builtin_extra_at(at.0, at.1) == keeps.as_slice() {
                 let stands = e.builtin_insert_at(at.0, at.1).map(|(_, v)| v.to_vec()).unwrap_or_default();
                 for (p, stands) in spec.params.iter().zip(stands) {
                     if let Some(v) = named(p.symbol).filter(|v| *v != stands) {
@@ -132,7 +143,7 @@ pub(crate) fn land_settings(
             rebuild.push(s.bay);
         }
         let values: Vec<f32> = spec.params.iter().map(|p| named(p.symbol).unwrap_or(p.default)).collect();
-        shelve_displaced(displaced, (s.bay, s.path), state_text(spec, &values, &s.extra).into_bytes());
+        shelve_displaced(displaced, (s.bay, s.path), state_text(spec, &values, &keeps).into_bytes());
     }
     rebuild
 }

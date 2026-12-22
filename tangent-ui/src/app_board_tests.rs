@@ -2,7 +2,7 @@
 //! what a load lands, and what one Cmd+Z takes back. The host's half, where
 //! the settings reach the plugins, is `engine_bridge`'s.
 
-use super::tests::{headless, headless_with};
+use super::tests::{headless, headless_with, preset_answered};
 use super::*;
 use crate::desk_id::SeatBay;
 use crate::faces_amp::AMP_PATH;
@@ -126,7 +126,7 @@ fn an_amp_preset_is_one_moment_and_undo_puts_back_the_amp_and_every_pedal() {
     let mut board = vec![SeatLoaded::default(); recorder::AMP_PEDALS];
     board[0] = seat(COMP, false, 0.1, 0.4);
     board[1] = seat(DRIVE, true, 0.8, 0.5);
-    app.set_preset_loaded(PresetLoaded {
+    preset_answered(&mut app, amp, PresetLoaded {
         unit: AMP_PATH.to_owned(),
         name: "Tone".to_owned(),
         values: vec![("a".to_owned(), 0.25), ("b".to_owned(), 0.2)],
@@ -173,7 +173,7 @@ fn an_amp_preset_is_one_moment_and_undo_puts_back_the_amp_and_every_pedal() {
 fn a_preset_with_no_board_turns_the_amp_and_leaves_the_pedals() {
     let (ctx, mut app, amp, pedals) = an_amp_with_a_board();
     let load = |app: &mut TangentApp| {
-        app.set_preset_loaded(PresetLoaded {
+        preset_answered(app, amp, PresetLoaded {
             unit: AMP_PATH.to_owned(),
             values: vec![("a".to_owned(), 0.25), ("b".to_owned(), 0.2)],
             ..Default::default()
@@ -202,7 +202,7 @@ fn an_amp_with_no_board_takes_the_knobs_alone() {
     app.set_bay_face(master, face(AMP_PATH, 0.7, 0.2));
     app.dialog = Some(Dialog::InsertFace { bay: master, live: Box::default() });
     let bays = app.settings.plugins.clone();
-    app.set_preset_loaded(PresetLoaded {
+    preset_answered(&mut app, master, PresetLoaded {
         unit: AMP_PATH.to_owned(),
         values: vec![("a".to_owned(), 0.25)],
         board: Some(vec![seat(COMP, true, 0.5, 0.5); recorder::AMP_PEDALS]),

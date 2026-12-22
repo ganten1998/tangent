@@ -1214,7 +1214,7 @@ pub struct PresetRow {
 /// every knob of the unit, those its file does not name at their defaults
 /// (`builtin_fx::preset_values`), so a preset from an older build lands
 /// those at their defaults rather than leaving them where the bay had them;
-/// a Keys sound's are filled by its window (`preset::keys_knobs`).
+/// a Keys sound's are filled where it lands (`preset::keys_knobs`).
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct PresetLoaded {
     /// The unit the FILE says it belongs to — "@tangent-eq", "keys:2". The
@@ -1241,6 +1241,19 @@ pub struct PresetLoaded {
     /// every one of its knobs, and a place whose pedal this machine does not
     /// have is empty, which the host has said.
     pub board: Option<Vec<SeatLoaded>>,
+    /// The bay that asked for it (`RecorderRequest::LoadPreset`), the only one
+    /// it lands on; `None` for one of a list, which nobody has asked for.
+    /// Appended at the END, this struct's law.
+    pub bay: Option<crate::desk_id::SeatBay>,
+    /// The file it was read from, which is its row on the menu; empty for the
+    /// one a fresh unit opens on, which is the build's own. Appended at the
+    /// END, this struct's law.
+    pub path: String,
+    /// The line to say as it lands about the pedals it asks for that are not
+    /// on this machine, or nothing. Only one of a list carries it: of a
+    /// preset the host was asked to read, the host has said it. Appended at
+    /// the END, this struct's law.
+    pub missing: String,
 }
 
 /// **Where every one of a unit's presets stands**, pushed with its rows, for
@@ -1269,7 +1282,7 @@ pub struct SeatLoaded {
 }
 
 /// **Where one built-in's settings stand, or are to stand**, by the bay it is
-/// in: what an amp preset lands, and what its undo puts back. The app names
+/// in: what a preset lands, and what its undo puts back. The app names
 /// them and the host lands them on what is playing, or hands them to the
 /// plugin on its way in (`TangentApp::take_bay_settings`).
 #[derive(Debug, Clone, PartialEq)]

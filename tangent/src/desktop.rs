@@ -7644,14 +7644,16 @@ impl DesktopApp {
                 }
             }
         }
-        // **An amp preset's settings, or its undo's**, before the reconcile
+        // **A preset's settings, or its undo's**, before the reconcile
         // too: what is playing is turned here, and what the reconcile is
         // about to seat finds them on the shelf (`board::land_settings`).
         let settings = self.app.take_bay_settings();
         if !settings.is_empty() {
             let engine = self.recorder.engine.as_mut();
+            let loaded = &self.recorder.inserts_loaded;
+            let due = |at| loaded.get(&at).is_some_and(|l| l == RELOAD);
             let again =
-                crate::board::land_settings(&mut self.app, &self.bridge, engine, &mut self.displaced_states, settings);
+                crate::board::land_settings(&mut self.app, &self.bridge, engine, &mut self.displaced_states, due, settings);
             for at in again.into_iter().filter_map(|sb| self.bridge.engine_bay(sb)) {
                 self.recorder.inserts_loaded.insert(at, RELOAD.to_owned());
             }
@@ -8815,18 +8817,17 @@ impl DesktopApp {
                     }
                 }
                 // ── presets ─────────────────────────────────────────────
-                // The preset road's disk half. Every arm ends by re-scanning
-                // the unit's folder and re-pushing the rows, so what a panel
-                // shows is what the disk holds — the rule the request enum
-                // promises.
+                // The preset road's disk half. Every arm that changes the
+                // folder ends by scanning it again and pushing the rows, so
+                // what a panel shows is what the disk holds, the rule the
+                // request enum promises. A load changes nothing there: it
+                // reads the one file it was asked for, and stepping through
+                // a list must not read the whole folder at every step.
                 R::SavePreset { unit, name, values, extra } => {
                     self.save_unit_preset(&unit, &name, &values, &extra);
                     self.push_preset_rows(&unit);
                 }
-                R::LoadPreset { unit, path } => {
-                    self.load_unit_preset(&unit, std::path::Path::new(&path));
-                    self.push_preset_rows(&unit);
-                }
+                R::LoadPreset { bay, unit, path } => self.load_unit_preset(bay, &unit, std::path::Path::new(&path)),
                 R::DeletePreset { path } => {
                     self.delete_unit_preset(std::path::Path::new(&path));
                 }
@@ -9295,8 +9296,9 @@ impl DesktopApp {
         crate::factory::seed(unit, &dir);
         self.app.set_preset_rows(unit.to_owned(), preset_rows_in(&dir, unit));
         // And where each of them stands, for the strip to say which one the
-        // panel is on. The Keys sounds' strip says none, so none is read.
-        if crate::builtin_fx::spec_for(unit).is_some() {
+        // panel is on and for a step to the next one to land without the
+        // disk (`TangentApp::preset_step`).
+        if crate::builtin_fx::spec_for(unit).is_some() || tangent_ui::preset::keys_sound(unit).is_some() {
             let sounds = preset_sounds_in(&dir, unit, &|b| self.preset_pedal_here(b));
             self.app.set_preset_sounds(unit.to_owned(), sounds);
         }
@@ -9358,12 +9360,15 @@ impl DesktopApp {
     /// knob of the unit, those the file does not name at what a saved bay
     /// without them reads as, so a file from an older build puts the knobs
     /// added since back at their defaults instead of leaving them where the
-    /// bay had them. The app lands what it is handed, knob by knob.
-    fn load_unit_preset(&mut self, unit: &str, path: &std::path::Path) {
+    /// bay had them. The app lands what it is handed, on the `bay` that asked
+    /// and no other, which the answer names. A file that does not read is
+    /// answered too, or the bay would go on waiting for it.
+    fn load_unit_preset(&mut self, bay: tangent_ui::desk_id::SeatBay, unit: &str, path: &std::path::Path) {
         let p = match read_unit_preset(unit, path) {
             Ok(p) => p,
             Err(e) => {
                 self.app.notify(Kind::Error, e);
+                self.app.preset_refused(bay, &path.to_string_lossy());
                 return;
             }
         };
@@ -9371,6 +9376,7 @@ impl DesktopApp {
         if let Some(line) = crate::board::missing_line(&loaded.name, &missing) {
             self.app.notify(Kind::Error, line);
         }
+        let loaded = tangent_ui::ports::PresetLoaded { bay: Some(bay), ..loaded };
         self.app.set_preset_loaded(loaded);
     }
 
@@ -9642,6 +9648,14 @@ impl DesktopApp {
         extra.push(("ir_path".to_owned(), path.to_owned()));
         let blob = crate::builtin_fx::state_text(spec, values, &extra).into_bytes();
         self.write_bay_state(sb, spec.path, &blob);
+        // **The engine's own record and the face, now**, as the sampler's
+        // binder writes them. The reload is a frame away, and a preset or an
+        // undo that comes first asks these what the bay holds: told the old
+        // impulse, the undo of a preset found nothing to put back.
+        if let Some(e) = self.recorder.engine.as_mut() {
+            e.set_builtin_extra_at(at.0, at.1, extra);
+            push_builtin_faces(&mut self.app, e, (sb.seat, at.0));
+        }
         self.recorder.inserts_loaded.insert(at, RELOAD.to_owned());
         true
     }
@@ -19145,6 +19159,9 @@ fn preset_as_loaded(
         sample: preset_sample(unit, &p.state),
         impulse: preset_impulse(unit, &p.state),
         board,
+        bay: None,
+        path: path.to_string_lossy().into_owned(),
+        missing: String::new(),
     };
     (loaded, missing.unwrap_or_default())
 }
@@ -19159,9 +19176,16 @@ pub(crate) fn preset_sounds_in(
     unit: &str,
     here: &dyn Fn(&str) -> bool,
 ) -> tangent_ui::ports::PresetSounds {
+    // A step lands one of these with nobody asked to read it, so what a load
+    // would say of the pedals it could not stand goes with it.
+    let whole = |path: &std::path::Path, p: &tangent_ui::preset::Preset| {
+        let (loaded, missing) = preset_as_loaded(unit, path, p, here);
+        let missing = crate::board::missing_line(&loaded.name, &missing).unwrap_or_default();
+        tangent_ui::ports::PresetLoaded { missing, ..loaded }
+    };
     tangent_ui::ports::PresetSounds {
-        start: crate::factory::start(unit).map(|p| preset_as_loaded(unit, std::path::Path::new(""), &p, here).0),
-        saved: presets_in(dir, unit).iter().map(|(path, p, _)| preset_as_loaded(unit, path, p, here).0).collect(),
+        start: crate::factory::start(unit).map(|p| whole(std::path::Path::new(""), &p)),
+        saved: presets_in(dir, unit).iter().map(|(path, p, _)| whole(path, p)).collect(),
     }
 }
 
@@ -29014,6 +29038,105 @@ mod tests {
             body("fn load_unit_preset(").contains("read_unit_preset(unit, path)"),
             "the load no longer reads through read_unit_preset"
         );
+    }
+
+    /// **A load reads the one file it was asked for and names the bay that
+    /// asked**, and scans nothing. It scanned the unit's folder again after
+    /// every load, reading every preset in it, for a list the load cannot have
+    /// changed; a save, a delete and a panel opening still do. And a file that
+    /// does not read is answered as well, or the bay goes on waiting for it
+    /// and the next step starts from a preset that never came.
+    ///
+    /// Undone (the arm pushing the rows again), it fails on the first line.
+    #[test]
+    fn a_load_scans_nothing_and_answers_the_bay_that_asked() {
+        let whole = include_str!("desktop.rs");
+        let src = &whole[..whole.find("
+mod tests {").expect("this module")];
+        let between = |from: &str, to: &str| {
+            let at = src.find(from).unwrap_or_else(|| panic!("`{from}` is gone"));
+            &src[at..at + src[at..].find(to).unwrap_or_else(|| panic!("`{to}` is gone after it"))]
+        };
+        let arm = between("R::LoadPreset { bay, unit, path } =>", "R::DeletePreset { path } =>");
+        assert!(!arm.contains("push_preset_rows"), "a load scans the folder again: {arm}");
+        assert!(arm.contains("self.load_unit_preset(bay, "), "a load does not say whose it is: {arm}");
+        let load = between("fn load_unit_preset(", "\n    }\n");
+        assert!(!load.contains("push_preset_rows") && !load.contains("preset_sounds_in"), "the load scans the folder");
+        assert!(load.contains("bay: Some(bay), ..loaded"), "the answer names no bay");
+        assert!(load.contains("self.app.preset_refused(bay, "), "a refused load leaves its bay waiting");
+        for arm in [
+            between("R::SavePreset { unit, name, values, extra } =>", "R::LoadPreset {"),
+            between("fn delete_unit_preset(", "\n    }\n"),
+            between("R::ListPresets { unit } =>", "// ── the IR wizard"),
+        ] {
+            assert!(arm.contains("push_preset_rows("), "the list on screen is not what the folder holds after: {arm}");
+        }
+    }
+
+    /// **A file bound to a bay is in the engine's record at once**, both
+    /// binders, though the bay is built again only a frame later. The undo of
+    /// a preset asks that record whether the bay holds another file than the
+    /// one it is putting back. A source scan, because `DesktopApp` cannot be
+    /// built in a test.
+    ///
+    /// Undone (the record left to the reload), it names the convolver's.
+    #[test]
+    fn a_file_bound_to_a_bay_is_in_the_engines_record_at_once() {
+        let whole = include_str!("desktop.rs");
+        let src = &whole[..whole.find("\nmod tests {").expect("this module")];
+        for binder in ["fn bind_insert_ir(", "fn bind_insert_sample("] {
+            let at = src.find(binder).unwrap_or_else(|| panic!("`{binder}` is gone"));
+            let body = &src[at..at + src[at..].find("\n    }\n").expect("its end")];
+            assert!(body.contains("set_builtin_extra_at(") && body.contains("push_builtin_faces("), "{binder}");
+        }
+        let at = src.find("let settings = self.app.take_bay_settings();").expect("the landing");
+        assert!(
+            src[at..at + 900].contains("l == RELOAD"),
+            "settings are turned on a plugin that is about to be built again"
+        );
+    }
+
+    /// **What the host pushes is what a step lands**: every row of a unit's
+    /// menu with its preset whole beside it, in one order and by one file, for
+    /// a Keys sound as for a built-in. The Keys sounds' were never read, for
+    /// their window had nothing to say with them.
+    ///
+    /// Undone (the file left out of `preset_as_loaded`), the sounds name no
+    /// file, and a step has no row to leave from.
+    #[test]
+    fn a_units_rows_and_its_sounds_are_one_list() {
+        let root = preset_scratch("one-list");
+        for unit in [crate::builtin_fx::AMP_PATH, "keys:0", crate::builtin_fx::ANALOG_PATH] {
+            let dir = root.join(unit.replace(['@', ':'], ""));
+            crate::factory::seed(unit, &dir);
+            let rows = preset_rows_in(&dir, unit);
+            let sounds = preset_sounds_in(&dir, unit, &|_| false);
+            assert!(rows.len() > 1, "{unit}: nothing to compare");
+            let of = |p: &tangent_ui::ports::PresetLoaded| (p.name.clone(), p.path.clone());
+            assert_eq!(
+                rows.iter().map(|r| (r.name.clone(), r.path.clone())).collect::<Vec<_>>(),
+                sounds.saved.iter().map(of).collect::<Vec<_>>(),
+                "{unit}"
+            );
+            assert!(sounds.saved.iter().all(|p| p.unit == unit && p.bay.is_none() && !p.values.is_empty()), "{unit}");
+            assert!(sounds.saved.iter().all(|p| p.missing.is_empty()), "{unit}: a sound of ours asks for what is not here");
+        }
+        // One that asks for a pedal this machine does not have says so.
+        let amp = crate::builtin_fx::AMP_PATH;
+        let mut asks = tangent_ui::preset::Preset { unit: amp.to_owned(), name: "Far".to_owned(), ..Default::default() };
+        asks.state.push((tangent_ui::preset::board_key(0), "/Plug-Ins/Gone.vst3\non\n".to_owned()));
+        let path = write_unit_preset(&root.join("far"), &asks).expect("saved");
+        let far = preset_sounds_in(&root.join("far"), amp, &|_| false).saved;
+        assert_eq!((far.len(), far[0].path.as_str()), (1, &*path.to_string_lossy()));
+        assert_eq!(far[0].missing, "Far: Gone is not on this machine, so its place is empty.");
+        let whole = include_str!("desktop.rs");
+        assert!(
+            whole[..whole.find("
+mod tests {").expect("this module")]
+                .contains("|| tangent_ui::preset::keys_sound(unit).is_some() {"),
+            "the Keys sounds are pushed without where they stand"
+        );
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     /// The body of `preset_as_loaded`, for the scans that hold what a load

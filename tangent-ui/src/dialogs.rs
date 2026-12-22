@@ -2115,8 +2115,10 @@ pub enum DialogAction {
     /// Save the face's current values under a name; the app reads its own
     /// mirror for the values, so the action stays a wish, not a payload.
     FaceSavePreset { bay: crate::desk_id::SeatBay, name: String },
-    /// Load a preset file into whatever the open face controls.
-    FaceLoadPreset { unit: String, path: String },
+    /// Load a preset file into the plugin in `bay`, the face's own. `unit` is
+    /// what the face is a panel of, so a face left over a bay that holds
+    /// another plugin by now loads nothing.
+    FaceLoadPreset { bay: crate::desk_id::SeatBay, unit: String, path: String },
     /// Point one bay's sidechain key at a track, or take it off with
     /// `None`: both ends by identity, so a drag under the open picker
     /// cannot turn the choice into another track.
@@ -9086,6 +9088,7 @@ fn show_on(
                                     }
                                     crate::faces::FaceAction::LoadPreset { path } => {
                                         Some(DialogAction::FaceLoadPreset {
+                                            bay,
                                             unit: unit.clone(),
                                             path,
                                         })

@@ -177,6 +177,15 @@ Versions 1.x are the original Python/Qt app; 2.x is the Rust rewrite.
 
 ### Fixed
 
+- **A preset is one step back on every effect and instrument of ours.** It
+  was on the amp and on Tangent Keys; anywhere else, undo after a preset took
+  back whatever you did before it and left the preset's settings standing.
+  Now one undo puts every knob back, and a sampler's file or an impulse with
+  them, and Init is one step back too. An undo leaves alone what the preset
+  left alone: an impulse you have loaded since stays. A preset also goes to
+  the plugin you asked for it on, and no other: with two amps open on two
+  tracks it could land on the wrong one, and with the window shut by then it
+  landed nowhere.
 - **The reed pianos' Reed knob does something.** On Reed 200 and Reed Amp it
   could be turned from end to end and hardly be heard. Turned down, the note
   is now round and hollow, close to a bare fundamental; turned up, you hear

@@ -3928,7 +3928,7 @@ mod tests {
         let relabels = app.take_bay_relabels();
         let mut rebuild = land(carry_relabels(app, p, Some(e), displaced, &relabels, shelf), displaced);
         let settings = app.take_bay_settings();
-        rebuild.extend(crate::board::land_settings(app, p, Some(e), displaced, settings));
+        rebuild.extend(crate::board::land_settings(app, p, Some(e), displaced, |_| false, settings));
         reconcile(e, p, app, displaced, shelf, bays, &rebuild);
     }
 
@@ -4133,6 +4133,7 @@ mod tests {
     #[test]
     fn an_amp_presets_undo_puts_back_the_settings_of_the_amp_and_every_pedal() {
         use crate::builtin_fx::AMP_PATH;
+        use tangent_ui::dialogs::DialogAction;
         use tangent_ui::ports::{PresetLoaded, SeatLoaded};
         let shelf = scratch("board").join("state");
         let mut s = blank();
@@ -4184,7 +4185,9 @@ mod tests {
         let mut stops = vec![playing(&e)];
         let seats = [(0.4, CHORUS_PATH, ("rate", 0.9)), (0.6, COMP_PATH, ("ratio", 0.75))];
         for (volume, second, knob) in seats {
-            app.set_preset_loaded(preset(volume, second, knob));
+            let (unit, path) = (AMP_PATH.to_owned(), format!("/Presets/{second}.tangentpreset"));
+            app.apply_dialog_action(DialogAction::FaceLoadPreset { bay: amp, unit, path: path.clone() });
+            app.set_preset_loaded(PresetLoaded { bay: Some(amp), path, ..preset(volume, second, knob) });
             key(&mut app, egui::Key::F24, egui::Modifiers::NONE);
             host_frame(&mut app, &p, &mut e, &mut displaced, &shelf, &bays);
             assert_eq!(app.plugin(pedal(1)), Some(second), "fixture: the preset did not stand its pedal");
@@ -4209,6 +4212,84 @@ mod tests {
             host_frame(&mut app, &p, &mut e, &mut displaced, &shelf, &bays);
             assert_eq!(playing(&e), stops[on], "the redo did not come forward to stop {on}");
         }
+        let _ = std::fs::remove_dir_all(shelf.parent().expect("the scratch"));
+    }
+
+    /// **A run of preset steps on an EQ with no window open turns the EQ that
+    /// is playing, and one Cmd+Z puts every knob of it back**, through the app,
+    /// the host's landing and the engine. The amp's and Keys' presets alone
+    /// were a moment; on every other unit the undo took back the edit before
+    /// the preset and left the preset playing.
+    ///
+    /// It is turned where it is and never built again, and neither is one
+    /// whose face carries a line its state does not keep, as a hardware
+    /// insert's does.
+    ///
+    /// Undone (`land_settings` comparing a face's lines whole), the last
+    /// landing asks for the EQ to be built again.
+    #[test]
+    fn a_run_of_steps_turns_the_eq_that_is_playing_and_one_undo_puts_it_back() {
+        use tangent_ui::ports::{BaySettings, PresetLoaded, PresetSounds};
+        let shelf = scratch("eq-steps").join("state");
+        let mut s = blank();
+        kind(&mut s, &[0], ChannelKind::Audio);
+        let track = row(&s, 0);
+        let mut app = app_with(s);
+        let mut e = Engine::offline(RATE, Timebase::new()).expect("an offline engine");
+        let mut p = Bridge::new();
+        p.sync(&app, &mut e);
+        let mut displaced = crate::shelf::DisplacedShelf::new();
+        let eq = SeatBay::new(track, Rack::Chain(0), 0);
+        app.set_plugin(eq, Some(EQ_PATH));
+        whole_frame(&mut app, &mut p, &mut e, &mut displaced, &shelf, track);
+        let at = p.engine_bay(eq).expect("the EQ");
+        let spec = crate::builtin_fx::spec_for(EQ_PATH).expect("the EQ");
+        for (id, v) in [(0, 0.21), (3, 0.77)] {
+            assert!(e.set_insert_param_at(at.0, at.1, id, v), "a knob");
+        }
+        whole_frame(&mut app, &mut p, &mut e, &mut displaced, &shelf, track);
+        let plays = |e: &Engine| e.builtin_insert_at(at.0, at.1).expect("a built-in").1.to_vec();
+        let was = plays(&e);
+        let saved = |n: usize| PresetLoaded {
+            unit: EQ_PATH.to_owned(),
+            name: format!("Curve {n}"),
+            values: crate::builtin_fx::preset_values(EQ_PATH, &[(spec.params[3].symbol.to_owned(), n as f64 / 8.0)])
+                .expect("a built-in"),
+            path: format!("/Presets/{n}.tangentpreset"),
+            ..Default::default()
+        };
+        app.set_preset_sounds(EQ_PATH.to_owned(), PresetSounds { start: None, saved: (0..5).map(saved).collect() });
+        key(&mut app, egui::Key::F24, egui::Modifiers::NONE);
+        key(&mut app, egui::Key::Escape, egui::Modifiers::NONE);
+        app.commit_undo_moment();
+        for n in 0..3 {
+            app.preset_step(eq, 1);
+            key(&mut app, egui::Key::F24, egui::Modifiers::NONE);
+            whole_frame(&mut app, &mut p, &mut e, &mut displaced, &shelf, track);
+            assert_eq!(plays(&e)[3], n as f32 / 8.0, "step {n} is not what plays");
+            assert_eq!(app.preset_standing(eq), Some(format!("Curve {n}")));
+        }
+        assert!(displaced.is_empty(), "an EQ that was playing was built again");
+        key(&mut app, egui::Key::Z, egui::Modifiers::COMMAND);
+        whole_frame(&mut app, &mut p, &mut e, &mut displaced, &shelf, track);
+        assert_eq!(app.plugin(eq), Some(EQ_PATH), "the undo took back the edit before the run");
+        assert_eq!(plays(&e), was, "one undo did not put every knob back");
+        key(&mut app, egui::Key::Z, egui::Modifiers::COMMAND | egui::Modifiers::SHIFT);
+        whole_frame(&mut app, &mut p, &mut e, &mut displaced, &shelf, track);
+        assert_eq!(plays(&e)[3], 0.25, "the redo is not where the run ended");
+
+        let values = spec.params.iter().map(|q| (q.symbol.to_owned(), 0.4)).collect();
+        let live = BaySettings { bay: eq, path: EQ_PATH.to_owned(), values, extra: vec![("level".to_owned(), "0.3".to_owned())] };
+        let later = BaySettings { values: spec.params.iter().map(|q| (q.symbol.to_owned(), 0.6)).collect(), ..live.clone() };
+        let again = crate::board::land_settings(&mut app, &p, Some(&mut e), &mut displaced, |_| false, vec![live]);
+        assert!(again.is_empty() && displaced.is_empty(), "a line the EQ does not keep had it built again");
+        assert!(plays(&e).iter().all(|v| *v == 0.4));
+        // On its way out: what is to replace it is told, and it is not.
+        let again = crate::board::land_settings(&mut app, &p, Some(&mut e), &mut displaced, |_| true, vec![later]);
+        assert!(again.is_empty() && plays(&e).iter().all(|v| *v == 0.4), "turned on what is about to go");
+        let kept = displaced.get(&(eq, EQ_PATH.to_owned())).expect("nothing is kept for the one that replaces it");
+        let line = format!("{}=0.6", spec.params[3].symbol);
+        assert!(String::from_utf8_lossy(&kept.blob).lines().any(|l| l == line), "{:?}", String::from_utf8_lossy(&kept.blob));
         let _ = std::fs::remove_dir_all(shelf.parent().expect("the scratch"));
     }
 
