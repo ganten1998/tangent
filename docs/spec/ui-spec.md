@@ -488,13 +488,22 @@ One element per view that is on, left to right in the band's own order.
 - **`theory_frames`**, true by default and for a file without the key; written
   only once it is off. Theory > Hide Theory Frames in the menu.
 - **On:** each element in a frame, a rail in the theme's line colour held
-  between 2.7:1 and 3.4:1 against the page, two points wide in a 1440-point
+  between 2.1:1 and 2.5:1 against the page, two points wide in a 1440-point
   window and never under two device pixels. The gaps between two frames, and
   between a frame and the band's edge, are one width. The lattice past the
-  Tonnetz's last note is held between 1.4:1 and 2.4:1, under the rail it runs
+  Tonnetz's last note is held between 1.4:1 and 1.6:1, under the rail it runs
   up to. The root's ring is at least 4.0:1 off a dark page and 2.4:1 off a pale
   one.
 - **Off:** the open view, one page with a hairline between two elements, as it
   was before there were frames. A test holds it to the same painter calls.
 - The elements are one size in the two, and `hit_test` is the inverse of the
   drawing in both.
+- **The page** is the keyboard's natural keys. In light mode a theme of ours
+  whose page is lighter than 83.7 (CIE lightness, 0 to 100) is painted at 83.7
+  and a fifth of what it was over, keys and page together, so the lightest is
+  86.5; a key colour somebody picked is painted as picked. Dark mode has the
+  theme's colours as they are.
+- **`theory_brightness`**, 100 by default, written only when it is something
+  else, held to 80 to 110 from a file: the band's page in light mode as a part
+  of that lightness, the staff and the camera's surround with it. The keyboard
+  under it does not move. Theory > Brightness in the menu, in light mode only.

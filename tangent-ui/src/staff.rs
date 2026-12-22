@@ -778,6 +778,12 @@ struct Palette {
     lit_text: Color32,
 }
 
+/// The page the staff is on, for the test that holds it to the band's.
+#[cfg(test)]
+pub(crate) fn page(s: &Settings) -> Color32 {
+    palette(s).bg
+}
+
 /// The page the music is printed on — **the THEME's ground**, and ink
 /// measured against it.
 ///
@@ -787,8 +793,10 @@ struct Palette {
 /// music that does not match the app it is in reads as a screenshot of
 /// something else — which is the right instinct, and the reason it has to
 /// follow the theme rather than a fixed pair.
+///
+/// The theory band's own page, brightness and all: this is a view in it.
 fn palette(s: &Settings) -> Palette {
-    let bg = crate::piano::themed_bg(s);
+    let bg = crate::theory_panel::band_bg(s);
     let ink = if crate::recorder_panel::wants_light_ink(bg) {
         crate::recorder_panel::INK_LIGHT
     } else {

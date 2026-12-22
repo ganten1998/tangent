@@ -436,6 +436,14 @@ Versions 1.x are the original Python/Qt app; 2.x is the Rust rewrite.
   seen on every skin, light and dark. To have the open view back, right-click
   and choose Theory > Hide Theory Frames; it is exactly the view it was.
   Follow MIDI is in the same menu now.
+- **Light mode is easier on the eyes.** The page behind the keyboard and the
+  theory band was close to white on most themes. It is dimmer now on all of
+  them, each in its own colour, about as Silverface and Sandstone already were.
+  Dark mode is as it was, and a key colour you picked yourself is still drawn
+  as you picked it.
+- **The theory band has a brightness of its own.** Right-click it in light mode
+  and look under Theory: 80% to 110% of the theme's page. The keyboard stays as
+  it is.
 - **Fifteen new themes, drawn from nature.** Nearly half of the thirty-two
   are new, each one taken from a scene in nature, made to be calm to work in
   for hours, the arrangement in dark mode first of all: Fern, Pinewood and

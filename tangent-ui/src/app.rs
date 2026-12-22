@@ -8432,6 +8432,7 @@ impl TangentApp {
             theory: self.settings.theory_views(),
             theory_follows_midi: self.settings.theory_follow_midi,
             theory_frames: self.settings.theory_frames,
+            theory_brightness: self.settings.theory_brightness,
             wood: self.settings.fretboard_wood().key(),
             recorder_on: self.settings.show_recorder,
             camera_pane_on: self.settings.show_camera_pane,
@@ -34640,6 +34641,10 @@ fn matches_stock(d: &crate::arrangement::DeskSnap, shipped: &[(usize, &str)]) ->
                 self.settings.arr_dark,
             );
         }
+        if self.last_theory.contains(at) {
+            // The keyboard's page, at the brightness the band is set to.
+            return theory_panel::band_bg(&self.settings);
+        }
         piano::themed_bg(&self.settings)
     }
 
@@ -40634,6 +40639,10 @@ fn matches_stock(d: &crate::arrangement::DeskSnap, shipped: &[(usize, &str)]) ->
             }
             MenuAction::ToggleTheoryFrames => {
                 self.settings.theory_frames = !self.settings.theory_frames;
+                self.save_settings();
+            }
+            MenuAction::SetTheoryBrightness(pct) => {
+                self.settings.theory_brightness = pct;
                 self.save_settings();
             }
             MenuAction::ToggleTheoryView(v) => {
