@@ -88025,11 +88025,76 @@ mod folder_tests {
             let got = app.settings.palette_choice;
             assert_eq!(got, row, "{theme}: the tracks took another row");
             assert_eq!(crate::mixer_panel::PALETTES[got as usize].name, set, "{theme}: the tracks' colours");
+            assert!(!app.project_dirty_exact(), "{theme}: opening it left something to save");
         }
         // And the colours themselves: the first track of an old song.
         let first = crate::mixer_panel::STRIP_COLORS[crate::mixer_panel::PALETTES[8].slot(0)];
         assert_eq!(first, (0x58, 0x49, 0x19), "Centennial's first track is another colour");
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// **The settings file means by its number what the song does.**
+    ///
+    /// The other half of the test above: the file the app starts from holds
+    /// every colour of the theme, its name and the same number, and nothing
+    /// puts the number right if no song with a theme is opened. Each file is
+    /// written the way its day wrote it. A set that follows the theme is that
+    /// theme's; one picked by hand, and one in a file from before the app
+    /// wrote down which of the two it was, stays the number it is; and every
+    /// theme there is or was comes back in its own colours and its own set.
+    ///
+    /// Revert check: read the number alone and the file from the day
+    /// Stillwater was 8 opens with Centennial's tracks.
+    #[test]
+    fn a_settings_file_means_by_its_track_colours_what_it_meant_when_it_was_saved() {
+        let written = |theme: &str, palette: i64, auto: Option<bool>| {
+            let mut s = Settings::default();
+            crate::theme::by_name(theme).expect("nobody answers for it").apply(&mut s);
+            let mut file = s.to_map_as(crate::desk_format::Format::V2);
+            file.insert("palette_choice".into(), palette.into());
+            file.shift_remove("palette_auto");
+            if let Some(auto) = auto {
+                file.insert("palette_auto".into(), auto.into());
+            }
+            Settings::from_json(&serde_json::Value::Object(file).to_string())
+        };
+        for (theme, palette, auto, row) in [
+            ("Centennial", 8, Some(true), 8),
+            ("Default", 8, Some(false), 8),
+            ("Stillwater", 8, Some(true), 5),
+            ("Stillwater", 8, Some(false), 8),
+            ("Moorland", 5, Some(true), 5),
+            ("Default", 8, None, 8),
+        ] {
+            let got = written(theme, palette, auto);
+            assert_eq!(got.palette_choice, row, "{theme}, {palette}, auto {auto:?}: the tracks took another row");
+        }
+        for t in crate::theme::factory().into_iter().chain(crate::theme::retired()) {
+            let own = t.channel_palette.expect("a theme names its set");
+            let got = written(&t.name, own, Some(true));
+            assert_eq!(crate::theme::Theme::capture(&t.name, &got), t, "{}: it opened in other colours", t.name);
+        }
+    }
+
+    /// **Centennial is where the menu and `T` go**: ninth in the list, the one
+    /// after Sandstone, in its own colours and with its own tracks, and the
+    /// theme that left for it is in neither.
+    ///
+    /// With row 8 as it was on 2026-12-21 the menu's ninth is Stillwater, and
+    /// so is where T goes.
+    #[test]
+    fn the_menu_and_t_both_reach_centennial() {
+        let (ctx, mut app) = headless_with(Caps::DESKTOP, Settings::default());
+        let view = app.menu_view();
+        assert_eq!(view.factory_themes[8], "Centennial");
+        assert_eq!(view.factory_themes[5], "Stillwater");
+        assert!(view.factory_themes.iter().all(|t| *t != "Moorland"));
+        crate::theme::by_name("Sandstone").expect("it ships").apply(&mut app.settings);
+        app.apply_key_action(&ctx, keys::KeyAction::CycleTheme);
+        assert_eq!(app.settings.theme_name, "Centennial", "T went elsewhere");
+        let want = crate::theme::by_name("Centennial").expect("it ships");
+        assert_eq!(crate::theme::Theme::capture("Centennial", &app.settings), want);
+        assert_eq!(app.palette().name, "Centennial");
     }
 
     /// **A project from before any of it leaves the live desk alone.**

@@ -346,7 +346,9 @@ Custom key colors replace the defaults everywhere they're referenced, including 
 The Rust app paints every role above, and more, from a named theme
 (`tangent-ui/src/theme.rs`, `factory()`). The list is an index: a saved desk
 persists the theme's position as `palette_choice`, so a theme is replaced in
-its slot and never removed or reordered. Thirty-two ship: rows 0 to 18,
+its slot and never removed or reordered. The number decides only for a set of
+track colours picked by hand: one that follows the theme (`palette_auto`) is
+read as that theme's own, wherever it stands today. Thirty-two ship: rows 0 to 18,
 and thirteen appended on 2026-10-08 as rows 19 to 31. On 2026-12-21 sixteen
 of them (rows 5, 8, 9, 11, 14, 17, 20, 21, 22, 24, 25, 26, 28, 29, 30, 31)
 were replaced in their slots by themes drawn from nature. The next day one of
@@ -404,8 +406,7 @@ saved `theme_name` of any of them falls back to Default.
 Retired on 2026-12-21, bytes kept in the strip table: Ochre, Zinc, Moss,
 Prism, Phosphor, Paperback, Malachite, Sodium, Lapis, Chartres, Overprint,
 Toffee, Confetti, Lamplight, Ditto; and Moorland the day after. These are not
-in the menu or in
-the `T` cycle, but the app still knows them (`theme::retired`): a session or a
+in the menu or in the `T` cycle, but the app still knows them (`theme::retired`): a session or a
 settings file that names one opens in it. Each is also a theme file in
 `docs/retired-themes`, which puts it back in the menu when copied into the
 `user themes` folder.

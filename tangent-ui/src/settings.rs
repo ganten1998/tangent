@@ -3741,6 +3741,9 @@ impl Settings {
             }
         }
         take_bool(&mut map, "auto_palette", &mut s.auto_palette);
+        // Said, and not only defaulted to: a file from before the key was
+        // written may hold a set somebody picked by hand.
+        let follows_theme = map.get("palette_auto").and_then(Value::as_bool) == Some(true);
         take_bool(&mut map, "palette_auto", &mut s.palette_auto);
         if let Some(v) = map
             .shift_remove("render_ahead_ms")
@@ -3758,6 +3761,19 @@ impl Settings {
         if let Some(n) = map.shift_remove("palette_choice").and_then(|v| v.as_i64()) {
             s.palette_choice =
                 n.rem_euclid(crate::mixer_panel::PALETTES.len() as i64);
+            // **Following the theme means the theme's own set, wherever it
+            // stands today.** The number beside it is only where the set stood
+            // when the file was written, and a theme can move: Stillwater was
+            // 8 for a day and is 5, and its tracks came back in Centennial's
+            // colours. A session has always been read this way
+            // (`Theme::apply`). A theme that is out of the menu, or that
+            // somebody made, keeps the number in the file.
+            if follows_theme {
+                let worn = crate::theme::factory().into_iter().find(|t| t.name == s.theme_name);
+                if let Some(own) = worn.and_then(|t| t.channel_palette) {
+                    s.palette_choice = own;
+                }
+            }
         }
         if let Some(n) = map.shift_remove("drums_gain").and_then(|v| v.as_f64()) {
             if n.is_finite() && (0.0..=MAX_GAIN).contains(&n) {
