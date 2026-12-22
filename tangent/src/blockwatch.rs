@@ -1787,7 +1787,9 @@ mod tests {
     /// **A device that is changing is known by its block's size, by its thread
     /// or by the host's word**, and one frame either way is none of them: a
     /// system converting between two rates hands over 235 and 236 frames in
-    /// turn. Each thread here ends before the next begins, as a device's does.
+    /// turn. Each thread here ends before the next begins, as a device's does,
+    /// and only Apple promises the second a number of its own; elsewhere a
+    /// stream is opened anew, watch and all, and not started again.
     /// Revert checks: with `moved` not asked, or with a thread told by its
     /// handle, the callback on the second thread is as steady as the first;
     /// with `starting_over` not asked the last block is.
@@ -1818,7 +1820,8 @@ mod tests {
         });
         std::thread::scope(|s| {
             s.spawn(|| {
-                assert!(!steady_after(&mut watch, 512), "a device started again was taken for a steady one");
+                let first = steady_after(&mut watch, 512);
+                assert!(!first || cfg!(not(target_vendor = "apple")), "a device started again was taken for a steady one");
                 assert!(steady_after(&mut watch, 512));
                 shared.starting_over();
                 assert!(!steady_after(&mut watch, 512), "started again on the thread it had, and taken for steady");
