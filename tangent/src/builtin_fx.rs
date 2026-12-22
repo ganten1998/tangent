@@ -96,6 +96,12 @@ pub const BITCRUSH_PATH: &str = "@tangent-bitcrush";
 /// number anybody should automate. See `units::hwinsert` for the road.
 pub const HWINSERT_PATH: &str = "@tangent-insert";
 
+/// **Tangent Melody**: the pitch editor. Its bay is a wire; what it changes is
+/// the audio the track's clips play, rendered off the audio thread before the
+/// schedule is built (`crate::melody_host`). The name is the document
+/// module's, so the two cannot be spelled apart.
+pub const MELODY_PATH: &str = tangent_ui::melody::UNIT;
+
 /// One parameter a unit publishes: what the automation lane, the state blob
 /// and (one day) a knob panel all address it by.
 ///
@@ -450,6 +456,10 @@ const HWINSERT_FACE_PARAMS: &[ParamSpec] = &[
     ParamSpec { id: 3, symbol: "invert", name: "Return Polarity", units: "", default: 0.0, steps: 2 },
 ];
 
+fn build_melody(_sample_rate: f32) -> BuiltinUnit {
+    BuiltinUnit::Melody
+}
+
 fn build_trim(sample_rate: f32) -> BuiltinUnit {
     BuiltinUnit::Trim(Trim::new(sample_rate))
 }
@@ -748,6 +758,15 @@ pub const UNITS: &[UnitSpec] = &[
         class: "Tangent Insert",
         params: HWINSERT_FACE_PARAMS,
         build: build_hwinsert,
+        voice: false,
+    },
+    // No knobs: its macros are the document's, per track, and an automation
+    // lane that could reach them would have to re-render the clips to be heard.
+    UnitSpec {
+        path: MELODY_PATH,
+        class: "Tangent Melody",
+        params: &[],
+        build: build_melody,
         voice: false,
     },
     // The one voice. Its class is the preset folder's name, so it stays
@@ -1599,6 +1618,8 @@ pub enum BuiltinUnit {
     Bitcrush(BitcrushUnit),
     /// The hardware loop. Appended, the enum's law.
     HwInsert(crate::units::hwinsert::HwInsert),
+    /// The pitch editor: a wire that holds nothing. Appended, the enum's law.
+    Melody,
 }
 
 impl BuiltinUnit {
@@ -1676,6 +1697,8 @@ impl BuiltinUnit {
             // buffer change or a rate change reaches the compensation graph
             // on its own.
             BuiltinUnit::HwInsert(u) => u.latency(),
+            // The clips already play what it was asked for.
+            BuiltinUnit::Melody => 0,
         }
     }
 
@@ -1706,6 +1729,7 @@ impl BuiltinUnit {
             BuiltinUnit::Sampler(u) => u.set_param(id, value),
             BuiltinUnit::Bitcrush(u) => u.set_param(id, value),
             BuiltinUnit::HwInsert(u) => u.set_param(id, value),
+            BuiltinUnit::Melody => {}
         }
     }
 
@@ -1824,6 +1848,7 @@ impl BuiltinUnit {
             BuiltinUnit::Ir(u) => u.process(input, frames, out),
             BuiltinUnit::Bitcrush(u) => u.process(input, frames, out),
             BuiltinUnit::HwInsert(u) => u.process(input, frames, out),
+            BuiltinUnit::Melody => wire(input, frames, out),
             // A voice asked to work as an effect has no input to transform
             // and no notes to play: it answers silence rather than passing
             // the input through as if it had done something. `run_rack`
@@ -1944,12 +1969,7 @@ impl BuiltinUnit {
                 let late = if u.has_ir { u.kernel.latency() as usize } else { 0 };
                 u.dry.pass(input, frames, out, late);
             }
-            _ => {
-                for (src, dst) in input.iter().zip(out.iter_mut()) {
-                    let n = frames.min(src.len()).min(dst.len());
-                    dst[..n].copy_from_slice(&src[..n]);
-                }
-            }
+            _ => wire(input, frames, out),
         }
     }
 
@@ -2002,7 +2022,17 @@ impl BuiltinUnit {
             // The delay line and the alignment go; the jacks, the trims and
             // the measured loop are knowledge and stay.
             BuiltinUnit::HwInsert(u) => u.clear(),
+            BuiltinUnit::Melody => {}
         }
+    }
+}
+
+/// The input, bit for bit: what a bypassed bay without a delay answers, and
+/// what Tangent Melody's bay answers always.
+fn wire(input: &[Vec<f32>], frames: usize, out: &mut [Vec<f32>]) {
+    for (src, dst) in input.iter().zip(out.iter_mut()) {
+        let n = frames.min(src.len()).min(dst.len());
+        dst[..n].copy_from_slice(&src[..n]);
     }
 }
 
