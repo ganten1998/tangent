@@ -70349,18 +70349,12 @@ mod late_blocks {
         reporter.report(e.block_watch(), 0, 0, None).blocks
     }
 
-    /// **A plugin that waits is named, and a plugin that works is our own
-    /// work.** The same bay holds the same block for the same eight
-    /// milliseconds of a 5.3 ms block, asleep and then computing: the record
-    /// names its seat both times, and only the processor time tells them
-    /// apart. A machine busy with something else can take a computing thread
-    /// off its core, which is a wait and is recorded as one, so the second
-    /// half is tried until a block is let compute. Revert checks: with the
-    /// timer out of `run_rack` no record names the bay, and with the second
-    /// reading of the thread's counters left out of `CallbackWatch::leave`
-    /// the verdict on the bay that slept is `CannotTell`.
-    #[test]
-    fn a_bay_that_waits_is_named_and_one_that_computes_is_our_own_work() {
+    /// Hold the stand-in's block for eight milliseconds of a 5.3 ms block by
+    /// `us`, one of [`CappedAsked`]'s two, until a late block is one `good`
+    /// says yes to. A machine busy with something else can take this thread
+    /// off its core in the middle, which is a wait and is recorded as one, so
+    /// it is asked again; the last late block comes back for the failure.
+    fn held(us: fn(&CappedAsked) -> &AtomicU64, good: impl Fn(&LateBlock) -> bool) -> Result<LateBlock, String> {
         const FRAMES: usize = 256;
         let (e, mut c, asked) = stream(FRAMES);
         let mut reporter = Reporter::default();
@@ -70371,37 +70365,49 @@ mod late_blocks {
         assert!(asked.played.load(Ordering::Relaxed) >= 8, "the stand-in is not being run");
         assert!(out.iter().any(|x| *x != 0.0), "the desk is silent");
         records(&e, &mut reporter);
-        let mut held = |us: &AtomicU64, want: Verdict| -> (bool, String) {
-            let mut last = String::from("no record named the stand-in's bay");
-            for _ in 0..400 {
-                us.store(8_000, Ordering::Relaxed);
-                call(&mut c, &mut out);
-                call(&mut c, &mut out);
-                for b in records(&e, &mut reporter) {
-                    let Some(bay) = b.now.slowest.filter(|s| s.flat == stand_in() && s.ns >= 8_000_000) else { continue };
-                    assert!(!bay.on_hand, "the callback's own thread was taken for a pool's");
-                    assert!(b.now.is_long() && b.now.render_ns >= bay.ns && b.now.output_ns >= b.now.render_ns, "{b:?}");
-                    assert!(b.rolling, "the desk is playing");
-                    let said = verdict(&b);
-                    last = format!("{said:?} of {b:?}");
-                    if said == want {
-                        if want == Verdict::OurOwnWork {
-                            return (true, last);
-                        }
-                        let on = b.now.processor.expect("a thread's processor time").total_ns;
-                        assert!(on < 4_000_000, "a block that slept 8 ms was on a processor for {on} ns");
-                        return (true, last);
-                    }
+        let mut last = String::from("no late block was left");
+        for _ in 0..400 {
+            us(&asked).store(8_000, Ordering::Relaxed);
+            call(&mut c, &mut out);
+            call(&mut c, &mut out);
+            for b in records(&e, &mut reporter) {
+                if b.now.is_long() && b.now.output_ns >= 8_000_000 && good(&b) {
+                    return Ok(b);
                 }
+                last = format!("{:?} of {b:?}", verdict(&b));
             }
-            (false, last)
-        };
-        let (ok, last) = held(&asked.sleeps, Verdict::InsideABay(stand_in()));
-        assert!(ok, "a bay that slept was not named: {last}");
-        let (ok, last) = held(&asked.spins, Verdict::OurOwnWork);
-        assert!(ok, "a bay that computed was not our own work: {last}");
-        let (addr, bay) = Engine::bay_of_flat(stand_in()).expect("a bay");
-        assert_eq!((addr, bay), (RackAddr { owner: RackOwner::Lane(Slot(LANE as u32)), rack: 0 }, BAY));
+        }
+        Err(last)
+    }
+
+    /// **A plugin that waits is named.** Asleep for eight milliseconds of a
+    /// 5.3 ms block, it leaves a record that names its seat, on the
+    /// callback's own thread and with next to no processor time, and the
+    /// verdict is that the block waited inside it. Revert check: with the
+    /// timer out of `run_rack` no record names a bay.
+    #[test]
+    fn a_bay_that_waits_is_named() {
+        let b = held(|a| &a.sleeps, |b| verdict(b) == Verdict::InsideABay(stand_in())).expect("a bay that slept");
+        let bay = b.now.slowest.expect("the slowest bay");
+        assert_eq!((bay.flat, bay.on_hand), (stand_in(), false));
+        assert!(bay.ns >= 8_000_000 && b.now.render_ns >= bay.ns && b.now.output_ns >= b.now.render_ns, "{b:?}");
+        let on = b.now.processor.expect("a thread's processor time").total_ns;
+        assert!(on < 4_000_000, "a block that slept 8 ms was on a processor for {on} ns");
+        assert!(b.rolling, "the desk is playing");
+        let named = Engine::bay_of_flat(bay.flat).expect("a bay");
+        assert_eq!(named, (RackAddr { owner: RackOwner::Lane(Slot(LANE as u32)), rack: 0 }, BAY));
+    }
+
+    /// **A plugin that computes is our own work**, by the same eight
+    /// milliseconds in the same bay: only the processor time tells the two
+    /// apart. Revert check: with the second reading of the thread's counters
+    /// left out of `CallbackWatch::leave` the verdict is `CannotTell`, or that
+    /// the device was changing, since the stream is young.
+    #[test]
+    fn a_bay_that_computes_is_our_own_work() {
+        let b = held(|a| &a.spins, |b| verdict(b) == Verdict::OurOwnWork).expect("a bay that computed");
+        let on = b.now.processor.expect("a thread's processor time").total_ns;
+        assert!(on >= 6_400_000, "our own work, and {on} ns of it on a processor");
     }
 
     /// **The watch allocates nothing on the audio thread**, late blocks

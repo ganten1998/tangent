@@ -1320,16 +1320,21 @@ mod tests {
         );
     }
 
-    /// **A bay is blamed for the wait it certainly held and for no other.**
-    /// One that may have computed all it took names nothing, and one that ran
-    /// on a pool thread did not hold the callback's. Revert checks, each run
-    /// alone: with the bay's whole time taken for a wait the first assertion
-    /// reads `InsideABay(7)`, and with `on_hand` not asked so does the second.
+    /// **A bay is blamed for the wait it certainly held and for no other**: one
+    /// that may have computed all it took names nothing. Revert check: with
+    /// the bay's whole time taken for a wait this reads `InsideABay(7)`.
     #[test]
     fn a_bay_is_blamed_only_for_the_wait_it_certainly_held() {
         let mut b = late(9_000, on(3_000, 0));
         b.now.slowest = slow(7, 3_100);
         assert_eq!(verdict(&b), Verdict::ElsewhereInTheRender);
+    }
+
+    /// **A bay that ran on a pool thread did not hold the callback's**, whose
+    /// processor time is the one measured. Revert check: with `on_hand` not
+    /// asked this reads `InsideABay(7)`.
+    #[test]
+    fn a_bay_on_a_pool_thread_is_not_blamed_for_the_callbacks_wait() {
         let mut b = late(6_660, on(410, 130));
         b.now.slowest = Some(SlowBay { flat: 7, ns: 6_020 * US, on_hand: true });
         assert_eq!(verdict(&b), Verdict::ElsewhereInTheRender);
