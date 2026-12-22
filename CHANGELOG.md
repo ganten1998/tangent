@@ -11,6 +11,21 @@ Versions 1.x are the original Python/Qt app; 2.x is the Rust rewrite.
 
 ### Added
 
+- **Tangent Melody moves the notes somebody sang.** It is an effect in the
+  picker like the others: put it on a track and Tangent listens to every
+  audio clip there and finds its notes, and a note you move up, down or
+  along is sung where you put it. What you hear is what is written: an
+  export at any rate, stems, a freeze and a glue all play the moved notes,
+  sample for sample at the rate you work at, and normalising measures them as
+  they play. While a change is being worked
+  out the clip goes on playing as it last did, and never falls silent.
+  Bypass it or take it out and the track plays as it was recorded, at once;
+  put it back and your notes are still there. A split, a copy, a trim, a
+  move and a copied track all keep the notes. Gluing writes them into the new file, and the
+  track's Melody then leaves that clip's sound alone. What Tangent heard is
+  kept in the project's `state` folder, so opening the project again does
+  not listen again; that part of the folder can be deleted at any time.
+
 - **The drumpad can have a window of its own.** Press WIN on the drumpad's
   strip and the open drumpad moves out of the main window into a window of
   its own, which you can put anywhere, on another display included; press

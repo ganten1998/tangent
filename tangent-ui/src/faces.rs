@@ -26,7 +26,7 @@ use crate::ports::{BuiltinFace, BuiltinFaceParam, PresetRow};
 /// panel, and the line under it. The engine's `builtin_fx::UNITS` is the
 /// same list; the PATH is the contract between them, exactly as
 /// `KEYS_PATCH_NAMES` documents for the keyboard.
-pub const SUITE_UNITS: [(&str, &str, &str); 15] = [
+pub const SUITE_UNITS: [(&str, &str, &str); 16] = [
     ("@tangent-eq", "Tangent EQ", "5 bands - no more, no less"),
     (
         "@tangent-imager",
@@ -114,6 +114,9 @@ pub const SUITE_UNITS: [(&str, &str, &str); 15] = [
         crate::faces_hwinsert::HWINSERT_NAME,
         crate::faces_hwinsert::HWINSERT_ABOUT,
     ),
+    // The pitch editor. Its chip opens the Melody window, not a face; the row
+    // is what puts it on the shelf and names it.
+    (crate::melody::UNIT, "Tangent Melody", "moves the notes somebody sang, one at a time or all at once"),
 ];
 
 /// **The built-in VOICES with a face of their own** — the sibling of

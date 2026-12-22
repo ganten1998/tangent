@@ -908,6 +908,10 @@ pub struct GluedAudio {
     /// The whole weld, the last pass's end included.
     pub len_s: f64,
     pub name: String,
+    /// The new clip's Tangent Melody entry ([`crate::melody::set_edits`]):
+    /// baked when the file holds what a Melody did to the sources, so the
+    /// track's settings are not applied to it again. `None` when it does not.
+    pub melody: Option<tangent_melody::model::ClipEdits>,
 }
 
 /// **Where a looping MIDI clip's passes are counted from**, in song seconds.

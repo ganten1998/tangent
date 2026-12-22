@@ -2154,6 +2154,11 @@ pub struct DesktopApp {
     /// each reload, cleared with the caches.
     #[cfg(feature = "recorder")]
     stretch_seen: std::collections::HashMap<u64, StretchKey>,
+    /// What the clips under a Tangent Melody play. Its renders stand in
+    /// `stretch_cache` with the others; what it has listened to is its own.
+    /// See `melody_host`.
+    #[cfg(feature = "recorder")]
+    melody: crate::melody_host::MelodyHost,
     /// The scope drain's reusable buffer.
     scope_buf: Vec<f32>,
     /// The INSERT tap drain's reusable buffer, and where the tap is aimed —
@@ -4798,7 +4803,7 @@ fn midi_clip_bend(clip: &tangent_ui::arrangement::ArrClip, rate: f64) -> crate::
 /// span played again, not the file continuing. The fades belong to the clip
 /// rather than to a pass, so the head fade is on the first and the tail fade
 /// on the last; a fade on every repeat would be a tremolo nobody asked for.
-fn audio_clip_passes(
+pub(crate) fn audio_clip_passes(
     clip: &tangent_ui::arrangement::ArrClip,
     decoded: &Arc<tangent_record::decode::Clip>,
     rate: f64,
@@ -4862,13 +4867,36 @@ fn audio_clip_passes(
 /// under the key, as `reload_clips` plays such a clip (see
 /// [`stretch_over_ceiling`]). The export, glue and normalize used to render
 /// it anyway: the allocation playback refuses, and a stretch nobody heard.
+///
+/// **`sung` is the clip's Tangent Melody edit**, `None` for a clip without
+/// one, and no caller may leave it out: this is the one chain a sung clip is
+/// rendered through, live (`melody_host`'s crew runs this very function) and
+/// in every file. Its pitch stage stands in front of the warp and its moves
+/// in time are part of the warp's own map.
 #[cfg(feature = "recorder")]
-fn stretched_clip_audio(
+pub(crate) fn stretched_clip_audio(
     clip: &tangent_ui::arrangement::ArrClip,
     decoded: Arc<tangent_record::decode::Clip>,
     path: &std::path::Path,
     cache: &mut std::collections::HashMap<StretchKey, Arc<tangent_record::decode::Clip>>,
+    sung: Option<&crate::melody_host::Sung>,
 ) -> Arc<tangent_record::decode::Clip> {
+    if let Some(done) = crate::melody_host::finished(sung, clip, &decoded, path, cache) {
+        return done;
+    }
+    let (rate, frames) = (decoded.rate, decoded.frames());
+    let heard = sung.map(|s| s.clip(clip, rate, frames));
+    let clip = heard.as_deref().unwrap_or(clip);
+    let tag = sung.map_or(String::new(), |s| s.tag(rate));
+    let decoded = match sung {
+        Some(s) => s.pitched(decoded, path, cache),
+        None => decoded,
+    };
+    // Only the crew calls a render off, and it throws this answer away: the
+    // stages below are seconds of a long take that nobody is waiting for.
+    if sung.is_some_and(crate::melody_host::Sung::called_off) {
+        return decoded;
+    }
     // **The WARP comes first, and it is a separate cache entry.**
     //
     // A warp is a set of per-segment ratios and a stretch is one ratio over
@@ -4877,10 +4905,11 @@ fn stretched_clip_audio(
     // stretch then carries the whole result to the song's, which is what
     // somebody who quantized a take and then changed the tempo means. The
     // other order would quantize against a grid that no longer exists.
-    let decoded = warped_clip_audio(clip, decoded, path, cache);
+    let decoded = warped_clip_audio(clip, decoded, path, cache, &tag);
     let Some((key, mode)) = stretch_key(clip, path) else {
         return decoded;
     };
+    let key = crate::melody_host::tagged(key, &tag);
     match cache.get(&key) {
         Some(c) => Arc::clone(c),
         None => {
@@ -4947,11 +4976,15 @@ fn frozen_lane_clip(z: &tangent_ui::arrangement::FrozenLane) -> tangent_ui::arra
 /// without its file. A frozen file that cannot be read leaves its lane
 /// silent, as it does live, and its sentence is answered with the
 /// placement: the placed audio, the placed MIDI, and what could not be read.
+///
+/// `book` holds the Tangent Melody edits the desk is playing
+/// (`MelodyHost::songbook`): a clip with one is placed as it is heard.
 #[cfg(feature = "recorder")]
 pub(crate) fn export_clip_placement(
     doc: &tangent_ui::arrangement::Arrangement,
     frozen: &[tangent_ui::arrangement::FrozenLane],
     rate: u32,
+    book: &crate::melody_host::Songbook,
     resolve: impl Fn(&str) -> std::path::PathBuf,
 ) -> (Vec<crate::instrument::Placed>, Vec<crate::instrument::PlacedMidi>, Vec<String>) {
     let is_frozen = |lane: usize| frozen.iter().any(|z| z.lane == lane);
@@ -5008,7 +5041,7 @@ pub(crate) fn export_clip_placement(
         // cache is per-export and at the EXPORT rate; the live
         // `self.stretch_cache` holds live-rate audio and must not
         // feed a file at another rate.
-        let decoded = stretched_clip_audio(clip, decoded, &path, &mut stretch_cache);
+        let decoded = stretched_clip_audio(clip, decoded, &path, &mut stretch_cache, book.of(clip.id));
         // **The clip's own gain, which the export used to drop.**
         // It read `1.0` here while playback read `clip.gain`, so a
         // clip pulled down on the timeline came back at full level
@@ -5062,8 +5095,9 @@ fn played_peak(
     decoded: Arc<tangent_record::decode::Clip>,
     path: &std::path::Path,
     renders: &mut std::collections::HashMap<StretchKey, Arc<tangent_record::decode::Clip>>,
+    sung: Option<&crate::melody_host::Sung>,
 ) -> f32 {
-    let audio = stretched_clip_audio(clip, decoded, path, renders);
+    let audio = stretched_clip_audio(clip, decoded, path, renders, sung);
     // Every pass reads from the same trim, the first for longest: one span.
     let passes = audio_clip_passes(clip, &audio, f64::from(audio.rate.max(1)), 1.0);
     let Some(from) = passes.first().map(|p| p.offset) else {
@@ -5094,17 +5128,20 @@ fn played_peak(
 /// quantize's gets the map rescaled to it (see [`warp_anchors`]).
 /// The cache is the caller's: fresh per export, seeded from the live one by
 /// glue. An entry it holds under a key the clip still names IS the clip's
-/// render.
+/// render. `tag` is what Tangent Melody did to `decoded` before it got here,
+/// empty for nothing: see `melody_host::tagged`.
 #[cfg(feature = "recorder")]
 fn warped_clip_audio(
     clip: &tangent_ui::arrangement::ArrClip,
     decoded: Arc<tangent_record::decode::Clip>,
     path: &std::path::Path,
     cache: &mut std::collections::HashMap<StretchKey, Arc<tangent_record::decode::Clip>>,
+    tag: &str,
 ) -> Arc<tangent_record::decode::Clip> {
     let Some((key, anchors, mode, fit)) = warp_plan(clip, path, decoded.rate) else {
         return decoded;
     };
+    let key = crate::melody_host::tagged(key, tag);
     if let Some(c) = cache.get(&key) {
         return Arc::clone(c);
     }
@@ -5337,7 +5374,7 @@ fn warp_anchors(clip: &tangent_ui::arrangement::ArrClip, rate: u32) -> Vec<crate
 /// cache, the live one included, can hand a render made at one rate to a
 /// decode at another.
 #[cfg(feature = "recorder")]
-fn warp_plan(
+pub(crate) fn warp_plan(
     clip: &tangent_ui::arrangement::ArrClip,
     path: &std::path::Path,
     rate: u32,
@@ -5363,7 +5400,7 @@ fn warp_plan(
 /// inserted — the doc on the live path used to warn the sweep to keep up
 /// with it by hand.
 #[cfg(feature = "recorder")]
-fn stretch_key(
+pub(crate) fn stretch_key(
     clip: &tangent_ui::arrangement::ArrClip,
     path: &std::path::Path,
 ) -> Option<(StretchKey, crate::stretch::Mode)> {
@@ -7682,9 +7719,20 @@ impl DesktopApp {
         if std::mem::take(&mut self.recorder.sampler_retry) {
             self.sampler_owed = true;
         }
+        // **What the Melodies finished, and a knob or a tempo that moved
+        // under one.** Before the reload, so a render is placed in the frame
+        // it landed in.
+        if self.melody.tick(&self.app, &mut self.stretch_cache, std::time::Instant::now()) {
+            self.clips_owed = true;
+        }
         // **And neither runs until its files are already decoded.** See
         // `run_warm`, which is where both of those flags are answered.
         self.run_warm(ctx);
+        // A note still under the hand is looked at again when it has rested,
+        // whether or not anything else brings a frame.
+        if let Some(after) = self.melody.looks_again() {
+            ctx.request_repaint_after(after);
+        }
 
         // **The click's sound, on the same bargain.** Decoded here, off the
         // audio thread, and handed over on the engine's own ring.
@@ -8103,7 +8151,16 @@ impl DesktopApp {
                         e.clear_clip();
                     }
                 }
-                R::NormalizeClips(ids) => self.normalize_clips(&ids),
+                // At once, the way a quantize with its attacks known is: the
+                // renders are there and a peak is a walk of each. Behind the
+                // cover when a Melody still has a clip to listen to or to
+                // render, which this thread would then do itself: seconds of
+                // a long take, with nothing on screen to say so.
+                R::NormalizeClips(ids) if self.melody.ready(&self.app, &ids) => self.normalize_clips(&ids),
+                R::NormalizeClips(ids) => {
+                    let detail = format!("{} clip(s)", ids.len());
+                    self.announce(ctx, "Normalising clips", Some(detail), Chore::NormalizeClips(ids));
+                }
                 // Behind the cover: a weld decodes, can render a pending warp
                 // or stretch, mixes and writes a file, all on this thread.
                 R::GlueAudio(ids) => {
@@ -10672,6 +10729,7 @@ impl DesktopApp {
         // And the displaced-state shelf goes with the session it was filled
         // in - New's reason, for Reset Template, which comes this way.
         self.displaced_states.clear();
+        self.app.set_melody_heard(self.melody.forget());
     }
 
     /// What to do with a chosen folder, whichever picker chose it.
@@ -11857,6 +11915,12 @@ impl DesktopApp {
             self.app.notify(Kind::Error, why);
             refuse!();
         }
+        // **A real pass records what plays**, and a clip whose Melody render
+        // is still on its way plays its last one.
+        if self.melody.owes() {
+            self.app.notify(Kind::Info, "Melody is still working on a clip - export again in a moment.");
+            refuse!();
+        }
         // The same span the full-speed pass renders (`export_bounds`), and
         // the same tail after its end.
         let (from_s, to_s) = export_bounds(span, self.app.arr_span_s());
@@ -12417,9 +12481,13 @@ impl DesktopApp {
             .into_iter()
             .map(|ch| (ch, self.voice_for_strip(ch)))
             .collect();
+        // The Melody edits as the desk hears them, at the desk's rate
+        // whatever rate the file is: see `MelodyHost::songbook`.
+        let book = self.melody_book(None);
         let mut furnish = crate::engine_bridge::Furnish {
             live: self.recorder.engine.as_ref().map(|e| (e, &self.bridge)),
             dx7,
+            melody: Some(book),
             ..Default::default()
         };
         let made = crate::engine_bridge::full_build_with(
@@ -13470,6 +13538,9 @@ impl DesktopApp {
                 // Whatever the crew is still decoding belongs to the old
                 // project; so does whatever is queued for it.
                 self.pool.invalidate();
+                // So does everything Melody kept, by clip ids that start at 1
+                // again here.
+                self.app.set_melody_heard(self.melody.forget());
                 self.warm.clear();
                 self.stretch_seen.clear();
                 self.clips_owed = true;
@@ -13931,7 +14002,14 @@ impl DesktopApp {
         // volume was away at the launch that should have paid it comes back
         // with the knobs its last save wrote down, not the ones before them.
         log_owed_payment(&crate::shelf::pay_kept_mirrors(&crate::shelf::global_dir()));
+        let left = self.app.project_doc().map(std::path::Path::to_path_buf);
         self.app.open_project(doc);
+        // **What Melody kept is that session's, by clip id**, and ids start at
+        // 1 in every document. A project that was refused left the session
+        // where it was, tuned clips and all.
+        if self.app.project_doc() != left.as_deref() {
+            self.app.set_melody_heard(self.melody.forget());
+        }
         // **The shelf belongs to the session it was filled in.** A bay
         // holding the same bundle in the NEW project would otherwise be
         // seated with the old project's knobs. See `displaced_states`.
@@ -14463,6 +14541,7 @@ impl DesktopApp {
             std::collections::HashSet::new();
         let mut stretched_ids: Vec<u64> = Vec::new();
         let mut notes: Vec<String> = Vec::new();
+        let mut sung = self.melody.open(&self.app, ctx, std::time::Instant::now());
         for clip in &self.app.arrangement().clips {
             // A MIDI item is a schedule of its own: notes in frames from
             // the clip's drawn left edge — the trim (`offset_s`) already
@@ -14518,6 +14597,7 @@ impl DesktopApp {
                         .get(&path)
                         .cloned()
                         .unwrap_or_else(|| "that file would not decode".to_owned());
+                    sung.refuse(clip.id, &error);
                     continue;
                 }
                 None if decode == Decode::CachedOnly => {
@@ -14540,6 +14620,7 @@ impl DesktopApp {
                         note_refusal(&mut self.no_room, &path, &e);
                         self.refused_why.insert(path.clone(), e.clone());
                         self.warm_refused.insert(path.clone());
+                        sung.refuse(clip.id, &e);
                         error = e;
                         continue;
                     }
@@ -14637,6 +14718,7 @@ impl DesktopApp {
             }
             // **A pending warp holds the stretch back**, which `clip_audio`
             // has already done: `stretch` is `None` while the warp is out.
+            let source = Arc::clone(&decoded.clip);
             let (decoded, stand_in) = match stretch {
                 None => (audio, stand_in),
                 Some((key, mode)) => {
@@ -14674,10 +14756,21 @@ impl DesktopApp {
                     }
                 }
             };
+            // **Tangent Melody, over what the clip plays without it.** All
+            // of the above is resolved for a sung clip too: it is what a
+            // bypass plays that instant, and what an edited clip is heard as
+            // until its first render lands. The render itself is the whole
+            // chain over again with the moved voice at the head of it, made
+            // by `stretched_clip_audio` on Melody's own crew - see
+            // `MelodyHost::play`. A clip under no Melody comes back as it
+            // went in.
+            let plain = crate::melody_host::Played { audio: decoded, stand_in, settled: stand_in.is_none() };
+            let crate::melody_host::Played { audio: decoded, stand_in, settled } =
+                self.melody.play(&mut sung, clip, &path, &source, plain, &self.stretch_cache);
             let file_s = decoded.clip.seconds() * stand_in.unwrap_or(1.0);
             // A pending clip's length is written down when the render has
             // measured it, not from the stand-in's arithmetic.
-            if clip.len_s == 0.0 && stand_in.is_none() {
+            if clip.len_s == 0.0 && settled {
                 fill_len.push((clip.id, (file_s - clip.offset_s).max(0.0)));
             }
             let len_s = clip.play_len_s(file_s);
@@ -14732,6 +14825,12 @@ impl DesktopApp {
                 placed.extend(audio_clip_passes(&whole, &decoded.clip, f64::from(rate), 1.0));
             }
         }
+        let heard = self.melody.close(sung, doc_path.is_some().then_some(&live_files), &mut live_stretches);
+        let told = heard.is_some();
+        if let Some(heard) = heard {
+            self.app.set_melody_heard(heard);
+        }
+        late_change(ctx, told);
         self.stretch_seen.retain(|id, _| stretched_ids.contains(id));
         for note in notes {
             self.app.notify(Kind::Error, note);
@@ -14882,13 +14981,12 @@ impl DesktopApp {
                 // stand-ins while either is owed - so a view move redraws a
                 // quantized take as it plays. See `clip_audio`.
                 let resolved = clip_audio(clip, &path, decoded, &self.stretch_cache);
-                clip_infos.push(clip_picture(
-                    clip,
-                    &resolved.audio,
-                    rate,
-                    Some(wave_view),
-                    resolved.stand_in,
-                ));
+                // And what a Melody made of it, if it was placed with that.
+                let (audio, stand_in) = match self.melody.shown(clip, &path, &decoded.clip) {
+                    Some(sung) => (sung, None),
+                    None => (resolved.audio, resolved.stand_in),
+                };
+                clip_infos.push(clip_picture(clip, &audio, rate, Some(wave_view), stand_in));
             }
         }
         self.app.set_clip_infos(clip_infos);
@@ -15486,6 +15584,7 @@ impl DesktopApp {
             // Heard seconds per second of the warp's render. See `heard_ratio`.
             let r = heard_ratio(&a.clip);
             let found = self.attacks_of(&path, &decoded, ask.sensitivity, &files);
+            let found = self.melody.where_moved(&a.clip, &path, &decoded, found);
             let map = quantize_map(&found, decoded.rate, decoded.seconds(), &a.clip, &q);
             // **An attack is FOUND in the file and DRAWN over what the clip
             // plays**, and those are two different timelines the moment a
@@ -15576,6 +15675,7 @@ impl DesktopApp {
         };
         let files = self.asked_files(ask);
         let found = self.attacks_of(&path, &decoded, ask.sensitivity, &files);
+        let found = self.melody.where_moved(&clip, &path, &decoded, found);
         let map = quantize_map(&found, decoded.rate, decoded.seconds(), &clip, &q);
         // What the receipt counts: the attacks the clip PLAYS, not every
         // one in its file. See `played_attacks`.
@@ -15593,6 +15693,14 @@ impl DesktopApp {
         // it (`warp_anchors`) rather than applying it to other audio.
         self.app.set_clip_warp_with_fit(id, map, ask.fit.clone(), decoded.rate);
         (moved, played)
+    }
+
+    /// **The Melody edits of these clips, or of every clip**, as the desk
+    /// plays them. A clip not listened to yet is listened to first.
+    #[cfg(feature = "recorder")]
+    fn melody_book(&mut self, only: Option<&[u64]>) -> crate::melody_host::Songbook {
+        let rate = self.recorder.engine.as_ref().map_or(48_000, |e| e.output().sample_rate);
+        self.melody.songbook(&self.app, only, &self.track_cache, rate)
     }
 
     /// Bring each clip up so its loudest point sits just under full scale.
@@ -15619,6 +15727,7 @@ impl DesktopApp {
             .iter()
             .map(|(k, d)| (k.clone(), Arc::clone(&d.clip)))
             .collect();
+        let book = self.melody_book(Some(ids));
         let mut done = 0usize;
         let mut silent = 0usize;
         for clip in doc.clips.iter().filter(|c| ids.contains(&c.id)) {
@@ -15629,7 +15738,7 @@ impl DesktopApp {
             let Some(decoded) = self.track_cache.get(&path).map(|d| Arc::clone(&d.clip)) else {
                 continue;
             };
-            let peak = played_peak(clip, decoded, &path, &mut renders);
+            let peak = played_peak(clip, decoded, &path, &mut renders, book.of(clip.id));
             // **Silence has no peak to normalise to.** Dividing by it is an
             // infinite gain on a clip that would still be silent, and the
             // honest answer is to say so rather than to multiply nothing by
@@ -15752,6 +15861,7 @@ impl DesktopApp {
         // clips are still in the template - and the weld goes into this
         // project's own `media/`, below, once the door has made it real.
         let clip_doc = self.app.clip_doc().unwrap_or_else(|| doc_path.clone());
+        let book = self.melody_book(Some(ids));
         for clip in &picked {
             let path = tangent_ui::arrangement::Arrangement::resolve(&clip_doc, &clip.path);
             let decoded = match self.track_cache.get(&path) {
@@ -15772,7 +15882,7 @@ impl DesktopApp {
                     }
                 },
             };
-            let audio = stretched_clip_audio(clip, decoded, &path, &mut renders);
+            let audio = stretched_clip_audio(clip, decoded, &path, &mut renders, book.of(clip.id));
             placed.extend(audio_clip_passes(clip, &audio, f64::from(rate), clip.gain as f32));
         }
         // The earliest clip's head is the file's first frame; the last pass's
@@ -15839,6 +15949,9 @@ impl DesktopApp {
                 start_s,
                 len_s: (to - from) as f64 / f64::from(rate),
                 name: format!("{} glued", first.name),
+                // The weld holds what Melody did to its sources, and the
+                // track's own settings may not do it a second time.
+                melody: crate::melody_host::baked(&picked, &book, rate),
             },
         );
         self.app.notify(
@@ -17198,6 +17311,8 @@ impl DesktopApp {
                 self.refused_why.clear();
                 // Anything the crew is still decoding is at the OLD rate.
                 self.pool.invalidate();
+                // And what Melody's crew is listening to is the old decodes.
+                self.melody.stop_listening();
                 self.warm.clear();
                 self.stretch_seen.clear();
                 // **Owed, not done here.** Both caches were just emptied, so
@@ -22363,6 +22478,8 @@ impl DesktopApp {
             pool: DecodePool::new(),
             #[cfg(feature = "recorder")]
             stretch_seen: std::collections::HashMap::new(),
+            #[cfg(feature = "recorder")]
+            melody: crate::melody_host::MelodyHost::default(),
             scope_buf: Vec::new(),
             tap_buf: Vec::new(),
             #[cfg(feature = "recorder")]
@@ -24059,6 +24176,9 @@ enum Chore {
     /// Weld audio clips into one - see `glue_audio_clips`. A decode, perhaps
     /// a warp or stretch render, a mix and a file write, all on this thread.
     GlueAudio(Vec<u64>),
+    /// Measure clips a Melody is still working on, which listens to them and
+    /// renders them first. See `normalize_clips`.
+    NormalizeClips(Vec<u64>),
     /// The realtime pass landed: copy it out, run the format pass, say where.
     /// `landed` is where each of its stems is now (`land_stems`), and
     /// `delivery` the pass's own (`Bounce::delivery`).
@@ -24216,12 +24336,22 @@ pub(crate) struct Decoded {
 impl Decoded {
     /// Wrap a fresh decode and build its picture: a pass over the samples,
     /// which is the worker's job — or the inline fallback's, once.
-    fn of(clip: tangent_record::decode::Clip) -> Self {
+    pub(crate) fn of(clip: tangent_record::decode::Clip) -> Self {
         let peaks = tangent_ui::peaks::Peaks::build(&clip.samples, 2, clip.rate).shared();
         Decoded {
             clip: Arc::new(clip),
             peaks,
         }
+    }
+
+    /// The same, around a render that is already shared.
+    pub(crate) fn around(clip: Arc<tangent_record::decode::Clip>) -> Self {
+        let peaks = tangent_ui::peaks::Peaks::build(&clip.samples, 2, clip.rate).shared();
+        Decoded { clip, peaks }
+    }
+
+    pub(crate) fn audio(&self) -> &Arc<tangent_record::decode::Clip> {
+        &self.clip
     }
 }
 
@@ -24231,9 +24361,11 @@ impl Decoded {
 /// the decode's rate)` - see [`warp_plan`], whose third field starts `warp:`
 /// and so can never equal a mode key. `warped_clip_audio` takes its key from
 /// `warp_plan`, so there is one spelling of it, and `warp_sig` and the
-/// decode's rate between them name every input of the render.
+/// decode's rate between them name every input of the render. A render of a
+/// voice Tangent Melody has moved says so at the end of the third field, and
+/// the pitch stage alone is `(file, -1, that)` - see `melody_host::tagged`.
 #[cfg(feature = "recorder")]
-type StretchKey = (std::path::PathBuf, i64, String);
+pub(crate) type StretchKey = (std::path::PathBuf, i64, String);
 
 /// The decoder the pool runs, `(path, rate) -> Clip`. Injectable so the
 /// pool's tests need neither a file nor a child.
@@ -24936,6 +25068,7 @@ impl DesktopApp {
             }
             Chore::WriteExport => self.write_export(),
             Chore::GlueAudio(ids) => self.glue_audio_clips(&ids),
+            Chore::NormalizeClips(ids) => self.normalize_clips(&ids),
             Chore::FinishFreeze => self.finish_freeze(),
             Chore::RescanPlugins => self.rescan_plugins(),
             Chore::SaveCopy(path) => {
@@ -27644,7 +27777,7 @@ mod tests {
             ..Default::default()
         };
         let mut renders = std::collections::HashMap::new();
-        let out = stretched_clip_audio(&nan, Arc::clone(&short), std::path::Path::new("short.wav"), &mut renders);
+        let out = stretched_clip_audio(&nan, Arc::clone(&short), std::path::Path::new("short.wav"), &mut renders, None);
         assert!(Arc::ptr_eq(&out, &short), "a stretch that is not a number was rendered, not refused");
         let frames = tangent_record::decode::MAX_FRAMES / 4 + 1;
         let decoded = Arc::new(tangent_record::decode::Clip {
@@ -27662,7 +27795,7 @@ mod tests {
         let path = std::path::Path::new("long.wav");
         assert!(stretch_over_ceiling(frames, clip.stretch), "the fixture is under the ceiling");
         let mut cache = std::collections::HashMap::new();
-        let out = stretched_clip_audio(&clip, Arc::clone(&decoded), path, &mut cache);
+        let out = stretched_clip_audio(&clip, Arc::clone(&decoded), path, &mut cache, None);
         assert!(
             Arc::ptr_eq(&out, &decoded),
             "the export and glue stretched past the ceiling that playback refuses"
@@ -29440,7 +29573,7 @@ mod tests {
         });
         let frozen = vec![FrozenLane { lane: LANE, path: "media/frozen-03.wav".to_owned(), len_s: 0.5 }];
         let at = |rel: &str| Arrangement::resolve(&doc_path, rel);
-        let (placed, midi, unread) = export_clip_placement(&doc, &frozen, RATE, at);
+        let (placed, midi, unread) = export_clip_placement(&doc, &frozen, RATE, &Default::default(), at);
 
         // Rendered as the export renders it, the mask as `publish_routes` gives it.
         let mut e = Engine::offline(RATE, Timebase::new()).expect("offline");
@@ -29473,7 +29606,7 @@ mod tests {
 
         // A frozen file that cannot be read: the lane is silent, as live.
         let gone = vec![FrozenLane { lane: LANE, path: "media/gone.wav".to_owned(), len_s: 0.5 }];
-        let (placed, _, unread) = export_clip_placement(&doc, &gone, RATE, at);
+        let (placed, _, unread) = export_clip_placement(&doc, &gone, RATE, &Default::default(), at);
         let _ = std::fs::remove_dir_all(&dir);
         assert!(!placed.iter().any(|p| p.strip == LANE), "a lane whose frozen file is gone played its own clips");
         assert!(unread.iter().any(|w| w.contains("frozen file")), "a frozen file that is gone said nothing");
@@ -29500,7 +29633,7 @@ mod tests {
         let at = bridge.find("pub fn full_build_with(").expect("full_build_with");
         let render = &bridge[at..at + bridge[at..].find("\n}\n").expect("its end")];
         assert!(
-            render.contains("export_clip_placement(app.arrangement(), &app.frozen_lanes(), rate, |rel| {"),
+            render.contains("export_clip_placement(app.arrangement(), &app.frozen_lanes(), rate, &book, |rel| {"),
             "the export does not place its clips through `export_clip_placement`, frozen lanes and all"
         );
         let at = bridge.find("fn plan_inputs(").expect("plan_inputs");
@@ -30368,7 +30501,7 @@ mod tests {
         let body = &src[at..at + src[at..].find("\n    }\n").expect("its end")];
         for road in [
             "self.track_cache.get(&path)",
-            "stretched_clip_audio(clip, decoded, &path, &mut renders)",
+            "stretched_clip_audio(clip, decoded, &path, &mut renders, book.of(clip.id))",
             "audio_clip_passes(clip, &audio, f64::from(rate), clip.gain as f32)",
             "render_placed_span(&placed, lane, from, to,",
             "format: tangent_record::wav::SampleFormat::Float32",
@@ -31596,7 +31729,7 @@ mod tests {
             Arc::new(tangent_record::decode::Clip { samples: s, rate, source: path.clone() })
         };
         let peak = |clip: &tangent_ui::arrangement::ArrClip, hit_s: f64| {
-            played_peak(clip, file(hit_s), &path, &mut std::collections::HashMap::new())
+            played_peak(clip, file(hit_s), &path, &mut std::collections::HashMap::new(), None)
         };
         let take = tangent_ui::arrangement::ArrClip {
             kind: tangent_ui::arrangement::ClipKind::Audio,
@@ -32879,7 +33012,7 @@ mod tests {
         };
         for rate in [48_000u32, 44_100, 96_000] {
             let mut cache = std::collections::HashMap::new();
-            let out = warped_clip_audio(&clip, clicks(rate), std::path::Path::new("t.wav"), &mut cache);
+            let out = warped_clip_audio(&clip, clicks(rate), std::path::Path::new("t.wav"), &mut cache, "");
             let got = hits(&*out);
             assert_eq!(got.len(), 3, "at {rate} Hz the render holds {got:?}");
             for (want, at) in [0.5f64, 1.05, 1.5].iter().zip(&got) {
@@ -33016,6 +33149,7 @@ mod tests {
             Arc::clone(&decoded),
             std::path::Path::new("a.wav"),
             &mut cache,
+            None,
         );
         assert!(
             (got.seconds() - 4.0).abs() < 1.0e-9,
@@ -33037,6 +33171,7 @@ mod tests {
             Arc::clone(&decoded),
             std::path::Path::new("a.wav"),
             &mut cache,
+            None,
         );
         assert!(Arc::ptr_eq(&got, &again), "the cache did not hold the copy");
         // And an unstretched clip passes through untouched.
@@ -33050,6 +33185,7 @@ mod tests {
             Arc::clone(&decoded),
             std::path::Path::new("a.wav"),
             &mut cache,
+            None,
         );
         assert!(Arc::ptr_eq(&decoded, &through));
     }

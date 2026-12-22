@@ -40737,10 +40737,10 @@ mod tests {
     fn every_suite_unit_loads_into_a_bay_and_answers_its_lanes() {
         use crate::builtin_fx::{
             AMP_PATH, BITCRUSH_PATH, CHORUS_PATH, COMP_PATH, DENOISE_PATH, DRIVE_PATH, ECHO_PATH,
-            EQ_PATH, HWINSERT_PATH, IMAGER_PATH, IR_PATH, PLATE_PATH, TAPE_PATH, TREM_PATH, WAH_PATH,
+            EQ_PATH, HWINSERT_PATH, IMAGER_PATH, IR_PATH, MELODY_PATH, PLATE_PATH, TAPE_PATH, TREM_PATH, WAH_PATH,
         };
         let mut e = Engine::offline(48_000, Timebase::new()).expect("offline");
-        let cases: [(&str, &str, usize); 15] = [
+        let cases: [(&str, &str, usize); 16] = [
             // Five bands of five knobs. Was 15 when the face showed three;
             // the two extra bands were APPENDED at ids 15..25, so this number
             // going UP is the whole change and this number going DOWN would
@@ -40764,6 +40764,8 @@ mod tests {
             // Two trims, the mix and the polarity; the jacks are state, not
             // lanes.
             (HWINSERT_PATH, "Tangent Insert", 4),
+            // Its macros are the document's, not lanes.
+            (MELODY_PATH, "Tangent Melody", 0),
         ];
         for (i, (path, class, lanes)) in cases.iter().enumerate() {
             // One per seat, bay 0 — four different racks holding the whole
@@ -40805,6 +40807,22 @@ mod tests {
         assert_eq!(flat.len(), through.len());
         for (i, (a, b)) in flat.iter().zip(&through).enumerate() {
             assert_eq!(a.to_bits(), b.to_bits(), "sample {i}: {a} flat, {b} through the EQ");
+        }
+    }
+
+    /// **Tangent Melody's bay is a wire through the real rack**, whatever its
+    /// track's macros say: what it changes is the audio the clips are placed
+    /// with. No latency, so seating one moves nothing else on the desk.
+    #[test]
+    fn a_melody_is_a_null_through_the_master_rack() {
+        use crate::builtin_fx::{spec_for, MELODY_PATH};
+        assert_eq!(spec_for(MELODY_PATH).expect("a unit").create(48_000.0, &[]).latency(), 0);
+        let flat = drums_through_master_bay(None);
+        let through = drums_through_master_bay(Some((MELODY_PATH, None)));
+        assert!(flat.iter().any(|s| s.abs() > 0.001), "the fixture made no sound");
+        assert_eq!(flat.len(), through.len());
+        for (i, (a, b)) in flat.iter().zip(&through).enumerate() {
+            assert_eq!(a.to_bits(), b.to_bits(), "sample {i}: {a} flat, {b} through the Melody");
         }
     }
 
@@ -63142,7 +63160,7 @@ mod rolling_from_a_standstill {
                 .collect(),
             ..Default::default()
         });
-        let (_, midi, unread) = crate::desktop::export_clip_placement(&doc, &[], RATE, |rel: &str| PathBuf::from(rel));
+        let (_, midi, unread) = crate::desktop::export_clip_placement(&doc, &[], RATE, &Default::default(), |rel: &str| PathBuf::from(rel));
         assert!(unread.is_empty(), "{unread:?}");
         assert_eq!(midi.len(), 1, "the item was not scheduled");
         midi

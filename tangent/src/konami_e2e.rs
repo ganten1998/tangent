@@ -479,7 +479,7 @@ fn furnish_live(app: &TangentApp, e: &mut Engine, p: &mut Bridge, ids: &[TrackId
         }
     }
     let doc = app.clip_doc().expect("a project");
-    let (placed, midi, unread) = crate::desktop::export_clip_placement(app.arrangement(), &app.frozen_lanes(), RATE, |rel| {
+    let (placed, midi, unread) = crate::desktop::export_clip_placement(app.arrangement(), &app.frozen_lanes(), RATE, &Default::default(), |rel| {
         tangent_ui::arrangement::Arrangement::resolve(&doc, rel)
     });
     assert!(unread.is_empty(), "the live engine could not read {unread:?}");

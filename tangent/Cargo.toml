@@ -36,7 +36,7 @@ mp3 = ["dep:mp3lame-encoder"]
 # Steinberg ASIO for the Windows build: the industry's low-latency door.
 # Needs CPAL_ASIO_DIR pointing at the SDK at build time.
 asio = ["cpal/asio", "tangent-record?/asio"]
-recorder = ["dep:tangent-record", "dep:tangent-host", "dep:cpal", "dep:rtrb", "dep:unicode-normalization"]
+recorder = ["dep:tangent-record", "dep:tangent-host", "dep:tangent-melody", "dep:cpal", "dep:rtrb", "dep:unicode-normalization"]
 
 [dependencies]
 # The GUI always enables the engine's `learning` feature — the re-ranker is a
@@ -52,6 +52,9 @@ tangent-core = { path = "../tangent-core", features = ["learning", "license"] }
 # genuinely belongs to a desktop binary: the window, the MIDI device, the
 # single-instance lock, the CLI.
 tangent-ui = { path = "../tangent-ui" }
+# Tangent Melody's listening, plan and pitch render: plain arithmetic on
+# slices, no device and no window. `melody_host` runs it off the audio thread.
+tangent-melody = { path = "../tangent-melody", optional = true }
 # The recorder and the plugin host. Platform-owning by design, so they live here
 # and NEVER in tangent-ui — see docs/RECORDER-PLAN.md §2.
 #
@@ -141,6 +144,8 @@ ttf-parser = "0.25"
 # supporter fixture is signed by a test-only key that no shipped build
 # accepts, and the same check proves none carries it.
 tangent-core = { path = "../tangent-core", features = ["test-home", "test-keyring"] }
+# The synthetic singer, whose every note comes with an answer key.
+tangent-melody = { path = "../tangent-melody", features = ["synth"] }
 # One `#[ignore]` probe measures what the per-frame home lookups cost before
 # they were cached, and that "before" is `dirs::home_dir` itself. Tests only.
 dirs = "6"

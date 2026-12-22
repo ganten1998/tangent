@@ -3537,6 +3537,7 @@ dependencies = [
  "serde_json",
  "tangent-core",
  "tangent-host",
+ "tangent-melody",
  "tangent-record",
  "tangent-ui",
  "ttf-parser",

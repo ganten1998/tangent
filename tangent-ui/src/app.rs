@@ -3029,6 +3029,9 @@ struct TrackCopy {
     input: String,
     inserts: Vec<String>,
     clips: Vec<crate::arrangement::ArrClip>,
+    /// **Its Melody's macros**, which the song keeps by track and not in the
+    /// clips: a paste without them plays the copied clips at other notes.
+    melody: tangent_melody::model::TrackMacros,
     /// **The drum kit, when the track has one**, so the paste makes a full
     /// instance rather than a lane that merely looks like one.
     ///
@@ -13492,6 +13495,7 @@ impl TangentApp {
                 .filter(|c| c.lane == n)
                 .cloned()
                 .collect(),
+            melody: crate::melody::macros(&crate::melody::doc(&self.arrangement), self.track_id_at(n)),
             // Only when there is one to take. A lane with no pads on it
             // copies `None` and the paste leaves the destination's kit
             // alone, which matters because every lane HAS a kit document
@@ -13640,6 +13644,24 @@ impl TangentApp {
         self.commit_undo_moment();
     }
 
+    /// Give row `into` a copied track's Melody macros, in place of whatever its
+    /// id had written. `false` when they were the same already, or when a newer
+    /// build wrote the song's: those are not written over.
+    fn paste_melody_macros(&mut self, into: usize, macros: &tangent_melody::model::TrackMacros) -> bool {
+        use crate::melody;
+        let entry = self.arrangement.extra.get(melody::KEY);
+        if melody::is_newer(entry, entry.and_then(tangent_melody::model::MelodyDoc::from_value).is_some()) {
+            return false;
+        }
+        let (mut doc, id) = (melody::doc(&self.arrangement), self.track_id_at(into));
+        if melody::macros(&doc, id) == *macros {
+            return false;
+        }
+        doc.tracks.insert(id.to_string(), macros.clone());
+        melody::set_doc(&mut self.arrangement, &doc);
+        true
+    }
+
     fn paste_track_inner(&mut self, into: usize, copy: TrackCopy) {
         // Moves a fact the desk index reads; see `desk_index_dirty`.
         self.desk_index_dirty();
@@ -13703,7 +13725,8 @@ impl TangentApp {
             c.lane = into;
             self.arrangement.add_clip(c);
         }
-        if !copy.clips.is_empty() {
+        let tuned = self.paste_melody_macros(into, &copy.melody);
+        if tuned || !copy.clips.is_empty() {
             self.arr_save_edits();
         }
         // **Its automation, re-laned**, and in place of whatever the lane
@@ -19876,7 +19899,7 @@ fn matches_stock(d: &crate::arrangement::DeskSnap, shipped: &[(usize, &str)]) ->
         };
         self.arrangement.clips.retain(|c| !ids.contains(&c.id));
         let len_s = glued.len_s.max(0.05);
-        self.arrangement.add_clip(crate::arrangement::ArrClip {
+        let mut clip = crate::arrangement::ArrClip {
             kind: crate::arrangement::ClipKind::Audio,
             notes: Vec::new(),
             pedal: Vec::new(),
@@ -19900,7 +19923,9 @@ fn matches_stock(d: &crate::arrangement::DeskSnap, shipped: &[(usize, &str)]) ->
             warp_rate: 0,
             gain: 1.0,
             extra: Default::default(),
-        });
+        };
+        crate::melody::set_edits(&mut clip, glued.melody.as_ref());
+        self.arrangement.add_clip(clip);
         self.arr_multi.clear();
         self.arr_selected = None;
         self.arr_save_edits();
@@ -69374,6 +69399,13 @@ mod tests {
                 start_s: 1.0,
                 len_s: 5.0,
                 name: "C1 glued".into(),
+                melody: Some(tangent_melody::model::ClipEdits {
+                    v: tangent_melody::model::EDITS_V,
+                    rate: 48_000,
+                    algo: tangent_melody::ALGO,
+                    notes: Vec::new(),
+                    baked: true,
+                }),
             },
         );
         let ids: Vec<u64> = app.arrangement.clips.iter().map(|c| c.id).collect();
@@ -69387,6 +69419,9 @@ mod tests {
             .expect("no glued clip");
         assert_eq!((g.kind, g.lane), (ClipKind::Audio, 3));
         assert_eq!((g.start_s, g.len_s, g.loop_s, g.offset_s), (1.0, 5.0, 5.0, 0.0));
+        // What the host says the file holds goes with the clip, or the
+        // track's Melody would tune the tuned voice again.
+        assert!(crate::melody::edits(g).is_some_and(|e| e.baked), "the weld lost its Melody entry");
         assert_eq!((g.fade_in_s, g.fade_out_s, g.gain, g.stretch), (0.0, 0.0, 1.0, 1.0));
         assert!(g.warp.is_empty() && g.stretch_mode.is_empty());
         assert_eq!(g.anchor, Anchor::Beat, "the sources' shared anchor was dropped");
@@ -96437,6 +96472,7 @@ mod lane_refs_tests {
         ("clip_infos", Exempt("clip pictures, by clip id")),
         ("melody_heard", Exempt("what the host heard in a clip, by clip id")),
         ("clip_marks", Exempt("attack marks, by clip id")),
+        ("melody_heard", Exempt("what Melody heard, by clip id")),
         ("file_request", Exempt("a file panel request")),
         ("browsed_file", Exempt("a browsed file")),
         ("browsed_dir", Exempt("a browsed folder")),
@@ -96704,3 +96740,9 @@ mod bus_tests;
 #[cfg(test)]
 #[path = "app_arrange_tests.rs"]
 mod arrange_tests;
+
+/// A clip Tangent Melody has tuned, under every gesture that cuts, copies or
+/// moves a clip.
+#[cfg(test)]
+#[path = "app_melody_gesture_tests.rs"]
+mod melody_gesture_tests;

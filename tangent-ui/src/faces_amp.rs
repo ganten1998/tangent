@@ -377,6 +377,7 @@ pub fn hue_of(path: &str) -> Option<Color32> {
         "@tangent-bitcrush" => rgb(0xd0, 0x4a, 0x6c),
         "@tangent-insert" => rgb(0x5e, 0x74, 0x80),
         "@tangent-amp" => rgb(0x4c, 0x4c, 0x54),
+        "@tangent-melody" => rgb(0x2e, 0x86, 0x6e),
         _ => None,
     }
 }

@@ -19912,6 +19912,7 @@ at: None,
                         "Tangent IR (Experimental)",
                         "Tangent Bitcrush",
                         "Tangent Insert",
+                        "Tangent Melody",
                         "analog lab v",
                         "Grand 8",
                         "Vital"
@@ -19928,12 +19929,12 @@ at: None,
                     .iter()
                     .filter(|p| !is_builtin(&p.path))
                     .all(|p| p.vendor.is_empty()));
-                // Twenty-one, not one: the house shelf took the first
-                // twenty rows (the five instruments and the fifteen-unit
+                // Twenty-two, not one: the house shelf took the first
+                // twenty-one rows (the five instruments and the sixteen-unit
                 // suite) and the number is derived from those two lists so
                 // the next instrument moves it rather than breaking it.
                 let shelf = INSTRUMENT_ROWS.len() + crate::faces::SUITE_UNITS.len();
-                assert_eq!(shelf, 20);
+                assert_eq!(shelf, 21);
                 assert_eq!(*selected, Some(shelf + 1), "it did not open on what is loaded");
                 assert_eq!(current.as_deref(), Some(loaded.as_str()));
                 assert!(filter.is_empty() && *focus);
