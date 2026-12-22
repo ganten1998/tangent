@@ -2713,6 +2713,23 @@ fn draw_ir_menu(
 
 // ── the analyzer ────────────────────────────────────────────────────────────
 
+/// Where the analyzer rests.
+const FLOOR_DB: f32 = -90.0;
+
+/// The analyzer with nothing to hear: every point a frame's fall nearer the
+/// floor. All of it, for a face the tap is not on, and the first half of
+/// [`analyzer_tick`] for the one it is.
+pub fn analyzer_fall(held_db: &mut Vec<f32>, dt: f32) {
+    if held_db.len() != face::CURVE_POINTS {
+        held_db.clear();
+        held_db.resize(face::CURVE_POINTS, FLOOR_DB);
+    }
+    let decay = 20.0 * dt.clamp(0.0, 0.25);
+    for v in held_db.iter_mut() {
+        *v = (*v - decay).max(FLOOR_DB);
+    }
+}
+
 /// Update a peak-held spectrum from the tap ring, on the kit's log grid.
 ///
 /// A ~43 Hz-resolution Hann window at 48 k: coarse under 100 Hz and honest
@@ -2726,15 +2743,7 @@ pub fn analyzer_tick(
     dt: f32,
 ) {
     const N: usize = 2048;
-    const FLOOR_DB: f32 = -90.0;
-    if held_db.len() != face::CURVE_POINTS {
-        held_db.clear();
-        held_db.resize(face::CURVE_POINTS, FLOOR_DB);
-    }
-    let decay = 20.0 * dt.clamp(0.0, 0.25);
-    for v in held_db.iter_mut() {
-        *v = (*v - decay).max(FLOOR_DB);
-    }
+    analyzer_fall(held_db, dt);
     if ring.frames() < N {
         return;
     }

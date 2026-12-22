@@ -1403,7 +1403,7 @@ mod tests {
     /// window's, which hears nothing while this one has the focus.
     ///
     /// Revert check, performed: with the general section left whole, the card
-    /// offered Tab, B, F, A, Z and C-R in a window where all of them are dead.
+    /// offered A, B, F, F6 and Tab in a window where all of them are dead.
     #[test]
     fn the_editor_windows_card_lists_only_what_that_window_hears() {
         let gates = Gates {

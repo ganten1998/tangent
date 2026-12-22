@@ -40,8 +40,11 @@
 //! * **It asks for no frames**: the one reveal pass a newborn window needs is
 //!   `shell::surface`'s, and nothing here asks for another.
 //!
-//! Nothing here names a client. The drumpad is the first; the MIDI editor,
-//! Melody's editor and the plugin faces are meant to follow by the same road.
+//! Nothing here names a client. The drumpad was the first and the MIDI editor
+//! the second, and Melody's editor is meant to follow by the same road. The
+//! plugin faces ask [`allowed`] and keep the dialogs' own road, because a
+//! face floats and wears a bar and a window from here does neither
+//! (`docs/design/detached-windows.md`).
 
 use crate::host::Caps;
 use crate::shell::{SurfaceSpec, SurfaceTier};

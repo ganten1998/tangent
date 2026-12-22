@@ -5513,6 +5513,59 @@ pub struct Placement {
     /// is the empty one, and an empty surface id is a window egui would
     /// happily give its own identity to.
     pub surface: Option<&'static str>,
+    /// **A plugin face's window of its own**, or `None` for a window that
+    /// shares its surface with whatever stood in the slot before it. Stamped
+    /// by the app for faces only, and only where windows are allowed; see
+    /// `TangentApp::parked_faces`.
+    pub own: Option<FaceWindow>,
+}
+
+/// One of several plugin faces open at once: which window it is, and how it
+/// is to behave this frame.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FaceWindow {
+    /// The window's number, for as long as it is up. Joined to the surface's
+    /// name, so no two faces in one frame are one window, and a face keeps
+    /// its window when it is handed between the slot and the ones parked
+    /// beside it, or follows its unit to another bay.
+    pub number: u64,
+    /// How many steps down and right of the usual place it is born, so a
+    /// second face does not open exactly over the first.
+    pub step: u8,
+    /// A question is up: the face is drawn, and answers nothing.
+    pub held: bool,
+}
+
+/// What a face's own window saw on the pass it was last drawn.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct FaceSeen {
+    pub focused: bool,
+    pub pressed: bool,
+}
+
+/// How far each step of [`FaceWindow::step`] is, in points: a bar's height
+/// and a little, so the title of the window underneath can be read.
+const FACE_STEP: f32 = 28.0;
+
+fn face_seen_id(base: &str, number: u64) -> egui::Id {
+    egui::Id::new((base, number, "face-seen"))
+}
+
+/// What the face window `number` saw on this pass, `stacked` for the one
+/// standing over an amp face.
+pub fn face_seen(ctx: &egui::Context, stacked: bool, number: u64) -> FaceSeen {
+    let base = if stacked { PEDAL_ID } else { DIALOG_ID };
+    ctx.memory(|m| m.data.get_temp(face_seen_id(base, number))).unwrap_or_default()
+}
+
+/// Where the desk's face window `number` was born, or `None` when it was not
+/// drawn on this pass or the last. For the tests of several faces at once.
+#[cfg(test)]
+pub(crate) fn face_window_place(ctx: &egui::Context, number: u64) -> Option<Option<Pos2>> {
+    let slot = egui::Id::new((format!("{DIALOG_ID}-face-{number}").as_str(), "geometry"));
+    ctx.memory(|m| m.data.get_temp::<Held>(slot))
+        .filter(|h| ctx.cumulative_pass_nr().saturating_sub(h.pass) <= 1)
+        .map(|h| h.pos)
 }
 
 impl Placement {
@@ -5547,9 +5600,10 @@ impl Placement {
         // few points down and right of the hand, the way every menu on this
         // desk hangs off what opened it, and clamped like any other so a
         // press near the screen's edge does not push it off.
+        let step = Vec2::splat(self.own.map_or(0.0, |w| FACE_STEP * f32::from(w.step)));
         if let (Some(at), Some(parent)) = (self.at, parent) {
             return Some(clamp_into(
-                parent.min + at.to_vec2() + Vec2::new(6.0, 6.0),
+                parent.min + at.to_vec2() + Vec2::new(6.0, 6.0) + step,
                 size,
                 screen,
             ));
@@ -5559,7 +5613,7 @@ impl Placement {
             (None, Some(screen)) => screen.center(),
             (None, None) => return None,
         };
-        Some(clamp_into(centre - size * 0.5, size, screen))
+        Some(clamp_into(centre - size * 0.5 + step, size, screen))
     }
 
     /// **The display the parent is on, in the coordinates the parent is
@@ -5893,7 +5947,10 @@ fn show_dialog_viewport(
     // The one place either id is spelled. `surface` is `None` for every
     // window but the stacked one; see [`Placement::surface`] for why it
     // arrives this way and not as an argument.
-    let id = placement.surface.unwrap_or(DIALOG_ID);
+    let base = placement.surface.unwrap_or(DIALOG_ID);
+    let own = placement.own.map(|w| format!("{base}-face-{}", w.number));
+    let id = own.as_deref().unwrap_or(base);
+    let held = placement.own.is_some_and(|w| w.held);
     let (size, pos) = held_geometry(ctx, id, title, placement, size);
     let spec = crate::shell::SurfaceSpec {
         id,
@@ -5938,9 +5995,21 @@ fn show_dialog_viewport(
         // the comment above `pos` warns about.
         window_type: Some(egui::X11WindowType::Dialog),
         chrome: placement.chrome,
+        // The question has the keys while it is up; the cross still closes.
+        escape_closes: !held,
         ..Default::default()
     };
     let report = crate::shell::surface(ctx, placement.caps, &spec, &mut |ui, want_close| {
+        if let Some(w) = placement.own {
+            let seen = ui.input(|i| FaceSeen {
+                focused: i.viewport().focused == Some(true),
+                pressed: i.pointer.any_pressed(),
+            });
+            ui.ctx().memory_mut(|m| m.data.insert_temp(face_seen_id(base, w.number), seen));
+        }
+        if held {
+            ui.disable();
+        }
         if inline {
             ui.painter()
                 .rect_filled(ui.max_rect(), 4.0, ui.style().visuals.window_fill);
@@ -5970,6 +6039,11 @@ fn show_dialog_viewport(
     let mine = !inline || dialogs_drawn_inline_now;
     result.cycle_theme = report.cycle_theme && mine;
     result.transport = report.transport && mine;
+    if held {
+        // The question's, while there is one.
+        result.cycle_theme = false;
+        result.transport = false;
+    }
     result
 }
 
@@ -16311,6 +16385,7 @@ mod tests {
             caps: crate::host::Caps::NONE,
             chrome: None,
             surface: None,
+            own: None,
         };
         let mut raw = egui::RawInput {
             screen_rect: Some(Rect::from_min_size(Pos2::ZERO, win)),
@@ -16486,6 +16561,7 @@ mod tests {
             caps: crate::host::Caps::DESKTOP,
             chrome: None,
             surface: None,
+            own: None,
         }
         .position_for(size)
         .expect("a known monitor is enough to place a dialog");
@@ -16504,6 +16580,7 @@ mod tests {
                 caps: crate::host::Caps::DESKTOP,
                 chrome: None,
                 surface: None,
+                own: None,
             }
             .position_for(size),
             None
@@ -16520,6 +16597,7 @@ mod tests {
             caps: crate::host::Caps::DESKTOP,
             chrome: None,
             surface: None,
+            own: None,
         }
         .position_for(size)
         .expect("a known parent must yield a position");
@@ -16547,6 +16625,7 @@ mod tests {
             caps: crate::host::Caps::DESKTOP,
             chrome: None,
             surface: None,
+            own: None,
         }
         .position_for(size)
         .unwrap();
@@ -16590,6 +16669,7 @@ mod tests {
                 caps: crate::host::Caps::DESKTOP,
                 chrome: None,
                 surface: None,
+                own: None,
             }
             .position_for(size)
             .unwrap()
@@ -16665,6 +16745,7 @@ mod tests {
             caps: crate::host::Caps::DESKTOP,
             chrome: None,
             surface: None,
+            own: None,
         };
         // A window on each of five displays: the primary, and one out in
         // each direction. Each window is well inside its own screen.
@@ -17102,6 +17183,7 @@ at: None,
             caps: crate::host::Caps::NONE,
             chrome: None,
             surface: None,
+            own: None,
         };
         let mut action = None;
         let _ = ctx.run(
@@ -18367,6 +18449,7 @@ at: None,
             caps: crate::host::Caps::NONE,
             chrome: None,
             surface: None,
+            own: None,
         };
         let mut action = None;
         let _ = ctx.run(
@@ -18547,6 +18630,7 @@ at: None,
             caps: crate::host::Caps::NONE,
             chrome: None,
             surface: None,
+            own: None,
         };
         let mut action = None;
         let mut shapes = Vec::new();
@@ -18988,6 +19072,7 @@ at: None,
             caps: crate::host::Caps::NONE,
             chrome: None,
             surface: None,
+            own: None,
         }
     }
 
@@ -19501,6 +19586,7 @@ at: None,
             caps,
             chrome: None,
             surface: None,
+            own: None,
         };
         let mut action = None;
         let mut painted = String::new();
@@ -19893,6 +19979,7 @@ at: None,
             caps: crate::host::Caps::NONE,
             chrome: None,
             surface: None,
+            own: None,
         };
         let held_enter = || egui::RawInput {
             screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(700.0, 520.0))),
@@ -20643,6 +20730,7 @@ at: None,
             caps: crate::host::Caps::NONE,
             chrome: None,
             surface: None,
+            own: None,
         };
         let p = crate::ports::ExportProgress {
             fraction: 0.5,
@@ -20698,6 +20786,7 @@ at: None,
             caps: crate::host::Caps::DESKTOP,
             chrome: None,
             surface: None,
+            own: None,
         };
         let big = Vec2::new(2560.0, 1400.0);
         let small = Vec2::new(1280.0, 800.0);
@@ -20796,6 +20885,7 @@ at: None,
             caps: crate::host::Caps::DESKTOP,
             chrome: None,
             surface: None,
+            own: None,
         };
         let olive = Color32::from_rgb(0x6B, 0x71, 0x3E);
         let frame = |dialog: &mut Option<Dialog>, parent: Rect| {
@@ -20902,6 +20992,7 @@ at: None,
             caps: crate::host::Caps::DESKTOP,
             chrome: None,
             surface: None,
+            own: None,
         };
         let mut welcome = Some(Dialog::Welcome {
             dont_show_again: false,
@@ -20960,6 +21051,7 @@ at: None,
             caps: crate::host::Caps::DESKTOP,
             chrome: None,
             surface: None,
+            own: None,
         };
         let olive = Color32::from_rgb(0x6B, 0x71, 0x3E);
         let frame = |dialog: &mut Option<Dialog>| {
@@ -21033,6 +21125,7 @@ at: None,
             caps: crate::host::Caps::DESKTOP,
             chrome: None,
             surface: None,
+            own: None,
         };
         let olive = Color32::from_rgb(0x6B, 0x71, 0x3E);
         let frame = |dialog: &mut Option<Dialog>, monitor: Option<Vec2>| {
@@ -21283,6 +21376,7 @@ at: None,
             caps: crate::host::Caps::DESKTOP,
             chrome: None,
             surface: None,
+            own: None,
         };
         let p = crate::ports::ExportProgress {
             fraction: 0.5,
@@ -21379,6 +21473,7 @@ at: None,
             caps: crate::host::Caps::NONE,
             chrome: None,
             surface: None,
+            own: None,
         };
         let p = crate::ports::ExportProgress {
             fraction: 0.5,
@@ -21836,6 +21931,7 @@ at: None,
             caps: crate::host::Caps::NONE,
             chrome: None,
             surface: None,
+            own: None,
         };
         let mut fills = Vec::new();
         let mut texts = Vec::new();
@@ -21948,6 +22044,7 @@ at: None,
                 caps: crate::host::Caps::NONE,
                 chrome: None,
                 surface: None,
+                own: None,
             }
         }
 
@@ -23090,6 +23187,7 @@ at: None,
             caps: crate::host::Caps::NONE,
             chrome: None,
             surface: None,
+            own: None,
         };
         let mut dialog = Some(Dialog::IrWizard { state: Box::new(state) });
         let face = Color32::from_rgb(0xE3, 0xD9, 0xBD);
@@ -24502,6 +24600,7 @@ at: None,
             caps: crate::host::Caps::NONE,
             chrome: None,
             surface: None,
+            own: None,
         };
         let face = Color32::from_rgb(0xE3, 0xD9, 0xBD);
         let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(900.0, 700.0));
@@ -24618,6 +24717,7 @@ at: None,
             caps: crate::host::Caps::NONE,
             chrome: None,
             surface: None,
+            own: None,
         };
         let face = Color32::from_rgb(0xE3, 0xD9, 0xBD);
         let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(900.0, 700.0));
@@ -24723,6 +24823,7 @@ at: None,
             caps: crate::host::Caps::NONE,
             chrome: None,
             surface: None,
+            own: None,
         };
         let face = Color32::from_rgb(0xE3, 0xD9, 0xBD);
         let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(900.0, 700.0));
@@ -25521,6 +25622,7 @@ mod keys_window_tests {
             caps: crate::host::Caps::NONE,
             chrome: None,
             surface: None,
+            own: None,
         };
         let mut dialog = Some(Dialog::KeysPatch {
             slot: 0,

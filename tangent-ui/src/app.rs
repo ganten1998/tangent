@@ -2228,6 +2228,22 @@ pub struct TangentApp {
     /// See [`PedalStack`] for the invariant that makes a second dialog slot
     /// safe in an app that writes the first one in seventy places.
     pedal_stack: Option<PedalStack>,
+    /// **The plugin faces open beside the one being worked in**, each in a
+    /// window of its own, oldest first. See [`ParkedFace`].
+    parked_faces: Vec<ParkedFace>,
+    /// Whether faces may have windows of their own this frame
+    /// (`detached::allowed`). Where they may not there is one face at a time,
+    /// in the dialog slot, as there always was, and the parked ones wait.
+    face_windows_allowed: bool,
+    /// Which window each open face is in: its bay, the window's number and
+    /// its step from the usual place (`dialogs::FaceWindow`).
+    face_windows: Vec<(crate::desk_id::SeatBay, u64, u8)>,
+    /// The next window's number. Never used twice, so a face closed and
+    /// opened again is a new window and not the old one's leftovers.
+    face_window_next: u64,
+    /// The face the dialog slot held when the last frame was done, if its bay
+    /// held a unit. What `settle_parked_faces` reads the slot against.
+    face_in_slot: Option<crate::desk_id::SeatBay>,
     /// **The DX7 patch row this app currently has SOUNDING, and the strip it
     /// is sounding on.** Appended at the END, this struct's law.
     ///
@@ -2279,6 +2295,36 @@ struct PedalStack {
     /// is handed to say the window closed; between frames it is always
     /// `Some`, and the frame tail drops the whole stack when it is not.
     dialog: Option<Dialog>,
+}
+
+/// **A plugin face open beside the one in the dialog slot**, in a window of
+/// its own, with the pedal window that stood over it if it is an amp's.
+///
+/// The slot's one face was the only one there could be: opening a second
+/// closed the first, so two plugins could not be compared or played against
+/// each other. A face is parked when another is opened or something else
+/// takes the slot, and goes back into the slot when it is focused, so
+/// everything that asks "the open face" goes on asking the slot. By the
+/// bay's identity, like the slot's own.
+struct ParkedFace {
+    /// An `InsertFace`; `None` only inside the call that draws it, whose way
+    /// of saying the window closed that is.
+    dialog: Option<Dialog>,
+    stack: Option<PedalStack>,
+}
+
+impl ParkedFace {
+    fn bay(&self) -> Option<crate::desk_id::SeatBay> {
+        match &self.dialog {
+            Some(Dialog::InsertFace { bay, .. }) => Some(*bay),
+            _ => None,
+        }
+    }
+
+    /// Its windows' contents: the face, and the pedal's over it.
+    fn dialogs(&self) -> impl Iterator<Item = &Dialog> {
+        self.dialog.iter().chain(self.stack.iter().filter_map(|st| st.dialog.as_ref()))
+    }
 }
 
 /// Pixels of wheel intent, spent in whole STEPS - the arrange lane
@@ -5043,6 +5089,11 @@ impl TangentApp {
             gesture_until: None,
             inner_size_sends: 0,
             pedal_stack: None,
+            parked_faces: Vec::new(),
+            face_windows_allowed: false,
+            face_windows: Vec::new(),
+            face_window_next: 0,
+            face_in_slot: None,
             patch_audition: None,
         };
         // The panels draw from the rendered labels, so a session that loads
@@ -13933,6 +13984,34 @@ impl TangentApp {
         self.retarget_bay_aims(&rekey);
     }
 
+    /// Every open face, wherever it stands, handed through `bay`: the
+    /// slot's, the parked ones, the pedal windows over either, and the record
+    /// of which window each is in.
+    fn reaim_faces(&mut self, bay: impl Fn(crate::desk_id::SeatBay) -> crate::desk_id::SeatBay) {
+        let face = |d: &mut Option<Dialog>| {
+            if let Some(Dialog::InsertFace { bay: at, .. }) = d.as_mut() {
+                *at = bay(*at);
+            }
+        };
+        let stack = |st: &mut Option<PedalStack>| {
+            if let Some(st) = st.as_mut() {
+                st.over = bay(st.over);
+                st.pedal = bay(st.pedal);
+                face(&mut st.dialog);
+            }
+        };
+        face(&mut self.dialog);
+        stack(&mut self.pedal_stack);
+        for p in &mut self.parked_faces {
+            face(&mut p.dialog);
+            stack(&mut p.stack);
+        }
+        for (at, _, _) in &mut self.face_windows {
+            *at = bay(*at);
+        }
+        self.face_in_slot = self.face_in_slot.map(&bay);
+    }
+
     /// **Every bay the session aims at, re-keyed by `rekey`**: the faces,
     /// the picker's landing, a copied effect, the carry, the menus, the
     /// samples on their way, the pedal window. The session's half of a row
@@ -13948,16 +14027,7 @@ impl TangentApp {
         for (sb, _) in &mut self.sampler_load {
             *sb = bay(*sb);
         }
-        if let Some(Dialog::InsertFace { bay: at, .. }) = self.dialog.as_mut() {
-            *at = bay(*at);
-        }
-        if let Some(st) = self.pedal_stack.as_mut() {
-            st.over = bay(st.over);
-            st.pedal = bay(st.pedal);
-            if let Some(Dialog::InsertFace { bay: at, .. }) = st.dialog.as_mut() {
-                *at = bay(*at);
-            }
-        }
+        self.reaim_faces(bay);
         let keys = |m: &mut HashMap<crate::desk_id::SeatBay, crate::ports::BuiltinFace>| {
             *m = std::mem::take(m).into_iter().map(|(sb, f)| (bay(sb), f)).collect();
         };
@@ -14083,6 +14153,9 @@ impl TangentApp {
         // back), and a window that vanishes when you edit the desk is a
         // thing a person can see and understand.
         self.pedal_stack = None;
+        for p in &mut self.parked_faces {
+            p.stack = None;
+        }
         // **An open key picker is drawn again from the desk as it stands**:
         // it is a plugin window, so the desk changes under it, and its list
         // labels each source by the row it stands on. Its bay and its
@@ -15195,6 +15268,7 @@ fn matches_stock(d: &crate::arrangement::DeskSnap, shipped: &[(usize, &str)]) ->
         if matches!(self.dialog, Some(Dialog::InsertFace { .. } | Dialog::InsertKeySource { .. })) {
             self.dialog = None;
         }
+        self.parked_faces.clear();
     }
 
     /// **On open, a lone base node and its control are made to agree.**
@@ -20895,10 +20969,11 @@ fn matches_stock(d: &crate::arrangement::DeskSnap, shipped: &[(usize, &str)]) ->
         if self.open_insert_on_load == Some(from) {
             self.open_insert_on_load = Some(to);
         }
-        if let Some(Dialog::InsertFace { bay, .. }) = self.dialog.as_mut() {
-            if *bay == from {
-                *bay = to;
-            }
+        // A face already standing over the bay it lands on is of the unit that
+        // was there, and there is one window to a bay.
+        if self.open_face_bays().contains(&from) {
+            self.parked_faces.retain(|p| p.bay() != Some(to));
+            self.reaim_faces(|sb| if sb == from { to } else { sb });
         }
     }
 
@@ -24189,8 +24264,8 @@ fn matches_stock(d: &crate::arrangement::DeskSnap, shipped: &[(usize, &str)]) ->
         self.request_recorder(recorder::RecorderRequest::PreviewFile(path.to_path_buf()));
     }
 
-    /// Whether a sampler's face is standing right now — in the dialog slot
-    /// or in the pedal window over it, which are the two places one can be.
+    /// Whether a sampler's face is standing right now: in the dialog slot,
+    /// in the pedal window over it, or parked beside them.
     ///
     /// Only for the audition's own quiet: see the call in `update`.
     fn sampler_face_is_open(&self) -> bool {
@@ -24204,6 +24279,7 @@ fn matches_stock(d: &crate::arrangement::DeskSnap, shipped: &[(usize, &str)]) ->
                 .as_ref()
                 .and_then(|s| s.dialog.as_ref())
                 .is_some_and(is_sampler)
+            || self.parked_faces.iter().flat_map(ParkedFace::dialogs).any(is_sampler)
     }
 
     /// Put the drumpad away, releasing whatever it holds: the pressed pad's
@@ -33046,12 +33122,13 @@ fn matches_stock(d: &crate::arrangement::DeskSnap, shipped: &[(usize, &str)]) ->
         }
     }
 
-    /// **Which built-in faces are open**, by identity: the dialog slot's and
-    /// the pedal window standing over it.
+    /// **Which built-in faces are open**, by identity: the dialog slot's, the
+    /// pedal window standing over it, and the ones parked beside them.
     pub fn open_face_bays(&self) -> Vec<crate::desk_id::SeatBay> {
         [self.dialog.as_ref(), self.pedal_stack.as_ref().and_then(|st| st.dialog.as_ref())]
             .into_iter()
             .flatten()
+            .chain(self.parked_faces.iter().flat_map(ParkedFace::dialogs))
             .filter_map(|d| match d {
                 Dialog::InsertFace { bay, .. } => Some(*bay),
                 _ => None,
@@ -33525,6 +33602,7 @@ fn matches_stock(d: &crate::arrangement::DeskSnap, shipped: &[(usize, &str)]) ->
         // Anything already out in a window comes home, or it is a surface a
         // reader cannot reach and the app cannot close.
         self.dialog = None;
+        self.parked_faces.clear();
         self.menu_state = None;
         // **Not written to disk.** A DETECTED reader changes this session
         // and nothing beyond it; only the menu row, which is somebody
@@ -35292,9 +35370,249 @@ fn matches_stock(d: &crate::arrangement::DeskSnap, shipped: &[(usize, &str)]) ->
     /// Open a suite unit's face over a bay, and aim the engine's tap at it
     /// — the analyzer and the goniometer read the tap, and arming it is
     /// also the host's cue to scan and push the unit's preset shelf.
+    ///
+    /// **Each face has a window of its own where windows are allowed**, so
+    /// the one being worked in is parked and not put away, and a face that is
+    /// up already comes to the front as it was left.
     fn open_unit_face(&mut self, sb: crate::desk_id::SeatBay) {
+        if self.face_windows_allowed {
+            if self.slot_face() == Some(sb) {
+                self.raise_dialog = true;
+            } else {
+                if self.bring_parked_face(sb) {
+                    self.raise_dialog = true;
+                    return;
+                }
+                self.park_slot_face();
+            }
+        }
         self.dialog = Some(Dialog::InsertFace { bay: sb, live: Box::default() });
         self.aim_tap(sb, true);
+    }
+
+    // ── several faces at once ───────────────────────────────────────────
+    //
+    // The dialog slot goes on meaning what it always has: the one window
+    // being worked in, which presets land on, the tap listens for and every
+    // question replaces. What is new is that a face pushed out of it is
+    // PARKED beside it and goes on being drawn, live, in its own window, and
+    // is handed back into the slot the moment it is focused or asks for
+    // anything. So nothing that reads or writes the slot had to learn that
+    // there is more than one face.
+
+    /// The bay whose face is in the dialog slot.
+    fn slot_face(&self) -> Option<crate::desk_id::SeatBay> {
+        match &self.dialog {
+            Some(Dialog::InsertFace { bay, .. }) => Some(*bay),
+            _ => None,
+        }
+    }
+
+    /// Whether a face can be drawn for `sb` at all: a unit of the suite is in
+    /// it. A face over anything else is of a unit that has gone.
+    fn bay_wears_a_face(&self, sb: crate::desk_id::SeatBay) -> bool {
+        self.plugin(sb).is_some_and(|p| crate::faces::suite_unit(p).is_some())
+    }
+
+    /// The slot's face, and the pedal window over it, set down beside the
+    /// others. The slot is left empty for whoever is about to fill it.
+    fn park_slot_face(&mut self) {
+        let Some(sb) = self.slot_face().filter(|sb| self.bay_wears_a_face(*sb)) else {
+            return;
+        };
+        self.aim_tap(sb, false);
+        self.parked_faces.push(ParkedFace {
+            dialog: self.dialog.take(),
+            stack: self.pedal_stack.take().filter(|st| st.over == sb),
+        });
+    }
+
+    /// The parked face over `sb`, back into the slot as it was left, with the
+    /// tap; the slot's own face parked in its place. Whether there was one,
+    /// and room for it: a picker in the slot is not put away for a face.
+    fn bring_parked_face(&mut self, sb: crate::desk_id::SeatBay) -> bool {
+        if self.dialog.is_some() && self.slot_face().is_none() {
+            return false;
+        }
+        let Some(at) = self.parked_faces.iter().position(|p| p.bay() == Some(sb)) else {
+            return false;
+        };
+        let p = self.parked_faces.remove(at);
+        self.park_slot_face();
+        self.dialog = p.dialog;
+        self.pedal_stack = p.stack;
+        self.aim_tap_at_slot();
+        true
+    }
+
+    /// The one insert tap, onto the face in the slot, or the pedal standing
+    /// over it, which is the nearer of the two.
+    fn aim_tap_at_slot(&mut self) {
+        let pedal = self.stacked_dialog().and_then(|d| match d {
+            Dialog::InsertFace { bay, .. } => Some(*bay),
+            _ => None,
+        });
+        if let Some(sb) = pedal.or(self.slot_face()) {
+            self.aim_tap(sb, true);
+        }
+    }
+
+    /// The window `sb`'s face is in, numbered on its first frame.
+    fn face_window(&mut self, sb: crate::desk_id::SeatBay, held: bool) -> dialogs::FaceWindow {
+        let (number, step) = match self.face_windows.iter().find(|(at, _, _)| *at == sb) {
+            Some((_, number, step)) => (*number, *step),
+            None => {
+                // The nearest place nothing stands in, round again past eight.
+                let step = (0..8).find(|n| self.face_windows.iter().all(|w| w.2 != *n)).unwrap_or(0);
+                self.face_window_next += 1;
+                self.face_windows.push((sb, self.face_window_next, step));
+                (self.face_window_next, step)
+            }
+        };
+        dialogs::FaceWindow { number, step, held }
+    }
+
+    /// **The parked faces against the desk, once a frame**, before anything
+    /// is refreshed or drawn.
+    ///
+    /// A face whose unit has left its bay goes, the slot's too. And a face
+    /// something OTHER than a face has pushed out of the slot since the last
+    /// frame (a picker for another bay, a question, a menu's window) is
+    /// parked here rather than in each of the seventy places that write the
+    /// slot. One whose own button did it is not: that happens while the
+    /// windows are being drawn, after which `face_in_slot` is taken down, and
+    /// those windows hand the slot back to the face themselves.
+    fn settle_parked_faces(&mut self, ctx: &egui::Context) {
+        self.face_windows_allowed = crate::detached::allowed(ctx, self.caps, self.reader_mode());
+        if let Some(sb) = self.face_in_slot.take() {
+            let here = self.slot_face() == Some(sb);
+            let worn = self.bay_wears_a_face(sb);
+            if here && !worn {
+                self.dialog = None;
+            } else if !here
+                && worn
+                && self.face_windows_allowed
+                && self.dialog.is_some()
+                && self.parked_faces.iter().all(|p| p.bay() != Some(sb))
+            {
+                // Not already parked by the door that displaced it
+                // (`open_unit_face`), which has aimed the tap at the new face:
+                // there is one tap, and taking it down here would take it
+                // from that one.
+                if self.slot_face().is_none() {
+                    self.aim_tap(sb, false);
+                }
+                self.parked_faces.push(ParkedFace {
+                    dialog: Some(Dialog::InsertFace { bay: sb, live: Box::default() }),
+                    stack: None,
+                });
+            }
+        }
+        // One window to a bay, and none over a bay with nothing in it.
+        let mut seen = vec![self.slot_face()];
+        let mut parked = std::mem::take(&mut self.parked_faces);
+        parked.retain(|p| {
+            let sb = p.bay();
+            let keep = sb.is_some_and(|sb| self.bay_wears_a_face(sb)) && !seen.contains(&sb);
+            seen.push(sb);
+            keep
+        });
+        self.parked_faces = parked;
+    }
+
+    /// **The parked faces, drawn and heard**, after the slot's own window.
+    ///
+    /// One that is focused, or that asks for anything, is handed into the
+    /// slot first, so its ask is answered exactly as the slot's own is; the
+    /// one it displaces is parked, in the window it is in. With a question up
+    /// they are drawn and answer nothing, and a press on one raises the
+    /// question. The slot left empty by its own window closing goes to the
+    /// last one parked.
+    fn show_parked_faces(
+        &mut self,
+        ctx: &egui::Context,
+        placement: dialogs::Placement,
+        key_forwarded: &mut Option<std::mem::Discriminant<DialogAction>>,
+    ) {
+        if !self.face_windows_allowed {
+            return;
+        }
+        let held = self.dialog.as_ref().is_some_and(Dialog::is_modal)
+            || self.stacked_dialog().is_some_and(Dialog::is_modal);
+        let face = self.panel_face();
+        let placement = dialogs::Placement { raise: false, ..placement };
+        // Every window of an embedded context reports the main window's
+        // focus, which says nothing about which of them has it.
+        let told_apart = !ctx.embed_viewports();
+        let mut focused = None;
+        for mut p in std::mem::take(&mut self.parked_faces) {
+            let Some(sb) = p.bay() else { continue };
+            let open = p.dialog.take();
+            p.dialog = self.refreshed_face(ctx, open, false);
+            let own = self.face_window(sb, held);
+            let mut asked =
+                dialogs::show(ctx, &mut p.dialog, face, dialogs::Placement { own: Some(own), ..placement });
+            let mut seen = dialogs::face_seen(ctx, false, own.number);
+            if let Some(st) = p.stack.as_mut() {
+                let open = st.dialog.take();
+                st.dialog = self.refreshed_face(ctx, open, false);
+                let own = self.face_window(st.pedal, held);
+                let more =
+                    dialogs::show_stacked(ctx, &mut st.dialog, face, dialogs::Placement { own: Some(own), ..placement });
+                asked = asked.or(more);
+                let over = dialogs::face_seen(ctx, true, own.number);
+                seen.focused |= over.focused;
+                seen.pressed |= over.pressed;
+            }
+            // Closing the pedal leaves the amp; closing the amp takes both.
+            p.stack = p.stack.filter(|st| st.dialog.is_some());
+            if held && seen.pressed {
+                self.raise_dialog = true;
+            }
+            // One press, however many windows of one context heard it.
+            let asked = asked.filter(|a| !held && *key_forwarded != Some(std::mem::discriminant(a)));
+            if p.dialog.is_none() {
+                // Closed. What it asked for on its way out is still asked.
+            } else if p.bay() != Some(sb) {
+                // A question about this face, raised from it, and the slot
+                // is where questions are asked.
+                self.park_slot_face();
+                self.dialog = p.dialog;
+                self.pedal_stack = p.stack;
+            } else {
+                self.parked_faces.push(p);
+                if told_apart && seen.focused && !held {
+                    focused = Some(sb);
+                }
+            }
+            if let Some(action) = asked {
+                if matches!(action, DialogAction::CycleTheme | DialogAction::Transport) {
+                    *key_forwarded = Some(std::mem::discriminant(&action));
+                    ctx.request_repaint();
+                } else {
+                    self.bring_parked_face(sb);
+                }
+                self.apply_dialog_action(action);
+            }
+        }
+        if let Some(sb) = focused {
+            self.bring_parked_face(sb);
+        }
+        if self.dialog.is_none() {
+            if let Some(sb) = self.parked_faces.last().and_then(ParkedFace::bay) {
+                self.bring_parked_face(sb);
+            }
+        }
+    }
+
+    /// The faces' books closed for the frame, once every window has had its
+    /// say: what the slot holds now, and the windows nobody is in any more.
+    fn close_face_books(&mut self) {
+        self.face_in_slot = self.slot_face().filter(|sb| self.bay_wears_a_face(*sb));
+        let mut open = self.open_face_bays();
+        open.extend(self.pedal_stack.iter().map(|st| st.pedal));
+        open.extend(self.parked_faces.iter().filter_map(|p| p.stack.as_ref()).map(|st| st.pedal));
+        self.face_windows.retain(|(sb, _, _)| open.contains(sb));
     }
 
     /// Aim the engine's one insert tap at a bay, or take it off, by the
@@ -35420,7 +35738,11 @@ fn matches_stock(d: &crate::arrangement::DeskSnap, shipped: &[(usize, &str)]) ->
     /// Anything that is not a face passes straight through, so no caller has
     /// to test first — an unconditional `take()` at the call site is what
     /// would quietly destroy every other dialog each frame.
-    fn refreshed_face(&mut self, ctx: &egui::Context, open: Option<Dialog>) -> Option<Dialog> {
+    ///
+    /// `tapped` says whether the engine's one insert tap may be this face's.
+    /// A parked face is not listened for, so its analyzer falls to rest and
+    /// its scope is empty rather than showing another bay's sound.
+    fn refreshed_face(&mut self, ctx: &egui::Context, open: Option<Dialog>, tapped: bool) -> Option<Dialog> {
         let Some(Dialog::InsertFace { bay: sb, mut live }) = open else {
             return open;
         };
@@ -35505,6 +35827,14 @@ fn matches_stock(d: &crate::arrangement::DeskSnap, shipped: &[(usize, &str)]) ->
             std::array::from_fn(|p| pedal_bay(owner, p).is_some_and(|pb| self.bay_bypassed(pb)))
         });
         match live.face.path.as_str() {
+            "@tangent-eq" if !tapped => {
+                let dt = ctx.input(|i| i.stable_dt);
+                crate::faces::analyzer_fall(&mut live.analyzer_db, dt);
+            }
+            "@tangent-imager" if !tapped => {
+                live.scope.clear();
+                live.correlation = 0.0;
+            }
             "@tangent-eq" => {
                 let dt = ctx.input(|i| i.stable_dt);
                 crate::faces::analyzer_tick(&self.tapring, &mut live.analyzer_db, dt);
@@ -40256,6 +40586,7 @@ fn matches_stock(d: &crate::arrangement::DeskSnap, shipped: &[(usize, &str)]) ->
                 self.caps.child_windows = !on && self.host_child_windows;
                 // Whatever is open is open in the WRONG kind of surface now.
                 self.dialog = None;
+                self.parked_faces.clear();
                 self.menu_state = None;
                 self.save_settings();
             }
@@ -46855,6 +47186,8 @@ impl TangentApp {
             // The desk's own dialog surface. `dialogs::show_stacked` stamps
             // its own; nothing here has to know either id.
             surface: None,
+            // Stamped where a face is drawn: `face_window`.
+            own: None,
             // The rect the layout was actually DRAWN into, which is centred in
             // the pane and is not the same as one anchored at its corner. With
             // a band turned off, the two differ by half the slack and dialogs
@@ -46883,6 +47216,9 @@ impl TangentApp {
         // the amp face it was opened over is still in the dialog slot, so
         // any of the seventy writers of `self.dialog` takes it down without
         // having to know it exists.
+        // The faces parked beside it first, because one of them may be the amp
+        // the pedal window belongs to.
+        self.settle_parked_faces(&ctx);
         self.settle_pedal_stack();
         // **The suite faces are LIVE.** Refresh the open one's picture from
         // the pushed data and the tap ring before it draws; land a loaded
@@ -46927,9 +47263,21 @@ impl TangentApp {
                     Some(Dialog::InsertFace { bay, live }) if live.face.path == loaded.unit => Some(*bay),
                     _ => None,
                 })
-                .or(match self.dialog {
-                    Some(Dialog::InsertFace { bay, .. }) => Some(bay),
-                    _ => None,
+                // The slot's face, unless the file is not its unit's and is
+                // that of one parked beside it, which the hand has left
+                // between asking and the answer.
+                .or_else(|| {
+                    let of = |d: Option<&Dialog>| match d {
+                        Some(Dialog::InsertFace { bay, live }) => Some((*bay, live.face.path == loaded.unit)),
+                        _ => None,
+                    };
+                    let slot = of(self.dialog.as_ref());
+                    slot.filter(|(_, its)| *its)
+                        .or_else(|| {
+                            self.parked_faces.iter().filter_map(|p| of(p.dialog.as_ref())).find(|(_, its)| *its)
+                        })
+                        .or(slot)
+                        .map(|(sb, _)| sb)
                 });
             if let Some(sb) = asked {
                 // **Every knob the face has, not only those the file names.**
@@ -47042,12 +47390,12 @@ impl TangentApp {
         // one in the dialog slot, and the pedal's window standing over it.
         // Both go through the one refresh — see [`Self::refreshed_face`].
         let open = self.dialog.take();
-        self.dialog = self.refreshed_face(&ctx, open);
+        self.dialog = self.refreshed_face(&ctx, open, true);
         // And the Keys window, its strip's sound, knobs and presets, the
         // same way.
         self.refresh_keys_window();
         if let Some(mut st) = self.pedal_stack.take() {
-            st.dialog = self.refreshed_face(&ctx, st.dialog);
+            st.dialog = self.refreshed_face(&ctx, st.dialog, true);
             self.pedal_stack = Some(st);
         }
         // **And the audition goes quiet with the window that started it.**
@@ -47091,6 +47439,12 @@ impl TangentApp {
         // **The key the desk's window forwarded this frame**, so the stacked
         // window cannot forward it a second time: see below.
         let mut key_forwarded = None;
+        // A face in the slot is in a window of its own, the one it keeps when
+        // it is parked; anything else shares the slot's.
+        let own = self
+            .slot_face()
+            .filter(|_| self.face_windows_allowed)
+            .map(|sb| self.face_window(sb, false));
         if let Some(action) =
             {
                 // Read BEFORE the dialog is borrowed mutably.
@@ -47129,7 +47483,7 @@ impl TangentApp {
                         }
                     }
                 }
-                dialogs::show(&ctx, &mut self.dialog, face, placement)
+                dialogs::show(&ctx, &mut self.dialog, face, dialogs::Placement { own, ..placement })
             }
         {
             // The theme key from a plugin window: the desk and the bar both
@@ -47155,7 +47509,9 @@ impl TangentApp {
         // being no scrim rather than of anything arranged here.
         if let Some(mut st) = self.pedal_stack.take() {
             let face = self.panel_face();
-            let action = dialogs::show_stacked(&ctx, &mut st.dialog, face, placement);
+            let own = self.face_windows_allowed.then(|| self.face_window(st.pedal, false));
+            let action =
+                dialogs::show_stacked(&ctx, &mut st.dialog, face, dialogs::Placement { own, ..placement });
             if esc_for_stack {
                 st.dialog = None;
             }
@@ -47192,7 +47548,8 @@ impl TangentApp {
                 self.pedal_stack = None;
             }
         }
-        // **After BOTH windows have drawn, and after both have had their say.**
+        self.show_parked_faces(&ctx, placement, &mut key_forwarded);
+        // **After EVERY window has drawn, and after each has had its say.**
         //
         // The DX7 picker's press-and-hold audition is reconciled from the
         // dialog's own state rather than driven by an action, so it has to
@@ -47213,7 +47570,8 @@ impl TangentApp {
                 Some(Some(Dialog::InsertFace { bay, .. })) => Some(*bay),
                 _ => None,
             };
-            if still != Some(watched) {
+            // (Parked, it took its tap with it.)
+            if still != Some(watched) && self.slot_face() == face_watch {
                 self.aim_tap(watched, false);
                 if let Some(Dialog::InsertFace { bay, .. }) = self.dialog {
                     self.aim_tap(bay, true);
@@ -47249,11 +47607,10 @@ impl TangentApp {
         // a door that only works from inside `update` is a worse door. The
         // cost is one duplicate ask on the frame a panel opens from the
         // desk, which the host answers idempotently.
-        if let Some(Dialog::InsertFace { bay, .. }) = self.dialog {
-            if face_watch != Some(bay) {
-                self.aim_tap(bay, true);
-            }
+        if self.slot_face().is_some_and(|sb| face_watch != Some(sb)) {
+            self.aim_tap_at_slot();
         }
+        self.close_face_books();
         // The wizard closed this frame: whatever the IR road was doing —
         // the tone above all — stops with it. A tone that outlives its
         // meter is a signal generator nobody can find the switch for.
@@ -77578,6 +77935,347 @@ mod tests {").expect("the tests module")];
         assert!(back, "the amp did not get the tap back when the pedal closed");
     }
 
+    // ── several plugin faces at once ────────────────────────────────────
+    //
+    // In a bare context every one of these windows is embedded over one
+    // screen and hears the one input, so nothing here can press one face and
+    // not another, or focus one. What the focus asks for is asked directly
+    // (`bring_parked_face`), and whether the desktop says who has it is for a
+    // hand to try.
+
+    /// One frame of a main window that says where it is on which display,
+    /// which is what a face's window is placed by.
+    fn faces_frame(ctx: &egui::Context, app: &mut TangentApp, events: Vec<egui::Event>, focused: bool, fullscreen: bool) {
+        let at = Rect::from_min_size(Pos2::new(200.0, 60.0), Vec2::new(1300.0, 900.0));
+        let mut input = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, at.size())),
+            focused,
+            events,
+            ..Default::default()
+        };
+        if let Some(vp) = input.viewports.get_mut(&egui::ViewportId::ROOT) {
+            vp.fullscreen = Some(fullscreen);
+            vp.focused = Some(focused);
+            vp.inner_rect = Some(at);
+            vp.outer_rect = Some(at);
+            vp.monitor_size = Some(Vec2::new(2560.0, 1440.0));
+        }
+        let _ = ctx.run(input, |ctx| app.frame(ctx));
+    }
+
+    /// A desk with a compressor, an equaliser and an imager on its first
+    /// three rows, the mixer up, no face open yet and the requests drained.
+    fn a_desk_with_three_units() -> (egui::Context, TangentApp, [crate::desk_id::SeatBay; 3]) {
+        let (ctx, mut app) = headless(Caps::DESKTOP);
+        for (row, path) in ["@tangent-comp", "@tangent-eq", "@tangent-imager"].into_iter().enumerate() {
+            app.set_insert(row, 0, Some(path));
+            app.set_builtin_face_at(
+                row,
+                0,
+                crate::ports::BuiltinFace {
+                    path: path.to_owned(),
+                    params: Vec::new(),
+                    curve_db: Vec::new(),
+                    extra: Vec::new(),
+                    notes: Vec::new(),
+                },
+            );
+        }
+        app.mixer_open = true;
+        faces_frame(&ctx, &mut app, Vec::new(), true, false);
+        assert!(app.face_windows_allowed, "fixture: no windows on the desktop");
+        let bays = [0, 1, 2].map(|row| app.legacy_bay(row, 0).expect("a bay"));
+        while app.take_recorder_request().is_some() {}
+        (ctx, app, bays)
+    }
+
+    /// Where the tap was last aimed by the requests since the last call.
+    fn tap_now(app: &mut TangentApp) -> Option<(crate::desk_id::SeatBay, bool)> {
+        std::iter::from_fn(|| app.take_recorder_request())
+            .filter_map(|r| match r {
+                recorder::RecorderRequest::SetInsertTap { bay, on } => Some((bay, on)),
+                _ => None,
+            })
+            .last()
+    }
+
+    /// Which window `sb`'s face is in, and where that window was born.
+    fn face_stands(ctx: &egui::Context, app: &TangentApp, sb: crate::desk_id::SeatBay) -> Option<(u64, Option<Pos2>)> {
+        let number = app.face_windows.iter().find(|w| w.0 == sb)?.1;
+        dialogs::face_window_place(ctx, number).map(|pos| (number, pos))
+    }
+
+    /// **A second plugin's face opens beside the first**, each in a window of
+    /// its own that does not stand exactly on the other, the tap on the one
+    /// just opened; and the host is told of both, so both go on moving.
+    /// Pressed again, the first comes forward in the window it was in, as it
+    /// was left, with the tap, and the second is the one beside it.
+    ///
+    /// Revert checks, performed: with `open_unit_face` writing the slot as it
+    /// did, the face that was up was not brought forward; with `settle_parked_faces` parking the
+    /// displaced face a second time, the tap was taken off the new one on its
+    /// first frame.
+    #[test]
+    fn a_second_face_opens_beside_the_first_in_a_window_of_its_own() {
+        let (ctx, mut app, [comp, eq, _]) = a_desk_with_three_units();
+        app.open_unit_face(comp);
+        faces_frame(&ctx, &mut app, Vec::new(), true, false);
+        let first = face_stands(&ctx, &app, comp).expect("the first face drew no window");
+        if let Some(Dialog::InsertFace { live, .. }) = app.dialog.as_mut() {
+            live.scope_gain = 7.0;
+        }
+        app.open_unit_face(eq);
+        assert_eq!(tap_now(&mut app), Some((eq, true)), "the tap is not on the face just opened");
+        for _ in 0..2 {
+            faces_frame(&ctx, &mut app, Vec::new(), true, false);
+        }
+        assert_eq!(app.open_face_bays(), [eq, comp], "opening a second face closed the first");
+        assert_eq!(app.slot_face(), Some(eq));
+        let second = face_stands(&ctx, &app, eq).expect("the second face drew no window");
+        assert_eq!(face_stands(&ctx, &app, comp), Some(first), "the first face changed windows");
+        assert_ne!(first.0, second.0, "two faces in one window");
+        let (a, b) = (first.1.expect("placed"), second.1.expect("placed"));
+        assert!((a - b).length() > 8.0, "the second face opened exactly over the first, at {b:?}");
+        assert_eq!(tap_now(&mut app), None, "the tap moved with nobody asking");
+        // The first, asked for again.
+        app.raise_dialog = false;
+        app.open_unit_face(comp);
+        assert!(app.raise_dialog, "a face that is up was not brought forward");
+        assert_eq!(tap_now(&mut app), Some((comp, true)), "the tap did not come back with it");
+        assert!(
+            matches!(&app.dialog, Some(Dialog::InsertFace { live, .. }) if live.scope_gain == 7.0),
+            "the face came back as a new one"
+        );
+        faces_frame(&ctx, &mut app, Vec::new(), true, false);
+        assert_eq!(app.open_face_bays(), [comp, eq]);
+        assert_eq!(face_stands(&ctx, &app, comp), Some(first), "it came back in another window");
+        assert_eq!(face_stands(&ctx, &app, eq), Some(second), "and moved the other out of its own");
+    }
+
+    /// **Closing one face leaves the others**, and the last one left beside
+    /// it is the one in hand, tap and all.
+    ///
+    /// Revert check, performed: with the empty slot left empty at the end of
+    /// `show_parked_faces`, nothing was in hand and the tap was off.
+    #[test]
+    fn closing_a_face_leaves_the_others_open() {
+        let (ctx, mut app, [comp, eq, imager]) = a_desk_with_three_units();
+        for sb in [comp, eq, imager] {
+            app.open_unit_face(sb);
+            faces_frame(&ctx, &mut app, Vec::new(), true, false);
+        }
+        assert_eq!(app.open_face_bays(), [imager, comp, eq], "fixture: three faces are not up");
+        let _ = tap_now(&mut app);
+        app.dialog = None;
+        faces_frame(&ctx, &mut app, Vec::new(), true, false);
+        assert_eq!(app.slot_face(), Some(eq), "closing one face left none in hand");
+        assert_eq!(app.open_face_bays(), [eq, comp], "closing one face closed another");
+        assert_eq!(tap_now(&mut app), Some((eq, true)), "the tap stayed with the face that closed");
+        assert!(face_stands(&ctx, &app, imager).is_none(), "the closed face kept its window");
+    }
+
+    /// **A face goes when its insert goes, and when its session does**, the
+    /// one in hand and the ones beside it alike; and follows its unit to
+    /// another bay in the window it is in.
+    ///
+    /// Revert check, performed: with `settle_parked_faces` keeping every
+    /// parked face, the emptied bay's stayed up.
+    #[test]
+    fn a_face_goes_with_its_insert_and_with_its_session() {
+        let (ctx, mut app, [comp, eq, imager]) = a_desk_with_three_units();
+        for sb in [comp, eq, imager] {
+            app.open_unit_face(sb);
+            faces_frame(&ctx, &mut app, Vec::new(), true, false);
+        }
+        // Dragged to a free bay, the unit takes its face with it.
+        let to = crate::desk_id::SeatBay::new(comp.seat.node, comp.seat.rack, 1);
+        let was = face_stands(&ctx, &app, comp);
+        assert!(was.is_some(), "fixture: no window");
+        app.set_plugin(to, Some("@tangent-comp"));
+        app.set_plugin(comp, None);
+        app.follow_bay_face(comp, to);
+        faces_frame(&ctx, &mut app, Vec::new(), true, false);
+        assert_eq!(app.open_face_bays(), [imager, to, eq], "the face did not follow its unit");
+        assert_eq!(face_stands(&ctx, &app, to), was, "the face changed windows on the way");
+        app.set_plugin(to, None);
+        faces_frame(&ctx, &mut app, Vec::new(), true, false);
+        assert_eq!(app.open_face_bays(), [imager, eq], "a face outlived its insert beside the one in hand");
+        app.set_plugin(imager, None);
+        faces_frame(&ctx, &mut app, Vec::new(), true, false);
+        assert_eq!(app.open_face_bays(), [eq], "the face in hand outlived its insert");
+        app.open_unit_face(comp);
+        app.set_plugin(comp, Some("@tangent-comp"));
+        faces_frame(&ctx, &mut app, Vec::new(), true, false);
+        assert_eq!(app.open_face_bays().len(), 2, "fixture: two faces are not up");
+        app.forget_document_tracks();
+        faces_frame(&ctx, &mut app, Vec::new(), true, false);
+        assert!(app.open_face_bays().is_empty(), "a face of the last document's is still open");
+    }
+
+    /// **A question holds every face, and they are there after it.** Any of
+    /// the slot's seventy writers may push the face out of it: the face is
+    /// parked and goes on being drawn, a press on one asks for the question
+    /// to come forward and does nothing else, and when the question goes the
+    /// face is back in hand.
+    ///
+    /// Revert check, performed: with the displaced face not parked in
+    /// `settle_parked_faces`, the question closed the face in hand.
+    #[test]
+    fn a_question_holds_every_face_and_they_are_there_after_it() {
+        let (ctx, mut app, [comp, eq, _]) = a_desk_with_three_units();
+        for sb in [comp, eq] {
+            app.open_unit_face(sb);
+            faces_frame(&ctx, &mut app, Vec::new(), true, false);
+        }
+        let stood = [comp, eq].map(|sb| face_stands(&ctx, &app, sb));
+        app.dialog = Some(Dialog::About { supporter: false });
+        faces_frame(&ctx, &mut app, Vec::new(), true, false);
+        assert!(matches!(app.dialog, Some(Dialog::About { .. })), "a face took the slot from a question");
+        assert_eq!(app.open_face_bays(), [comp, eq], "a question closed a face");
+        assert_eq!([comp, eq].map(|sb| face_stands(&ctx, &app, sb)), stood, "a face changed windows under a question");
+        // The theme's key, which a face's bar carries, is not theirs now.
+        let theme = app.settings.theme_name.clone();
+        faces_frame(
+            &ctx,
+            &mut app,
+            vec![pads_key(egui::Key::T, egui::Modifiers::NONE)],
+            false,
+            false,
+        );
+        assert_eq!(app.settings.theme_name, theme, "a face answered a key under a question");
+        app.raise_dialog = false;
+        let at = Pos2::new(650.0, 450.0);
+        faces_frame(
+            &ctx,
+            &mut app,
+            vec![egui::Event::PointerMoved(at), editor_button(at, true)],
+            false,
+            false,
+        );
+        assert!(app.raise_dialog, "a press on a held face did not raise the question");
+        app.dialog = None;
+        faces_frame(&ctx, &mut app, vec![editor_button(at, false)], true, false);
+        assert_eq!(app.open_face_bays(), [eq, comp], "the faces did not come back from the question");
+    }
+
+    /// **One key with three faces open acts once**, however many bars of one
+    /// context saw it.
+    ///
+    /// Revert check, performed: without the `key_forwarded` filter in
+    /// `show_parked_faces`, one T moved more than one theme.
+    #[test]
+    fn one_key_with_three_faces_open_acts_once() {
+        let (ctx, mut app, bays) = a_desk_with_three_units();
+        for sb in bays {
+            app.open_unit_face(sb);
+            faces_frame(&ctx, &mut app, Vec::new(), true, false);
+        }
+        let mut all = crate::theme::factory();
+        all.extend(crate::theme::user_themes());
+        let from = all.iter().position(|t| t.name == app.settings.theme_name).expect("the shipped theme");
+        faces_frame(
+            &ctx,
+            &mut app,
+            vec![pads_key(egui::Key::T, egui::Modifiers::NONE)],
+            false,
+            false,
+        );
+        assert_eq!(app.settings.theme_name, all[(from + 1) % all.len()].name, "one T moved more or less than one theme");
+    }
+
+    /// **Where windows are not allowed there is one face at a time**, as
+    /// there always was: opened over another it takes its place. Going
+    /// fullscreen with two up, the one in hand comes into the canvas and the
+    /// other waits, undrawn; out of it both are back.
+    ///
+    /// Revert check, performed: with `face_windows_allowed` left on, the
+    /// host without child windows held two faces.
+    #[test]
+    fn where_windows_are_not_allowed_there_is_one_face_at_a_time() {
+        let (ctx, mut app, [comp, eq, _]) = a_desk_with_three_units();
+        app.caps.child_windows = false;
+        faces_frame(&ctx, &mut app, Vec::new(), true, false);
+        app.open_unit_face(comp);
+        faces_frame(&ctx, &mut app, Vec::new(), true, false);
+        app.open_unit_face(eq);
+        faces_frame(&ctx, &mut app, Vec::new(), true, false);
+        assert_eq!(app.open_face_bays(), [eq], "a host with no windows holds two faces");
+        assert!(dialogs::inline_dialog_rect(&ctx).is_some(), "the face is not in the canvas");
+        // The round trip through fullscreen.
+        let (ctx, mut app, [comp, eq, _]) = a_desk_with_three_units();
+        for sb in [comp, eq] {
+            app.open_unit_face(sb);
+            faces_frame(&ctx, &mut app, Vec::new(), true, false);
+        }
+        for _ in 0..3 {
+            faces_frame(&ctx, &mut app, Vec::new(), true, true);
+        }
+        assert_eq!(app.slot_face(), Some(eq), "fullscreen changed the face in hand");
+        assert!(dialogs::inline_dialog_rect(&ctx).is_some(), "the face in hand is not in the canvas");
+        assert!([comp, eq].iter().all(|sb| face_stands(&ctx, &app, *sb).is_none()), "a window stood over fullscreen");
+        for _ in 0..2 {
+            faces_frame(&ctx, &mut app, Vec::new(), true, false);
+        }
+        assert_eq!(app.open_face_bays(), [eq, comp], "the other face did not wait");
+        assert!([comp, eq].iter().all(|sb| face_stands(&ctx, &app, *sb).is_some()), "the faces did not go back to their windows");
+    }
+
+    /// **An amp's pedal window is parked with it and comes back with it**,
+    /// the tap on the pedal, which is the nearer. Closing the amp closes both.
+    ///
+    /// Revert check, performed: with `park_slot_face` leaving the stack
+    /// behind, the pedal's window went with the amp out of the slot.
+    #[test]
+    fn an_amps_pedal_window_is_parked_with_it() {
+        let (ctx, mut app, [amp, eq, _]) = a_desk_with_three_units();
+        app.set_insert(0, 0, Some(crate::faces_amp::AMP_PATH));
+        app.set_insert(crate::desk_legacy::amp_pedal_seat(0, 2), 0, Some("@tangent-drive"));
+        let pedal = app.legacy_bay(crate::desk_legacy::amp_pedal_seat(0, 2), 0).expect("a pedal bay");
+        app.open_unit_face(amp);
+        app.open_pedal_window(amp, amp.seat.node, 2, false, false);
+        faces_frame(&ctx, &mut app, Vec::new(), true, false);
+        assert_eq!(app.open_face_bays(), [amp, pedal], "fixture: no pedal window over the amp");
+        app.open_unit_face(eq);
+        for _ in 0..2 {
+            faces_frame(&ctx, &mut app, Vec::new(), true, false);
+        }
+        assert_eq!(app.open_face_bays(), [eq, amp, pedal], "the pedal's window did not stay with its amp");
+        let _ = tap_now(&mut app);
+        assert!(app.bring_parked_face(amp));
+        assert_eq!(tap_now(&mut app), Some((pedal, true)), "the tap is not on the pedal, the nearer window");
+        faces_frame(&ctx, &mut app, Vec::new(), true, false);
+        assert_eq!(app.open_face_bays(), [amp, pedal, eq], "the pedal did not come back with its amp");
+        app.dialog = None;
+        for _ in 0..2 {
+            faces_frame(&ctx, &mut app, Vec::new(), true, false);
+        }
+        assert_eq!(app.open_face_bays(), [eq], "a pedal's window outlived its amp");
+    }
+
+    /// **A parked face does not show another bay's sound.** There is one tap,
+    /// and it is on the face in hand: the equaliser parked beside it lets its
+    /// analyzer fall to rest, where the one in hand draws what the tap hears.
+    ///
+    /// Revert check, performed: with the equaliser's `tapped` arm taken out
+    /// of `refreshed_face`, the parked face drew the other's sound.
+    #[test]
+    fn a_parked_face_does_not_show_another_bays_sound() {
+        let (ctx, mut app, [_, eq, _]) = a_desk_with_three_units();
+        let tone: Vec<f32> = (0..8192)
+            .flat_map(|i| [(std::f32::consts::TAU * 1000.0 * i as f32 / 48_000.0).sin() * 0.5; 2])
+            .collect();
+        app.insert_tap_feed(48_000.0, &tone);
+        let mut loudest = |tapped: bool| {
+            let open = Some(Dialog::InsertFace { bay: eq, live: Box::default() });
+            match app.refreshed_face(&ctx, open, tapped) {
+                Some(Dialog::InsertFace { live, .. }) => live.analyzer_db.iter().copied().fold(f32::MIN, f32::max),
+                _ => panic!("the face went"),
+            }
+        };
+        assert!(loudest(true) > -30.0, "fixture: the tapped face hears nothing");
+        assert!(loudest(false) < -80.0, "a parked face drew the sound of the bay in hand");
+    }
+
     /// **A question raised BY the pedal window freezes the desk, like any
     /// other question.**
     ///
@@ -85374,7 +86072,8 @@ mod tests {").expect("the tests module")];
     /// the only one, but for the photograph's, which draws the panel alone.
     ///
     /// Revert check, performed: with the window's body calling
-    /// `midi_editor::draw` itself, it painted no menu and this failed.
+    /// `midi_editor::draw` itself, the one road painted nothing for the
+    /// window where the canvas had 178 shapes.
     #[test]
     fn the_editors_window_and_the_canvas_draw_the_same_editor() {
         let size = Vec2::new(1300.0, 900.0);
@@ -85462,7 +86161,7 @@ mod tests {").expect("the tests module")];
     /// canvas pass, which hears the same key here, peels none of its own.
     ///
     /// Revert check, performed: with `midi_editor_canvas_input` reading the
-    /// windowed editor too, one Escape put away the menu and the selection.
+    /// windowed editor too, one Escape peeled the menu and the selection.
     #[test]
     fn escape_in_the_editors_window_peels_a_layer_before_it_closes() {
         let (ctx, mut app, _) = editor_in_its_window();
@@ -85564,7 +86263,7 @@ mod tests {").expect("the tests module")];
     ///
     /// Revert check, performed: with the window's keys asking `over` as the
     /// canvas's do, Enter wrote no note. With `midi_edit_windowed` taken out
-    /// of `dialog_blocks_keys`, G turned the timeline's magnet as well.
+    /// of `dialog_blocks_keys`, the desk heard Delete too.
     #[test]
     fn the_editors_own_keys_work_in_its_window_and_do_not_reach_the_desk() {
         use egui::{Key, Modifiers};
@@ -85698,7 +86397,7 @@ mod tests {").expect("the tests module")];
     /// when its view is left.
     ///
     /// Revert check, performed: with the close in `paint` asking
-    /// `midi_edit.is_some()` alone, fullscreen from the mixer closed it.
+    /// `midi_edit.is_some()` alone, going to the mixer closed the editor.
     #[test]
     fn an_editor_with_nowhere_to_stand_waits_for_its_window() {
         let (ctx, mut app, id) = editor_in_its_window();
@@ -85746,7 +86445,7 @@ mod tests {").expect("the tests module")];
     /// editor's window is its notes.
     ///
     /// Revert check, performed: with `midi_edit_on_canvas` answering
-    /// `midi_edit.is_some()`, the press took no clip.
+    /// `midi_edit.is_some()`, `midi_edit_owns` answered for the window.
     #[test]
     fn the_timeline_does_not_stand_down_for_an_editor_in_another_window() {
         let (ctx, mut app, id) = editor_in_its_window();
@@ -85838,7 +86537,7 @@ mod tests {").expect("the tests module")];
     /// only raises it, and keeps the view the hand left.
     ///
     /// Revert check, performed: without the block at the head of
-    /// `open_midi_editor`, the note stayed sounding and nothing was raised.
+    /// `open_midi_editor`, the clip on show did not raise its window.
     #[test]
     fn a_clip_asked_for_while_the_editors_window_stands_comes_up_in_it() {
         let (ctx, mut app, id) = editor_in_its_window();
@@ -95391,6 +96090,10 @@ mod lane_refs_tests {
         ("arr_move_orig", Shape("self.arr_move_orig.clear();")),
         ("arr_stretch_orig", Shape("self.arr_stretch_orig.clear();")),
         ("pedal_stack", Shape("self.pedal_stack = None;")),
+        ("parked_faces", Shape("p.stack = None;")),
+        ("face_windows", Exempt("which window each open face is in, by its bay's identity")),
+        ("face_window_next", Exempt("a count of windows opened")),
+        ("face_in_slot", Exempt("the slot's face by its bay's identity, asked of the desk every frame")),
         ("click_moment", Shape("self.click_moment = None;")),
         ("a11y_on", Shape("self.a11y_on = None;")),
         ("meter_hold", Shape("self.meter_hold.clear();")),
