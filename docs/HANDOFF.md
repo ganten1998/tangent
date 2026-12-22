@@ -876,11 +876,8 @@ checked with the same filter that made it is the detector agreeing with itself.
 
 ### Still open
 
-- The filter knobs read **percent, not Hz**. Hz is what a musician wants, but
-  the sweep constants (`HPF_HZ`, `LPF_HZ`) live in the binary behind the
-  firewall and `RecorderView` has no route for them. It needs a display-unit
-  hint on `EffectDefaults`; it is not hard, it was just more than the knob was
-  worth today.
+- ~~The filter knobs read percent, not Hz.~~ Closed in 4.13.0, the same day:
+  see "Filters read in hertz" below.
 - `TANGENT_SHOT_FX` renders no panel — for the reverb either, so it predates
   this work. The panels are covered by `every_panel_row_reaches_its_own_parameter`
   instead, which walks all six.

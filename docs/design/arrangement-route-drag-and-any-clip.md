@@ -110,10 +110,12 @@ only its live input.** It reverses that one sentence of the 4.62 note. How:
 - The keyboard still does not play an audio track, armed or not: rule 1 of
   `recorder::live_midi_off` stands for device input.
 - The MIDI editor's audition (rule 3) opens the lane the editor is on
-  whatever its kind and closes every other row as before. On a lane that is
-  not a MIDI channel the lane hears the app's own notes and no device's
-  (`recorder::live_midi_route`, `MidiRoute::APP_ONLY`), because the open
-  flag cannot tell a keyboard's note from the editor's.
+  whatever its kind and closes every other row as before. Built so that such
+  a lane heard the app's own notes and no keyboard's; ruled on 2026-12-21
+  that it hears the keyboard too, as a MIDI track's does under the editor,
+  for as long as the editor is open on it. Nothing else about an audio
+  track's keyboard changed: outside the editor it is not played, and a
+  record takes its input and never the notes.
 - The tests: `a_midi_clip_on_an_audio_track_sounds_played_as_it_does_exported`
   (the live render of such a desk is the export's to the bit, stem and
   master, for the DX7 and for Keys),

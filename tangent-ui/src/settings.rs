@@ -1886,6 +1886,21 @@ pub struct Settings {
     /// The MIDI editor FLOATS over the lanes instead of filling the view.
     /// Off by default — the owner wants the whole area below the band.
     pub midi_editor_floating: bool,
+    /// **The MIDI editor opens in a window of its own** rather than over the
+    /// canvas: the WIN chip on its strip. The drumpad's choice
+    /// ([`Self::drumpad_window`]) on the same terms: per machine, in no
+    /// document and no undo moment, off by default, and the canvas wherever
+    /// a window is not allowed. [`Self::midi_editor_floating`] is what the
+    /// editor does while it is IN the canvas, and neither touches the other.
+    pub midi_editor_window: bool,
+    /// Where that window stood last, its outer top-left in monitor points,
+    /// and the size the hand gave it, in points. Absent until it has been
+    /// placed and until it has been resized; clamped onto a screen at the
+    /// next opening, not here.
+    pub midi_editor_window_x: Option<i64>,
+    pub midi_editor_window_y: Option<i64>,
+    pub midi_editor_window_w: Option<i64>,
+    pub midi_editor_window_h: Option<i64>,
     /// The MIDI editor's own magnet, grid size and grid shape. Separate
     /// from the arrangement's on purpose: note grids run finer than clip
     /// grids, and toggling one surface must not surprise the other.
@@ -2495,6 +2510,11 @@ impl Default for Settings {
             // Three octaves of keys, the editor's long-standing default.
             midi_keys_visible: 36,
             midi_editor_floating: false,
+            midi_editor_window: false,
+            midi_editor_window_x: None,
+            midi_editor_window_y: None,
+            midi_editor_window_w: None,
+            midi_editor_window_h: None,
             midi_snap: true,
             // 1/4, matching the arrange grid's own default.
             // **-3, and it is the same grid it always was.** The ladder in
@@ -4012,11 +4032,16 @@ impl Settings {
             s.drumpad_page = (v as u8).min(crate::recorder::DRUM_PAGES as u8 - 1);
         }
         take_bool(&mut map, "drumpad_window", &mut s.drumpad_window);
+        take_bool(&mut map, "midi_editor_window", &mut s.midi_editor_window);
         // Optional, like the main window's place: absent until placed, and
         // a negative coordinate is a display to the left, not an error.
         for (key, dst) in [
             ("drumpad_window_x", &mut s.drumpad_window_x),
             ("drumpad_window_y", &mut s.drumpad_window_y),
+            ("midi_editor_window_x", &mut s.midi_editor_window_x),
+            ("midi_editor_window_y", &mut s.midi_editor_window_y),
+            ("midi_editor_window_w", &mut s.midi_editor_window_w),
+            ("midi_editor_window_h", &mut s.midi_editor_window_h),
         ] {
             if let Some(n) = map.shift_remove(key).and_then(|v| v.as_i64()) {
                 *dst = Some(n);
@@ -5454,9 +5479,16 @@ impl Settings {
         if self.drumpad_window {
             map.insert("drumpad_window".into(), Value::Bool(true));
         }
+        if self.midi_editor_window {
+            map.insert("midi_editor_window".into(), Value::Bool(true));
+        }
         for (key, v) in [
             ("drumpad_window_x", self.drumpad_window_x),
             ("drumpad_window_y", self.drumpad_window_y),
+            ("midi_editor_window_x", self.midi_editor_window_x),
+            ("midi_editor_window_y", self.midi_editor_window_y),
+            ("midi_editor_window_w", self.midi_editor_window_w),
+            ("midi_editor_window_h", self.midi_editor_window_h),
         ] {
             if let Some(n) = v {
                 map.insert(key.into(), Value::Number(n.into()));
@@ -6155,6 +6187,12 @@ impl Settings {
         self.drumpad_window = fresh.drumpad_window;
         self.drumpad_window_x = fresh.drumpad_window_x;
         self.drumpad_window_y = fresh.drumpad_window_y;
+        // And the MIDI editor's, the same question.
+        self.midi_editor_window = fresh.midi_editor_window;
+        self.midi_editor_window_x = fresh.midi_editor_window_x;
+        self.midi_editor_window_y = fresh.midi_editor_window_y;
+        self.midi_editor_window_w = fresh.midi_editor_window_w;
+        self.midi_editor_window_h = fresh.midi_editor_window_h;
     }
 
     /// How the teaching surfaces and the editors are SET UP — the tuning, the
@@ -6362,6 +6400,24 @@ impl Settings {
     pub fn drumpad_window_pos(&self) -> Option<egui::Pos2> {
         match (self.drumpad_window_x, self.drumpad_window_y) {
             (Some(x), Some(y)) => Some(egui::Pos2::new(x as f32, y as f32)),
+            _ => None,
+        }
+    }
+
+    /// Where the MIDI editor's window stood last, on the drumpad's terms.
+    pub fn midi_editor_window_pos(&self) -> Option<egui::Pos2> {
+        match (self.midi_editor_window_x, self.midi_editor_window_y) {
+            (Some(x), Some(y)) => Some(egui::Pos2::new(x as f32, y as f32)),
+            _ => None,
+        }
+    }
+
+    /// The size the hand last gave that window, if both halves are stored.
+    /// Unclamped, like the place: `detached::birth_size` holds it between
+    /// what the editor can be drawn in and what the display can show.
+    pub fn midi_editor_window_size(&self) -> Option<egui::Vec2> {
+        match (self.midi_editor_window_w, self.midi_editor_window_h) {
+            (Some(w), Some(h)) => Some(egui::Vec2::new(w as f32, h as f32)),
             _ => None,
         }
     }

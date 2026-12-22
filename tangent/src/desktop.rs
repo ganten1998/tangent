@@ -41372,6 +41372,42 @@ mod arr_identity {
         assert_eq!(landed(&app, &rec), Some(3), "the take does not land on its track");
     }
 
+    /// **An armed audio track takes its input and never the notes, with the
+    /// MIDI editor open on it or not.** Since 2026-12-21 the keyboard plays
+    /// that track's instrument while the editor is open on its clip, which is
+    /// an audition: the press must not make a take of it.
+    ///
+    /// Revert check, performed: with `press_takes` giving the editor's lane a
+    /// note take beside the MIDI tracks', this fails on "the editor's audio
+    /// track took the notes".
+    #[test]
+    fn an_audio_track_under_the_midi_editor_records_its_input_and_no_notes() {
+        let dir = std::env::temp_dir().join(format!("tangent-audition-take-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("a scratch folder");
+        // One note, middle C for a beat: header, one track, end of track.
+        let mid = dir.join("part.mid");
+        let track: &[u8] = &[0, 0x90, 60, 100, 0x60, 0x80, 60, 0, 0, 0xFF, 0x2F, 0];
+        let mut file = b"MThd\0\0\0\x06\0\0\0\x01\0\x60MTrk".to_vec();
+        file.extend((track.len() as u32).to_be_bytes());
+        file.extend(track);
+        std::fs::write(&mid, file).expect("the .mid");
+        let (mut app, bridge, _e, _tx, _) = rig(desk(&[(1, "0", true)]), 2);
+        app.bootstrap_project(&dir.join("Projects"));
+        app.import_midi_at(&mid, 1, 0.0).expect("the clip");
+        let clip = app.arrangement().clips.first().expect("a clip").id;
+        for editor in [false, true] {
+            if editor {
+                app.open_midi_editor_for_test(clip);
+                assert_eq!(app.midi_editor_lane(), Some(1), "fixture: the editor is not on the audio track");
+            }
+            let takes = ArrRec::press_takes(&app, &bridge);
+            assert!(takes.midi.is_empty(), "the editor's audio track took the notes (editor open: {editor})");
+            assert_eq!(takes.audio.len(), 1, "the armed audio track has no take of its input (editor open: {editor})");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// **A record captures through a permuted, grown and shrunk desk, and
     /// lands on its own track** (W5, done when: "while an arrangement record
     /// captures, the bridge applies a permuted, grown and shrunk desk (rows

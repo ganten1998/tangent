@@ -24,6 +24,20 @@ Versions 1.x are the original Python/Qt app; 2.x is the Rust rewrite.
   explorer cannot be dropped onto pads in their own window; the window's
   own explorer and the Finder can, and a take does not film the window.
 
+- **The MIDI editor can have a window of its own.** Press WIN on the
+  editor's strip and the open clip moves out of the main window into a
+  window you can put anywhere and make any size, by its edges or the grip
+  in its corner; press it again and it comes back. The timeline and the
+  mixer stay live beside it: move the clip and the editor follows, double-
+  click another MIDI clip and it opens in the same window. The window has no
+  title bar: drag it by its strip, close it with its cross. The editor's own
+  keys work in it wherever the pointer is, Space, T, undo, redo and save do
+  what they do in the main window, and Escape clears the selection first and
+  then closes the editor. Tangent remembers the choice, the place and the
+  size. In fullscreen and in screen-reader mode the editor stays in the main
+  window and the chip is not shown. The button beside the cross, which
+  floats the editor over the lanes, works as it did.
+
 - **A track is routed by dragging its routing button onto another track.**
   In the arrangement, press a track's routing button, drag, and let go over
   another track's row, on its header or out on its lane; in the mixer, drag
@@ -69,6 +83,25 @@ Versions 1.x are the original Python/Qt app; 2.x is the Rust rewrite.
   milliseconds against itself: hollow, and up to 6 dB louder than with
   monitoring on. It is now silent, through a folder in a folder too, and a
   clip beside it plays exactly as it did. Takes were never affected.
+- **The keyboard plays the track whose MIDI clip you are editing, on an
+  audio track too.** With the MIDI editor open on a clip on an audio track,
+  a MIDI keyboard played nothing, or the armed instrument track instead. It
+  now plays the edited track's instrument, as it does on a MIDI track.
+  Nothing you play there is recorded, and with the editor closed the
+  keyboard leaves audio tracks alone, as before.
+- **A drum pad you were dragging no longer lands somewhere you did not let
+  it go.** If a message or a window came up while you were carrying a pad to
+  another, and you let go while it was showing, the two pads traded places
+  the moment it closed, wherever the pointer was. The drag is now dropped
+  and nothing changes.
+- **A name or a number left open in the drumpad's window no longer holds the
+  main window's keys.** Click anywhere in the main window and it is taken,
+  as it is when the drumpad is inside the main window.
+- **Closing the drumpad while trimming a sample can be undone.** The trim
+  stayed but undo skipped over it.
+- **Leaving screen-reader mode no longer turns on separate windows on a
+  system that has none.** Dialogs could then open where they could not be
+  seen.
 - **Live monitoring through one interface is a buffer closer.** On macOS,
   with the input and the output on the same interface, Tangent kept one
   spare buffer of the live input between the two that it never needed, so a

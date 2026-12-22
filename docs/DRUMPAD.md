@@ -153,12 +153,18 @@ kit, page, selection and open menu stay as they were.
 - **Its keys.** Escape peels a layer (a typed field, the pad menu) and then
   closes the drumpad. Space, T, undo, redo and save pressed in the window
   do what they do in the main window, except while a pad's name or a knob's
-  number is being typed.
+  number is being typed. A press in the main window takes what is being
+  typed (`drumpad_commits_typing_elsewhere`), as a press outside the panel
+  does on the canvas, and the keys are the main window's again on that same
+  frame. The pad menu, which holds no keys, stays up.
 - **Where a window is not allowed** (fullscreen, screen-reader mode, a host
   without child windows) the chip is not there and the pads are in the
   canvas, whatever the setting says. Going fullscreen with the window up
   brings them into the canvas on that frame, and back out when fullscreen
-  ends; a gesture in flight is let go as closing the drumpad lets it go.
+  ends; a gesture in flight is let go as closing the drumpad lets it go:
+  a knob or a trim handle keeps what it was turned to, one undo moment, and
+  a pad being carried goes back. A carry lands only on a release its own
+  surface saw (`drumpad_drops_unseen`).
 - **One drumpad, one surface.** The surface is decided once a frame, before
   either draws or reads input; every read of the pointer and the keyboard
   is made on the surface the pads are drawn on, and nothing in the main
