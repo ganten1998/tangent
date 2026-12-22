@@ -70288,7 +70288,9 @@ mod grain_blocks {
 #[cfg(test)]
 mod late_blocks {
     use super::*;
-    use crate::blockwatch::{now_ns, verdict, LateBlock, Reporter, Verdict};
+    use crate::blockwatch::{now_ns, LateBlock, Reporter};
+    #[cfg(unix)]
+    use crate::blockwatch::{verdict, Verdict};
 
     const RATE: u32 = 48_000;
     const LANE: usize = 3;
@@ -70340,6 +70342,7 @@ mod late_blocks {
     }
 
     /// The stand-in's own number, as a record names it.
+    #[cfg(unix)]
     fn stand_in() -> u32 {
         (lane_seat(LANE, CHAIN_OWN) * INSERTS + BAY) as u32
     }
@@ -70354,6 +70357,7 @@ mod late_blocks {
     /// says yes to. A machine busy with something else can take this thread
     /// off its core in the middle, which is a wait and is recorded as one, so
     /// it is asked again; the last late block comes back for the failure.
+    #[cfg(unix)]
     fn held(us: fn(&CappedAsked) -> &AtomicU64, good: impl Fn(&LateBlock) -> bool) -> Result<LateBlock, String> {
         const FRAMES: usize = 256;
         let (e, mut c, asked) = stream(FRAMES);
@@ -70384,7 +70388,10 @@ mod late_blocks {
     /// 5.3 ms block, it leaves a record that names its seat, on the
     /// callback's own thread and with next to no processor time, and the
     /// verdict is that the block waited inside it. Revert check: with the
-    /// timer out of `run_rack` no record names a bay.
+    /// timer out of `run_rack` no record names a bay. Only where the system
+    /// has a clock for the thread's processor time, without which nobody can
+    /// say what waited.
+    #[cfg(unix)]
     #[test]
     fn a_bay_that_waits_is_named() {
         let b = held(|a| &a.sleeps, |b| verdict(b) == Verdict::InsideABay(stand_in())).expect("a bay that slept");
@@ -70402,7 +70409,9 @@ mod late_blocks {
     /// milliseconds in the same bay: only the processor time tells the two
     /// apart. Revert check: with the second reading of the thread's counters
     /// left out of `CallbackWatch::leave` the verdict is `CannotTell`, or that
-    /// the device was changing, since the stream is young.
+    /// the device was changing, since the stream is young. Only where there is
+    /// a clock for the thread's processor time, as above.
+    #[cfg(unix)]
     #[test]
     fn a_bay_that_computes_is_our_own_work() {
         let b = held(|a| &a.spins, |b| verdict(b) == Verdict::OurOwnWork).expect("a bay that computed");

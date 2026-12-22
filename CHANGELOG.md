@@ -455,8 +455,10 @@ Versions 1.x are the original Python/Qt app; 2.x is the Rust rewrite.
   numbers allow to be said. It used to say only whether a block had run past
   its whole length, and the system gives up a little before that, so some
   blocks of Tangent's own were put down to the machine. A plugin that takes
-  more than 20 ms to hand over its settings is named in the log too. This
-  cures no dropout; it is there to find out what makes them.
+  more than 20 ms to hand over its settings is named in the log too. After
+  twenty of these lines in ten minutes they are cut short, so that one bad hour
+  does not push the older ones out of the log. This cures no dropout; it is
+  there to find out what makes them.
 
 ## [5.3.0] - 2026-10-20
 

@@ -473,6 +473,9 @@ struct Recorder {
     /// The late blocks no dropout line has printed yet, and the machine as
     /// it was a while ago. See [`crate::blockwatch`].
     late_blocks: crate::blockwatch::Reporter,
+    /// What stood in the bays loaded or emptied lately, for a late block from
+    /// before the change. See [`BayChanges`].
+    bays_changed: BayChanges,
     /// What the monitor ring's rest has already said in the log: the frames
     /// it had let go of, and whether its ring had been left its block
     /// (`Engine::monitor_rested`). A new engine counts from nothing.
@@ -4294,14 +4297,14 @@ fn asio_fallback_toast(err: &str, stand_in: &str) -> String {
 ///
 /// People grep for its first words, so those stay as they are. `over` is the
 /// render's own count since the last report; `bay` names a bay by the
-/// engine's number for it.
+/// engine's number for it, as it was at the time it is given.
 #[cfg(feature = "recorder")]
 fn dropouts_of_the_render(
     total: u64,
     new: u64,
     over: u64,
     report: &crate::blockwatch::Report,
-    bay: &dyn Fn(u32) -> String,
+    bay: &dyn Fn(u32, u64) -> String,
 ) -> String {
     format!("audio dropouts: {total} since this stream opened (+{new} just now) - {}", report.say(over, bay))
 }
@@ -4314,22 +4317,70 @@ fn while_a_panel_shows<T>(ask: impl FnOnce() -> T) -> T {
     ask()
 }
 
+/// **What stood in the bays that changed hands lately.**
+///
+/// A late block's record holds its slowest bay's number, and the name is
+/// looked up when the line is written. The road that swaps a plugin asks the
+/// old one for its state and loads the new one on the window thread, all
+/// before the line can be written, and a plugin asked for its state is one of
+/// the things a block waits for: so the block the old plugin held up was put
+/// down to the new one. A new engine's bays start over (`start_engine`).
+#[cfg(feature = "recorder")]
+#[derive(Default)]
+struct BayChanges(std::collections::VecDeque<BayChange>);
+
+/// One bay loaded or emptied, on [`crate::blockwatch::now_ns`]'s clock.
+#[cfg(feature = "recorder")]
+struct BayChange {
+    at: crate::engine_bridge::EngineBay,
+    /// When the load was begun, and when it had been handed over. A block
+    /// entered between the two ran one of them or the other.
+    began_ns: u64,
+    done_ns: u64,
+    was: Option<String>,
+}
+
+#[cfg(feature = "recorder")]
+impl BayChanges {
+    /// More than a line can be late for: it waits a second at the most, and a
+    /// frame loads one bay.
+    const KEPT: usize = 64;
+
+    fn note(&mut self, change: BayChange) {
+        if self.0.len() == Self::KEPT {
+            self.0.pop_front();
+        }
+        self.0.push_back(change);
+    }
+
+    /// The unit bay `at` held in a block entered at `entered_ns`, where `now`
+    /// is what it holds as the line is written.
+    fn unit_in_words(&self, at: crate::engine_bridge::EngineBay, entered_ns: u64, now: Option<&str>) -> String {
+        // The first change the block did not come after.
+        let Some(c) = self.0.iter().find(|c| c.at == at && c.done_ns > entered_ns) else {
+            return now.unwrap_or("nothing seated now").to_owned();
+        };
+        let was = c.was.as_deref().unwrap_or("nothing");
+        let when = if c.began_ns > entered_ns { "since" } else { "being" };
+        match now {
+            Some(now) => format!("{was}, {when} replaced by {now}"),
+            None => format!("{was}, {when} taken out"),
+        }
+    }
+}
+
 /// **A bay of the engine's, in the desk's words**, for the log: whose rack it
-/// is in, which bay, and the unit seated there. `flat` is the engine's own
-/// number for it, which a late block carries.
+/// is in, which bay, and `unit`, the unit in it. One line whatever a name
+/// holds: a track can be called anything.
 #[cfg(feature = "recorder")]
 fn bay_in_words(
     app: &TangentApp,
     bridge: &crate::engine_bridge::Bridge,
-    engine: &crate::instrument::Engine,
-    flat: u32,
+    at: crate::engine_bridge::EngineBay,
+    unit: &str,
 ) -> String {
     use tangent_ui::desk_id::{Node, Rack};
-    let Some((addr, bay)) = crate::instrument::Engine::bay_of_flat(flat) else {
-        return format!("bay number {flat}");
-    };
-    let unit = engine.insert_at(addr, bay).map_or("nothing seated now", |l| l.class.as_str());
-    let whose = match bridge.bay_at_engine((addr, bay)).map(|sb| sb.seat) {
+    let whose = match bridge.bay_at_engine(at).map(|sb| sb.seat) {
         Some(seat) => {
             let node = match seat.node {
                 Node::Track(id) => {
@@ -4348,17 +4399,51 @@ fn bay_in_words(
             }
         }
         // A lane on its way out, or one the desk has let go of.
-        None => format!("{:?} rack {}", addr.owner, addr.rack),
+        None => rack_in_words(at.0),
     };
-    format!("{whose} bay {} ({unit})", bay + 1)
+    one_line(&format!("{whose} bay {} ({unit})", at.1 + 1))
+}
+
+/// A rack by the engine's name for it, where no track's is at hand.
+#[cfg(feature = "recorder")]
+fn rack_in_words(addr: crate::instrument::RackAddr) -> String {
+    use crate::instrument::RackOwner;
+    let owner = match addr.owner {
+        RackOwner::Lane(slot) => format!("the track in lane {}", slot.0 + 1),
+        RackOwner::Drums => "the drums".to_owned(),
+        RackOwner::Click => "the click".to_owned(),
+        RackOwner::Fx => "the effects bus".to_owned(),
+        RackOwner::Master => "the master".to_owned(),
+    };
+    format!("{owner} rack {}", addr.rack + 1)
+}
+
+/// `said` with a space for every line break or other control character in it.
+#[cfg(feature = "recorder")]
+fn one_line(said: &str) -> String {
+    said.chars().map(|c| if c.is_control() { ' ' } else { c }).collect()
+}
+
+/// What is seated in a bay, by the name it gives itself.
+#[cfg(feature = "recorder")]
+fn unit_at(engine: &crate::instrument::Engine, (addr, bay): crate::engine_bridge::EngineBay) -> Option<&str> {
+    engine.insert_at(addr, bay).map(|l| l.class.as_str())
 }
 
 /// The seat a plugin's state is asked of, for [`crate::blockwatch::saving_state`]
-/// to name in the log when it was slow.
+/// to name in the log when it was slow. In [`bay_in_words`]'s words wherever
+/// `desk` is at hand, so a slow save and a late block name one bay alike.
 #[cfg(feature = "recorder")]
-fn seat_in_words(engine: &crate::instrument::Engine, (addr, bay): crate::engine_bridge::EngineBay) -> String {
-    let unit = engine.insert_at(addr, bay).map_or("nothing", |l| l.class.as_str());
-    format!("{unit} in {:?} rack {} bay {}", addr.owner, addr.rack, bay + 1)
+fn seat_in_words(
+    desk: Option<(&TangentApp, &crate::engine_bridge::Bridge)>,
+    engine: &crate::instrument::Engine,
+    at: crate::engine_bridge::EngineBay,
+) -> String {
+    let unit = unit_at(engine, at).unwrap_or("nothing");
+    match desk {
+        Some((app, bridge)) => bay_in_words(app, bridge, at, unit),
+        None => one_line(&format!("{} bay {} ({unit})", rack_in_words(at.0), at.1 + 1)),
+    }
 }
 
 /// **Whether the hardware the engine is waiting for is back**, as a pure
@@ -5539,6 +5624,99 @@ fn warp_sig(clip: &tangent_ui::arrangement::ArrClip) -> Option<String> {
 // those to its gate.
 #[cfg(feature = "recorder")]
 impl DesktopApp {
+    /// **Write the `audio dropouts:` line, once there is one to write**, and
+    /// collect the late blocks on every pass, dropout or not, so the callback's
+    /// ring always has room for the next. Answers how soon to look again while
+    /// a line is waiting: the system complains before the block it complains of
+    /// is over ([`crate::blockwatch::Reporter::due`]).
+    ///
+    /// `last` is for an engine about to go: a line still waiting is written
+    /// with what there is, because its blocks go with the engine.
+    fn report_dropouts(&mut self, last: bool) -> Option<std::time::Duration> {
+        use crate::blockwatch::{now_ns, ns_of, Due};
+        let engine = self.recorder.engine.as_ref()?;
+        // **The dropout counter, actually read.**
+        //
+        // `Engine::xruns` exists because the ALSA backend used to swallow
+        // underruns entirely (`vendor/cpal/src/host/alsa/mod.rs`), so a
+        // glitch was audible in the room and invisible to the program. It
+        // was then counted and READ BY NOTHING, which is the same failure
+        // one step later: a number nobody looks at is not instrumentation.
+        //
+        // Logged on the edge rather than per frame, and at warn level,
+        // because this is the line somebody grepping a log after "it
+        // crackled" needs to find. It is also the only place the two
+        // buffer settings can be told apart by anything other than an ear.
+        // Merged, not preferred: each counter has been measured blind on
+        // one of the two paths this ships on, in opposite directions:
+        // `merge_dropouts`'s doc carries both measurements.
+        // **Three counters now, each blind somewhere.** The two above
+        // are both blind on macOS (see `Recorder::overload`), so the
+        // HAL's own overload count is merged in the same way they are
+        // merged with each other: the best lower bound anyone could see,
+        // and `None` only where NOBODY could. Off macOS the watch answers
+        // `None` and this is the arithmetic it always was.
+        let xruns = match (
+            tangent_record::audio::merge_dropouts(
+                self.recorder.graph_dropouts.latest(),
+                engine.xruns(),
+            ),
+            self.recorder.overload.count(),
+        ) {
+            (Some(seen), Some(hal)) => seen.max(hal),
+            (Some(seen), None) => seen,
+            (None, Some(hal)) => hal,
+            (None, None) => 0,
+        };
+        // A reopen makes NEW nodes with fresh counters, so the number can
+        // legitimately fall; chase it down rather than hiding every
+        // dropout the new stream has until it beats the old one's total.
+        if xruns < self.recorder.xruns_seen {
+            self.recorder.xruns_seen = xruns;
+        }
+        let blocks = &mut self.recorder.late_blocks;
+        let now = now_ns();
+        blocks.poll(engine.block_watch(), now);
+        // **And what the render did meanwhile**, so the line says whose
+        // dropouts these were (`dropouts_of_the_render`). A new engine's
+        // count starts over, and is chased down as the dropouts' is.
+        let load = engine.rt_load();
+        if load.over < self.recorder.over_seen {
+            self.recorder.over_seen = load.over;
+        }
+        match blocks.due(engine.block_watch(), xruns, self.recorder.xruns_seen, now) {
+            Due::Nothing => return None,
+            Due::Soon(wait) if !last => return Some(wait),
+            Due::Soon(_) | Due::Now => {}
+        }
+        let report = blocks.report(
+            engine.block_watch(),
+            load.deadline_ns,
+            engine.worst_render_since_report(),
+            self.recorder.overload.take_complaints().map(|(first, last)| (ns_of(first), ns_of(last))),
+        );
+        let bay = |flat: u32, entered_ns: u64| {
+            let Some(at) = crate::instrument::Engine::bay_of_flat(flat) else {
+                return format!("bay number {flat}");
+            };
+            let unit = self.recorder.bays_changed.unit_in_words(at, entered_ns, unit_at(engine, at));
+            bay_in_words(&self.app, &self.bridge, at, &unit)
+        };
+        log::warn!(
+            "{}",
+            dropouts_of_the_render(
+                xruns,
+                xruns - self.recorder.xruns_seen,
+                load.over - self.recorder.over_seen,
+                &report,
+                &bay,
+            ),
+        );
+        self.recorder.xruns_seen = xruns;
+        self.recorder.over_seen = load.over;
+        None
+    }
+
     /// Everything the band shows, refreshed from what is actually true.
     ///
     /// Pushed IN rather than pulled out, because `tangent-ui` cannot reach a
@@ -5941,79 +6119,12 @@ impl DesktopApp {
         // torn down LOUDLY (the band shows `engine_error`) and the standing
         // retry path below rebuilds it through the same close-input-first
         // door every other reopen uses.
+        if let Some(wait) = self.report_dropouts(false) {
+            ctx.request_repaint_after(wait);
+        }
         if let Some(engine) = self.recorder.engine.as_ref() {
             let fault = engine.fault();
             let (running, callbacks) = engine.health();
-            // **The dropout counter, actually read.**
-            //
-            // `Engine::xruns` exists because the ALSA backend used to swallow
-            // underruns entirely (`vendor/cpal/src/host/alsa/mod.rs`), so a
-            // glitch was audible in the room and invisible to the program. It
-            // was then counted and READ BY NOTHING, which is the same failure
-            // one step later: a number nobody looks at is not instrumentation.
-            //
-            // Logged on the edge rather than per frame, and at warn level,
-            // because this is the line somebody grepping a log after "it
-            // crackled" needs to find. It is also the only place the two
-            // buffer settings can be told apart by anything other than an ear.
-            // Merged, not preferred: each counter has been measured blind on
-            // one of the two paths this ships on, in opposite directions —
-            // `merge_dropouts`'s doc carries both measurements.
-            // **Three counters now, each blind somewhere.** The two above
-            // are both blind on macOS — see `Recorder::overload` — so the
-            // HAL's own overload count is merged in the same way they are
-            // merged with each other: the best lower bound anyone could see,
-            // and `None` only where NOBODY could. Off macOS the watch answers
-            // `None` and this is the arithmetic it always was.
-            let xruns = match (
-                tangent_record::audio::merge_dropouts(
-                    self.recorder.graph_dropouts.latest(),
-                    engine.xruns(),
-                ),
-                self.recorder.overload.count(),
-            ) {
-                (Some(seen), Some(hal)) => seen.max(hal),
-                (Some(seen), None) => seen,
-                (None, Some(hal)) => hal,
-                (None, None) => 0,
-            };
-            // A reopen makes NEW nodes with fresh counters, so the number can
-            // legitimately fall; chase it down rather than hiding every
-            // dropout the new stream has until it beats the old one's total.
-            if xruns < self.recorder.xruns_seen {
-                self.recorder.xruns_seen = xruns;
-            }
-            // **And what the render did meanwhile**, so the line says whose
-            // dropouts these were (`dropouts_of_the_render`). A new engine's
-            // count starts over, and is chased down as the dropouts' is.
-            // The late blocks are collected on every pass, dropout or not, so
-            // the callback's ring always has room for the next.
-            self.recorder.late_blocks.poll(engine.block_watch());
-            let load = engine.rt_load();
-            if load.over < self.recorder.over_seen {
-                self.recorder.over_seen = load.over;
-            }
-            if xruns > self.recorder.xruns_seen {
-                use crate::blockwatch::ns_of;
-                let report = self.recorder.late_blocks.report(
-                    engine.block_watch(),
-                    load.deadline_ns,
-                    engine.worst_render_since_report(),
-                    self.recorder.overload.take_complaints().map(|(first, last)| (ns_of(first), ns_of(last))),
-                );
-                log::warn!(
-                    "{}",
-                    dropouts_of_the_render(
-                        xruns,
-                        xruns - self.recorder.xruns_seen,
-                        load.over - self.recorder.over_seen,
-                        &report,
-                        &|flat| bay_in_words(&self.app, &self.bridge, engine, flat),
-                    ),
-                );
-                self.recorder.xruns_seen = xruns;
-                self.recorder.over_seen = load.over;
-            }
             // **The monitor ring's rest, in the log as it happens**
             // (`instrument::MonitorRest`). The frames are latency the live
             // input just lost, and the second line is the one case where the
@@ -6128,6 +6239,9 @@ impl DesktopApp {
             let stalled = if stalled && fault.is_none() {
                 match self.recorder.stall_recovery.restart_wanted(callbacks) {
                     Some(try_n) => {
+                        // Told first: the callback can be in the new run
+                        // before the call that started it has returned.
+                        engine.block_watch().starting_over();
                         let outcome = engine.restart_output();
                         let line = match &outcome {
                             Ok(()) => format!(
@@ -6363,9 +6477,6 @@ impl DesktopApp {
             // reports, which is the case worth getting right.
             self.recorder.graph_floor =
                 tangent_record::audio::graph_clock().map(|g| g.floor());
-            // A new stream has a new counter; keeping the old high-water mark
-            // would hide every dropout the next one has until it beat the last.
-            self.recorder.xruns_seen = 0;
             self.recorder.rested_seen = (0, false);
             self.recorder.residue_seen = 0;
             // The system FIRST, and before anything is opened: every device
@@ -6385,6 +6496,11 @@ impl DesktopApp {
             // frames, announced as usual - and with the settings every
             // plugin was playing at, because the retire writes them down.
             self.retire_engine();
+            // A new stream has a new counter; keeping the old high-water mark
+            // would hide every dropout the next one has until it beat the last.
+            // After the retire, which may still owe the log a line counted
+            // from the old mark.
+            self.recorder.xruns_seen = 0;
             self.open_audio_path(ctx);
         }
 
@@ -7603,6 +7719,9 @@ impl DesktopApp {
             .insert_announced
             .take()
             .filter(|at| Self::bay_owed(&wanted, &self.recorder.inserts_loaded, at));
+        // What stands in it until then, for a block it is holding up.
+        let was = due.and_then(|at| unit_at(self.recorder.engine.as_ref()?, at)).map(str::to_owned);
+        let began_ns = crate::blockwatch::now_ns();
         if let Some(at) = due {
             let shelf = crate::shelf::global_dir();
             Self::load_bay(
@@ -7619,6 +7738,8 @@ impl DesktopApp {
                 at,
                 wanted.get(&at).cloned(),
             );
+            let done_ns = crate::blockwatch::now_ns();
+            self.recorder.bays_changed.note(BayChange { at, began_ns, done_ns, was });
         }
 
         // **A bay that loaded changed the desk after the frame that would
@@ -9019,7 +9140,7 @@ impl DesktopApp {
                     .map(str::to_owned);
                 if let (Some(gone), Some(sb)) = (gone, sb) {
                     let asked = crate::blockwatch::saving_state(
-                        || seat_in_words(e, (rack, bay)),
+                        || seat_in_words(Some((&*app, bridge)), e, (rack, bay)),
                         || e.save_insert_state_at(rack, bay),
                     );
                     if let Some(blob) = asked {
@@ -14006,7 +14127,7 @@ impl DesktopApp {
                 );
                 sb.is_valid().then_some(sb)
             });
-            let state = crate::blockwatch::saving_state(|| seat_in_words(e, *at), || e.save_insert_state_at(at.0, at.1));
+            let state = crate::blockwatch::saving_state(|| seat_in_words(None, e, *at), || e.save_insert_state_at(at.0, at.1));
             if let (true, Some(state), Some(sb)) = (ours, state, sb) {
                 crate::shelf::write_state_in(shelf, sb, bundle, &state);
             }
@@ -16061,7 +16182,8 @@ impl DesktopApp {
     fn live_state(&self, sb: tangent_ui::desk_id::SeatBay) -> Option<Vec<u8>> {
         let at = self.bridge.engine_bay(sb)?;
         let e = self.recorder.engine.as_ref()?;
-        crate::blockwatch::saving_state(|| seat_in_words(e, at), || e.save_insert_state_at(at.0, at.1))
+        let desk = Some((&self.app, &self.bridge));
+        crate::blockwatch::saving_state(|| seat_in_words(desk, e, at), || e.save_insert_state_at(at.0, at.1))
     }
 
     /// **Write a bay's state to the live shelf**, under its identity's
@@ -16393,7 +16515,8 @@ impl DesktopApp {
                         .is_some_and(|l| l.bundle == std::path::Path::new(&bundle))
                 })
                 .and_then(|e| {
-                    crate::blockwatch::saving_state(|| seat_in_words(e, at), || e.save_insert_state_at(at.0, at.1))
+                    let desk = Some((&self.app, &self.bridge));
+                    crate::blockwatch::saving_state(|| seat_in_words(desk, e, at), || e.save_insert_state_at(at.0, at.1))
                 });
             if let (Some(state), Some(sb)) = (state, self.bridge.bay_at_engine(at)) {
                 crate::shelf::write_state(sb, &bundle, &state);
@@ -16423,6 +16546,7 @@ impl DesktopApp {
     /// rely on. And the counts it was clicking go with it -
     /// see `forget_counts`.
     fn retire_engine(&mut self) {
+        self.report_dropouts(true);
         self.save_plugin_states_as_loaded();
         self.recorder.engine = None;
         self.recorder.inserts_loaded = InsertLedger::new();
@@ -17299,6 +17423,10 @@ impl DesktopApp {
                     .map(|e| e.output().device.clone());
                 self.recorder.overload =
                     crate::outpath::OverloadWatch::watch(opened_on.as_deref());
+                // The last stream's late blocks are not this one's, and its
+                // bays were numbered by the engine this one replaces.
+                self.recorder.late_blocks.new_stream();
+                self.recorder.bays_changed = BayChanges::default();
                 // **And the rate follower asks the same device**, for the
                 // same reason: an engine on a chosen output compared with the
                 // system default's rate reopened the path every three seconds
@@ -19729,7 +19857,7 @@ fn desk_insert_state(
             .is_some_and(|l| l.bundle == std::path::Path::new(bundle))
     })
     .and_then(|(e, (rack, bay))| {
-        crate::blockwatch::saving_state(|| seat_in_words(e, (rack, bay)), || e.save_insert_state_at(rack, bay))
+        crate::blockwatch::saving_state(|| seat_in_words(None, e, (rack, bay)), || e.save_insert_state_at(rack, bay))
     })
     .or_else(|| shelf.and_then(|sb| crate::shelf::saved_state(sb, bundle)))
 }
@@ -22422,6 +22550,7 @@ impl DesktopApp {
                 xruns_seen: 0,
                 over_seen: 0,
                 late_blocks: crate::blockwatch::Reporter::default(),
+                bays_changed: BayChanges::default(),
                 rested_seen: (0, false),
                 residue_seen: 0,
                 graph_dropouts: tangent_record::audio::GraphDropouts::start(),
@@ -23056,6 +23185,8 @@ impl eframe::App for DesktopApp {
         // lands one before the quit question; this is the backstop for one
         // still running here, before the answer is read below.
         self.finish_arr_record_keeping_the_answer();
+        // A dropout in the last second has a line waiting for its blocks.
+        self.report_dropouts(true);
         self.save_plugin_states();
         // **The document is NOT written here.**
         //
@@ -36196,7 +36327,9 @@ mod tests {").expect("the tests module")];
     fn a_dropouts_line_says_what_the_render_did() {
         use crate::blockwatch::{Block, LateBlock, Processor, Report, SlowBay, Split};
         let opens = "audio dropouts: 7 since this stream opened (+1 just now) - ";
-        let bay = |flat: u32| format!("'Vocals' bay {} (a unit)", flat + 1);
+        let bay = |flat: u32, _at_ns: u64| format!("'Vocals' bay {} (a unit)", flat + 1);
+        let cores = crate::blockwatch::slower_cores();
+        let on = format!("on a processor 540 us (410 in our code, 130 in the kernel, none on {cores} cores, at 4.0 GHz), waiting 6112 us");
         let waited = LateBlock {
             entered_ns: 1_000_000_000,
             now: Block {
@@ -36211,6 +36344,7 @@ mod tests {").expect("the tests module")];
                     split: Some(Split { user_ns: 410_000, kernel_ns: 130_000, slow_ns: 0, cycles: 2_160_000 }),
                 }),
                 slowest: Some(SlowBay { flat: 1, ns: 6_020_000, on_hand: false }),
+                slow_here_ns: 6_020_000,
                 pool: None,
             },
             steady_ns: 60_000_000_000,
@@ -36229,8 +36363,8 @@ mod tests {").expect("the tests module")];
         for part in [
             "0.030 s before this line: called 12 us late",
             "callback 6660 of 5333 us (the system gives up at about 5013): input 8, render 6640",
-            "on a processor 540 us (410 in our code, 130 in the kernel, none on slow cores, at 4.0 GHz), waiting 6112 us",
-            "slowest bay: 'Vocals' bay 2 (a unit) 6020 us",
+            on.as_str(),
+            "slowest bay: 'Vocals' bay 2 (a unit) 6020 us;",
             "pool: not measured",
             "the system complained 0.023 s before this line",
         ] {
@@ -36264,6 +36398,89 @@ mod tests {").expect("the tests module")];
         let whole = include_str!("desktop.rs");
         let src = &whole[..whole.find("mod tests {").expect("this module")];
         assert_eq!(src.matches("dropouts_of_the_render(").count(), 2, "the helper and its one caller");
+    }
+
+    /// **A block is put down to the plugin that ran in it.** The road that
+    /// swaps a bay asks the old plugin for its state and loads the new one
+    /// before the line is written, and the line named the new one for a wait
+    /// the old one made. Revert check: with the changes not looked through, the
+    /// first is put down to the new unit.
+    #[test]
+    fn a_late_block_names_the_plugin_that_was_there() {
+        let at = crate::instrument::Engine::bay_of_flat(1).expect("a bay");
+        let other = crate::instrument::Engine::bay_of_flat(0).expect("another");
+        let mut changes = BayChanges::default();
+        changes.note(BayChange { at, began_ns: 100, done_ns: 200, was: Some("Old".to_owned()) });
+        assert_eq!(changes.unit_in_words(at, 90, Some("New")), "Old, since replaced by New");
+        assert_eq!(changes.unit_in_words(at, 150, Some("New")), "Old, being replaced by New");
+        assert_eq!(changes.unit_in_words(at, 250, Some("New")), "New");
+        assert_eq!(changes.unit_in_words(other, 90, Some("Another")), "Another");
+        assert_eq!(changes.unit_in_words(other, 90, None), "nothing seated now");
+        // Taken out after that: a block between the two ran the new one.
+        changes.note(BayChange { at, began_ns: 300, done_ns: 310, was: Some("New".to_owned()) });
+        assert_eq!(changes.unit_in_words(at, 90, None), "Old, since taken out");
+        assert_eq!(changes.unit_in_words(at, 250, None), "New, since taken out");
+        // A desk being loaded is a bay a frame, and the list does not grow.
+        for n in 0..1_000 {
+            changes.note(BayChange { at: other, began_ns: n, done_ns: n, was: None });
+        }
+        assert_eq!(changes.0.len(), BayChanges::KEPT);
+    }
+
+    /// **A bay's name is one line and says whose it is.** A name is what
+    /// somebody typed or a plugin calls itself, and one with a line break in it
+    /// made ten lines of a dropout's. A slow save is named as a late block is,
+    /// so the two can be matched. Revert checks: without `one_line` the first
+    /// has a line break; with the owner written as the engine's own type the
+    /// second reads `Lane(Slot(2))`.
+    #[test]
+    fn a_bays_name_in_the_log_is_one_line_and_says_whose() {
+        let ctx = egui::Context::default();
+        let app = TangentApp::with_license(&ctx, Settings::default(), Caps::NONE, crate::composite::tiers::free("bay-names"));
+        let bridge = crate::engine_bridge::Bridge::new();
+        let at = crate::engine_bridge::lane_bay(crate::desk_plan::Slot(2), tangent_ui::desk_id::Rack::Chain(0), 1).expect("a bay");
+        assert_eq!(bay_in_words(&app, &bridge, at, "A\r\nunit"), "the track in lane 3 rack 1 bay 2 (A  unit)");
+        let mut e = crate::instrument::Engine::offline(48_000, tangent_record::audio::Timebase::new())
+            .expect("an offline engine");
+        e.load_insert_at(at.0, at.1, Some(std::path::Path::new(crate::builtin_fx::COMP_PATH)), None).expect("the comp loads");
+        let unit = unit_at(&e, at).expect("the comp").to_owned();
+        let said = seat_in_words(None, &e, at);
+        assert_eq!(said, format!("the track in lane 3 rack 1 bay 2 ({unit})"));
+        assert_eq!(seat_in_words(Some((&app, &bridge)), &e, at), said);
+    }
+
+    /// **The dropout report is told what it cannot see**, each where it
+    /// happens: the engine that is going (its waiting line is written while its
+    /// blocks are there to read, and before the path's change wipes the count),
+    /// the new stream, the stream started again, and the bay that changed. A
+    /// source scan, because none of the four can be driven without a device.
+    /// Revert check: with any one of the lines out, its own assertion fails.
+    #[test]
+    fn the_dropout_report_is_told_of_streams_and_bays_that_change() {
+        let whole = include_str!("desktop.rs");
+        let src = &whole[..whole.find("\nmod tests {").expect("the tests module")];
+        let body = |name: &str| {
+            let rest = &src[src.find(name).unwrap_or_else(|| panic!("`{name}` is gone"))..];
+            &rest[..rest[1..].find("\n    fn ").map_or(rest.len(), |n| n + 1)]
+        };
+        let in_order = |body: &str, first: &str, then: &str| {
+            let at = |what: &str| body.find(what).unwrap_or_else(|| panic!("`{what}` is gone"));
+            assert!(at(first) < at(then), "`{first}` comes after `{then}`");
+        };
+        let retire = body("fn retire_engine(&mut self)");
+        in_order(retire, "self.report_dropouts(true);", "self.recorder.engine = None;");
+        in_order(body("fn on_exit(&mut self"), "self.report_dropouts(true);", "self.save_plugin_states();");
+        let start = body("fn start_engine(&mut self");
+        in_order(start, "self.recorder.engine = Some(e);", "self.recorder.late_blocks.new_stream();");
+        in_order(start, "self.recorder.engine = Some(e);", "self.recorder.bays_changed = BayChanges::default();");
+        let fill = body("fn fill_recorder_state(&mut self");
+        in_order(fill, "engine.block_watch().starting_over();", "engine.restart_output();");
+        let changed = &fill[fill.find("if path_changed &&").expect("the path's change")..];
+        in_order(changed, "self.retire_engine();", "self.recorder.xruns_seen = 0;");
+        let looked = &fill[fill.find("self.report_dropouts(false)").expect("the report")..];
+        assert!(looked[..120].contains("ctx.request_repaint_after(wait);"), "a waiting line waits for the next mouse move");
+        let frame = &src[src.find("Self::load_bay(").expect("the frame's load")..];
+        in_order(&frame[..900], "wanted.get(&at).cloned(),", "self.recorder.bays_changed.note(");
     }
 
     /// **What the window thread does for long is marked where it does it**: a

@@ -51,23 +51,33 @@ try is in the last column. The files to listen to are in
    late callback leaves and the words made of it. After
    `audio dropouts: N since this stream opened (+M just now)` the line has,
    for up to four late blocks, oldest first:
-   - how long before the line it was, and how late it was called;
+   - how long before the line it was, and how late it was called (what our own
+     input callback took is not counted as lateness);
    - the callback's time against the block's, its input and render parts, and
      how much of the output callback was on a processor (our code, the kernel,
-     slow cores) and how much was waiting;
-   - the slowest bay that took over 200 us, by track, bay and unit;
+     and the machine's slower kind of core by the system's name for it) and how
+     much was waiting;
+   - the slowest bay that took over 200 us, by track, bay and the unit that was
+     in it at the time, and what other such bays took;
    - the lane pool, which reads `not measured` until the render tells it;
    - what the window thread was doing, and the length of the block before.
 
    Then when the system complained, the machine's load and memory and the
    app's page faults (all its threads: there is no count for one) over the
    last ten seconds or so, and last a verdict: `our own work`,
-   `waited inside` a bay, `waited for the lane pool`,
-   `waited elsewhere in the render`, `the machine did not run us`,
-   `the device was changing`, or `cannot tell`. When no block of ours was late
-   it says so, with the longest callback and the longest gap since the last
-   report. A plugin's state save over 20 ms has a line of its own
-   (`plugin state:`).
+   `waited inside` a bay, `waited in the render, perhaps inside` a bay,
+   `waited for the lane pool`, `waited elsewhere in the render`,
+   `the machine did not run us`, `the device was changing`, or `cannot tell`.
+   `Elsewhere in the render` is said only when the bays cannot have held half of
+   the wait. When no block of ours was late it says so, with the longest
+   callback and the longest gap since the last report.
+
+   The line is written a tenth of a second after the last complaint and not at
+   once, because the system complains before the block it complains of is over;
+   in a burst it is a line a second. After twenty of them in ten minutes the
+   lines are short, `in short until 10 minutes pass without a dropout`, with the
+   number of late blocks and the verdicts. A plugin's state save over 20 ms has
+   a line of its own (`plugin state:`), which names the bay as this one does.
 2. **A master plugin that delays, and a tight take.** The master's racks run
    once, so a take with monitoring on holds the player as late as those racks
    make the song, and a withheld input is in the take without them. Both want

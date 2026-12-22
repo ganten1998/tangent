@@ -184,6 +184,19 @@ impl Counts {
     }
 }
 
+/// The slower of the machine's two kinds of core, by the system's own name for
+/// it, asked once. For the window thread.
+pub fn slower_cores() -> &'static str {
+    static NAME: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    NAME.get_or_init(|| {
+        #[cfg(target_os = "macos")]
+        let name = mac::slower_cores();
+        #[cfg(not(target_os = "macos"))]
+        let name = None;
+        name.unwrap_or_else(|| "slow".to_owned())
+    })
+}
+
 /// Look up everything the callback will call, on a thread that may wait.
 fn prepare() {
     let _ = ns_of(ticks());
@@ -231,7 +244,7 @@ mod mac {
     /// counters. It is in the system library and not in its headers, so it is
     /// looked up by name, and a system without it is one where the split is
     /// not known.
-    type SelfCounts = unsafe extern "C" fn(c_int, *mut c_void, usize) -> c_int;
+    pub type SelfCounts = unsafe extern "C" fn(c_int, *mut c_void, usize) -> c_int;
     static SELFCOUNTS: OnceLock<Option<SelfCounts>> = OnceLock::new();
     /// Its flavour that splits the time by the kind of core: for the faster
     /// kind and then the slower, instructions, cycles, user time and kernel
@@ -244,19 +257,27 @@ mod mac {
             let at = unsafe { libc::dlsym(libc::RTLD_DEFAULT, c"thread_selfcounts".as_ptr()) };
             // SAFETY: the symbol, where there is one, is this function; its
             // shape is the system library's own.
-            (!at.is_null()).then(|| unsafe { std::mem::transmute::<*mut c_void, SelfCounts>(at) })
+            (!at.is_null()).then(|| unsafe { std::mem::transmute::<*mut c_void, SelfCounts>(at) }).and_then(knows_the_split)
         });
     }
 
-    pub fn selfcounts() -> Option<Counts> {
-        let call = (*SELFCOUNTS.get()?)?;
+    /// `call`, if it answers the one flavour asked of it. A system from before
+    /// that flavour has the function and refuses every call, and every block
+    /// would pay for the refusal before it asked the other clock.
+    pub fn knows_the_split(call: SelfCounts) -> Option<SelfCounts> {
+        read(call).map(|_| call)
+    }
+
+    fn read(call: SelfCounts) -> Option<Counts> {
         let mut n = [0u64; 8];
         // SAFETY: the buffer is the length it is said to be, and the call
         // writes at most that.
-        if unsafe { call(BY_KIND_OF_CORE, n.as_mut_ptr().cast(), size_of_val(&n)) } != 0 {
-            return None;
-        }
-        Some(counts(&n))
+        let ok = unsafe { call(BY_KIND_OF_CORE, n.as_mut_ptr().cast(), size_of_val(&n)) } == 0;
+        ok.then(|| counts(&n))
+    }
+
+    pub fn selfcounts() -> Option<Counts> {
+        read((*SELFCOUNTS.get()?)?)
     }
 
     pub fn counts(n: &[u64; 8]) -> Counts {
@@ -264,6 +285,26 @@ mod mac {
             total: n[2] + n[3] + n[6] + n[7],
             split: Some(CountsSplit { user: n[2] + n[6], kernel: n[3] + n[7], slow: n[6] + n[7], cycles: n[1] + n[5] }),
         }
+    }
+
+    /// The system's name for the slower of its two kinds of core. It is not
+    /// always a slow one's: a machine whose quicker kind has a name of its own
+    /// calls the other its Performance cores.
+    pub fn slower_cores() -> Option<String> {
+        let mut name = [0u8; 64];
+        let mut len = name.len();
+        // SAFETY: a NUL-terminated name, and a live local with its own size.
+        let ok = unsafe {
+            libc::sysctlbyname(
+                c"hw.perflevel1.name".as_ptr(),
+                name.as_mut_ptr().cast(),
+                &mut len,
+                std::ptr::null_mut(),
+                0,
+            )
+        } == 0;
+        let said = std::ffi::CStr::from_bytes_until_nul(&name).ok()?.to_str().ok()?.trim();
+        (ok && !said.is_empty()).then(|| said.to_owned())
     }
 
     /// `kern.memorystatus_level`: how much memory the system calls free,
@@ -374,7 +415,10 @@ pub struct Block {
     /// From the callback before being entered to this one; zero for the first.
     pub gap_ns: u64,
     /// How much later than the best of the last few seconds it was called,
-    /// where the device says when the block is due.
+    /// where the device says when the block is due. The input callback's time
+    /// is taken off it: where the device calls the input first, the output is
+    /// entered later by all the input took, and that is ours and counted in
+    /// `input_ns` already.
     pub late_ns: Option<u64>,
     /// What the input callback took on the same thread since the output
     /// callback before this one. The device runs the two in turn and which of
@@ -390,6 +434,8 @@ pub struct Block {
     /// work between the two and the next block's input callback as well.
     pub processor: Option<Processor>,
     pub slowest: Option<SlowBay>,
+    /// All the bays that were slow on the callback's own thread, together.
+    pub slow_here_ns: u64,
     /// `None` until somebody measures the pool ([`BlockWatch::pool`]).
     pub pool: Option<Pool>,
 }
@@ -406,13 +452,22 @@ impl Block {
         self.period_ns > 0 && self.callback_ns() > gives_up_at(self.period_ns)
     }
 
+    /// **It ended later than the system lets it**, counted as the system
+    /// counts: from when the callback was due and not from when it was called.
+    /// Its own reports of 21 and 22 December say so: 252 us late with 4,793 in
+    /// the callback, and 310 with 5,185 of a block of 5,805, were both given up
+    /// on.
+    pub fn is_over(&self) -> bool {
+        self.period_ns > 0 && self.late_ns.unwrap_or(0).saturating_add(self.callback_ns()) > gives_up_at(self.period_ns)
+    }
+
     /// **The device left us alone for longer than it should have.** Half a
-    /// period more than one. After a block that was itself long the gap is
-    /// that block's doing, up to its own length and two periods for the
+    /// period more than one. After a block that was itself over its time the
+    /// gap is that block's doing, up to its own length and two periods for the
     /// device to find its feet.
     pub fn is_after_a_gap(&self, before: &Block) -> bool {
         let period = self.period_ns.max(before.period_ns);
-        let fair = if before.is_long() {
+        let fair = if before.is_over() {
             before.callback_ns().saturating_add(period.saturating_mul(2))
         } else {
             period.saturating_mul(3) / 2
@@ -424,9 +479,7 @@ impl Block {
     /// Neither the callback nor the gap need be long for this. Not asked
     /// after a long block, whose lateness it would be.
     fn is_pushed_over(&self, before: &Block) -> bool {
-        self.period_ns > 0
-            && !before.is_long()
-            && self.late_ns.is_some_and(|l| l.saturating_add(self.callback_ns()) > gives_up_at(self.period_ns))
+        !before.is_long() && self.is_over()
     }
 
     /// Whether the block leaves a record.
@@ -451,6 +504,12 @@ pub struct LateBlock {
     /// held is over the moment it lets go, and by the end of the block it may
     /// be doing something else.
     pub window: [Mark; 2],
+}
+
+impl LateBlock {
+    fn ended_ns(&self) -> u64 {
+        self.entered_ns.saturating_add(self.now.output_ns)
+    }
 }
 
 // ───────────────────────────────────────────────────────────────────────────
@@ -483,7 +542,9 @@ impl Doing {
 
     fn words(self) -> &'static str {
         match self {
-            Self::Nothing => "between frames",
+            // Not "between frames": the window is painted after the mark on
+            // drawing it has come down.
+            Self::Nothing => "nothing marked",
             Self::DrawingAFrame => "drawing a frame",
             Self::SavingAPluginsState => "saving a plugin's state",
             Self::LoadingAPlugin => "loading a plugin",
@@ -576,11 +637,18 @@ pub struct BlockWatch {
     /// The block's slowest bay so far ([`SlowBay::pack`]). One word, because
     /// several lanes can run at once.
     slowest: AtomicU64,
+    /// What the block's slow bays on the callback's own thread took together.
+    slow_here_ns: AtomicU64,
     /// [`SLOW_BAY_NS`] in the clock's own ticks, so a fast bay costs a
     /// subtraction and a compare.
     slow_after: u64,
     /// The thread the callback is on.
     callback: AtomicU64,
+    /// When the callback running now was entered ([`ticks`]), or zero between
+    /// two.
+    inside: AtomicU64,
+    /// The host has stopped the stream and started it again.
+    started_over: AtomicBool,
     pool_told: AtomicBool,
     forks: AtomicU64,
     parks: AtomicU64,
@@ -609,8 +677,11 @@ impl Default for BlockWatch {
         let slow_after = SLOW_BAY_NS;
         Self {
             slowest: AtomicU64::new(0),
+            slow_here_ns: AtomicU64::new(0),
             slow_after,
             callback: AtomicU64::new(0),
+            inside: AtomicU64::new(0),
+            started_over: AtomicBool::new(false),
             pool_told: AtomicBool::new(false),
             forks: AtomicU64::new(0),
             parks: AtomicU64::new(0),
@@ -658,6 +729,9 @@ impl BlockWatch {
             ns: ns_of(took),
             on_hand: this_thread() != self.callback.load(Ordering::Relaxed),
         };
+        if !bay.on_hand {
+            self.slow_here_ns.fetch_add(bay.ns, Ordering::Relaxed);
+        }
         self.slowest.fetch_max(bay.pack(), Ordering::Relaxed);
     }
 
@@ -672,6 +746,19 @@ impl BlockWatch {
             }
         }
         raise(&self.longest_wait_ns, longest_wait_ns);
+    }
+
+    /// **The host is about to stop the stream and start it again.** The
+    /// callback cannot always tell by itself: where an input is open on the
+    /// same device its thread may go on and call the output again.
+    pub fn starting_over(&self) {
+        self.started_over.store(true, Ordering::Relaxed);
+    }
+
+    /// When the callback running now was entered ([`now_ns`]'s clock), or
+    /// `None` between two. Its record is in the ring once this says `None`.
+    fn running(&self) -> Option<u64> {
+        Some(self.inside.load(Ordering::Acquire)).filter(|at| *at != 0).map(ns_of)
     }
 
     fn take_pool(&self) -> Option<Pool> {
@@ -756,16 +843,25 @@ impl CallbackWatch {
     pub fn enter(&mut self, shared: &BlockWatch, due_ns: Option<i64>, input_ns: Option<u64>, frames: usize, rate: f64) {
         let at = ticks();
         let now_ns = ns_of(at);
+        shared.inside.store(at, Ordering::Relaxed);
         shared.slowest.store(0, Ordering::Relaxed);
+        shared.slow_here_ns.store(0, Ordering::Relaxed);
         // **A device started again calls from a thread of its own**, whose
         // counters are not the last one's, and it is a stream starting over
         // as much as one that has just opened.
         let me = this_thread();
-        let moved = shared.callback.load(Ordering::Relaxed) != me;
+        let mut moved = shared.callback.load(Ordering::Relaxed) != me;
+        if shared.started_over.load(Ordering::Relaxed) {
+            shared.started_over.store(false, Ordering::Relaxed);
+            moved = true;
+        }
         if moved {
             shared.callback.store(me, Ordering::Relaxed);
             self.counts = None;
         }
+        // What the input took before the stream's first block is not that
+        // block's: it ran beside a stream that was closed.
+        let input_ns = input_ns.filter(|_| !moved && self.entered != 0);
         let counts = Counts::now();
         if let (Some(b), Some(a)) = (counts, self.counts) {
             self.before.processor = b.since(a);
@@ -783,7 +879,7 @@ impl CallbackWatch {
             gap_ns: if self.entered == 0 { 0 } else { ns_of(at.saturating_sub(self.entered)) },
             late_ns: due_ns.map(|due| {
                 let clock = i64::try_from(now_ns).unwrap_or(i64::MAX);
-                self.lead.late_by(due.saturating_sub(clock), now_ns)
+                self.lead.late_by(due.saturating_sub(clock), now_ns).saturating_sub(input_ns.unwrap_or(0))
             }),
             input_ns,
             ..Block::default()
@@ -803,6 +899,7 @@ impl CallbackWatch {
         let end = ticks();
         self.now.output_ns = ns_of(end.saturating_sub(self.entered));
         self.now.slowest = SlowBay::unpack(shared.slowest.load(Ordering::Relaxed));
+        self.now.slow_here_ns = shared.slow_here_ns.load(Ordering::Relaxed);
         self.now.pool = shared.take_pool();
         raise(&shared.longest_callback_ns, self.now.callback_ns());
         raise(&shared.longest_gap_ns, self.now.gap_ns);
@@ -824,6 +921,8 @@ impl CallbackWatch {
             }
         }
         self.before = self.now;
+        // Last, and released: who sees the callback gone finds its record.
+        shared.inside.store(0, Ordering::Release);
     }
 }
 
@@ -836,6 +935,9 @@ impl CallbackWatch {
 pub enum Verdict {
     OurOwnWork,
     InsideABay(u32),
+    /// It waited in the render, and this bay may have held most of the wait or
+    /// may have been computing.
+    PerhapsInsideABay(u32),
     ForTheLanePool,
     ElsewhereInTheRender,
     TheMachineDidNotRunUs,
@@ -850,24 +952,40 @@ pub enum Verdict {
 /// too, and only a wait nothing here saw is put down to a device that was
 /// changing.
 ///
-/// Four places where the numbers look as if they said more than they do:
+/// **A block is over its time by how late it was called and by what it then
+/// did**, and the system counts the two together. A callback that was too long
+/// by itself is judged by itself. One that only being called late carried past
+/// the limit is judged the same way, and the machine is named only when the
+/// lateness was more than what the callback would be blamed for.
+///
+/// Places where the numbers look as if they said more than they do:
 /// - Time on a processor that was mostly the kernel's is not our own work. The
 ///   kernel was mending something for us, and the line prints the split.
 /// - A bay's own time holds its computing. What it certainly WAITED is its
 ///   time less everything the thread computed, and that is what must reach
-///   half of the block's wait.
+///   half of the block's wait. What it MAY have waited is all its time, and a
+///   bay that reaches half only by that is named with a perhaps.
+/// - The wait was elsewhere in the render only when the slow bays and the pool
+///   cannot have held half of it between them. A hosted plugin waiting for a
+///   lock of its own is what these lines are read for, so the words that point
+///   away from one are not said on a guess.
 /// - A bay that ran on a pool thread did not hold the callback's thread, whose
-///   processor time is the one measured here.
+///   processor time is the one measured here. The callback may have waited for
+///   the pool that ran it, and until the pool is measured nobody knows.
 /// - The input callback's processor time is not measured. A block whose lost
 ///   time is mostly there is one nothing can be said of, and the line prints
 ///   what the input took.
 pub fn verdict(late: &LateBlock) -> Verdict {
     let b = &late.now;
     let otherwise = |v: Verdict| if late.steady_ns < CHANGING_NS { Verdict::TheDeviceWasChanging } else { v };
-    if !b.is_long() {
+    if !b.is_over() {
         return otherwise(if b.is_after_a_gap(&late.before) { Verdict::TheMachineDidNotRunUs } else { Verdict::CannotTell });
     }
     let whole = b.callback_ns();
+    let called_late = if b.is_long() { 0 } else { b.late_ns.unwrap_or(0) };
+    if called_late > whole {
+        return otherwise(Verdict::TheMachineDidNotRunUs);
+    }
     // Asked first, because a thread that waits by spinning is on a processor.
     if b.pool.is_some_and(|p| p.wait_ns.saturating_mul(2) >= whole) {
         return Verdict::ForTheLanePool;
@@ -876,7 +994,11 @@ pub fn verdict(late: &LateBlock) -> Verdict {
         return otherwise(Verdict::CannotTell);
     };
     let computed = on.total_ns.min(b.output_ns);
-    if computed.saturating_mul(5) >= whole.saturating_mul(4) {
+    // Nearly all of it, or enough of it to pass the limit with no wait at all.
+    if computed.saturating_mul(5) >= whole.saturating_mul(4) || computed > gives_up_at(b.period_ns) {
+        if called_late > computed {
+            return otherwise(Verdict::TheMachineDidNotRunUs);
+        }
         return match on.split {
             Some(s) if s.kernel_ns > s.user_ns => otherwise(Verdict::CannotTell),
             _ => Verdict::OurOwnWork,
@@ -886,16 +1008,28 @@ pub fn verdict(late: &LateBlock) -> Verdict {
     if b.input_ns.unwrap_or(0) > waited {
         return otherwise(Verdict::CannotTell);
     }
+    if called_late > waited {
+        return otherwise(Verdict::TheMachineDidNotRunUs);
+    }
     let half = |held: u64| held.saturating_mul(2) >= waited;
-    if let Some(bay) = b.slowest.filter(|s| !s.on_hand) {
-        if computed.saturating_mul(2) < whole && half(bay.ns.saturating_sub(computed)) {
-            return Verdict::InsideABay(bay.flat);
-        }
+    let here = b.slowest.filter(|s| !s.on_hand);
+    if let Some(bay) = here.filter(|bay| half(bay.ns.saturating_sub(computed))) {
+        return Verdict::InsideABay(bay.flat);
     }
     if b.pool.is_some_and(|p| half(p.wait_ns)) {
         return Verdict::ForTheLanePool;
     }
-    otherwise(if half(b.render_ns.saturating_sub(computed)) { Verdict::ElsewhereInTheRender } else { Verdict::CannotTell })
+    let in_the_render = b.render_ns.saturating_sub(computed);
+    let for_an_unmeasured_pool = b.pool.is_none() && b.slowest.is_some_and(|s| s.on_hand);
+    if !half(in_the_render) || for_an_unmeasured_pool {
+        return otherwise(Verdict::CannotTell);
+    }
+    let accounted = b.slow_here_ns.max(here.map_or(0, |s| s.ns)).saturating_add(b.pool.map_or(0, |p| p.wait_ns));
+    otherwise(match here {
+        _ if half(in_the_render.saturating_sub(accounted)) => Verdict::ElsewhereInTheRender,
+        Some(bay) if half(bay.ns) => Verdict::PerhapsInsideABay(bay.flat),
+        _ => Verdict::CannotTell,
+    })
 }
 
 impl Verdict {
@@ -904,6 +1038,7 @@ impl Verdict {
         match self {
             Self::OurOwnWork => "our own work".to_owned(),
             Self::InsideABay(flat) => format!("waited inside {}", bay(flat)),
+            Self::PerhapsInsideABay(flat) => format!("waited in the render, perhaps inside {}", bay(flat)),
             Self::ForTheLanePool => "waited for the lane pool".to_owned(),
             Self::ElsewhereInTheRender => "waited elsewhere in the render".to_owned(),
             Self::TheMachineDidNotRunUs => "the machine did not run us".to_owned(),
@@ -996,18 +1131,69 @@ impl Machine {
 
 /// How often the machine is read to have something to compare a dropout with.
 const BASELINE_EVERY_NS: u64 = 10_000_000_000;
-/// A late block this much older than the system's complaint is one the system
-/// let pass.
+/// A late block that ended this long before the system complained is one the
+/// system let pass.
 const LET_PASS_NS: u64 = 5_000_000_000;
 /// Late blocks one line spells out.
 const SPELT_OUT: usize = 4;
+/// Late blocks kept for the line that is coming: five seconds of 64 frames at
+/// 48 kHz with every one of them late.
+const KEPT: usize = 4_096;
+/// **How long the system must have been quiet before a dropout's line is
+/// written.** It complains when it gives up on the block, at about 94 percent
+/// of it, and the callback may run on for milliseconds after that: written at
+/// once, the line said no block of ours was late and the block's record came
+/// in behind it.
+const SETTLED_NS: u64 = 100_000_000;
+/// The longest a line waits, for a burst that goes on or for a callback that
+/// does not come back.
+const LONGEST_WAIT_NS: u64 = 1_000_000_000;
+/// **Whole lines the log is given before it is given short ones**, and the
+/// quiet it takes to have whole ones again. The worst hour in one log held 203
+/// dropouts, and the log keeps half a megabyte: at two kilobytes a line, one
+/// bad evening would have pushed out every line worth comparing it with.
+const WHOLE_LINES: u32 = 20;
+const QUIET_NS: u64 = 600_000_000_000;
+
+/// A dropout counted and not yet written about.
+#[derive(Clone, Copy, Debug)]
+struct Counted {
+    since_ns: u64,
+    /// The count as last seen, and when it last moved.
+    total: u64,
+    moved_ns: u64,
+}
+
+/// What there is to do about the dropouts counted so far.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Due {
+    Nothing,
+    /// There is a line to write, and it is too early to write it.
+    Soon(std::time::Duration),
+    Now,
+}
 
 /// **The window thread's half**: the late blocks no line has printed yet, and
 /// the machine as it was a while ago.
 #[derive(Debug, Default)]
 pub struct Reporter {
     kept: VecDeque<LateBlock>,
+    /// Late blocks whose records had no room, and when that was last found.
     lost: u64,
+    lost_at_ns: u64,
+    /// Late blocks since the last report that no complaint came near.
+    let_pass: u64,
+    /// Blocks since the last report whose render ran past the limit and whose
+    /// record came in, or was counted as lost.
+    long_renders: u64,
+    counted: Option<Counted>,
+    /// A callback the last line left running, by when it was entered.
+    left_running: Option<u64>,
+    /// Whole lines written since `lines_from_ns`, and when the last line of
+    /// either kind was.
+    lines: u32,
+    lines_from_ns: u64,
+    last_line_ns: u64,
     /// The machine's last reading and the one before it. Two, because the
     /// last can have been taken after the dropout it is wanted for.
     baseline: [Option<Machine>; 2],
@@ -1023,6 +1209,12 @@ pub struct Report {
     pub more: u64,
     /// Late blocks from well before the system complained.
     pub let_pass: u64,
+    /// Renders that ran past their time and are accounted for, by a record or
+    /// as one that had no room.
+    pub long_renders: u64,
+    /// A callback already past its time and still running, by when it was
+    /// entered.
+    pub running: Option<u64>,
     /// When the system first and last complained since the last report.
     pub complained: Option<(u64, u64)>,
     /// How long a block is, or zero before one has been timed.
@@ -1033,42 +1225,128 @@ pub struct Report {
     pub longest_gap_ns: u64,
     pub machine: Machine,
     pub baseline: Option<Machine>,
+    /// The log has had its whole lines for now.
+    pub short: bool,
 }
 
 impl Reporter {
     /// **Every pass of the window's housekeeping**: empty the ring, so a
-    /// burst has room, and read the machine now and then.
-    pub fn poll(&mut self, watch: &BlockWatch) {
+    /// burst has room, let go of the late blocks the system let pass, and read
+    /// the machine now and then. `now_ns` is [`now_ns`]'s.
+    pub fn poll(&mut self, watch: &BlockWatch, now_ns: u64) {
+        self.collect(watch, now_ns);
+        self.forget_before(self.counted.map_or(now_ns, |c| c.since_ns).saturating_sub(LET_PASS_NS));
+        if self.baseline[0].is_none_or(|m| now_ns.saturating_sub(m.at_ns) >= BASELINE_EVERY_NS) {
+            self.baseline = [Some(Machine::read()), self.baseline[0]];
+        }
+    }
+
+    fn collect(&mut self, watch: &BlockWatch, now_ns: u64) {
         if let Some(late) = watch.late.lock().unwrap_or_else(std::sync::PoisonError::into_inner).as_mut() {
             while let Ok(block) = late.pop() {
-                if self.kept.len() == RING {
-                    self.kept.pop_front();
-                    self.lost += 1;
-                }
+                self.long_renders += u64::from(block.now.render_ns > gives_up_at(block.now.period_ns));
                 self.kept.push_back(block);
             }
         }
-        self.lost += take(&watch.lost);
-        let due = self.baseline[0].is_none_or(|m| now_ns().saturating_sub(m.at_ns) >= BASELINE_EVERY_NS);
-        if due {
-            self.baseline = [Some(Machine::read()), self.baseline[0]];
+        let lost = take(&watch.lost);
+        if lost > 0 {
+            self.lost += lost;
+            self.long_renders += lost;
+            self.lost_at_ns = now_ns;
         }
+        while self.kept.len() > KEPT {
+            self.kept.pop_front();
+            self.lost += 1;
+        }
+    }
+
+    /// Late blocks that ended before `from` were let pass: they are counted as
+    /// that, and are none of the next line's.
+    fn forget_before(&mut self, from: u64) {
+        while self.kept.front().is_some_and(|b| b.ended_ns() < from) {
+            self.kept.pop_front();
+            self.let_pass += 1;
+        }
+        if self.lost_at_ns < from {
+            self.let_pass += std::mem::take(&mut self.lost);
+        }
+    }
+
+    /// **Whether to write the line now.** `total` is the dropouts counted so
+    /// far and `seen` how many of them have been written about. A line waits
+    /// for the system to have been quiet a moment and for the callback it
+    /// complained of to have returned, and no longer than a second. One that
+    /// went out with a callback still running is followed by another when the
+    /// callback's record comes in.
+    pub fn due(&mut self, watch: &BlockWatch, total: u64, seen: u64, now_ns: u64) -> Due {
+        if self.left_running.is_some_and(|at| self.kept.iter().any(|b| b.entered_ns == at)) {
+            return Due::Now;
+        }
+        if total <= seen {
+            self.counted = None;
+            return Due::Nothing;
+        }
+        let c = self.counted.get_or_insert(Counted { since_ns: now_ns, total, moved_ns: now_ns });
+        if c.total != total {
+            (c.total, c.moved_ns) = (total, now_ns);
+        }
+        let running = watch.running().is_some_and(|entered| entered <= c.moved_ns);
+        let settled = !running && now_ns.saturating_sub(c.moved_ns) >= SETTLED_NS;
+        if settled || now_ns.saturating_sub(c.since_ns) >= LONGEST_WAIT_NS {
+            Due::Now
+        } else {
+            Due::Soon(std::time::Duration::from_nanos(SETTLED_NS))
+        }
+    }
+
+    /// **A new stream has been opened**: what the last one's callback left is
+    /// not this one's, and its bays are numbered by an engine that is gone.
+    pub fn new_stream(&mut self) {
+        *self = Self {
+            lines: self.lines,
+            lines_from_ns: self.lines_from_ns,
+            last_line_ns: self.last_line_ns,
+            baseline: self.baseline,
+            ..Self::default()
+        };
+    }
+
+    /// Whether the line being written at `now_ns` is a short one.
+    fn is_short(&mut self, now_ns: u64) -> bool {
+        let quiet = now_ns.saturating_sub(self.last_line_ns) > QUIET_NS;
+        let slow = self.lines < WHOLE_LINES && now_ns.saturating_sub(self.lines_from_ns) > QUIET_NS;
+        if quiet || slow {
+            (self.lines, self.lines_from_ns) = (0, now_ns);
+        }
+        self.last_line_ns = now_ns;
+        let short = self.lines >= WHOLE_LINES;
+        self.lines += u32::from(!short);
+        short
     }
 
     /// **What there is to say about the dropouts just counted**, and it is
     /// said once: the blocks and the longest figures start over.
     pub fn report(&mut self, watch: &BlockWatch, period_ns: u64, longest_render_ns: u64, complained: Option<(u64, u64)>) -> Report {
-        self.poll(watch);
+        // Asked before the ring is emptied, so the record of a callback that
+        // returns between the two is found there.
+        let running = watch.running();
         let machine = Machine::read();
-        let since = complained.map_or(machine.at_ns, |(first, _)| first);
-        let (blocks, passed): (Vec<_>, Vec<_>) =
-            self.kept.drain(..).partition(|b| b.entered_ns.saturating_add(LET_PASS_NS) >= since);
+        self.collect(watch, machine.at_ns);
+        let counted = self.counted.take().map(|c| c.since_ns);
+        let since = complained.map(|(first, _)| first).or(counted).unwrap_or(machine.at_ns);
+        self.forget_before(since.saturating_sub(LET_PASS_NS));
+        let blocks: Vec<_> = self.kept.drain(..).collect();
+        let running = running.filter(|at| {
+            machine.at_ns.saturating_sub(*at) > gives_up_at(period_ns) && !blocks.iter().any(|b| b.entered_ns == *at)
+        });
+        self.left_running = running;
         let from = blocks.first().map_or(since, |b| b.entered_ns.min(since));
         Report {
             at_ns: machine.at_ns,
-            blocks,
             more: std::mem::take(&mut self.lost),
-            let_pass: passed.len() as u64,
+            let_pass: std::mem::take(&mut self.let_pass),
+            long_renders: std::mem::take(&mut self.long_renders),
+            running,
             complained,
             period_ns,
             longest_callback_ns: take(&watch.longest_callback_ns),
@@ -1076,6 +1354,8 @@ impl Reporter {
             longest_gap_ns: take(&watch.longest_gap_ns),
             machine,
             baseline: self.baseline.iter().flatten().find(|m| m.at_ns < from).or(self.baseline.iter().flatten().last()).copied(),
+            short: self.is_short(machine.at_ns),
+            blocks,
         }
     }
 }
@@ -1085,14 +1365,20 @@ fn us(ns: u64) -> u64 {
     ns / 1_000
 }
 
+/// `n` of what `one` is one of.
+fn many(n: u64, one: &str) -> String {
+    format!("{n} {one}{}", if n == 1 { "" } else { "s" })
+}
+
 /// How long before `now` the moment `then` was.
 fn ago(now: u64, then: u64) -> String {
     format!("{:.3} s", now.saturating_sub(then) as f64 / 1e9)
 }
 
 impl LateBlock {
-    /// The block in words. `bay` names a bay by the engine's number for it.
-    fn say(&self, bay: &dyn Fn(u32) -> String) -> String {
+    /// The block in words. `bay` names a bay by the engine's number for it,
+    /// as it was at the time it is given.
+    fn say(&self, bay: &dyn Fn(u32, u64) -> String) -> String {
         let b = &self.now;
         let mut said = Vec::new();
         match b.late_ns {
@@ -1120,7 +1406,8 @@ impl LateBlock {
                     } else {
                         format!(", at {:.1} GHz", s.cycles as f64 / p.total_ns as f64)
                     };
-                    format!(" ({} in our code, {} in the kernel, {slow} on slow cores{speed})", us(s.user_ns), us(s.kernel_ns))
+                    let kind = slower_cores();
+                    format!(" ({} in our code, {} in the kernel, {slow} on {kind} cores{speed})", us(s.user_ns), us(s.kernel_ns))
                 });
                 format!("on a processor {} us{split}, waiting {} us", us(on), us(b.output_ns - on))
             }
@@ -1129,7 +1416,9 @@ impl LateBlock {
         said.push(match b.slowest {
             Some(s) => {
                 let hand = if s.on_hand { ", on a pool thread" } else { "" };
-                format!("slowest bay: {} {} us{hand}", bay(s.flat), us(s.ns))
+                let others = b.slow_here_ns.saturating_sub(if s.on_hand { 0 } else { s.ns });
+                let others = if us(others) == 0 { String::new() } else { format!(", and other slow bays {}", us(others)) };
+                format!("slowest bay: {} {} us{hand}{others}", bay(s.flat, self.entered_ns), us(s.ns))
             }
             None => format!("no bay over {} us", us(SLOW_BAY_NS)),
         });
@@ -1159,31 +1448,55 @@ impl LateBlock {
         said.push(format!("the block before: {} us", us(self.before.callback_ns())));
         said.join("; ")
     }
+
+    /// The block's verdict in words.
+    fn verdict_in_words(&self, bay: &dyn Fn(u32, u64) -> String) -> String {
+        verdict(self).words(&|flat| bay(flat, self.entered_ns))
+    }
 }
 
 impl Report {
     /// **What a dropout's line says after its count.** The late blocks first,
     /// oldest first, then the machine, and what the numbers allow to be said
     /// of them last. `over` is the render's own count of blocks past the limit
-    /// since the last report, for the case where no record of them is left.
-    pub fn say(&self, over: u64, bay: &dyn Fn(u32) -> String) -> String {
+    /// since the last report, for those no record accounts for. `bay` names a
+    /// bay by the engine's number for it, as it was at the time it is given.
+    pub fn say(&self, over: u64, bay: &dyn Fn(u32, u64) -> String) -> String {
         if self.period_ns == 0 && self.blocks.is_empty() {
             return "the render has not timed a block yet; cannot tell".to_owned();
         }
         let mut said = Vec::new();
         let shown = &self.blocks[..self.blocks.len().min(SPELT_OUT)];
+        let more = self.more + (self.blocks.len() - shown.len()) as u64;
+        // Each verdict once, in the order the blocks came.
+        let mut verdicts: Vec<String> = Vec::new();
+        for w in if self.short { &self.blocks } else { shown }.iter().map(|b| b.verdict_in_words(bay)) {
+            if !verdicts.contains(&w) {
+                verdicts.push(w);
+            }
+        }
+        let verdicts = if verdicts.is_empty() { Verdict::CannotTell.words(&|_| String::new()) } else { verdicts.join(", then ") };
+        if self.short {
+            let late = self.blocks.len() as u64 + self.more;
+            let quiet = QUIET_NS / 60_000_000_000;
+            return format!("in short until {quiet} minutes pass without a dropout: {}; {verdicts}", many(late, "late block"));
+        }
         for block in shown {
             let mut words = format!("{} before this line: {}", ago(self.at_ns, block.entered_ns), block.say(bay));
             if self.blocks.len() > 1 {
-                words += &format!(" [{}]", verdict(block).words(bay));
+                words += &format!(" [{}]", block.verdict_in_words(bay));
             }
             said.push(words);
         }
-        let more = self.more + (self.blocks.len() - shown.len()) as u64;
+        if let Some(at) = self.running {
+            said.push(format!("a callback entered {} before this line is still running, and its record will follow", ago(self.at_ns, at)));
+        }
         if shown.is_empty() {
-            let kept = match over {
-                0 => "no block of ours was late since the last report".to_owned(),
-                n => format!("{n} renders ran past their time since the last report and left no record"),
+            let kept = match (over.saturating_sub(self.long_renders), self.let_pass, self.running) {
+                (0, 0, None) => "no block of ours was late since the last report".to_owned(),
+                (0, _, None) => "no block of ours was late near it".to_owned(),
+                (0, _, Some(_)) => "no other block of ours was late near it".to_owned(),
+                (n, ..) => format!("{} past the limit since the last report left no record", many(n, "render")),
             };
             said.push(format!(
                 "{kept} (longest callback {} of {} us, longest render {}, longest gap between callbacks {})",
@@ -1196,7 +1509,7 @@ impl Report {
             said.push(format!("and {more} more"));
         }
         if self.let_pass > 0 {
-            said.push(format!("{} earlier late blocks the system let pass", self.let_pass));
+            said.push(format!("{} the system let pass", many(self.let_pass, "earlier late block")));
         }
         if let Some((first, last)) = self.complained {
             let when = if first == last {
@@ -1207,14 +1520,7 @@ impl Report {
             said.push(format!("the system complained {when} before this line"));
         }
         said.push(self.machine.say(&self.baseline.unwrap_or(self.machine)));
-        // Each verdict once, in the order the blocks came.
-        let mut words: Vec<String> = Vec::new();
-        for w in shown.iter().map(|b| verdict(b).words(bay)) {
-            if !words.contains(&w) {
-                words.push(w);
-            }
-        }
-        said.push(if words.is_empty() { Verdict::CannotTell.words(bay) } else { words.join(", then ") });
+        said.push(verdicts);
         said.join("; ")
     }
 }
@@ -1227,6 +1533,11 @@ mod tests {
 
     fn bay(flat: u32) -> String {
         format!("bay {flat}")
+    }
+
+    /// The same, for a line, which also says when.
+    fn seat(flat: u32, _at_ns: u64) -> String {
+        bay(flat)
     }
 
     /// Time on a processor: `user` and `kernel` microseconds.
@@ -1262,10 +1573,9 @@ mod tests {
         Some(SlowBay { flat, ns: us * US, on_hand: false })
     }
 
-    /// **The verdict says each of its seven things when the numbers do, and
-    /// not when they fall short.** Revert check: with `CannotTell` for a
-    /// mostly-kernel block taken out, the second assertion reads our own
-    /// work.
+    /// **The verdict says each of its things when the numbers do, and not when
+    /// they fall short.** Revert check: with `CannotTell` for a mostly-kernel
+    /// block taken out, the second assertion reads our own work.
     #[test]
     fn the_verdict_says_what_the_numbers_say_and_no_more() {
         // Computing for nearly all of it.
@@ -1324,6 +1634,7 @@ mod tests {
         let said: Vec<String> = [
             Verdict::OurOwnWork,
             Verdict::InsideABay(7),
+            Verdict::PerhapsInsideABay(7),
             Verdict::ForTheLanePool,
             Verdict::ElsewhereInTheRender,
             Verdict::TheMachineDidNotRunUs,
@@ -1338,6 +1649,7 @@ mod tests {
             [
                 "our own work",
                 "waited inside bay 7",
+                "waited in the render, perhaps inside bay 7",
                 "waited for the lane pool",
                 "waited elsewhere in the render",
                 "the machine did not run us",
@@ -1347,24 +1659,97 @@ mod tests {
         );
     }
 
-    /// **A bay is blamed for the wait it certainly held and for no other**: one
-    /// that may have computed all it took names nothing. Revert check: with
-    /// the bay's whole time taken for a wait this reads `InsideABay(7)`.
+    /// **A bay is blamed for the wait it certainly held**, and one that may
+    /// have computed all it took gets a perhaps. The rest of the render is not
+    /// blamed while a bay may have held the wait: those words send somebody
+    /// away from the plugin. Revert checks: with the bay's whole time taken for
+    /// a wait the first reads `InsideABay(7)`; with the bays not taken off the
+    /// render's wait the first and the third read `ElsewhereInTheRender`.
     #[test]
     fn a_bay_is_blamed_only_for_the_wait_it_certainly_held() {
         let mut b = late(9_000, on(3_000, 0));
-        b.now.slowest = slow(7, 3_100);
+        b.now.slowest = slow(7, 5_500);
+        assert_eq!(verdict(&b), Verdict::PerhapsInsideABay(7), "2.5 ms of the 6 it waited are certain");
+        b.now.slowest = slow(7, 2_000);
         assert_eq!(verdict(&b), Verdict::ElsewhereInTheRender);
+        // Two plugins of 2.9 ms each held it between them, and neither half.
+        b.now.slowest = slow(7, 2_900);
+        b.now.slow_here_ns = 5_800 * US;
+        assert_eq!(verdict(&b), Verdict::CannotTell);
+        assert!(b.say(&seat).contains("slowest bay: bay 7 2900 us, and other slow bays 2900;"), "{}", b.say(&seat));
+    }
+
+    /// **However much the thread computed, a bay that certainly held most of
+    /// the wait is named.** The block of 22 December at 06:04 with a plugin in
+    /// it: 2,931 us on a processor of 5,371, and a bay of 5,200, which waited
+    /// for 2,269 of the 2,440 at the least. But a thread that computed past
+    /// the limit is our own work whatever it also waited for. Revert check:
+    /// with a bay named only when the block computed for under half its time
+    /// the first reads `PerhapsInsideABay(7)`.
+    #[test]
+    fn a_bay_that_held_the_wait_is_named_in_a_block_that_also_computed() {
+        let mut b = late(5_371, on(331, 2_600));
+        b.now.pool = Some(Pool::default());
+        b.now.slowest = slow(7, 5_200);
+        assert_eq!(verdict(&b), Verdict::InsideABay(7));
+        let mut b = late(9_000, on(6_000, 100));
+        b.now.slowest = slow(7, 8_900);
+        assert_eq!(verdict(&b), Verdict::OurOwnWork, "6.1 ms of computing were over the limit by themselves");
     }
 
     /// **A bay that ran on a pool thread did not hold the callback's**, whose
-    /// processor time is the one measured. Revert check: with `on_hand` not
-    /// asked this reads `InsideABay(7)`.
+    /// processor time is the one measured; and the callback may have waited for
+    /// the pool that ran it, so the rest of the render is not blamed either
+    /// until somebody has measured the pool. Revert checks: with `on_hand` not
+    /// asked this reads `InsideABay(7)`, and with the unmeasured pool not asked
+    /// for `ElsewhereInTheRender`.
     #[test]
     fn a_bay_on_a_pool_thread_is_not_blamed_for_the_callbacks_wait() {
         let mut b = late(6_660, on(410, 130));
         b.now.slowest = Some(SlowBay { flat: 7, ns: 6_020 * US, on_hand: true });
+        assert_eq!(verdict(&b), Verdict::CannotTell);
+        b.now.pool = Some(Pool { forks: 1, wait_ns: 5_000 * US, ..Pool::default() });
+        assert_eq!(verdict(&b), Verdict::ForTheLanePool);
+        b.now.pool = Some(Pool { forks: 1, wait_ns: 200 * US, ..Pool::default() });
         assert_eq!(verdict(&b), Verdict::ElsewhereInTheRender);
+    }
+
+    /// **The system counts from when the callback was due**, so a block that
+    /// was called late is judged with its lateness and by the larger part. The
+    /// two are real: 21 December at 20:23, 252 us late and 4,793 in the
+    /// callback, and 22 December at 07:16, 310 and 5,185 of 5,805. The cycle
+    /// the system skipped after one is that block's and leaves no record.
+    /// Revert checks: with only `is_long` judged by its waits the first reads
+    /// `CannotTell`; with `is_after_a_gap` asking `is_long` of the block before
+    /// the last is late.
+    #[test]
+    fn a_block_called_late_is_judged_by_the_larger_part() {
+        let pushed_in = |period_us: u64, late_us: u64, output: u64, on: Option<Processor>| {
+            let mut b = late(output, on);
+            (b.now.period_ns, b.before.period_ns) = (period_us * US, period_us * US);
+            b.now.input_ns = None;
+            b.now.late_ns = Some(late_us * US);
+            assert!(b.now.is_late(&b.before) && !b.now.is_long(), "{late_us} and {output}");
+            b
+        };
+        let pushed = |late_us: u64, output: u64, on: Option<Processor>| pushed_in(5_333, late_us, output, on);
+        let mut b = pushed(252, 4_793, on(300, 1_027));
+        assert_eq!(verdict(&b), Verdict::ElsewhereInTheRender);
+        b.now.slowest = slow(7, 4_693);
+        assert_eq!(verdict(&b), Verdict::InsideABay(7));
+        let mut b = pushed_in(5_805, 310, 5_185, on(214, 0));
+        b.now.slowest = slow(7, 5_085);
+        assert_eq!(verdict(&b), Verdict::InsideABay(7));
+        assert_eq!(verdict(&pushed(300, 4_800, on(4_700, 0))), Verdict::OurOwnWork);
+        // More lateness than callback, and more than the callback waited.
+        assert_eq!(verdict(&pushed(4_500, 900, None)), Verdict::TheMachineDidNotRunUs);
+        assert_eq!(verdict(&pushed(2_600, 2_800, on(2_400, 0))), Verdict::TheMachineDidNotRunUs);
+        assert_eq!(verdict(&pushed(2_400, 2_700, on(1_500, 0))), Verdict::TheMachineDidNotRunUs);
+
+        let before = pushed(252, 4_900, on(300, 1_027)).now;
+        let after = Block { gap_ns: 10_400 * US, output_ns: 1_578 * US, late_ns: Some(0), ..before };
+        assert!(!after.is_late(&before), "the cycle skipped after a late block was the machine's");
+        assert!(Block { gap_ns: 30_000 * US, ..after }.is_after_a_gap(&before));
     }
 
     /// **A block is late by the time the system allows, counting the input
@@ -1397,32 +1782,81 @@ mod tests {
         assert!(!Block { period_ns: 0, ..block(50, 9_000, 90_000) }.is_late(&before));
     }
 
-    /// **A device that is changing is known by its block's size or by its
-    /// thread**, and one frame either way is neither: a system converting
-    /// between two rates hands over 235 and 236 frames in turn. Revert check:
-    /// with `moved` not asked, the callback on the second thread is as steady
-    /// as the first.
+    /// **A device that is changing is known by its block's size, by its thread
+    /// or by the host's word**, and one frame either way is none of them: a
+    /// system converting between two rates hands over 235 and 236 frames in
+    /// turn. Each thread here ends before the next begins, as a device's does.
+    /// Revert checks: with `moved` not asked, or with a thread told by its
+    /// handle, the callback on the second thread is as steady as the first;
+    /// with `starting_over` not asked the last block is.
     #[test]
     fn a_new_size_or_a_new_thread_is_a_device_changing() {
         let shared = BlockWatch::default();
         let mut watch = CallbackWatch::new(&shared);
-        let mut before_measured = true;
-        let mut steady_after = |watch: &mut CallbackWatch, frames: usize| {
+        // A block after which the stream is steady has a block before it whose
+        // counters were this thread's, and no other has.
+        let steady_after = |watch: &mut CallbackWatch, frames: usize| {
             watch.before.processor = None;
+            let moved = shared.callback.load(Ordering::Relaxed) != this_thread();
             watch.enter(&shared, None, None, frames, 48_000.0);
-            let steady = watch.steady_from_ns < ns_of(watch.entered);
-            before_measured = watch.before.processor.is_some();
+            assert!(!moved || watch.before.processor.is_none(), "one thread's counters were taken from another's");
             watch.leave(&shared, false);
-            steady
+            watch.steady_from_ns < ns_of(watch.entered)
         };
-        assert!(!steady_after(&mut watch, 235), "the first block of a stream");
-        assert!(steady_after(&mut watch, 236));
-        assert!(steady_after(&mut watch, 235));
-        assert!(!steady_after(&mut watch, 512));
-        assert!(steady_after(&mut watch, 512));
-        let elsewhere = std::thread::scope(|s| s.spawn(|| steady_after(&mut watch, 512)).join().expect("a thread"));
-        assert!(!elsewhere, "a device started again was taken for a steady one");
-        assert!(!before_measured, "one thread's counters were taken from another's");
+        std::thread::scope(|s| {
+            s.spawn(|| {
+                assert!(!steady_after(&mut watch, 235), "the first block of a stream");
+                assert!(steady_after(&mut watch, 236));
+                assert!(steady_after(&mut watch, 235));
+                assert!(!steady_after(&mut watch, 512));
+                assert!(steady_after(&mut watch, 512));
+            })
+            .join()
+            .expect("the device's first thread");
+        });
+        std::thread::scope(|s| {
+            s.spawn(|| {
+                assert!(!steady_after(&mut watch, 512), "a device started again was taken for a steady one");
+                assert!(steady_after(&mut watch, 512));
+                shared.starting_over();
+                assert!(!steady_after(&mut watch, 512), "started again on the thread it had, and taken for steady");
+                assert!(steady_after(&mut watch, 512));
+            })
+            .join()
+            .expect("the device's second thread");
+        });
+    }
+
+    /// **The input's time is counted once.** A device that calls the input
+    /// first enters the output later by all the input took: 2.6 ms of input
+    /// and an on-time call were said to be called 2.6 ms late as well, and a
+    /// block of 3.6 ms left a record. And the time that piled up before the
+    /// stream's first block is nobody's. Revert checks: with the input not
+    /// taken off the lateness the third block is 2,600 us late; with the first
+    /// block's input kept it is a block of 75 ms.
+    #[test]
+    fn the_inputs_time_is_not_also_lateness() {
+        // Asked again when the machine took this thread off its core between
+        // the clock read here and the one in `enter`.
+        let once = (0..20).any(|_| {
+            let shared = BlockWatch::default();
+            let mut watch = CallbackWatch::new(&shared);
+            let mut called = |input_us: Option<u64>| {
+                // Woken ten milliseconds ahead of the block, every time.
+                let due = now_ns() + 10_000 * US - input_us.unwrap_or(0) * US;
+                watch.enter(&shared, i64::try_from(due).ok(), input_us.map(|u| u * US), 256, 48_000.0);
+                watch.leave(&shared, false);
+                watch.now
+            };
+            let first = called(Some(75_000));
+            assert_eq!(first.input_ns, None, "what ran before the stream was opened was the first block's");
+            // One with no input, which is what on time looks like.
+            called(None);
+            let third = called(Some(2_600));
+            assert_eq!(third.input_ns, Some(2_600 * US));
+            third.late_ns.expect("a stamp") < 1_000 * US
+        });
+        assert!(once, "the input's time was lateness as well");
     }
 
     /// The best lead of the last few seconds is what on time looks like: a
@@ -1472,7 +1906,7 @@ mod tests {
         assert_eq!(report.blocks.len(), RING, "the ring's own blocks");
         assert_eq!(report.more, 40 - RING as u64, "the blocks past it were not counted");
         assert!(report.blocks.windows(2).all(|w| w[0].entered_ns < w[1].entered_ns), "not oldest first");
-        let said = report.say(40, &bay);
+        let said = report.say(40, &seat);
         assert_eq!(said.matches("before this line: ").count(), SPELT_OUT, "{said}");
         assert!(said.contains("and 36 more"), "{said}");
         assert!(report.longest_callback_ns >= 200 * US);
@@ -1502,16 +1936,20 @@ mod tests {
         shared.slow_bay(3, 800_000);
         let slowest = SlowBay::unpack(shared.slowest.load(Ordering::Relaxed)).expect("a slow bay");
         assert_eq!(slowest, SlowBay { flat: 1_000_000, ns: ns_of(900_000), on_hand: false });
+        let here = ns_of(900_000) + ns_of(800_000);
+        assert_eq!(shared.slow_here_ns.load(Ordering::Relaxed), here, "what the callback's slow bays took together");
         std::thread::scope(|s| {
             s.spawn(|| shared.slow_bay(4, 1_000_000));
         });
         let slowest = SlowBay::unpack(shared.slowest.load(Ordering::Relaxed)).expect("a slow bay");
         assert_eq!(slowest, SlowBay { flat: 4, ns: ns_of(1_000_000), on_hand: true });
+        assert_eq!(shared.slow_here_ns.load(Ordering::Relaxed), here, "a pool thread's bay was counted as the callback's");
         // Every number a bay can have, and a time past the word's.
         let far = SlowBay { flat: (1 << SlowBay::FLAT_BITS) - 1, ns: u64::MAX, on_hand: true };
         assert_eq!(SlowBay::unpack(far.pack()), Some(SlowBay { ns: (1 << 38) - 1, ..far }));
         watch.enter(&shared, None, None, 256, 48_000.0);
         assert_eq!(shared.slowest.load(Ordering::Relaxed), 0, "one block's slowest bay was still there for the next");
+        assert_eq!(shared.slow_here_ns.load(Ordering::Relaxed), 0, "one block's slow bays were still there for the next");
     }
 
     /// **The pool's figures add up over one callback and start over with the
@@ -1529,9 +1967,9 @@ mod tests {
         );
         assert_eq!(shared.take_pool(), Some(Pool::default()));
         let mut b = late(6_660, on(400, 100));
-        assert!(b.say(&bay).contains("pool: not measured"));
+        assert!(b.say(&seat).contains("pool: not measured"));
         b.now.pool = Some(Pool { forks: 2, parks: 2, timeouts: 1, wait_ns: 800_000, longest_wait_ns: 500_000 });
-        assert!(b.say(&bay).contains("pool: 2 forks, waited 800 us, 500 at the longest, 2 parks, 1 timeouts"), "{}", b.say(&bay));
+        assert!(b.say(&seat).contains("pool: 2 forks, waited 800 us, 500 at the longest, 2 parks, 1 timeouts"), "{}", b.say(&seat));
     }
 
     /// **The marks nest, and only the window thread's count.** The one test
@@ -1683,8 +2121,8 @@ mod tests {
     }
 
     /// **A late block from well before the system complained is not offered as
-    /// the cause.** It is counted and not spelt out. Revert check: without the
-    /// partition in `Reporter::report` the line spells out both.
+    /// the cause.** It is counted and not spelt out. Revert check: with
+    /// nothing forgotten in `Reporter::report` the line spells out both.
     #[test]
     fn a_late_block_the_system_let_pass_is_not_offered_as_the_cause() {
         let shared = BlockWatch::default();
@@ -1696,12 +2134,200 @@ mod tests {
         let mut reporter = Reporter { kept: VecDeque::from([old, new]), ..Reporter::default() };
         let mut report = reporter.report(&shared, 5_333_333, 0, Some((700 * s + 6_000_000, 701 * s)));
         report.at_ns = 702 * s;
-        let said = report.say(2, &bay);
+        let said = report.say(2, &seat);
         assert_eq!(said.matches("before this line: ").count(), 1, "{said}");
         assert!(said.starts_with("2.000 s before this line: called 0 us late"), "{said}");
-        assert!(said.contains("1 earlier late blocks the system let pass"), "{said}");
+        assert!(said.contains("; 1 earlier late block the system let pass;"), "{said}");
         assert!(said.contains("the system complained first 1.994 s and last 1.000 s before this line"), "{said}");
         assert!(said.ends_with("; our own work"), "{said}");
+    }
+
+    /// **A dropout's line waits for the callback it is about.** The system
+    /// complains at 94 percent of the block and this one runs to twice that:
+    /// the line is not due while it runs, nor for a tenth of a second after the
+    /// count last moved, and then it has the block. Revert checks: with the
+    /// running callback not asked for, the line is due before it has returned;
+    /// with `Due::Now` for a count just seen to move, at once.
+    #[test]
+    fn a_dropouts_line_waits_for_the_callback_it_is_about() {
+        let shared = BlockWatch::default();
+        let mut watch = CallbackWatch::new(&shared);
+        let mut reporter = Reporter::default();
+        let ms = 1_000_000;
+        assert_eq!(reporter.due(&shared, 0, 0, now_ns()), Due::Nothing);
+        watch.enter(&shared, None, None, 64, 48_000.0);
+        spin(1_300);
+        let complained = now_ns();
+        assert!(matches!(reporter.due(&shared, 1, 0, complained), Due::Soon(_)), "written with the callback still running");
+        assert!(matches!(reporter.due(&shared, 1, 0, complained + 500 * ms), Due::Soon(_)), "the callback has not returned");
+        spin(1_300);
+        watch.leave(&shared, true);
+        assert!(matches!(reporter.due(&shared, 1, 0, complained + 99 * ms), Due::Soon(_)));
+        assert_eq!(reporter.due(&shared, 1, 0, complained + 100 * ms), Due::Now);
+        let report = reporter.report(&shared, 1_333_333, 0, Some((complained, complained)));
+        assert_eq!((report.blocks.len(), report.running), (1, None), "{report:?}");
+        let said = report.say(1, &seat);
+        assert!(!said.contains("no block of ours") && !said.contains("left no record"), "{said}");
+        assert_eq!(reporter.due(&shared, 1, 1, complained + 200 * ms), Due::Nothing);
+        // A burst is written about once a second, however it goes on.
+        let soon = (0..20u64).take_while(|n| reporter.due(&shared, 2 + n, 1, complained + n * 50 * ms) != Due::Now).count();
+        assert_eq!(soon, 20);
+        assert_eq!(reporter.due(&shared, 22, 1, complained + 1_000 * ms), Due::Now);
+    }
+
+    /// **A callback that does not come back is said to be running still**, a
+    /// second on, and its record has a line of its own when it comes in.
+    /// Revert checks: with no limit to the wait the first line is never due;
+    /// with `left_running` not kept the second is not, and the block is told
+    /// of at the next dropout as one the system let pass.
+    #[test]
+    fn a_callback_still_running_is_said_to_be_and_followed_up() {
+        let shared = BlockWatch::default();
+        let mut watch = CallbackWatch::new(&shared);
+        let mut reporter = Reporter::default();
+        watch.enter(&shared, None, None, 64, 48_000.0);
+        spin(1_300);
+        let at = now_ns();
+        assert!(matches!(reporter.due(&shared, 1, 0, at), Due::Soon(_)));
+        assert_eq!(reporter.due(&shared, 1, 0, at + LONGEST_WAIT_NS), Due::Now);
+        let said = reporter.report(&shared, 1_333_333, 0, Some((at, at))).say(0, &seat);
+        assert!(said.contains("before this line is still running, and its record will follow"), "{said}");
+        assert!(said.contains("no other block of ours was late near it") && said.ends_with("; cannot tell"), "{said}");
+        reporter.poll(&shared, now_ns());
+        assert_eq!(reporter.due(&shared, 1, 1, now_ns()), Due::Nothing);
+        watch.leave(&shared, true);
+        reporter.poll(&shared, now_ns());
+        assert_eq!(reporter.due(&shared, 1, 1, now_ns()), Due::Now, "the callback's record came in and nobody was told");
+        let report = reporter.report(&shared, 1_333_333, 0, None);
+        assert_eq!((report.blocks.len(), report.let_pass), (1, 0), "{report:?}");
+        assert_eq!(reporter.due(&shared, 1, 1, now_ns()), Due::Nothing);
+    }
+
+    /// **Late blocks the system let pass are that and nothing else**: not
+    /// "more" of a dropout an hour after them, and not renders that left no
+    /// record. Revert checks: with `poll` forgetting nothing the ring's own
+    /// overflow is 8 more of this dropout; with the renders not taken off
+    /// `over` the last line says 41 left no record.
+    #[test]
+    fn late_blocks_the_system_let_pass_are_no_part_of_a_later_dropout() {
+        let shared = BlockWatch::default();
+        let mut watch = CallbackWatch::new(&shared);
+        let late_block = |watch: &mut CallbackWatch| {
+            watch.enter(&shared, None, None, 8, 48_000.0);
+            let began = ticks();
+            spin(200);
+            watch.rendered(began);
+            watch.leave(&shared, false);
+        };
+        (0..RING + 8).for_each(|_| late_block(&mut watch));
+        let mut reporter = Reporter::default();
+        reporter.poll(&shared, now_ns());
+        assert_eq!((reporter.kept.len(), reporter.lost, reporter.let_pass), (RING, 8, 0));
+        // An hour on, with no complaint in it.
+        let later = now_ns() + 3_600_000_000_000;
+        reporter.poll(&shared, later);
+        assert_eq!((reporter.kept.len(), reporter.lost, reporter.let_pass), (0, 0, 40));
+
+        let mut with_one = Reporter { let_pass: 40, long_renders: 40, ..Reporter::default() };
+        late_block(&mut watch);
+        let report = with_one.report(&shared, 166_666, 0, None);
+        assert_eq!((report.blocks.len(), report.more, report.let_pass), (1, 0, 40));
+        let said = report.say(41, &seat);
+        assert!(!said.contains(" more") && said.contains("; 40 earlier late blocks the system let pass;"), "{said}");
+
+        reporter.long_renders += 1;
+        let said = reporter.report(&shared, 166_666, 0, None).say(41, &seat);
+        assert!(said.starts_with("no block of ours was late near it ("), "{said}");
+        // One render over its time that no record accounts for is still said.
+        reporter.long_renders = 40;
+        let said = reporter.report(&shared, 166_666, 0, None).say(41, &seat);
+        assert!(said.starts_with("1 render past the limit since the last report left no record ("), "{said}");
+    }
+
+    /// **A new stream starts with nothing of the last one's**, whose bays an
+    /// engine that is gone had numbered; the log's allowance goes on. Revert
+    /// check: with `new_stream` doing nothing the old block is in the report.
+    #[test]
+    fn a_new_stream_is_not_told_the_last_ones_blocks() {
+        let shared = BlockWatch::default();
+        let mut reporter = Reporter {
+            kept: VecDeque::from([late(6_600, on(6_400, 0))]),
+            lost: 3,
+            let_pass: 5,
+            left_running: Some(1),
+            lines: 7,
+            last_line_ns: 9,
+            ..Reporter::default()
+        };
+        reporter.new_stream();
+        assert_eq!((reporter.lines, reporter.last_line_ns), (7, 9));
+        let report = reporter.report(&shared, 5_333_333, 0, Some((60_010_000_000, 60_010_000_000)));
+        assert_eq!((report.blocks.len(), report.more, report.let_pass), (0, 0, 0), "{report:?}");
+    }
+
+    /// **A bad hour does not push the log's history out of it.** Twenty whole
+    /// lines in ten minutes, then short ones that keep the count's words and
+    /// the verdicts, until ten minutes have passed without a dropout. A line
+    /// a minute is not a bad hour. Revert check: with `is_short` always no the
+    /// twenty-first line is a whole one.
+    #[test]
+    fn a_bad_hour_is_written_about_in_short() {
+        let mut reporter = Reporter::default();
+        let s = 1_000_000_000;
+        let from = 1_000 * s;
+        let whole = (0..200).take_while(|n| !reporter.is_short(from + n * 5 * s)).count();
+        assert_eq!(whole, WHOLE_LINES as usize);
+        // The rest of the hour, and nine quiet minutes, are not enough.
+        assert!((21..720).all(|n| reporter.is_short(from + n * 5 * s)));
+        assert!(reporter.is_short(from + 3_600 * s + 540 * s));
+        assert!(!reporter.is_short(from + 3_600 * s + 540 * s + 601 * s));
+        let mut reporter = Reporter::default();
+        assert!((0..200).all(|n| !reporter.is_short(from + n * 60 * s)), "a line a minute was cut short");
+
+        let mut waited = late(6_660, on(410, 130));
+        waited.now.slowest = slow(7, 6_020);
+        let report = Report {
+            at_ns: 61 * s,
+            blocks: vec![waited, waited, waited, waited, waited, late(6_600, on(6_400, 0))],
+            more: 2,
+            period_ns: 5_333_333,
+            short: true,
+            ..Report::default()
+        };
+        assert_eq!(
+            report.say(8, &seat),
+            "in short until 10 minutes pass without a dropout: 8 late blocks; waited inside bay 7, then our own work"
+        );
+    }
+
+    /// **A system that has the call and not its flavour is asked once**, and
+    /// the callback then goes straight to the clock it does have. Revert check:
+    /// with the call kept as it was looked up, the refusing one is.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_call_that_refuses_the_split_is_not_kept() {
+        unsafe extern "C" fn refuses(_: std::ffi::c_int, _: *mut std::ffi::c_void, _: usize) -> std::ffi::c_int {
+            -1
+        }
+        unsafe extern "C" fn answers(_: std::ffi::c_int, _: *mut std::ffi::c_void, _: usize) -> std::ffi::c_int {
+            0
+        }
+        assert!(mac::knows_the_split(refuses).is_none(), "every block would ask it, and be refused");
+        assert!(mac::knows_the_split(answers).is_some());
+    }
+
+    /// **The line names the cores as the system does**, and the window as
+    /// marked or not: it is painted after the mark on drawing has come down,
+    /// so "between frames" was said of a window being painted. Revert check:
+    /// with "slow" written for the name, the line on a machine with two kinds
+    /// of core says slow cores.
+    #[test]
+    fn the_line_uses_the_systems_name_for_the_slower_cores() {
+        let said = late(6_600, on(6_400, 0)).say(&seat);
+        assert!(said.contains(&format!("none on {} cores", slower_cores())), "{said}");
+        assert!(said.contains("; window: nothing marked;"), "{said}");
+        #[cfg(target_os = "macos")]
+        assert_eq!(said.contains("slow cores"), mac::slower_cores().is_none(), "{said}");
     }
 
     /// Several blocks carry a verdict each and the line ends with them all,
@@ -1714,7 +2340,7 @@ mod tests {
         waited.window = [Mark { what: Doing::SavingAPluginsState, for_ns: 4_200_000 }, Mark { what: Doing::DrawingAFrame, for_ns: 90_000 }];
         let work = late(6_600, on(6_400, 0));
         let report = Report { at_ns: 61_000_000_000, blocks: vec![work, waited, work], period_ns: 5_333_333, ..Report::default() };
-        let said = report.say(3, &bay);
+        let said = report.say(3, &seat);
         assert_eq!(said.matches(" [our own work]").count(), 2, "{said}");
         assert_eq!(said.matches(" [waited inside bay 7]").count(), 1, "{said}");
         assert!(said.contains("window: saving a plugin's state for 4 ms as it began, drawing a frame for 0 ms as it ended"), "{said}");
