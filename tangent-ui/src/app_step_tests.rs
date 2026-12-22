@@ -567,6 +567,48 @@ fn a_kit_that_cannot_be_written_changes_nothing() {
     assert!(p.app.track.error.contains("could not be written"), "said: {}", p.app.track.error);
 }
 
+/// **Half a kit is taken away again**: one whose second sample the disk will
+/// not have leaves none of the first in the project, is passed over, and is
+/// named.
+///
+/// Undone (the clean-up of what was written left out), the first sample stays
+/// for a kit that never landed.
+#[test]
+fn half_a_kit_leaves_nothing_behind() {
+    let mut p = Pads::new("kithalf");
+    p.kit("Alpha", &[("Kick.wav", sound(1, 400))]);
+    // No file system here takes a name this long.
+    let long = format!("{}.wav", "x".repeat(400));
+    p.kit("bad", &[("Kick.wav", sound(2, 400)), (long.as_str(), sound(3, 50))]);
+    assert_eq!(p.step(1), "Alpha");
+    let (kit, files) = (p.app.drumpad().clone(), p.files());
+    p.app.kit_step(1);
+    assert!(p.app.track.error.contains("bad"), "the kit was not named: {}", p.app.track.error);
+    assert_eq!(*p.app.drumpad(), kit);
+    assert_eq!(p.files(), files);
+}
+
+/// **A project saved under another name in the middle of a run keeps the
+/// samples it had**: it is a whole project on the disk, whoever is open now.
+///
+/// Two things hold it, each by itself, so undoing one alone does not show: the
+/// history starts again with the save, which ends the run, and the run looks
+/// at whose folder a file is in before it takes it away.
+#[test]
+fn a_project_left_behind_keeps_its_samples() {
+    let mut p = Pads::four("kitsaveas");
+    p.step(1);
+    let (left, files) = (p.media.clone(), p.files());
+    let target = p.root.join("Projects").join("copy");
+    assert!(p.app.save_project_as(&target), "the copy was refused: {}", p.app.track.error);
+    let media = p.app.project_doc().expect("a project").parent().expect("its folder").join("media");
+    assert_ne!(media, left, "fixture: the project did not move");
+    p.app.kit_step(1);
+    assert_eq!(p.app.kit_name(), "bravo");
+    p.media = left;
+    assert_eq!(p.files(), files);
+}
+
 /// **A kit that carries no samples brings them from where they are**, and one
 /// that is not there costs its own pad.
 #[test]
@@ -658,6 +700,76 @@ fn a_loaded_or_a_saved_kit_is_where_a_step_begins() {
     assert_eq!(p.app.drumpad_kits[&track].pads[36].path, p.app.drumpad().pads[36].path);
 }
 
+/// **The drum panel's arrows under a hand**, whole frames of the app: a press
+/// steps once, on the way down as LOAD beside it does, and letting go steps no
+/// more; and in the pads' own window it is the same. The one the pointer is on
+/// is lit, asked on the canvas only: a bare context lays the window over the
+/// desk, whose ground takes the hover there and is not there in a real one.
+///
+/// Undone (`kit_arrows` answering a click of the mouse as well), the release
+/// is a second step; and with the arrows sensing no drag, one held for a
+/// second and a half goes dark.
+#[test]
+fn the_panels_arrows_step_once_a_press() {
+    for windowed in [false, true] {
+        let mut p = Pads::four(if windowed { "kitwindow" } else { "kitcanvas" });
+        let ctx = egui::Context::default();
+        crate::fonts::install(&ctx, crate::fonts::FontChoice::default(), None);
+        // The card a first launch opens is a question over the panel.
+        p.app.pending_welcome = None;
+        p.app.settings.drumpad_window = windowed;
+        p.app.dialog = None;
+        p.app.open_drumpad();
+        let mut clock = 0.0;
+        let mut frame = |app: &mut TangentApp, events: Vec<egui::Event>| {
+            clock += 0.05;
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1300.0, 720.0))),
+                time: Some(clock),
+                events,
+                ..Default::default()
+            };
+            let _ = ctx.run(input, |ctx| app.frame(ctx));
+        };
+        for _ in 0..3 {
+            frame(&mut p.app, Vec::new());
+        }
+        assert_eq!(p.app.drumpad_windowed, windowed, "fixture: the pads are on the other surface");
+        let panel = if windowed { p.app.drumpad_window_rect } else { p.app.drumpad_rect }.expect("the panel");
+        let [back, on] = crate::drumpad_panel::Layout::new(panel).step_kit.map(|r| r.center());
+        let button = |pos, pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        for (at, by, want) in [(on, 1, "Alpha"), (on, 1, "bravo"), (back, -1, "Alpha"), (back, -1, "delta")] {
+            frame(&mut p.app, vec![egui::Event::PointerMoved(at)]);
+            frame(&mut p.app, Vec::new());
+            let lit = |down: bool| (!windowed).then_some((by, down));
+            assert_eq!(p.app.drumpad_view().kit_hand, lit(false), "the arrow under the pointer is not lit");
+            frame(&mut p.app, vec![button(at, true)]);
+            assert_eq!(p.app.kit_name(), want, "windowed: {windowed}");
+            frame(&mut p.app, Vec::new());
+            assert_eq!(p.app.drumpad_view().kit_hand, lit(true), "a held arrow looks let go");
+            if want == "delta" {
+                // Longer than a click may last.
+                (0..30).for_each(|_| frame(&mut p.app, Vec::new()));
+                assert_eq!(p.app.drumpad_view().kit_hand, lit(true), "an arrow held for long looks let go");
+                assert_eq!(p.app.kit_name(), want, "a held arrow steps by itself");
+            }
+            frame(&mut p.app, vec![button(at, false)]);
+            frame(&mut p.app, Vec::new());
+            assert_eq!(p.app.kit_name(), want, "letting go stepped again; windowed: {windowed}");
+        }
+        frame(&mut p.app, vec![egui::Event::PointerMoved(panel.center())]);
+        frame(&mut p.app, Vec::new());
+        assert_eq!(p.app.drumpad_view().kit_hand, None, "an arrow stays lit with the hand gone");
+        // Only LOAD, SAVE and the arrows know there are kits at all.
+        assert!(p.app.drumpad_view().kits);
+    }
+}
+
 // ── the impulses ────────────────────────────────────────────────────────────
 
 /// An IR on track 0 that plays `loaded`, and the folder its impulses are in.
@@ -735,6 +847,30 @@ fn the_impulses_of_the_folder_are_stepped() {
     assert_eq!(plays(&mut app).as_deref(), Some("Barn.wav"), "the browser's folder was not the one stepped");
     let shown = matches!(&app.dialog, Some(Dialog::InsertFace { live, .. }) if live.ir_reveal);
     assert!(shown, "the browser does not show the impulse it stepped to");
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// **An impulse picked by hand ends the run**: a pick makes no undo moment, so
+/// without this the next step would go on with the run, and its undo would
+/// jump back past the pick to where the run began.
+///
+/// Undone (`steps.picked` taken out of the `SetInsertIr` arm), the face says
+/// the impulse of the step, and the undo plays the one from before the run.
+#[test]
+fn a_picked_impulse_ends_the_run() {
+    let (root, mut app, bay) = an_ir("irpick", "arena.wav");
+    app.impulse_step(bay, 1);
+    let path = root.join("Plate.wav").to_string_lossy().into_owned();
+    app.apply_dialog_action(DialogAction::SetInsertIr { bay, path });
+    // The host binds it and says so.
+    let mut face = app.bay_face(bay).expect("a face").clone();
+    face.extra = vec![named(&root.join("Plate.wav"))];
+    app.set_bay_face(bay, face.clone());
+    assert_eq!(app.bay_face(bay).expect("a face").extra, face.extra, "the face goes on saying the step before the pick");
+    app.impulse_step(bay, 1);
+    assert_eq!(plays(&mut app).as_deref(), Some("arena.wav"), "past the last, round to the first");
+    app.undo();
+    assert_eq!(plays(&mut app).as_deref(), Some("Plate.wav"), "the undo went back past the pick");
     let _ = std::fs::remove_dir_all(&root);
 }
 

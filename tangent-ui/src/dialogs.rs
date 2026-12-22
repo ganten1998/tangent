@@ -308,6 +308,9 @@ pub enum Dialog {
         /// The staged slot it was opened from, if it was: what its arrows
         /// step is that bank and not the strip's own.
         staged: Option<usize>,
+        /// Whether that bank has a patch to step to
+        /// (`TangentApp::refresh_patch_arrows`).
+        steps: bool,
     },
     /// Choose the VST3 instrument Tangent plays through.
     ///
@@ -2365,6 +2368,10 @@ pub enum DialogAction {
     /// which (`TangentApp::patch_step`), so the picker and the editor ask the
     /// same thing.
     StepPatch { slot: usize, by: i32 },
+    /// **The IR's arrows**: the impulse before (`by` -1) or after (1) the one
+    /// the bay plays, in the folder its browser stands in. Appended at the
+    /// END, this enum's law. See [`crate::faces::FaceAction::StepImpulse`].
+    StepImpulse { bay: crate::desk_id::SeatBay, by: i32 },
 }
 
 /// **The `path` that means "raise the file chooser for this bay" rather
@@ -9106,6 +9113,9 @@ fn show_on(
                                     crate::faces::FaceAction::Start => {
                                         Some(DialogAction::FaceStart { bay })
                                     }
+                                    crate::faces::FaceAction::StepImpulse { by } => {
+                                        Some(DialogAction::StepImpulse { bay, by })
+                                    }
                                     crate::faces::FaceAction::SavePreset { name } => {
                                         Some(DialogAction::FaceSavePreset { bay, name })
                                     }
@@ -9308,6 +9318,7 @@ fn show_on(
             name,
             note,
             staged: _,
+            steps,
         } => {
             let t = theme(face);
             let slot = *slot;
@@ -9338,6 +9349,20 @@ fn show_on(
                                 );
                                 if resp.changed() {
                                     action = Some(DialogAction::SetPatchName(name.clone()));
+                                }
+                                // **The next patch, with the editor open on
+                                // it.** An edit that was not saved is kept,
+                                // where choosing another patch in the picker
+                                // keeps one, and the line below says where.
+                                let arrows = crate::preset_menu::Steps {
+                                    what: "patch",
+                                    note: "an edit you have not saved goes into the staged bank",
+                                    on: name.as_str(),
+                                    can: *steps,
+                                };
+                                let s = crate::recorder_panel::surface_of(face);
+                                if let Some(by) = crate::preset_menu::arrows(ui, &s, resp.rect.height(), &arrows) {
+                                    action = Some(DialogAction::StepPatch { slot, by });
                                 }
                                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                                     if ui
@@ -9564,7 +9589,7 @@ fn show_on(
             note,
             question,
             audition,
-            blank: _,
+            blank,
             reveal,
         } => {
             let t = theme(face);
@@ -9821,15 +9846,36 @@ fn show_on(
                                     ui.label(
                                         RichText::new("Filter:").font(bold(11.0)).color(t.text),
                                     );
+                                    // **The arrows step what the filter
+                                    // shows**, so they stand at its end. The
+                                    // field takes the rest of the row, less
+                                    // its own margins.
+                                    let pair = crate::preset_menu::ARROW_W * 2.0 + ui.spacing().item_spacing.x;
                                     let resp = ui.add(
                                         egui::TextEdit::singleline(filter)
                                             .font(bold(12.0))
                                             .text_color(t.text)
-                                            .desired_width(f32::INFINITY),
+                                            .desired_width((ui.available_width() - pair - 8.0).max(40.0)),
                                     );
                                     if *focus {
                                         *focus = false;
                                         focus_and_select_all(ui, &resp, filter);
+                                    }
+                                    let (on, can) = match *staged_selected {
+                                        Some(i) => (
+                                            staged.get(i).and_then(Option::as_deref),
+                                            staged.iter().any(Option::is_some),
+                                        ),
+                                        None => (
+                                            selected.and_then(|i| voices.get(i)).map(String::as_str),
+                                            !steppable_patches(voices, filter, blank).is_empty(),
+                                        ),
+                                    };
+                                    let arrows =
+                                        crate::preset_menu::Steps { what: "patch", note: "", on: on.unwrap_or(""), can };
+                                    let s = crate::recorder_panel::surface_of(face);
+                                    if let Some(by) = crate::preset_menu::arrows(ui, &s, resp.rect.height(), &arrows) {
+                                        action = Some(DialogAction::StepPatch { slot, by });
                                     }
                                 });
                             } else {
@@ -9845,7 +9891,11 @@ fn show_on(
                             // would land in on the other.
                             let bottom_h = 64.0;
                             let panes_h = (ui.available_height() - bottom_h).max(60.0);
-                            let pane_w = ((ui.available_width() - BANK_MID_W) / 2.0).max(120.0);
+                            // Less the two gaps the row lays between the
+                            // three: without them it is wider than the window
+                            // and takes the foot's buttons over the edge.
+                            let gaps = ui.spacing().item_spacing.x * 2.0;
+                            let pane_w = ((ui.available_width() - BANK_MID_W - gaps) / 2.0).max(120.0);
                             let list_h = (panes_h - 20.0).max(40.0);
                             let visible = visible_patches(voices, filter);
                             // A drag that began THIS frame, and the staged
@@ -24573,6 +24623,7 @@ at: None,
                     name: String::new(),
                     note: String::new(),
                     staged: None,
+                    steps: true,
                 },
             ),
             ("PluginPicker", Dialog::plugin_picker(&[], None, false)),
@@ -25868,3 +25919,8 @@ mod keys_window_tests {
         }
     }
 }
+
+/// The arrows of the FM instrument and the IR, in their windows.
+#[cfg(test)]
+#[path = "dialogs_step_tests.rs"]
+mod step_tests;

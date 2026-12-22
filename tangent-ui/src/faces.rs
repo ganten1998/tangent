@@ -587,6 +587,11 @@ pub enum FaceAction {
     /// what a preset puts back can be more than knobs, and the face holds
     /// only the knobs.
     Start,
+    /// **One impulse on, 1, or one back, -1**, in the folder the IR's browser
+    /// stands in. Appended at the END, this enum's law. The way and no file:
+    /// the app reads the folder at the press, so one captured a moment ago is
+    /// on the way.
+    StepImpulse { by: i32 },
 }
 
 /// What a slider row asked for, as the action the face raises: a value is
@@ -2139,7 +2144,30 @@ fn draw_ir(ui: &mut egui::Ui, st: &FaceStyle, live: &mut FaceLive) -> Option<Fac
     // is loaded — and only gains a click, a hover cursor and a hover
     // sentence saying so.
     if l.name.is_positive() {
-        face::lcd_glass(ui.painter(), l.name, st);
+        // **An arrow at each end of it**, which step the impulses the browser
+        // shows: the name of what plays stands between the two that change it,
+        // as a preset's name does.
+        let whole = l.name;
+        let arrow = Vec2::new(crate::preset_menu::ARROW_W, whole.height());
+        let back = Rect::from_min_size(whole.min, arrow);
+        let on = Rect::from_min_size(whole.right_top() - Vec2::new(arrow.x, 0.0), arrow);
+        let bar = Rect::from_min_max(back.right_top(), on.left_bottom());
+        face::lcd_glass(ui.painter(), bar, st);
+        let steps = crate::preset_menu::Steps {
+            what: "impulse",
+            note: "",
+            on: std::path::Path::new(&loaded).file_stem().and_then(|s| s.to_str()).unwrap_or(""),
+            can: live.ir_entries.iter().any(|e| !e.dir),
+        };
+        for (rect, by) in [(back, -1), (on, 1)] {
+            if crate::preset_menu::arrow_at(ui, &st.s, rect, by, &steps) {
+                out = Some(FaceAction::StepImpulse { by });
+            }
+        }
+        let line = egui::Stroke::new(1.0_f32, st.s.edge);
+        ui.painter().rect_stroke(whole, 0.0, line, egui::StrokeKind::Inside);
+        ui.painter().vline(back.right(), whole.y_range(), line);
+        ui.painter().vline(on.left(), whole.y_range(), line);
         let shown = if loaded.is_empty() {
             "no impulse loaded: click to load one".to_owned()
         } else {
@@ -2150,10 +2178,10 @@ fn draw_ir(ui: &mut egui::Ui, st: &FaceStyle, live: &mut FaceLive) -> Option<Fac
         };
         face::lcd_text(
             ui.painter(),
-            l.name.left_center() + Vec2::new(8.0, 0.0),
+            bar.left_center() + Vec2::new(8.0, 0.0),
             egui::Align2::LEFT_CENTER,
             &shown,
-            face::fit_mono(l.name.shrink(6.0), &shown, 11.0),
+            face::fit_mono(bar.shrink(6.0), &shown, 11.0),
             face::LcdTier::Primary,
             st,
         );
@@ -2162,7 +2190,7 @@ fn draw_ir(ui: &mut egui::Ui, st: &FaceStyle, live: &mut FaceLive) -> Option<Fac
         // the face steps aside for the answer. Said out loud rather than
         // left as a surprise — see `dialogs::IR_BROWSE`.
         let hit = ui
-            .interact(l.name, ui.id().with("ir-name"), egui::Sense::click())
+            .interact(bar, ui.id().with("ir-name"), egui::Sense::click())
             .on_hover_cursor(egui::CursorIcon::PointingHand);
         let hit = if loaded.is_empty() {
             hit.on_hover_text(

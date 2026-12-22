@@ -17,6 +17,7 @@
 use egui::{Align2, Color32, FontId, Painter, Pos2, Rect, Stroke, Vec2};
 
 use crate::fonts;
+use crate::preset_menu::{paint_arrow, ARROW_W};
 use crate::recorder::{
     DrumPadParams, DRUM_PADS, DRUM_PAD_BASE, DRUM_PAGE, DRUM_PAGES, DRUM_PAGE_ANCHOR,
 };
@@ -43,8 +44,6 @@ pub struct MediaEntry {
 /// The top strip's height: title, the MIDI chip, the ×. The MIDI editor's
 /// own number — the two popups are siblings and should measure alike.
 pub const STRIP_H: f32 = 26.0;
-/// How wide one of the arrows beside LOAD is.
-const ARROW_W: f32 = 20.0;
 /// The inspector strip along the bottom: the selected pad's knobs.
 pub const INSPECTOR_H: f32 = 46.0;
 /// The gap between pads, and the grid's inset from the panel edge.
@@ -190,6 +189,8 @@ pub struct DrumpadView<'a> {
     pub kit: &'a str,
     /// Whether there is a kit for the arrows to go to.
     pub kits: bool,
+    /// The arrow the hand is on, -1 or 1, and whether it is held down.
+    pub kit_hand: Option<(i32, bool)>,
 }
 
 /// What a press on the drumpad means.
@@ -646,6 +647,29 @@ fn chip(painter: &Painter, r: Rect, word: &str, lit: bool, lit_ink: Color32, fac
     }
 }
 
+/// **The two arrows that step the kits**, in one outline: the menu's own
+/// triangles on this panel's chips. The one under the hand is lit, a held one
+/// more, and both go faint when there is no kit to step to.
+fn draw_kit_arrows(painter: &Painter, l: &Layout, view: &DrumpadView<'_>, ink: Color32) {
+    let [back, on] = l.step_kit;
+    if !back.is_positive() || !on.is_positive() {
+        return;
+    }
+    for (r, by, corners) in [
+        (back, -1, egui::CornerRadius { nw: 3, sw: 3, ne: 0, se: 0 }),
+        (on, 1, egui::CornerRadius { nw: 0, sw: 0, ne: 3, se: 3 }),
+    ] {
+        let held = view.kit_hand.filter(|(at, _)| *at == by && view.kits).map(|(_, down)| down);
+        if let Some(down) = held {
+            painter.rect_filled(r, corners, ink.gamma_multiply(if down { 0.35 } else { 0.18 }));
+        }
+        paint_arrow(painter, r, by, ink.gamma_multiply(if view.kits { 0.8 } else { 0.3 }));
+    }
+    let line = Stroke::new(1.0_f32, ink.gamma_multiply(0.4));
+    painter.rect_stroke(back.union(on), 3.0, line, egui::StrokeKind::Inside);
+    painter.vline(on.left(), back.shrink(1.0).y_range(), line);
+}
+
 /// The undressed door: the shipped pair, rendered exactly as it always was.
 /// The app's call sites still come through here; moving them onto
 /// [`draw_dressed`] with the three roles the MIDI editor's view already
@@ -701,6 +725,25 @@ fn draw_with(painter: &Painter, rect: Rect, view: &DrumpadView<'_>, face: Color3
     // light because they say what is true; these two do a thing and are done.
     chip(painter, l.save_kit, "SAVE", false, ink, face);
     chip(painter, l.load_kit, "LOAD", false, ink, face);
+    draw_kit_arrows(painter, &l, view, ink);
+    // **Which kit is on the pads**, after the panel's own name, in the room
+    // the chips leave it. Nothing while they are nobody's kit.
+    if !view.kit.is_empty() {
+        let f = font(STRIP_H * 0.45);
+        let title = painter.layout_no_wrap("DRUMPAD".to_owned(), f.clone(), ink).rect.width();
+        let from = l.strip.left() + 8.0 + title + 10.0;
+        let to = if view.window.is_some() { l.win.left() } else { l.step_kit[0].left() } - 10.0;
+        // Room for a letter and the two dots that say it was cut, or nothing.
+        if to - from > 24.0 {
+            painter.text(
+                Pos2::new(from, l.strip.center().y),
+                Align2::LEFT_CENTER,
+                cut_text(painter, to - from, view.kit, &f),
+                f,
+                ink.gamma_multiply(0.7),
+            );
+        }
+    }
     // WIN lights while the pads are in their own window, as MIDI and DEF
     // light for what is true; absent where a window is not allowed.
     if let Some(lit) = view.window {
@@ -1407,6 +1450,7 @@ mod tests {
             window: Some(false),
             kit: "",
             kits: true,
+            kit_hand: None,
         }
     }
 
@@ -1658,6 +1702,8 @@ mod tests {
                 (l.def, "DEF"),
                 (l.save_kit, "SAVE"),
                 (l.load_kit, "LOAD"),
+                (l.step_kit[0], ""),
+                (l.step_kit[1], ""),
                 (l.win, "WIN"),
             ];
             for (i, (a, word)) in chips.iter().enumerate() {
@@ -1672,7 +1718,7 @@ mod tests {
                     assert!(a.intersect(*b).area() < 1.0e-3, "{word:?} and {other:?} overlap at width {w}");
                 }
             }
-            for (other, word) in &chips[..5] {
+            for (other, word) in &chips[..7] {
                 assert!(l.win.right() < other.left(), "WIN is not the row's last cell ({word:?})");
             }
         }
@@ -1687,5 +1733,86 @@ mod tests {
             Some(Hit::Strip),
             "the absent WIN chip still answers"
         );
+    }
+
+    /// **The arrows beside LOAD answer with the way they point, over all of
+    /// their ground**, and the name of the kit on the pads is written in the
+    /// room the chips leave it: cut where it does not fit, over nothing, and
+    /// further to the right where there is no WIN.
+    ///
+    /// Undone (the name written whole), a long one runs under the chips.
+    #[test]
+    fn the_kit_arrows_answer_and_the_kits_name_keeps_out_of_their_way() {
+        let written = |v: &DrumpadView<'_>, r: Rect| {
+            let ctx = crate::face::fit::a_ctx(fonts::FontChoice::default());
+            let out = ctx.run(egui::RawInput::default(), |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| draw(ui.painter(), r, v));
+            });
+            let kit = v.kit.chars().take(4).collect::<String>();
+            out.shapes
+                .iter()
+                .filter_map(|cs| match &cs.shape {
+                    egui::Shape::Text(t) => Some((t.galley.text().to_owned(), t.visual_bounding_rect())),
+                    _ => None,
+                })
+                .find(|(said, at)| said.starts_with(&kit) && at.bottom() < r.top() + STRIP_H + 2.0)
+                .expect("the kit is not named")
+        };
+        for w in [600.0_f32, 1040.0, 1160.0] {
+            let r = Rect::from_min_size(Pos2::new(10.0, 10.0), Vec2::new(w, w * 0.45));
+            let l = Layout::new(r);
+            let mut v = view();
+            for (at, by) in l.step_kit.into_iter().zip([-1, 1]) {
+                for p in [at.center(), at.left_top() + Vec2::splat(1.0), at.right_bottom() - Vec2::splat(1.0)] {
+                    assert_eq!(hit_test(r, &v, p), Some(Hit::StepKit(by)), "at {p} of the panel {w} wide");
+                }
+            }
+            assert_eq!(l.step_kit[0].right(), l.step_kit[1].left(), "there is a gap in the pair");
+            let long = "Night Bus, the long one with every hat ".repeat(5);
+            v.kit = &long;
+            let (said, at) = written(&v, r);
+            assert!(at.right() < l.win.left(), "the name runs under WIN on a panel {w} wide");
+            v.window = None;
+            let (longer, at) = written(&v, r);
+            assert!(at.right() < l.step_kit[0].left(), "the name runs under the arrows on a panel {w} wide");
+            assert!(longer.len() > said.len() && longer.len() < v.kit.len(), "{said:?} and {longer:?} at {w}");
+            v.kit = "Dust";
+            assert_eq!(written(&v, r).0, "Dust", "a name that fits was cut");
+        }
+    }
+
+    /// **The pictures**: the panel at its smallest and its usual size, in two
+    /// dark themes and two pale ones, with a hand on an arrow and with nothing
+    /// to step. Drawn only where `TANGENT_SHOT_DIR` says to put them.
+    #[test]
+    fn the_kit_arrows_pictures() {
+        let Ok(dir) = std::env::var("TANGENT_SHOT_DIR") else { return };
+        for theme in ["Default", "Urushi", "Stillwater", "Squall"] {
+            let mut set = crate::settings::Settings::default();
+            crate::theme::factory().into_iter().find(|t| t.name == theme).expect("no such theme").apply(&mut set);
+            let (fx, bg) = (set.fx_strip_color, set.meter_bg_color);
+            let dress =
+                Dress { fx_strip: (fx.r, fx.g, fx.b), meter_bg: (bg.r, bg.g, bg.b), dark: set.me_dark };
+            let shots: [(&str, f32, &str, bool, Option<(i32, bool)>); 5] = [
+                ("drumpad", 1040.0, "Dust and Tape", true, None),
+                ("drumpad-hover", 1040.0, "Dust and Tape", true, Some((1, false))),
+                ("drumpad-held", 600.0, "Dust and Tape", true, Some((-1, true))),
+                ("drumpad-small", 600.0, "Night Bus, the long one with every hat", true, None),
+                ("drumpad-none", 600.0, "", false, None),
+            ];
+            for (name, w, kit, kits, kit_hand) in shots {
+                let v = DrumpadView { kit, kits, kit_hand, ..view() };
+                let r = Rect::from_min_size(Pos2::ZERO, Vec2::new(w, (w * 0.45).max(300.0)));
+                let room = r.size() + Vec2::new(0.0, crate::shell::CHROME_BAR_H);
+                let s = crate::recorder_panel::surface_of(face_of(dress));
+                let ctx = crate::face::fit::a_ctx(fonts::FontChoice::default());
+                let (wide, high, px) = crate::face::fit::shoot(&ctx, room, "", &s, &mut |ui| {
+                    let painter = ui.painter().with_clip_rect(r);
+                    draw_dressed(&painter, r, &v, dress);
+                });
+                let to = std::path::Path::new(&dir).join(format!("{name}-{theme}.png"));
+                crate::face::fit::write_png(&to, &px, wide, high);
+            }
+        }
     }
 }

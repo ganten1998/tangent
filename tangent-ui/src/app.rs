@@ -10193,6 +10193,7 @@ impl TangentApp {
             name: "INIT VOICE".to_owned(),
             note: String::new(),
             staged: None,
+            steps: true,
         });
     }
 
@@ -24631,6 +24632,7 @@ fn matches_stock(d: &crate::arrangement::DeskSnap, shipped: &[(usize, &str)]) ->
             if !held {
                 self.drumpad_window_input(&here, r);
             }
+            self.kit_arrows(ui, r, held);
         });
         self.drumpad_window_answers(ctx, report);
     }
@@ -24882,6 +24884,7 @@ fn matches_stock(d: &crate::arrangement::DeskSnap, shipped: &[(usize, &str)]) ->
             window: self.drumpad_window_allowed.then_some(self.settings.drumpad_window),
             kit: self.kit_name(),
             kits: self.kits_to_step(),
+            kit_hand: self.steps.hand(),
         }
     }
 
@@ -33471,7 +33474,7 @@ fn matches_stock(d: &crate::arrangement::DeskSnap, shipped: &[(usize, &str)]) ->
     /// [`Self::sample_into_project`].
     fn queue_sampler_load(&mut self, sb: crate::desk_id::SeatBay, path: std::path::PathBuf) {
         self.sampler_load.push_back((sb, path));
-        self.steps.over();
+        self.steps.picked(sb);
         // The file may have landed in the folder the browser is standing in
         // — a copy into the project's `media/`, say — so the listing is
         // stale from here.
@@ -34975,10 +34978,10 @@ fn matches_stock(d: &crate::arrangement::DeskSnap, shipped: &[(usize, &str)]) ->
     /// Where each of `unit`'s presets stands, and the one it opens on, pushed
     /// by the host with the rows.
     pub fn set_preset_sounds(&mut self, unit: String, sounds: crate::ports::PresetSounds) {
+        self.forget_one_samples();
         self.preset_sounds.insert(unit, sounds);
     }
 
-        self.forget_one_samples();
     /// What the host last found for `unit`. Empty until it has pushed.
     pub fn preset_rows(&self, unit: &str) -> &[crate::ports::PresetRow] {
         self.preset_rows.get(unit).map(Vec::as_slice).unwrap_or(&[])
@@ -41541,7 +41544,7 @@ fn matches_stock(d: &crate::arrangement::DeskSnap, shipped: &[(usize, &str)]) ->
             }
             DialogAction::SetInsertIr { bay, path } => {
                 // By the bay itself, as the face names it.
-                self.steps.over();
+                self.steps.picked(bay);
                 self.request_recorder(recorder::RecorderRequest::SetInsertIr { bay, path });
             }
             DialogAction::HwInsert { bay, ask } => {
@@ -42675,11 +42678,13 @@ fn matches_stock(d: &crate::arrangement::DeskSnap, shipped: &[(usize, &str)]) ->
                     name: String::new(),
                     note: String::new(),
                     staged: None,
+                    steps: false,
                 });
                 self.request_recorder(recorder::RecorderRequest::EditPatch { slot });
             }
             DialogAction::ShowPatches { slot } => self.open_patch_picker(slot),
             DialogAction::StepPatch { slot, by } => self.patch_step(slot, by),
+            DialogAction::StepImpulse { bay, by } => self.impulse_step(bay, by),
             DialogAction::SetPatchParam {
                 group,
                 index,
@@ -42772,6 +42777,7 @@ fn matches_stock(d: &crate::arrangement::DeskSnap, shipped: &[(usize, &str)]) ->
                     name: String::new(),
                     note: String::new(),
                     staged: Some(index),
+                    steps: false,
                 });
                 self.request_recorder(recorder::RecorderRequest::EditStaged { slot, index });
             }
@@ -47312,6 +47318,10 @@ impl TangentApp {
         }
         if !input_menu_owns && !self.band_popup_owns() {
             self.drumpad_input(&ctx);
+            if let Some(r) = self.drumpad_rect {
+                let held = self.menu_state.is_some() || self.dialog_blocks_pointer(&ctx);
+                self.kit_arrows(ui, r, held);
+            }
             self.midi_editor_canvas_input(&ctx);
             self.arrangement_input(&ctx, met_chord);
         }
@@ -47633,6 +47643,8 @@ impl TangentApp {
                 for (id, v) in asks {
                     self.set_bay_param(sb, id, v);
                 }
+                // **And what a denoiser had learned** when it was saved.
+                self.land_preset_levels(sb, &loaded);
                 // **And a sampler's file**, which the preset names absolutely
                 // and the bay will store as this project's own copy - held a
                 // frame behind the knobs it was saved with (`preset_sample`).
@@ -47643,8 +47655,6 @@ impl TangentApp {
                         .file_name()
                         .map(|n| n.to_string_lossy().into_owned())
                         .unwrap_or_else(|| loaded.sample.clone());
-                // **And what a denoiser had learned** when it was saved.
-                self.land_preset_levels(sb, &loaded);
                     // **Audio only, as the browser's own road asks** (the
                     // `PickSample` arm): a preset can come from anybody, and
                     // what it names is copied into the project.
@@ -47723,6 +47733,7 @@ impl TangentApp {
         // And the Keys window, its strip's sound, knobs and presets, the
         // same way.
         self.refresh_keys_window();
+        self.refresh_patch_arrows();
         if let Some(mut st) = self.pedal_stack.take() {
             st.dialog = self.refreshed_face(&ctx, st.dialog, true);
             self.pedal_stack = Some(st);
@@ -51398,6 +51409,7 @@ mod tests {
             sample: String::new(),
             impulse: String::new(),
             board: None,
+            ..Default::default()
         }
     }
 
@@ -51409,7 +51421,6 @@ mod tests {
     #[test]
     fn saving_a_keys_preset_sends_that_sounds_unit_and_every_knob() {
         let root = project_scratch("keyssave");
-            ..Default::default()
         let (_ctx, mut app) = headless_with(Caps::DESKTOP, Settings::default());
         app.bootstrap_project(&root.join("Projects"));
         let (strip, sound) = (3, 4);
@@ -59884,6 +59895,7 @@ mod tests {
             sample: String::new(),
             impulse: String::new(),
             board: None,
+            ..Default::default()
         };
         app.set_preset_loaded(loaded.clone());
         assert_eq!(app.take_preset_loaded(), Some(loaded));
@@ -59895,7 +59907,6 @@ mod tests {
     ///
     /// The preset names its file absolutely (the host's half is `desktop`'s
     /// `a_sampler_preset_names_its_sample_wherever_it_is_loaded`), and loading
-            ..Default::default()
     /// one turned the knobs and never loaded the file: a sampler patch came
     /// back with its envelope over whatever the bay happened to hold. The file
     /// now comes into this project's `media/` and the bay is bound to the
@@ -59947,6 +59958,7 @@ mod tests {
             sample: saved_in.to_string_lossy().into_owned(),
             impulse: String::new(),
             board: None,
+            ..Default::default()
         });
         let drain = |app: &mut TangentApp, first: Option<recorder::RecorderRequest>| {
             let mut asked: Vec<recorder::RecorderRequest> = first.into_iter().collect();
@@ -59958,7 +59970,6 @@ mod tests {
         // The frame the preset lands on: its knobs, and not its file yet.
         let first = run_frame(&ctx, &mut app);
         let knobs = drain(&mut app, first);
-            ..Default::default()
         let early = app.take_sampler_load();
         // The next frame: its file, copied into this project, bound relative.
         let second = run_frame(&ctx, &mut app);
@@ -60023,6 +60034,7 @@ mod tests {
             sample: secret.to_string_lossy().into_owned(),
             impulse: String::new(),
             board: None,
+            ..Default::default()
         });
         let _ = run_frame(&ctx, &mut app);
         let _ = run_frame(&ctx, &mut app);
@@ -60034,7 +60046,6 @@ mod tests {
         assert!(!copied, "a preset copied a file that is not audio into the project");
         assert_eq!(bound, None, "a file that is not audio was bound to the sampler");
         assert!(said.contains("notes.txt"), "the refusal was silent: {said}");
-            ..Default::default()
     }
 
     /// **A convolver preset binds the impulse it plays, after its knobs**, on
@@ -60088,6 +60099,7 @@ mod tests {
                 sample: String::new(),
                 impulse: impulse.to_owned(),
                 board: None,
+                ..Default::default()
             });
             let mut asked: Vec<recorder::RecorderRequest> = run_frame(&ctx, app).into_iter().collect();
             while let Some(r) = app.take_recorder_request() {
@@ -60099,7 +60111,6 @@ mod tests {
         let turned = asked.iter().position(|r| {
             matches!(r, recorder::RecorderRequest::SetInsertParam { bay: b, id: 0, .. } if *b == sb)
         });
-                ..Default::default()
         let bound = asked.iter().position(|r| {
             matches!(r, recorder::RecorderRequest::SetInsertIr { bay: b, path } if *b == sb && *path == plate)
         });
@@ -97197,6 +97208,11 @@ mod melody_gesture_tests;
 #[path = "app_board_tests.rs"]
 mod board_tests;
 
+/// **What a preset holds that is no knob** (`app_preset_files.rs`).
+#[cfg(test)]
+#[path = "app_preset_files_tests.rs"]
+mod preset_files_tests;
+
 /// **The arrows that step patches, kits and impulses** (`app_step.rs`).
 #[cfg(test)]
 #[path = "app_step_tests.rs"]
@@ -97207,8 +97223,3 @@ mod step_tests;
 #[cfg(test)]
 #[path = "app_windrag_tests.rs"]
 mod windrag_tests;
-/// **What a preset holds that is no knob** (`app_preset_files.rs`).
-#[cfg(test)]
-#[path = "app_preset_files_tests.rs"]
-mod preset_files_tests;
-

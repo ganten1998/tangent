@@ -124,15 +124,25 @@ pub(super) struct Steps {
     /// Which of the sampler presets' files is the one a bay plays, as far as
     /// the disk has been asked (`sample_stands`).
     pub(super) one_sample: std::cell::RefCell<HashMap<(PathBuf, PathBuf), bool>>,
+    /// The drum panel's arrow under the pointer, -1 or 1, and whether it is
+    /// held down.
+    hand: Option<(i32, bool)>,
     /// The file a bay was asked to play, while the host still pushes the one
     /// before it, and for how many more pushes.
     extras: HashMap<SeatBay, (Vec<(String, String)>, u8)>,
 }
 
 impl Steps {
-    /// The run is over: something else was done that makes no moment.
-    pub(super) fn over(&mut self) {
+    /// **A file was picked by hand for `bay`**, which makes no undo moment: the
+    /// run is over all the same, and what the bay was asked to play before is
+    /// asked no longer, so its face says the pick as soon as the host does.
+    pub(super) fn picked(&mut self, bay: SeatBay) {
         self.run = None;
+        self.extras.remove(&bay);
+    }
+
+    pub(super) fn hand(&self) -> Option<(i32, bool)> {
+        self.hand
     }
 
     /// The same track under a new id, or the same bay on it.
@@ -175,7 +185,7 @@ impl Steps {
 // ── one run, one moment ─────────────────────────────────────────────────────
 
 impl TangentApp {
-    fn top_words(&self) -> Option<Arc<Vec<u64>>> {
+    fn words_on_top(&self) -> Option<Arc<Vec<u64>>> {
         self.history.get(self.hist_at).map(|m| Arc::clone(&m.words))
     }
 
@@ -186,7 +196,7 @@ impl TangentApp {
     /// first, as an undo gives it one, so it is never swallowed by the run.
     fn step_begins(&mut self, on: On) {
         self.undo_commit();
-        let Some(top) = self.top_words() else {
+        let Some(top) = self.words_on_top() else {
             self.steps.run = None;
             return;
         };
@@ -227,7 +237,7 @@ impl TangentApp {
             self.settings_since_moment = board::SettingsMove::of_one(was, now);
         }
         self.undo_commit();
-        let top = self.top_words();
+        let top = self.words_on_top();
         if let Some((run, top)) = self.steps.run.as_mut().zip(top) {
             run.last = top;
             run.at = Instant::now();
@@ -250,20 +260,7 @@ impl TangentApp {
     /// is full it has nowhere to go, so the step is not taken and the editor
     /// says why.
     pub(super) fn patch_step(&mut self, slot: usize, by: i32) {
-        let filled = |bank: &[Option<String>]| -> Vec<usize> {
-            bank.iter().enumerate().filter(|(_, s)| s.is_some()).map(|(i, _)| i).collect()
-        };
-        let (rows, at, staged) = match self.dialog.as_ref() {
-            Some(Dialog::PatchPicker { staged, staged_selected: Some(i), .. }) => (filled(staged), Some(*i), true),
-            Some(Dialog::PatchPicker { voices, blank, filter, selected, .. }) => {
-                (dialogs::steppable_patches(voices, filter, blank), *selected, false)
-            }
-            Some(Dialog::PatchEditor { staged: Some(i), .. }) => (filled(&self.staged), Some(*i), true),
-            _ => {
-                let bank = &self.cartridge;
-                (dialogs::steppable_patches(&bank.voices, "", &bank.blank), Some(self.dx7_choice_of(slot).1), false)
-            }
-        };
+        let (rows, at, staged) = self.patches_to_step(slot);
         let Some(to) = next_of(&rows, at, by) else { return };
         if let Some(Dialog::PatchEditor { patch, note, name, staged: on, .. }) = self.dialog.as_mut() {
             if patch.stuck {
@@ -299,6 +296,35 @@ impl TangentApp {
             } else {
                 recorder::RecorderRequest::EditPatch { slot }
             });
+        }
+    }
+
+    /// The patches a step on row `slot` goes through, the one it stands on,
+    /// and whether they are the staged bank's.
+    fn patches_to_step(&self, slot: usize) -> (Vec<usize>, Option<usize>, bool) {
+        let filled = |bank: &[Option<String>]| -> Vec<usize> {
+            bank.iter().enumerate().filter(|(_, s)| s.is_some()).map(|(i, _)| i).collect()
+        };
+        match self.dialog.as_ref() {
+            Some(Dialog::PatchPicker { staged, staged_selected: Some(i), .. }) => (filled(staged), Some(*i), true),
+            Some(Dialog::PatchPicker { voices, blank, filter, selected, .. }) => {
+                (dialogs::steppable_patches(voices, filter, blank), *selected, false)
+            }
+            Some(Dialog::PatchEditor { staged: Some(i), .. }) => (filled(&self.staged), Some(*i), true),
+            _ => {
+                let bank = &self.cartridge;
+                (dialogs::steppable_patches(&bank.voices, "", &bank.blank), Some(self.dx7_choice_of(slot).1), false)
+            }
+        }
+    }
+
+    /// The open editor's arrows, lit while there is a patch to go to. The
+    /// picker holds its own rows and needs nobody to say.
+    pub(super) fn refresh_patch_arrows(&mut self) {
+        let Some(Dialog::PatchEditor { slot, .. }) = self.dialog.as_ref() else { return };
+        let can = !self.patches_to_step(*slot).0.is_empty();
+        if let Some(Dialog::PatchEditor { steps, .. }) = self.dialog.as_mut() {
+            *steps = can;
         }
     }
 
@@ -485,6 +511,52 @@ impl TangentApp {
                 };
                 kits.iter().position(|k| KitPreset::layout(k).is_some_and(|l| l.is_on(self.drumpad(), size)))
             }
+        }
+    }
+
+    /// **What the drum panel's arrows are besides a picture**: which one the
+    /// pointer is on, the words that say so, and two buttons a screen reader
+    /// can press.
+    ///
+    /// The panel is painted and takes its presses off the pointer itself, on
+    /// the way down, as LOAD beside them does (`drumpad_input_on`); so a
+    /// click of the mouse is not answered here a second time. They take no
+    /// keyboard focus either: a focus left on the canvas would have Space
+    /// start the transport and step a kit. `held` is a menu or a question
+    /// over the panel.
+    pub(super) fn kit_arrows(&mut self, ui: &egui::Ui, panel: Rect, held: bool) {
+        let mut hand = None;
+        let mut asked = None;
+        let can = self.kits_to_step();
+        if !held {
+            let pair = crate::drumpad_panel::Layout::new(panel).step_kit;
+            for (rect, by) in pair.into_iter().zip([-1, 1]).filter(|(r, _)| r.is_positive()) {
+                let says = if by < 0 { "previous kit" } else { "next kit" };
+                // A drag as well, though it means nothing here: a press held
+                // for a moment counts as one, and the ground under the panel
+                // would take it and put the held arrow out.
+                let sense = egui::Sense::CLICK | egui::Sense::DRAG;
+                let hit = ui.interact(rect, ui.id().with(("drumpad-kit", by)), sense);
+                hit.widget_info(|| {
+                    let mut info = egui::WidgetInfo::labeled(egui::WidgetType::Button, can, says);
+                    info.current_text_value = Some(self.kit_name().to_owned()).filter(|n| !n.is_empty());
+                    info
+                });
+                if hit.hovered() {
+                    hand = Some((by, hit.is_pointer_button_down_on()));
+                }
+                if can && hit.clicked() && !hit.clicked_by(egui::PointerButton::Primary) {
+                    asked = Some(by);
+                }
+                hit.on_hover_text(if can { says } else { "no kits saved yet" });
+            }
+        }
+        if self.steps.hand != hand {
+            self.steps.hand = hand;
+            ui.ctx().request_repaint();
+        }
+        if let Some(by) = asked {
+            self.kit_step(by);
         }
     }
 
@@ -801,6 +873,8 @@ impl TangentApp {
         self.step_ends(Some(now));
         if let Some(live) = self.face_on(bay) {
             live.ir_reveal = true;
+            // The menu names a row the list is about to slide away from.
+            live.ir_menu = None;
         }
     }
 }
