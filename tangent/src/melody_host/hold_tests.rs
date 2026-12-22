@@ -535,7 +535,7 @@ fn a_held_note_goes_on_at_the_pitch_it_is_tuned_to() {
             let looped: Vec<f32> = round.iter().copied().cycle().take(RATE as usize * 3).collect();
             let sung = f64::from(d.centre_c);
             let want = by + if center == 0.0 { sung } else { (sung / 100.0).round() * 100.0 };
-            let off = above(&looped, RATE, tangent_melody::hz_of_cents(want));
+            let off = above(&looped, RATE, hz_of_cents(want));
             assert!(off.abs() < 5.0, "{what}: note {i} is held {off:+.0} cents off");
         }
     }
