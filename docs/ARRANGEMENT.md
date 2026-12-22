@@ -235,6 +235,21 @@ the writing.
   double click that slips is still one cut. Every clip is
   written through `melody::set_edits`, and `melody::kept` says what of its
   edits is worth keeping: a note cut in two and not moved is.
+- **A note held down is heard** (2026-12-22). A button down on a note for a
+  tenth of a second, the song standing, and the note sounds through its own
+  track until the button comes up: tuned and timed as the song plays it, and
+  past its own end on a round of its steady middle. Dragged up or down, it is
+  heard at each pitch it comes to, from where it stands; a drag in time or of
+  an end goes on sounding what it was. The first click of a pair, a click
+  that picks and a drag that is let go at once make no sound. L held down is
+  the same for the first of the picked notes, which is also the one the
+  keyboard or a screen reader is on. The note that sounds stands solid.
+  What is held is a level and not a message (`Panel::take_held`,
+  `TangentApp::melody_hold`): the window says it again with every frame it
+  draws, so whatever ends the window, the gesture or the focus ends the note.
+  It makes no undo moment and writes nothing. The host's half is
+  `tangent/src/melody_host/hold.rs`, the engine's `tangent/src/held_note.rs`;
+  see "A note held down" in `docs/design/melody-m2-to-m5.md`.
 - **What is drawn is the plan.** `tangent_melody::plan` composes it, once
   for every change of what it is made from, and what is painted reads that.
   The notes' drifts take up to a second to work out for a long clip, so they

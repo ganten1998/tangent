@@ -261,3 +261,51 @@ the desk's. Every one of them is on the help card.
   and no others, which a test counts. Two things go by the whole clip: its
   entry is compared with the document once a frame (0.1 ms), and each move
   of a drag plans it again (2 ms). A hand held still plans nothing.
+
+## A note held down (2026-12-22)
+
+The owner's words: "we need a click and hold on every note to audition it".
+Four parts, each with one job.
+
+1. **The window says what is held** (`melody_panel::Panel::listen`), once a
+   frame, as a level: `melody::Held` has the press's own number, the track,
+   the clip, the note's place in the file, and the hand's edits where a drag
+   has changed the pitch. It is asked anew every frame of everything it
+   depends on (the button, the focus, the clip, the unit, the transport), so
+   no way of ending it has to be remembered. What has ended stays ended until
+   the next press.
+2. **The host makes the note** (`melody_host::hold`), on a thread of its own
+   that is hired by the first hold. It composes the clip's plan with the
+   hand's edits, takes the note's regions from the desk's own patches or
+   renders them into them, and puts 0.3 s of the take on either side of the
+   note through `desktop::stretched_clip_audio`, as a take of its own with an
+   analysis, a plan and a quantize cut to it. What is held is therefore the
+   song's note, to the bit where only its pitch was moved. A stage added to
+   that chain needs no word here. The clip's gain is in it; its fades, which
+   are the clip's and not a note's, are not. Until the first render of a
+   press lands, and only once 60 ms have gone by, the take as recorded stands
+   in for it.
+3. **The round** (`tangent_melody::sustain`). The note is played once to near
+   the end of its steady part, and then a stretch of that part goes round:
+   a whole number of periods, its two ends chosen where the waveform repeats
+   itself best and laid over each other for 40 ms with weights that keep the
+   level of two signals as alike as those are, its slow swells evened out. A
+   breath, which has no period, goes on as grains of itself.
+4. **The engine plays it where the clip would be** (`held_note`): one voice,
+   added in `render_lane` ahead of the lane's rack, so it has the rack, the
+   fader, the pan, the folder, the sends and the delay compensation without
+   any of them being told. A lane whose rack the room has plays it there
+   (`mix_monitor`). `Shared::held` names the press that stands; a note made
+   for any other is handed back unplayed. A roll or a take ends it for good,
+   and so does a host that has not said it again for two seconds. While it
+   sounds, its lane and what that goes out through are heard whatever the
+   mutes and solos say; a microphone is not, for it asks another table.
+
+**What it does not do.** Fader and pan curves are read at the playhead, which
+stands, and not at the note's place in the song. A frozen track plays a file
+and its Melody is not to be edited, so its notes are not heard.
+A clip in a tonal stretch is held at its pitch and its length, but not always
+at its level: that stretch carries its phases on from where it began, and how
+loud a voice comes out of it hangs on all that went before. Over 47 notes of
+three takes stretched by 1.2 the held note was within a few hundredths of a
+decibel of the song's in the middle case and 2.1 dB under it in the worst.
