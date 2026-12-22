@@ -6,6 +6,10 @@
 //! `docs/design/melody-m2-to-m5.md`, the JSON fixed point of `model.rs`'s
 //! header, and what `plan.rs` promises the renderer and the host's warp.
 //!
+//! Every rule here was seen to bite: 36 one-line breaks of the three files
+//! (a tie sent down, a clamp left out, a ghost moved), each failing the test
+//! that names it.
+//!
 //! The one measurement is `#[ignore]`d, to run in release on a quiet machine:
 //!
 //! ```text
@@ -34,8 +38,12 @@ const RATE: u32 = 48_000;
 /// three legato joins (one of them with a drift and a vibrato either side), a
 /// scoop, and long notes that drift.
 fn phrase() -> Truth {
+    sing(&phrase_spec()).1
+}
+
+fn phrase_spec() -> VoiceSpec {
     let vib = Vibrato::new(5.5, 45.0);
-    let spec = VoiceSpec::new(RATE)
+    VoiceSpec::new(RATE)
         .note(SynthNote::new(5523.0, 0.45))
         .rest(0.12)
         .note(SynthNote::new(5688.0, 0.40).onset(Onset::Plosive))
@@ -53,8 +61,7 @@ fn phrase() -> Truth {
         .rest(0.05)
         .note(SynthNote::new(7228.0, 0.25).onset(Onset::Plosive))
         .rest(0.08)
-        .note(SynthNote::new(6920.0, 0.80));
-    sing(&spec).1
+        .note(SynthNote::new(6920.0, 0.80))
 }
 
 fn heard() -> Analysis {
@@ -323,6 +330,26 @@ fn r3_any_edits_cleared_and_any_macros_zeroed_are_the_untouched_clip() {
     assert_eq!(compose(&a, None, Some(&TrackMacros::default()), &plain(), &no_grid), Plan::default(), "nothing asked is an empty plan");
 }
 
+/// The same on what the tracker hears in the phrase rather than on the answer
+/// key: its notes begin and end between hops and its curve has the tracker's
+/// own holes in it.
+#[test]
+fn r3_holds_on_what_the_tracker_hears() {
+    let a = analyse(&sing(&phrase_spec()).0, 1, RATE, &[], &Options::default());
+    assert!(a.notes.len() >= 10, "{:?}", a.notes);
+    let mut d = Dice::new(6);
+    for session in 0..400 {
+        let mut e = ClipEdits::snapshot_from(&a);
+        for _ in 0..1 + d.below(10) {
+            random_edit(&mut d, &a, &mut e);
+            check_rows(&e, &format!("session {session}"));
+        }
+        check_plan(&a, &compose(&a, Some(&e), Some(&random_macros(&mut d)), &plain(), &lines(0.25)), &format!("session {session}"));
+        e.clear(&(0..e.notes.len()).collect::<Vec<_>>());
+        assert!(e.is_untouched() && compose(&a, Some(&e), None, &plain(), &no_grid).is_identity(), "session {session}");
+    }
+}
+
 /// **What the rows say is what the plan does.** With no macro on, every note's
 /// start and end land on their targets to the frame, after any edits at all:
 /// a drag stops where the sound stops, and the window never draws a place the
@@ -415,6 +442,37 @@ fn neighbours_absorb_and_nothing_ripples() {
     assert_eq!(e.notes[4].centre_mc, n.centre_mc, "a half with no pitch keeps the note's");
     assert!(e.join(&a, 4));
     assert_eq!(e, fresh);
+}
+
+/// **One note cleared is one note home**, whatever its neighbours had taken
+/// from it: they give that room back, and keep the rest of what was done to
+/// them.
+#[test]
+fn a_cleared_note_goes_home_and_its_neighbours_make_room() {
+    let a = heard();
+    let fresh = ClipEdits::snapshot_from(&a);
+    let mut e = fresh.clone();
+    // Note 1 comes 200 ms earlier, over the end of note 0.
+    assert!(e.set_start(1, fresh.notes[1].start - 9_600) && e.shift(&[0, 1], 100));
+    assert_ne!(e.notes[0].t_end, fresh.notes[0].end);
+    assert!(e.clear(&[0]));
+    assert_eq!(e.notes[0], fresh.notes[0]);
+    assert!(e.notes[1].t_start > fresh.notes[1].start - 9_600 && e.notes[1].t_start < fresh.notes[1].start, "the neighbour gave no more than it had to");
+    assert_eq!(e.notes[1].shift_c, 100);
+    check_rows(&e, "after clearing one");
+
+    let mut d = Dice::new(5);
+    for session in 0..1_000 {
+        let mut e = fresh.clone();
+        for _ in 0..1 + d.below(10) {
+            random_edit(&mut d, &a, &mut e);
+        }
+        let i = d.below(e.notes.len() as u64) as usize;
+        e.clear(&[i]);
+        check_rows(&e, &format!("session {session}, note {i} cleared"));
+        let r = &e.notes[i];
+        assert_eq!((r.t_start, r.t_end, r.shift_c, r.flags, r.ovr), (r.start, r.end, 0, 0, None), "session {session}: note {i} is not home");
+    }
 }
 
 /// Shifts add up, move a group as a group, and stop at the limit without
@@ -528,6 +586,21 @@ fn swing(a: &Analysis, start: u64, end: u64) -> f32 {
     let core: Vec<f32> = a.f0_cents[hops.start + 14..hops.end - 12].to_vec();
     let mean = core.iter().sum::<f32>() / core.len() as f32;
     (2.0 * core.iter().map(|f| (f - mean).powi(2)).sum::<f32>() / core.len() as f32).sqrt()
+}
+
+/// **Correction pulls toward the row's centre**, the one the window draws and
+/// centering aims, also where it is not the mean of the whole note: the
+/// analysis centres a note on its body, a long scoop left out.
+#[test]
+fn correction_pulls_toward_the_centre_the_row_names() {
+    let a = centred(&heard());
+    let mut e = ClipEdits::snapshot_from(&a);
+    e.notes[0].centre_mc += 12_000;
+    for vibrato in [VibratoMode::Keep, VibratoMode::Flatten] {
+        let b = sung_again(&a, &composed(&a, Some(&e), &TrackMacros { vibrato, ..pitch(0.0, 1.0) }));
+        let went = b.notes[0].centre_c - a.notes[0].centre_c;
+        assert!((went - 12.0).abs() < 1.5, "{vibrato:?}: a note 12 cents under its row's centre moved {went}");
+    }
 }
 
 /// **An octave slip of the tracker is not a drift.** Sixty milliseconds of a
@@ -745,6 +818,31 @@ fn an_untouched_note_between_two_moved_ones_stays_put() {
     }
 }
 
+/// **An onset goes before an end.** Two notes 60 ms apart, one sent 40 ms
+/// later and the next 40 ms earlier: both onsets arrive, and the first note's
+/// end, which no longer fits, gives way. With only the second note under the
+/// macro the first begins where it was sung and gives at its end alone.
+#[test]
+fn an_onset_reaches_the_grid_and_the_end_before_it_gives_way() {
+    let spec = VoiceSpec::new(RATE).note(SynthNote::new(6000.0, 0.5)).rest(0.06).note(SynthNote::new(6200.0, 0.5));
+    let a = sing(&spec).1.to_analysis(RATE);
+    let (first, second) = (a.notes[0], a.notes[1]);
+    let apart = |t: f64| if t < 0.5 { t + 0.04 } else { t - 0.04 };
+    let p = compose(&a, None, Some(&rhythm(1.0)), &plain(), &apart);
+    check_plan(&a, &p, "two onsets coming together");
+    assert_eq!(placed(&p.anchors, first.start as f64), (first.start + 1_920) as f64);
+    assert_eq!(placed(&p.anchors, second.start as f64), (second.start - 1_920) as f64);
+    assert!(placed(&p.anchors, first.end as f64) < first.end as f64);
+
+    let mut e = ClipEdits::snapshot_from(&a);
+    e.set_override(&[1], Macro::Quantize, Some(1.0));
+    let p = compose(&a, Some(&e), None, &plain(), &apart);
+    check_plan(&a, &p, "one onset coming at a note");
+    assert_eq!(placed(&p.anchors, second.start as f64), (second.start - 1_920) as f64);
+    assert_eq!(placed(&p.anchors, first.start as f64), first.start as f64);
+    assert!(placed(&p.anchors, first.end as f64) < first.end as f64);
+}
+
 /// **The file's own ends give way last.** A first note that starts 20 ms in and
 /// a last one that ends 20 ms before the end still go where they are sent, and
 /// the list still covers the file, so nothing outside it is left to argue over.
@@ -799,6 +897,29 @@ fn two_joined_notes_meet_without_a_step() {
         for h in edge - 8..edge + 10 {
             assert!((d[h] - d[h - 1]).abs() < 15.0, "a step of {} cents at a joined edge", d[h] - d[h - 1]);
         }
+    }
+}
+
+/// A voice that is already sounding at the first frame and still is at the
+/// last has no unvoiced hop to open or close a region on: the first and the
+/// last hop are left alone and the rest of the note is moved.
+#[test]
+fn a_voice_cut_off_at_both_ends_still_opens_and_closes_on_zero() {
+    let hops = 200usize;
+    let frames = hops as u64 * 240;
+    for hops in [hops, 3, 2, 1] {
+        let mut a = Analysis::empty(RATE, frames, 0);
+        a.f0_cents = Arc::from(vec![6000.0f32; hops]);
+        a.voiced = Arc::from(vec![255u8; hops]);
+        a.energy_db = Arc::from(vec![-12i8; hops]);
+        a.notes = Arc::from(vec![tangent_melody::analysis::Detected { start: 0, vowel: 0, end: frames, centre_c: 6000.0, confidence: 1.0 }]);
+        a.done = true;
+        let mut e = ClipEdits::snapshot_from(&a);
+        e.shift(&[0], 100);
+        let p = composed(&a, Some(&e), &pitch(0.0, 1.0));
+        check_plan(&a, &p, "a voice cut off at both ends");
+        let d = deltas(&p, hops);
+        assert!(d.iter().enumerate().all(|(h, d)| *d == if h == 0 || h + 1 == hops { 0.0 } else { 100.0 }), "{hops} hops: {d:?}");
     }
 }
 
@@ -1149,6 +1270,11 @@ fn r10_a_plan_at_another_rate_is_the_same_plan() {
             }
         }
     }
+    // Anchors a frame apart, which half the rate would lay on one frame.
+    let close = [(100, 100), (101, 102), (102, 103), (104, 104)].map(|(src, dst)| TimeAnchor { src, dst });
+    let q = Plan { pitch: Vec::new(), anchors: close.to_vec() }.at_rate(96_000, 44_100);
+    assert_eq!(q.anchors.len(), 4);
+    assert_eq!(usable(48_000, &q.anchors), q.anchors, "two anchors came to stand on one frame");
     let same = a.at_rate(RATE, a.frames);
     assert!(Arc::ptr_eq(&same.f0_cents, &a.f0_cents) && Arc::ptr_eq(&same.notes, &a.notes), "an analysis that fits is handed back");
 }
