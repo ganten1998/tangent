@@ -331,7 +331,8 @@ impl InputCost {
     /// time it was asked, or `None` when there were none, or more than one
     /// block has.
     pub fn take(&self) -> Option<u64> {
-        if self.thread.load(Ordering::Relaxed) != this_thread() {
+        // With no input open this is the whole of what it costs a block.
+        if self.pieces.load(Ordering::Relaxed) == 0 || self.thread.load(Ordering::Relaxed) != this_thread() {
             return None;
         }
         let pieces = self.pieces.swap(0, Ordering::Relaxed);
