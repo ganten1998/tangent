@@ -13163,6 +13163,18 @@ fn run_rack(
                 }
             }
         }
+        // **Out of circuit, it lets go of what was in it.** Its block is not
+        // run again until its switch is, so an echo with a chord on its tape
+        // would keep the chord for as long as it stood there and play it the
+        // moment it came back, over silence. The fade is the last anybody
+        // hears of it, so this is where it is emptied, once, its knobs left
+        // where they are. The longest line there is to fill is the echo's
+        // tape: seven microseconds at 48 kHz, twenty-five at 192.
+        if to < from && wet_at(frames) == to {
+            if let Backend::Builtin(u) = &mut p.backend {
+                u.clear();
+            }
+        }
         // **And the dry stem, for a voice only**, taken from `planar` for the
         // reason the line below takes its tap there: it is the one buffer
         // holding what actually leaves this bay whatever width games the
@@ -41944,6 +41956,46 @@ mod tests {
         assert!((back - squashed).abs() > 0.1, "the comp came back at the setting it left with: {back}");
     }
 
+    /// The amp on the first track with its seven pedals in their places, and
+    /// `sound` (stereo, interleaved) playing through them from the first
+    /// frame: the engine, and the eight seats from the amp on.
+    fn amp_and_pedals_playing(sound: Vec<f32>) -> (Engine, Vec<usize>) {
+        use crate::builtin_fx as fx;
+        let mut e = Engine::offline(48_000, Timebase::new()).expect("offline");
+        let seats: Vec<usize> =
+            std::iter::once(0).chain((0..7).map(|p| tangent_ui::desk_legacy::amp_pedal_seat(0, p))).collect();
+        let paths = [
+            fx::AMP_PATH, fx::COMP_PATH, fx::WAH_PATH, fx::DRIVE_PATH, fx::CHORUS_PATH, fx::TREM_PATH, fx::ECHO_PATH, fx::PLATE_PATH,
+        ];
+        for (seat, path) in seats.iter().zip(paths) {
+            e.load_insert(*seat, 0, Some(Path::new(path)), None).expect("it loads").expect("the bay reports it");
+        }
+        let mut clip = flat_clip(0, 0.0);
+        clip.len = sound.len() as u64 / 2;
+        clip.clip = Arc::new(tangent_record::decode::Clip { samples: sound, rate: 48_000, source: PathBuf::from("chord.wav") });
+        e.set_clips(vec![clip]);
+        e.set_transport(1, 0);
+        e.set_rolling(true);
+        (e, seats)
+    }
+
+    /// One of the amp's presets onto [`amp_and_pedals_playing`]'s seats, as
+    /// the desk sends it: every knob, then every footswitch at once.
+    fn load_amp_preset(e: &mut Engine, seats: &[usize], s: &crate::factory::Sound) {
+        let board = crate::board::preset_board(&s.state, |_| false).expect("a board").0;
+        let spelled = std::iter::once(&s.values).chain(board.iter().map(|p| &p.values));
+        for (seat, values) in seats.iter().zip(spelled) {
+            let spec = e.builtin_insert(*seat, 0).expect("a unit").0;
+            for (symbol, v) in values {
+                let id = spec.params.iter().find(|p| p.symbol == symbol).expect("its knob").id;
+                assert!(e.set_insert_param(*seat, 0, id, *v as f32));
+            }
+        }
+        let off: Vec<(usize, usize)> =
+            seats[1..].iter().zip(&board).filter(|(_, p)| !p.on).map(|(seat, _)| (*seat, 0)).collect();
+        e.set_insert_bypass(&off);
+    }
+
     /// **Going down the amp's presets under a held chord does not tick**:
     /// every knob of the amp and its seven pedals and every footswitch, all
     /// at once, on what is sounding, seventeen times. Around each change the
@@ -41956,19 +42008,8 @@ mod tests {
     /// Level Two's echo playing back where it began to record).
     #[test]
     fn going_down_the_amps_presets_under_a_held_chord_does_not_tick() {
-        use tangent_ui::desk_legacy::amp_pedal_seat;
         const HOLD: usize = 24_000;
         let sounds = crate::factory::amp_sounds();
-        let mut e = Engine::offline(48_000, Timebase::new()).expect("offline");
-        let seats: Vec<usize> = std::iter::once(0).chain((0..7).map(|p| amp_pedal_seat(0, p))).collect();
-        let board = |s: &crate::factory::Sound| {
-            crate::board::preset_board(&s.state, |_| false).expect("a board").0
-        };
-        for (seat, path) in seats.iter().zip(
-            std::iter::once(crate::builtin_fx::AMP_PATH.to_owned()).chain(board(&sounds[0]).into_iter().map(|s| s.path)),
-        ) {
-            e.load_insert(*seat, 0, Some(Path::new(&path)), None).expect("it loads").expect("the bay reports it");
-        }
         let chord = (0..2 * HOLD * (sounds.len() + 2))
             .map(|i| {
                 // Both sides of a frame alike.
@@ -41976,27 +42017,11 @@ mod tests {
                 [110.0, 165.0, 277.0].iter().map(|hz| 0.07 * (std::f64::consts::TAU * hz * t).sin() as f32).sum::<f32>()
             })
             .collect::<Vec<f32>>();
-        let mut clip = flat_clip(0, 0.0);
-        clip.len = chord.len() as u64 / 2;
-        clip.clip = Arc::new(tangent_record::decode::Clip { samples: chord, rate: 48_000, source: PathBuf::from("chord.wav") });
-        e.set_clips(vec![clip]);
-        e.set_transport(1, 0);
-        e.set_rolling(true);
+        let (mut e, seats) = amp_and_pedals_playing(chord);
         let mut got: Vec<f32> = Vec::new();
         let mut hops = Vec::new();
         for s in &sounds {
-            let board = board(s);
-            let spelled = std::iter::once(&s.values).chain(board.iter().map(|p| &p.values));
-            for (seat, values) in seats.iter().zip(spelled) {
-                let spec = e.builtin_insert(*seat, 0).expect("a unit").0;
-                for (symbol, v) in values {
-                    let id = spec.params.iter().find(|p| p.symbol == symbol).expect("its knob").id;
-                    assert!(e.set_insert_param(*seat, 0, id, *v as f32));
-                }
-            }
-            let off: Vec<(usize, usize)> =
-                seats[1..].iter().zip(&board).filter(|(_, p)| !p.on).map(|(seat, _)| (*seat, 0)).collect();
-            e.set_insert_bypass(&off);
+            load_amp_preset(&mut e, &seats, s);
             hops.push(got.len());
             let end = got.len() + HOLD;
             while got.len() < end {
@@ -42019,6 +42044,47 @@ mod tests {
             }
         }
         assert!(worst.0 < 8.0, "loading {} ticked: {:.1} times the chord's own corner", worst.1, worst.0);
+    }
+
+    /// **A preset comes back empty.** A chord on it, a dry preset, silence,
+    /// and the first one again with nothing played: nothing is heard but the
+    /// echo's own hiss. Its pedals stood switched out in between, and an echo
+    /// that is not run keeps what is on its tape.
+    ///
+    /// Measured: Outer Loop -102 dBFS and Hillside Drive -110, the others
+    /// nothing. Seen to fail with the unit left as its switch found it: Outer
+    /// Loop came back at -22 dBFS with nothing playing.
+    #[test]
+    fn an_amps_preset_comes_back_without_the_last_chord_played_on_it() {
+        const RATE: usize = 48_000;
+        let sounds = crate::factory::amp_sounds();
+        let named = |name: &str| sounds.iter().find(|s| s.name == name).expect("a preset");
+        for name in ["Outer Loop", "Hillside Drive", "Cabin Lights", "Seventeenth Floor"] {
+            let chord = (0..2 * 9 * RATE)
+                .map(|i| {
+                    let t = (i / 2) as f64 / RATE as f64;
+                    let level = if t < 1.0 { 0.1 } else { 0.0 };
+                    [196.0, 247.0, 294.0].iter().map(|hz| level * (std::f64::consts::TAU * hz * t).sin() as f32).sum::<f32>()
+                })
+                .collect();
+            let (mut e, seats) = amp_and_pedals_playing(chord);
+            let mut top = |s: &crate::factory::Sound, secs: usize| {
+                load_amp_preset(&mut e, &seats, s);
+                let mut got: Vec<f32> = Vec::new();
+                while got.len() < 2 * secs * RATE {
+                    let mut out = vec![0.0f32; 256 * 2];
+                    e.render_offline(&mut out);
+                    got.extend(out);
+                }
+                20.0 * got.iter().fold(1.0e-9f32, |m, v| m.max(v.abs())).log10()
+            };
+            let played = top(named(name), 1);
+            assert!(played > -30.0, "{name} was not heard at all: {played:.1} dBFS");
+            top(named("Room Twelve"), 5);
+            let back = top(named(name), 2);
+            println!("{name:<20} played {played:.1} dBFS, back with nothing playing {back:.1}");
+            assert!(back < -90.0, "{name} came back with the last chord in it: {back:.1} dBFS");
+        }
     }
 
     // ── the clip and its lane's rack ───────────────────────────────────────
