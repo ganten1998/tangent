@@ -127,7 +127,7 @@ Two things the knobs would not give, measured with `keysrig <sound> knobs`:
 **The reed pianos' Reed knob was a third until 2026-12-22**: it scaled the
 bar's second mode, which the tables hold 22 to 60 dB under the note, and moved
 the comping part by less than 0.05 dB from 0 to 1. It now moves it by 17.0 dB
-on Reed 200 and 14.7 on Reed Amp, each quarter turn a step of its own (8.5,
+on Reed 200 and 14.6 on Reed Amp, each quarter turn a step of its own (8.5,
 8.2, 4.2, 4.2 and 7.4, 6.8, 3.2, 3.9), with the loudness inside 0.5 dB:
 
 - **Under the middle the plate stands off the reed.** The swing it sees is
@@ -151,7 +151,11 @@ read at, and a strike landing on a swing of the other scale spiked by 9 to 11
 dB at C6 turned up, and stayed 26 dB too bright at C3 turned down.
 
 The energy over the third harmonic grows all the way up the knob: by 21 to 25
-dB at C2, 25 to 37 at C4 and 44 to 54 at C6, softly, evenly and hard. It is no
+dB at C2, 25 to 37 at C4 and over 40 at C6, softly, evenly and hard. In the
+bass that is nearly all the lower half's doing. A C2 at v80 ships with two
+fifths of its energy up there already, and what the upper half adds is the
+bar's own lines among the harmonics, from 36 dB under them to 17, and not more
+of the whole. It is no
 other knob's: neither Voicing, Growl nor Thump, turned alone or all three
 together, comes more than a tenth of the way to either end. At the middle both sounds are what they were to the
 bit, and no preset names it. What it cannot do is take away what is not there:

@@ -385,7 +385,7 @@ mod tests {
     /// comping part each quarter turn is a step an ear tells, the travel is
     /// worth several of any other tone knob's, the level does not follow it,
     /// and no setting of the three knobs beside it comes near either of its
-    /// ends. Measured: 14.7 and 17.0 dB from end to end by the measure
+    /// ends. Measured: 14.6 and 17.0 dB from end to end by the measure
     /// the presets are held apart with, 3.2 to 8.5 a quarter turn, the
     /// loudness within 0.5 dB, and the nearest of the others, Voicing at 1,
     /// 7 % of the way to the top. Seen to fail on the knob as it was: 0.0 dB.
