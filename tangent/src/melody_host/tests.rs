@@ -672,7 +672,7 @@ fn a_weld_is_baked_when_its_file_holds_an_edit() {
 /// frame, over random quantizes, trims, stretches and rates. The two live in
 /// two crates, and a drag and a render would part company without a word.
 /// Undone (`ClipMap` reading a quantize at the rate it was made at), a map
-/// from another rate is out by thousands of frames.
+/// from another rate is out by hundreds of frames.
 #[test]
 fn the_windows_time_map_is_the_warps() {
     use tangent_melody::plan::TimeMap;
@@ -994,8 +994,8 @@ fn a_render_never_waits_for_a_listening() {
 /// **A render nobody wants any more is dropped where it stands**: no region of
 /// it is made and nothing is stretched, so the one that replaced it is not
 /// behind it in the line.
-/// Undone (the stop not asked between the stages), it answers with a take
-/// that has notes missing.
+/// Undone (the stop not asked after the pitch stage), it is stretched for
+/// nobody.
 #[test]
 fn a_render_called_off_makes_nothing() {
     let mut desk = Desk::new("called-off", vec![ArrClip { stretch: 1.3, ..on_take(0.0) }]);

@@ -185,6 +185,8 @@ of it is `tangent/src/melody_host.rs`; the desktop asks it per clip.
   records what plays, waits to be asked again while a render is owed.
 - **Gluing** marks the new clip `baked` with no rows: they come from the first
   look at the new file. A freeze touches no clip, so unfreezing needs nothing.
+- **A copied track takes its macros along**: they are kept by track, so the
+  clips alone would have played other notes.
 - **What it does not do.** Two clips cut from one file and then edited apart
   each hold a whole file's render, as two quantizes do. A stretch dragged on a
   tuned clip is quiet until it lands, as on any clip. A clip dragged into the

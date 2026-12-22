@@ -19,8 +19,8 @@ Versions 1.x are the original Python/Qt app; 2.x is the Rust rewrite.
   sample for sample at the rate you work at. While a change is being worked
   out the clip goes on playing as it last did, and never falls silent.
   Bypass it or take it out and the track plays as it was recorded, at once;
-  put it back and your notes are still there. A split, a copy, a trim and a
-  move all keep the notes. Gluing writes them into the new file, and the
+  put it back and your notes are still there. A split, a copy, a trim, a
+  move and a copied track all keep the notes. Gluing writes them into the new file, and the
   track's Melody then leaves that clip's sound alone. What Tangent heard is
   kept in the project's `state` folder, so opening the project again does
   not listen again; that part of the folder can be deleted at any time.

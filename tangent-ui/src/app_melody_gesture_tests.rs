@@ -6,7 +6,7 @@
 use std::sync::Arc;
 
 use tangent_melody::analysis::{Analysis, Detected};
-use tangent_melody::model::ClipEdits;
+use tangent_melody::model::{ClipEdits, TrackMacros};
 use tangent_melody::plan::{Drifts, Plan, TimeMap};
 
 use super::*;
@@ -71,7 +71,7 @@ fn desk() -> (TangentApp, u64) {
 }
 
 fn plan(app: &TangentApp, clip: &ArrClip) -> Plan {
-    app.melody_plan(&mut Drifts::default(), clip, TrackId(700), &heard())
+    app.melody_plan(&mut Drifts::default(), clip, app.track_id_at(clip.lane), &heard())
 }
 
 /// Where the take's frame zero would be heard: what a trim and a split may
@@ -151,4 +151,32 @@ fn a_tuned_clip_keeps_its_notes_under_every_gesture() {
         app.arr_carve(0, 3.0, 3.5);
         app.arr_save_edits();
     });
+}
+
+/// **A copied track plays the notes of the one it was copied from**: its clips
+/// carry their own edits, and what its Melody does to all of them is kept by
+/// track, so the copy takes that with it.
+/// Undone (`paste_melody_macros` not called), the copy's notes are left where
+/// they were sung around the edited two.
+#[test]
+fn a_pasted_track_keeps_its_melodys_macros() {
+    let (mut app, _) = desk();
+    let mut doc = crate::melody::doc(&app.arrangement);
+    let macros = TrackMacros { center: 1.0, correct: 0.6, ..TrackMacros::default() };
+    doc.tracks.insert(app.track_id_at(0).to_string(), macros);
+    crate::melody::set_doc(&mut app.arrangement, &doc);
+    app.arr_save_edits();
+    app.undo_reset();
+    let (before, at) = (app.arrangement.clone(), app.hist_at);
+    let want = plan(&app, &before.clips[0]);
+
+    app.copy_track(0);
+    assert!(app.paste_track_below(0), "the paste was refused");
+    let copied = app.arrangement.clips.iter().find(|c| c.lane == 1).expect("the copy").clone();
+    assert_eq!(plan(&app, &copied), want, "the copy plays other notes");
+    assert_eq!(plan(&app, &app.arrangement.clips[0]), want, "the original does now");
+    assert_eq!(app.hist_at, at + 1, "a paste is not one moment");
+    app.undo();
+    assert_eq!(app.arrangement.extra, before.extra);
+    assert_eq!(app.arrangement.clips, before.clips);
 }

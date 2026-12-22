@@ -298,7 +298,7 @@ mod tests {
     /// **The folder keeps what the project's files hold now**: one answer a
     /// file, rate and range, none for a file that is gone, and nobody else's
     /// files touched.
-    /// Undone (no sweep), five answers stand where two belong.
+    /// Undone (no sweep), seven files stand where four belong.
     #[test]
     fn an_answer_goes_with_the_sound_it_is_about() {
         let project = std::env::temp_dir().join(format!("tangent-melody-{}-sweep", std::process::id()));
