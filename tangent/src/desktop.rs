@@ -36431,8 +36431,8 @@ mod tests {").expect("the tests module")];
     /// somebody typed or a plugin calls itself, and one with a line break in it
     /// made ten lines of a dropout's. A slow save is named as a late block is,
     /// so the two can be matched. Revert checks: without `one_line` the first
-    /// has a line break; with the owner written as the engine's own type the
-    /// second reads `Lane(Slot(2))`.
+    /// has a line break, and with the owner written as the engine's own type it
+    /// reads `Lane(Slot(2))`.
     #[test]
     fn a_bays_name_in_the_log_is_one_line_and_says_whose() {
         let ctx = egui::Context::default();

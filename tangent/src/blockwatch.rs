@@ -750,7 +750,9 @@ impl BlockWatch {
 
     /// **The host is about to stop the stream and start it again.** The
     /// callback cannot always tell by itself: where an input is open on the
-    /// same device its thread may go on and call the output again.
+    /// same device its thread may go on and call the output again. Only macOS
+    /// starts a stream again (`Engine::restart_output`).
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     pub fn starting_over(&self) {
         self.started_over.store(true, Ordering::Relaxed);
     }
