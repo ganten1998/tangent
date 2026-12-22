@@ -748,7 +748,7 @@ fn nothing_that_happens_leaves_a_note_held() {
 /// `no_button_is_down` not called, so is the last.
 #[test]
 fn a_release_nobody_heard_ends_the_hold() {
-    let l = |pressed| Event::Key { key: egui::Key::L, physical_key: None, pressed, repeat: false, modifiers: Modifiers::NONE };
+    let l = |pressed| Event::Key { key: Key::L, physical_key: None, pressed, repeat: false, modifiers: Modifiers::NONE };
     for (what, by_key, cover) in [("the mouse under the cover", false, true), ("L under the cover", true, true), ("the mouse, by the host", false, false)] {
         let (ctx, mut app) = song("melody-held-unheard");
         app.open_bay_face(bay(0));
