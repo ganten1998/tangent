@@ -24300,6 +24300,7 @@ fn matches_stock(d: &crate::arrangement::DeskSnap, shipped: &[(usize, &str)]) ->
             id: DRUMPAD_WINDOW,
             title: "Drumpad",
             size: self.drumpad_window_size(),
+            resizable: None,
             remembered: self.settings.drumpad_window_pos(),
             parent: self.surface_parent(),
             monitor: self.surface_frame().1,

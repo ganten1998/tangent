@@ -223,25 +223,37 @@ fn draw_chrome_edge(ui: &mut egui::Ui, id: egui::Id, rect: Rect, l: &ChromeLayou
     let painter = ui.painter().with_clip_rect(rect);
     painter.rect_stroke(rect, 0.0, Stroke::new(1.0_f32, c.edge), StrokeKind::Inside);
     if let Some(grip) = l.grip {
-        let r = ui.interact(grip, id.with("grip"), egui::Sense::drag());
-        // The start frame's delta is the hand arriving, as on the bar.
-        if r.dragged_by(egui::PointerButton::Primary) && !r.drag_started() {
-            resized = r.drag_delta();
-        }
-        if r.hovered() || r.dragged() {
-            ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeNwSe);
-        }
-        // Three diagonal hairlines: the grip every desk app draws, in the
-        // edge's own ink so it reads as part of the frame.
-        for k in [4.0_f32, 8.0, 12.0] {
-            painter.line_segment(
-                [
-                    Pos2::new(grip.right() - k, grip.bottom() - 1.0),
-                    Pos2::new(grip.right() - 1.0, grip.bottom() - k),
-                ],
-                Stroke::new(1.0_f32, c.edge),
-            );
-        }
+        resized = resize_grip(ui, id.with("grip"), grip, c.edge);
+    }
+    resized
+}
+
+/// **The grip in a borderless window's corner**, drawn and dragged: how far
+/// the hand took it this frame, zero when it did not. The chrome's, and a
+/// detached panel's (`detached::show`), which has no chrome of ours. What a
+/// window does with the answer is its own: it asks for a SIZE (see
+/// [`surface`] on why not `BeginResize`).
+pub(crate) fn resize_grip(ui: &mut egui::Ui, id: egui::Id, grip: Rect, ink: Color32) -> Vec2 {
+    let mut resized = Vec2::ZERO;
+    let r = ui.interact(grip, id, egui::Sense::drag());
+    // The start frame's delta is the hand arriving, as on the bar.
+    if r.dragged_by(egui::PointerButton::Primary) && !r.drag_started() {
+        resized = r.drag_delta();
+    }
+    if r.hovered() || r.dragged() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeNwSe);
+    }
+    // Three diagonal hairlines: the grip every desk app draws, in the
+    // edge's own ink so it reads as part of the frame.
+    let painter = ui.painter().with_clip_rect(grip);
+    for k in [4.0_f32, 8.0, 12.0] {
+        painter.line_segment(
+            [
+                Pos2::new(grip.right() - k, grip.bottom() - 1.0),
+                Pos2::new(grip.right() - 1.0, grip.bottom() - k),
+            ],
+            Stroke::new(1.0_f32, ink),
+        );
     }
     resized
 }
