@@ -162,10 +162,14 @@ of it is `tangent/src/melody_host.rs`; the desktop asks it per clip.
   "Loading audio" cover while it works and takes its jobs in line, and a note
   let go must do neither. One thread never listens, and a render the hand is
   waiting for goes to the head of the line.
-- **By region.** `render::region`'s patches are kept under the content hash,
-  both rates, the range, `ALGO` and `region_key`, in 256 MB at most, the one
-  longest unused going first. A render copies the decode, lays the patches it
-  has and makes the ones it lacks on up to four threads.
+- **By region.** `render::region`'s patches are kept under the content hash of
+  the samples they were made of, that of the samples the notes were heard in,
+  both rates, the range and `region_key`, in 256 MB at most, the one longest
+  unused going first. A render copies the decode, lays the patches it has and
+  makes the ones it lacks on up to four threads. The desk's store holds the
+  desk's own decodes and nothing else: an export at another rate, or of a file
+  written over since the desk read it, keeps its regions with its `Songbook`,
+  and they go with it.
 - **Keys.** A moved voice adds `|melody:...` to the end of the warp's and the
   stretch's keys, and the pitch stage alone is `(file, -1, that)`. A plan with
   no pitch in it adds nothing; a plan with no move in time leaves the clip's
@@ -174,15 +178,35 @@ of it is `tangent/src/melody_host.rs`; the desktop asks it per clip.
 - **Moves in time are always stretched, never sliced**: a slice leaves a hole
   where a note got longer.
 - **Listening** is once per content, rate and range. The answer is kept in
-  the project's `state/melody-<hash>-<rate>-<range>-<algo>.bin`, about 250 KB
-  for three minutes, checked by a sum and dropped when the file it is about
-  is gone or holds other sound. Notes are split at the attacks `transient`
-  finds with its dial in the middle, never where the quantize window left it.
+  the project's `state/melody-<hash>-<rate>-<range>-<algo>-<attacks>.bin`,
+  about 250 KB for three minutes, checked by a sum and dropped when the file it
+  is about is gone or holds other sound. Notes are split at the attacks
+  `transient` finds with its dial in the middle, never where the quantize
+  window left it; which attacks those were is the last part of the name, since
+  the detector is no part of what `ALGO` counts.
+- **A listening nobody waits for is called off.** `Asking` is what waits, and
+  dropping it is what calls the work off: a device that reopened, a clip that
+  was deleted, a range that changed, a project that was left. One still in line
+  leaves it with its decode; one that has begun stops within a second of audio.
+  An answer for a decode that is not the one asked for is not taken in.
+- **The same sound decoded again** (a device that reopened at the same rate) is
+  known at sight by its rate, its length and a few hundred samples (`Print`):
+  enough to go on playing the last render and to keep the notes on the page
+  while the crew hashes all of it, and never enough to render from. Once it is
+  sure, the last render is the render.
+- **Nothing kept by clip id outlives its document** (`MelodyHost::forget`): ids
+  start at 1 in every one.
 - **A hand still moving** is one with a button down in any window and an edit
   under 40 ms old. A key, an undo and a release render at once.
 - **An export at another rate** uses the desk's analysis and `at_rate`. A clip
   not listened to yet is listened to there and then. A realtime export, which
-  records what plays, waits to be asked again while a render is owed.
+  records what plays, waits to be asked again while a render is owed. A
+  listening the crew has begun is waited for and not made twice, and a
+  normalize that has anything to wait for goes behind the cover.
+- **A frozen lane** plays its file, so its clips are owed to nobody and an
+  export leaves them out. They are still listened to and rendered, as their
+  warps and stretches are: a thaw is heard at once, and a normalize measures
+  the clip as it will play then.
 - **Gluing** marks the new clip `baked` with no rows: they come from the first
   look at the new file. A freeze touches no clip, so unfreezing needs nothing.
 - **A copied track takes its macros along**: they are kept by track, so the
