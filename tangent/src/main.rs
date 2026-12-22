@@ -89,6 +89,9 @@ mod builtin_fx;
 /// An amp preset's pedals: which this machine has, and where their knobs go.
 #[cfg(feature = "recorder")]
 mod board;
+/// A pad's sample file written again under another sample's name.
+#[cfg(feature = "recorder")]
+mod pad_files;
 /// The hand-rolled WAV reader the IR unit loads its impulse responses with.
 #[cfg(feature = "recorder")]
 mod wavread;

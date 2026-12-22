@@ -43,6 +43,8 @@ use std::time::{Duration, Instant};
 
 #[path = "app_board.rs"]
 mod board;
+#[path = "app_step.rs"]
+mod step;
 
 /// **The velocity a note is written at**, and the one a double-click on a
 /// velocity head puts it back to.
@@ -1342,6 +1344,9 @@ pub struct TangentApp {
     /// of its face says where it stands: a second undo pressed before then
     /// reads them here (`settings_now`).
     settings_coming: HashMap<crate::desk_id::SeatBay, crate::ports::BaySettings>,
+    /// What the arrows of the FM instrument, the drum pad and the IR's
+    /// browser remember, by the track or the bay. See `app_step.rs`.
+    steps: step::Steps,
     /// The marquee'd SET of clips, beside the single selection — the
     /// right-drag band fills it, Delete empties it with the clips.
     arr_multi: Vec<u64>,
@@ -3926,14 +3931,7 @@ fn copy_into_media(doc: &std::path::Path, src: &std::path::Path) -> Option<Strin
 fn write_into_media(doc: &std::path::Path, name: &str, bytes: &[u8]) -> Option<String> {
     let media = doc.parent()?.join("media");
     std::fs::create_dir_all(&media).ok()?;
-    // A name from someone else's disk is not to be trusted with the path
-    // separators still in it: a kit naming `../../.zshrc` must land in
-    // media/ like everything else.
-    let name = name
-        .rsplit(['/', '\\'])
-        .next()
-        .filter(|n| !n.is_empty() && *n != "." && *n != "..")
-        .unwrap_or("sample.wav");
+    let name = plain_file_name(name);
     let (stem, ext) = match name.rsplit_once('.') {
         Some((s, e)) => (s.to_owned(), format!(".{e}")),
         None => (name.to_owned(), String::new()),
@@ -3959,6 +3957,16 @@ fn write_into_media(doc: &std::path::Path, name: &str, bytes: &[u8]) -> Option<S
     }
     std::fs::write(media.join(&chosen), bytes).ok()?;
     Some(format!("media/{chosen}"))
+}
+
+/// **A name from someone else's disk is not to be trusted with the path
+/// separators still in it**: a kit naming `../../.zshrc` must land in `media/`
+/// like everything else.
+fn plain_file_name(name: &str) -> &str {
+    name.rsplit(['/', '\\'])
+        .next()
+        .filter(|n| !n.is_empty() && *n != "." && *n != "..")
+        .unwrap_or("sample.wav")
 }
 
 /// Cheap same-file check for the dedup above: same length is close enough
@@ -4922,6 +4930,7 @@ impl TangentApp {
             bay_settings: Vec::new(),
             settings_since_moment: None,
             settings_coming: HashMap::new(),
+            steps: step::Steps::default(),
             arr_multi: Vec::new(),
             arr_sel_seen: (None, Vec::new()),
             arr_band: None,
@@ -10176,10 +10185,12 @@ impl TangentApp {
                         .collect(),
                 }],
                 bank_path: "staged bank, slot 1".to_owned(),
+                stuck: false,
             },
             group: 0,
             name: "INIT VOICE".to_owned(),
             note: String::new(),
+            staged: None,
         });
     }
 
@@ -14092,6 +14103,7 @@ impl TangentApp {
         self.bay_carry = self.bay_carry.map(|(sb, p, live)| (bay(sb), p, live));
         self.arr_fx_menu = self.arr_fx_menu.map(|(sb, p)| (bay(sb), p));
         self.preset_sample = self.preset_sample.take().map(|(sb, f)| (bay(sb), f));
+        self.steps.rekey(rekey);
         for (sb, _) in &mut self.sampler_load {
             *sb = bay(*sb);
         }
@@ -15330,6 +15342,7 @@ fn matches_stock(d: &crate::arrangement::DeskSnap, shipped: &[(usize, &str)]) ->
         self.bay_carry = None;
         self.arr_fx_menu = None;
         self.preset_sample = None;
+        self.steps = step::Steps::default();
         self.sampler_load.clear();
         self.pending_inserts.clear();
         // A face or a key picker open on one of the last document's bays.
@@ -19468,11 +19481,13 @@ fn matches_stock(d: &crate::arrangement::DeskSnap, shipped: &[(usize, &str)]) ->
         // that moved them, minted them or put them back changed the desk's
         // shape, and the aims that named rows let go (see below).
         let rows_before = self.settings.desk_ids();
+        let fm_before = self.fm_voices();
         // The struct, not a re-parse: what comes back is bit for bit what
         // was committed, never the reader's sanitised opinion of it — see
         // `Moment`. The document carries the moment's desk afterwards, as
         // the parsed one used to, for the two roads that read it.
         self.apply_desk_snapshot(&moment.desk);
+        self.fm_follows_the_desk(&fm_before);
         if kits_moved {
             // A plain write: this IS the undo, so it must not commit a moment
             // of its own — that would push the state we just travelled
@@ -24863,6 +24878,8 @@ fn matches_stock(d: &crate::arrangement::DeskSnap, shipped: &[(usize, &str)]) ->
             // The chip only where a window is allowed this frame; lit while
             // the pads are, or are to be, in theirs.
             window: self.drumpad_window_allowed.then_some(self.settings.drumpad_window),
+            kit: self.kit_name(),
+            kits: self.kits_to_step(),
         }
     }
 
@@ -25890,6 +25907,7 @@ fn matches_stock(d: &crate::arrangement::DeskSnap, shipped: &[(usize, &str)]) ->
             // choosing.
             Some(H::SaveKit) => self.save_kit_preset(),
             Some(H::LoadKit) => self.load_kit_preset(),
+            Some(H::StepKit(by)) => self.kit_step(by),
             // The selected pad's bays: the same door every bay opens —
             // picker when empty, the plugin's own window when loaded.
             Some(H::PadInsert(bay)) => {
@@ -32195,7 +32213,11 @@ fn matches_stock(d: &crate::arrangement::DeskSnap, shipped: &[(usize, &str)]) ->
             // like a portable one. The user found out when somebody else
             // opened it and got empty pads, by which time the reason was a
             // week old.
-            Ok(_) => self.track.error = kit_shortfall(&report),
+            Ok(at) => {
+                self.track.error = kit_shortfall(&report);
+                self.kit_is_on(&at);
+                self.look_for_kits();
+            }
             Err(e) => self.track.error = format!("could not save the kit: {e}"),
         }
     }
@@ -32551,6 +32573,7 @@ fn matches_stock(d: &crate::arrangement::DeskSnap, shipped: &[(usize, &str)]) ->
         }
         self.drumpad_dirty = true;
         self.drumpad_edited();
+        self.kit_is_on(path);
         self.track.error = if missing == 0 {
             String::new()
         } else {
@@ -33204,6 +33227,7 @@ fn matches_stock(d: &crate::arrangement::DeskSnap, shipped: &[(usize, &str)]) ->
             self.insert_gr.remove(&key);
             self.pending_inserts.retain(|k, _| k.0 != key);
         } else {
+            self.steps.shield_extra(key, &mut face.extra);
             // A pending edit shields its param from an older echo; the
             // echo that MATCHES retires the shield, and a shield left
             // standing (a refused edit) ages out so the truth returns.
@@ -33445,6 +33469,7 @@ fn matches_stock(d: &crate::arrangement::DeskSnap, shipped: &[(usize, &str)]) ->
     /// [`Self::sample_into_project`].
     fn queue_sampler_load(&mut self, sb: crate::desk_id::SeatBay, path: std::path::PathBuf) {
         self.sampler_load.push_back((sb, path));
+        self.steps.over();
         // The file may have landed in the folder the browser is standing in
         // — a copy into the project's `media/`, say — so the listing is
         // stale from here.
@@ -34847,6 +34872,7 @@ fn matches_stock(d: &crate::arrangement::DeskSnap, shipped: &[(usize, &str)]) ->
             bad_checksum,
             on_default,
             voices,
+            blank,
             selected,
             staged_selected,
             filter,
@@ -34869,6 +34895,7 @@ fn matches_stock(d: &crate::arrangement::DeskSnap, shipped: &[(usize, &str)]) ->
         // is the honest report: there is nowhere left to go back to.
         *on_default = self.cartridge.on_default;
         voices.clone_from(&self.cartridge.voices);
+        blank.clone_from(&self.cartridge.blank);
         *selected = playing.filter(|p| *p < voices.len());
         // The strip plays out of its cartridge now, not out of the staged
         // bank: a staged row left lit would be a row that is not sounding.
@@ -34903,7 +34930,9 @@ fn matches_stock(d: &crate::arrangement::DeskSnap, shipped: &[(usize, &str)]) ->
     /// What the last Save bank did, in the picker's own words. Good or bad:
     /// "Saved 12 patches to default.syx." or why it could not.
     pub fn set_bank_note(&mut self, said: String) {
-        if let Some(Dialog::PatchPicker { note, .. }) = self.dialog.as_mut() {
+        // The editor too: a step in it puts the edit it was on away, and this
+        // is where to.
+        if let Some(Dialog::PatchPicker { note, .. } | Dialog::PatchEditor { note, .. }) = self.dialog.as_mut() {
             *note = said;
         }
     }
@@ -35414,6 +35443,7 @@ fn matches_stock(d: &crate::arrangement::DeskSnap, shipped: &[(usize, &str)]) ->
 
     fn open_drumpad(&mut self) {
         self.drumpad_open = true;
+        self.look_for_kits();
         self.drumpad_focus(Self::HOME_KEY);
         // A remembered default folder is where a fresh open LANDS — and
         // without one, home. See `media_home`.
@@ -41508,6 +41538,7 @@ fn matches_stock(d: &crate::arrangement::DeskSnap, shipped: &[(usize, &str)]) ->
             }
             DialogAction::SetInsertIr { bay, path } => {
                 // By the bay itself, as the face names it.
+                self.steps.over();
                 self.request_recorder(recorder::RecorderRequest::SetInsertIr { bay, path });
             }
             DialogAction::HwInsert { bay, ask } => {
@@ -42640,10 +42671,12 @@ fn matches_stock(d: &crate::arrangement::DeskSnap, shipped: &[(usize, &str)]) ->
                     group: 0,
                     name: String::new(),
                     note: String::new(),
+                    staged: None,
                 });
                 self.request_recorder(recorder::RecorderRequest::EditPatch { slot });
             }
             DialogAction::ShowPatches { slot } => self.open_patch_picker(slot),
+            DialogAction::StepPatch { slot, by } => self.patch_step(slot, by),
             DialogAction::SetPatchParam {
                 group,
                 index,
@@ -42735,6 +42768,7 @@ fn matches_stock(d: &crate::arrangement::DeskSnap, shipped: &[(usize, &str)]) ->
                     group: 0,
                     name: String::new(),
                     note: String::new(),
+                    staged: Some(index),
                 });
                 self.request_recorder(recorder::RecorderRequest::EditStaged { slot, index });
             }
@@ -63116,6 +63150,7 @@ mod tests {
             bad_checksum: true,
             voices: (0..32).map(|i| format!("PATCH {i}")).collect(),
             error: String::new(),
+            ..Default::default()
         });
         let Some(Dialog::PatchPicker {
             bank,
@@ -96759,6 +96794,7 @@ mod lane_refs_tests {
         ("bay_settings", Identity),
         ("settings_since_moment", Identity),
         ("settings_coming", Identity),
+        ("steps", Identity),
         // ── (c) not a lane, or not one that can outlive its moment ───────
         ("settings", Exempt("the desk model itself, rewritten in step by every structural edit")),
         (
@@ -96912,9 +96948,11 @@ mod lane_refs_tests {
     /// these in its type, or is a struct of this file whose body does. A
     /// `BayRelabel` is a pair of `SeatBay`s, kept in desk_id.rs; a
     /// `BaySettings` (ports.rs) says whose they are by `SeatBay`, and a
-    /// `SettingsMove` (app_board.rs) is two lists of them.
-    const IDENTITIES: [&str; 9] = [
+    /// `SettingsMove` (app_board.rs) is two lists of them. `Steps`
+    /// (app_step.rs) names tracks by `TrackId` and bays by `SeatBay`.
+    const IDENTITIES: [&str; 10] = [
         "TrackId", "Node", "SeatBay", "SeatKey", "AutoRow", "TrackKits", "BayRelabel", "BaySettings", "SettingsMove",
+        "Steps",
     ];
 
     /// **Type names that cannot carry a lane or a seat**: plain values and
@@ -97148,6 +97186,11 @@ mod melody_gesture_tests;
 #[cfg(test)]
 #[path = "app_board_tests.rs"]
 mod board_tests;
+
+/// **The arrows that step patches, kits and impulses** (`app_step.rs`).
+#[cfg(test)]
+#[path = "app_step_tests.rs"]
+mod step_tests;
 
 /// **What a window costs while the hand carries it** (`app_windrag_tests.rs`):
 /// every kind of window of ours driven as real child windows.

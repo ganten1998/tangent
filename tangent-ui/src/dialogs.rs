@@ -241,6 +241,13 @@ pub enum Dialog {
         /// The two held notes this app has shipped ringing were both an
         /// early `return` past the line that would have closed them.
         audition: Option<PatchHold>,
+        /// The places of the loaded bank that hold nobody's patch, which the
+        /// arrows pass over. See `ports::CartridgeInfo::blank`.
+        blank: Vec<usize>,
+        /// Scroll the lit row into view on the next frame, once: a step has
+        /// landed on it, and it may be on the part of the list that is off
+        /// the pane.
+        reveal: bool,
     },
     /// Which instrument the modelled keyboard is being right now.
     ///
@@ -298,6 +305,9 @@ pub enum Dialog {
         name: String,
         /// What the last Save said, good or bad.
         note: String,
+        /// The staged slot it was opened from, if it was: what its arrows
+        /// step is that bank and not the strip's own.
+        staged: Option<usize>,
     },
     /// Choose the VST3 instrument Tangent plays through.
     ///
@@ -2349,6 +2359,12 @@ pub enum DialogAction {
     /// **A unit back onto the preset a fresh one opens on.** Appended at the
     /// END, this enum's law. See [`crate::faces::FaceAction::Start`].
     FaceStart { bay: crate::desk_id::SeatBay },
+    /// **The FM instrument's arrows**: the patch before (`by` -1) or after
+    /// (1) the one that plays, out of the rows its open window shows.
+    /// Appended at the END, this enum's law. The app reads the window to know
+    /// which (`TangentApp::patch_step`), so the picker and the editor ask the
+    /// same thing.
+    StepPatch { slot: usize, by: i32 },
 }
 
 /// **The `path` that means "raise the file chooser for this bay" rather
@@ -5002,6 +5018,8 @@ impl Dialog {
             note: String::new(),
             question: None,
             audition: None,
+            blank: Vec::new(),
+            reveal: false,
         }
     }
 }
@@ -5019,6 +5037,13 @@ fn visible_patches(voices: &[String], filter: &str) -> Vec<usize> {
         .filter(|(_, v)| f.is_empty() || v.to_lowercase().contains(&f))
         .map(|(i, _)| i)
         .collect()
+}
+
+/// The rows the arrows step: those the filter shows, without the places that
+/// hold nobody's patch (`ports::CartridgeInfo::blank`). A blank place is still
+/// in the list, and a click still plays it.
+pub(crate) fn steppable_patches(voices: &[String], filter: &str, blank: &[usize]) -> Vec<usize> {
+    visible_patches(voices, filter).into_iter().filter(|i| !blank.contains(i)).collect()
 }
 
 /// Stable surface identity: a viewport id on the desktop, an `Area` id in a
@@ -9282,6 +9307,7 @@ fn show_on(
             group,
             name,
             note,
+            staged: _,
         } => {
             let t = theme(face);
             let slot = *slot;
@@ -9538,6 +9564,8 @@ fn show_on(
             note,
             question,
             audition,
+            blank: _,
+            reveal,
         } => {
             let t = theme(face);
             let slot = *slot;
@@ -9554,6 +9582,7 @@ fn show_on(
                     let bold = |size: f32| FontId::new(size, fonts::courier_bold());
                     let faint = t.text.gamma_multiply(0.72);
                     let first_frame = *focus;
+                    let show_lit = std::mem::take(reveal);
                     // **The pointer, read once for both panes.** A drop is
                     // "the button came up while a staged row contained the
                     // pointer": the row that contains it is drawn in the
@@ -9951,6 +9980,12 @@ fn show_on(
                                                     if first_frame && *selected == Some(i) {
                                                         resp.scroll_to_me(Some(Align::Center));
                                                     }
+                                                    // A step landed on it: no
+                                                    // further than it takes
+                                                    // for the row to show.
+                                                    if show_lit && *selected == Some(i) {
+                                                        resp.scroll_to_me(None);
+                                                    }
                                                 }
                                                 if voices.is_empty() {
                                                     ui.add_space(6.0);
@@ -10079,6 +10114,9 @@ fn show_on(
                                                             ),
                                                         )
                                                         .interact(egui::Sense::click_and_drag());
+                                                    if show_lit && *staged_selected == Some(i) {
+                                                        resp.scroll_to_me(None);
+                                                    }
                                                     // **`contains_pointer`, not
                                                     // `hovered`.** Hover is
                                                     // false for every widget
@@ -24534,6 +24572,7 @@ at: None,
                     group: 0,
                     name: String::new(),
                     note: String::new(),
+                    staged: None,
                 },
             ),
             ("PluginPicker", Dialog::plugin_picker(&[], None, false)),

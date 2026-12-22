@@ -2128,6 +2128,10 @@ pub struct DesktopApp {
     /// clear on an engine restart.
     #[cfg(feature = "recorder")]
     pad_cache: std::collections::HashMap<std::path::PathBuf, Decoded>,
+    /// The pads' files that were written again while the crew was reading
+    /// them. See `pad_files.rs`.
+    #[cfg(feature = "recorder")]
+    pads_rewritten: crate::pad_files::Rewritten,
     /// The sampler bays' decoded files, by resolved path — its own cache for
     /// the reason the kit has its own: `track_cache` evicts by what the
     /// ARRANGEMENT references, and an instrument's sample is not the
@@ -3512,6 +3516,7 @@ fn cartridge_info(
         voices: cart.names(),
         error: error.to_owned(),
         on_default,
+        blank: crate::dx7::staging::blank_places(&cart.voices),
     }
 }
 
@@ -7864,6 +7869,17 @@ impl DesktopApp {
             late_change(ctx, made);
         }
 
+        // A run of kit steps wrote these under names other samples had. Before
+        // the kit that names them is asked for.
+        let again = self.app.take_media_rewritten();
+        let pool = &self.pool;
+        self.pads_rewritten.note(
+            again,
+            &mut self.pad_cache,
+            &mut self.warm_refused,
+            &mut self.refused_why,
+            |file| pool.holds(true, file),
+        );
         // **The drumpad's kit, on the same bargain**: a drop, a clear or a
         // project switch marks; this decodes and pushes the samples whole.
         if std::mem::take(&mut self.recorder.pads_retry) || self.app.take_drumpad_dirty() {
@@ -10381,7 +10397,8 @@ impl DesktopApp {
             Some(s) => format!("staged bank, slot {}", s + 1),
             None => "the staged bank, which is full".to_owned(),
         };
-        let edit = crate::dx7::edit::to_edit(&v, &destination);
+        let mut edit = crate::dx7::edit::to_edit(&v, &destination);
+        edit.stuck = self.edit_dirty && self.editing_slot.is_none() && self.staging.first_free().is_none();
         self.app.set_patch_edit(edit, note);
     }
 
@@ -14555,6 +14572,18 @@ impl DesktopApp {
         let mut clips = false;
         let mut notes: Vec<String> = Vec::new();
         for done in landed {
+            if let Warm::Pad(path) = &done.item {
+                // Written again while it was read: this is the sample before.
+                if self.pads_rewritten.stale(path) {
+                    self.pads_owed = true;
+                    continue;
+                }
+                // Of a kit a run of steps has left, its file gone with it.
+                // Nobody is waiting for it, so it is no refusal.
+                if done.result.is_err() && !self.app.kits_name(path) {
+                    continue;
+                }
+            }
             match (done.item, done.result) {
                 (Warm::Stretch(key), Ok(made)) => {
                     // Kept whether or not the clip still wants this ratio:
@@ -22792,6 +22821,8 @@ impl DesktopApp {
             stretch_cache: std::collections::HashMap::new(),
             #[cfg(feature = "recorder")]
             pad_cache: std::collections::HashMap::new(),
+            #[cfg(feature = "recorder")]
+            pads_rewritten: Default::default(),
             #[cfg(feature = "recorder")]
             sampler_cache: std::collections::HashMap::new(),
             #[cfg(feature = "recorder")]

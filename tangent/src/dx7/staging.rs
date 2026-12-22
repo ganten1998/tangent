@@ -356,6 +356,19 @@ pub fn park_edit(
     }
 }
 
+/// **The places of a bank that hold nobody's patch**: the INIT VOICE, which is
+/// what a short bank is padded with and what an empty slot is written as,
+/// under whatever name it wears; and a voice with every operator turned down,
+/// which plays nothing. A patch somebody made is one whatever it is called,
+/// INIT VOICE among the names.
+pub fn blank_places(voices: &[Voice]) -> Vec<usize> {
+    let init = Voice::default();
+    let blank = |v: &Voice| {
+        Voice { name: init.name, ..*v } == init || v.ops.iter().all(|op| op.output_level == 0)
+    };
+    voices.iter().enumerate().filter(|(_, v)| blank(v)).map(|(i, _)| i).collect()
+}
+
 /// The bank the instrument opens on when a strip names no cartridge of its
 /// own: `default.syx` in the SYSEX shelf if the user has saved one there,
 /// and the bank compiled into the app if not.

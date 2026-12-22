@@ -25,6 +25,20 @@ pub(super) struct SettingsMove {
     now: Vec<BaySettings>,
 }
 
+impl SettingsMove {
+    /// One bay's settings, or nothing where they did not move.
+    pub(super) fn of_one(was: BaySettings, now: BaySettings) -> Option<Self> {
+        let moved = was.values != now.values || was.extra != now.extra;
+        moved.then(|| Self { was: vec![was], now: vec![now] })
+    }
+
+    /// What is not a knob, of every bay on either side of it: the files an
+    /// undo or a redo of it would ask for.
+    pub(super) fn extras(&self) -> impl Iterator<Item = &[(String, String)]> {
+        self.was.iter().chain(&self.now).map(|s| s.extra.as_slice())
+    }
+}
+
 impl TangentApp {
     /// **The settings the host is to land**, taken once a frame, before it
     /// loads anything into a bay: on what is playing where the bay holds that
@@ -62,7 +76,7 @@ impl TangentApp {
 
     /// Where the built-in in `bay` stands now: as the host has it, or as it
     /// was sent on its way there. Nothing for a hosted plugin.
-    fn settings_now(&self, bay: SeatBay) -> Option<BaySettings> {
+    pub(super) fn settings_now(&self, bay: SeatBay) -> Option<BaySettings> {
         let stands = self.plugin(bay)?;
         let Some(face) = self.bay_face(bay).filter(|f| f.path == stands) else {
             return self.settings_coming.get(&bay).filter(|s| s.path == stands).cloned();
@@ -77,13 +91,17 @@ impl TangentApp {
 
     /// Ask the host for `s`, and show it at once where its face is up, as a
     /// knob under a hand is (`set_bay_param`).
-    fn send_settings(&mut self, s: BaySettings) {
+    pub(super) fn send_settings(&mut self, s: BaySettings) {
         if let Some(face) = self.builtin_faces.get_mut(&s.bay).filter(|f| f.path == s.path) {
             for p in &mut face.params {
                 if let Some((_, v)) = s.values.iter().find(|(symbol, v)| *symbol == p.symbol && v.is_finite()) {
                     p.value = v.clamp(0.0, 1.0);
                     self.pending_inserts.insert((s.bay, p.id), (p.value, 30));
                 }
+            }
+            if face.extra != s.extra {
+                face.extra.clone_from(&s.extra);
+                self.steps.hold_extra(s.bay, &s.extra);
             }
         } else {
             // Another plugin's knobs held against the pushes this one brings

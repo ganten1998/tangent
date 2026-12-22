@@ -43,6 +43,8 @@ pub struct MediaEntry {
 /// The top strip's height: title, the MIDI chip, the ×. The MIDI editor's
 /// own number — the two popups are siblings and should measure alike.
 pub const STRIP_H: f32 = 26.0;
+/// How wide one of the arrows beside LOAD is.
+const ARROW_W: f32 = 20.0;
 /// The inspector strip along the bottom: the selected pad's knobs.
 pub const INSPECTOR_H: f32 = 46.0;
 /// The gap between pads, and the grid's inset from the panel edge.
@@ -183,6 +185,11 @@ pub struct DrumpadView<'a> {
     /// absent one), else whether the pads are in their window, which lights
     /// it.
     pub window: Option<bool>,
+    /// The kit that is on the pads, by its file's name, or nothing: said
+    /// after the panel's own.
+    pub kit: &'a str,
+    /// Whether there is a kit for the arrows to go to.
+    pub kits: bool,
 }
 
 /// What a press on the drumpad means.
@@ -224,6 +231,9 @@ pub enum Hit {
     /// **WIN**: move the open pads between the canvas and a window of their
     /// own. Only while [`DrumpadView::window`] says the chip is there.
     Window,
+    /// **The arrows beside LOAD**: the saved kit before (-1) or after (1) the
+    /// one on the pads.
+    StepKit(i32),
 }
 
 /// The inspector's draggable values.
@@ -262,8 +272,11 @@ pub struct Layout {
     /// The two kit-preset chips, left of DEF. See [`Hit::SaveKit`].
     pub save_kit: Rect,
     pub load_kit: Rect,
-    /// The WIN chip, left of LOAD: the last cell of the row, so its being
-    /// there or not moves no other chip. See [`Hit::Window`].
+    /// The arrows that step the kits, left of LOAD: the one before and the one
+    /// after, touching. See [`Hit::StepKit`].
+    pub step_kit: [Rect; 2],
+    /// The WIN chip, left of the arrows: the last cell of the row, so its
+    /// being there or not moves no other chip. See [`Hit::Window`].
     pub win: Rect,
     pub grid: Rect,
     pub pads: [Rect; DRUM_PAGE],
@@ -294,6 +307,7 @@ impl Layout {
             def: Rect::NOTHING,
             save_kit: Rect::NOTHING,
             load_kit: Rect::NOTHING,
+            step_kit: [Rect::NOTHING; 2],
             win: Rect::NOTHING,
             grid: Rect::NOTHING,
             pads: [Rect::NOTHING; DRUM_PAGE],
@@ -335,6 +349,11 @@ impl Layout {
         // project it was built in.
         let save_kit = cell(side * 2.2);
         let load_kit = cell(side * 2.2);
+        let pair = cell(ARROW_W * 2.0);
+        let step_kit = [
+            Rect::from_min_max(pair.min, Pos2::new(pair.center().x, pair.bottom())),
+            Rect::from_min_max(Pos2::new(pair.center().x, pair.top()), pair.max),
+        ];
         // **The window chip, at the row's end.** A state, like MIDI and DEF,
         // and it would read best beside them; but every cell right of it
         // would then walk left by one, and a panel with the chip absent (no
@@ -434,6 +453,7 @@ impl Layout {
             def,
             save_kit,
             load_kit,
+            step_kit,
             win,
             grid,
             pads,
@@ -1042,6 +1062,8 @@ pub fn hit_test(rect: Rect, view: &DrumpadView<'_>, pos: Pos2) -> Option<Hit> {
         (l.def, Hit::Def),
         (l.save_kit, Hit::SaveKit),
         (l.load_kit, Hit::LoadKit),
+        (l.step_kit[0], Hit::StepKit(-1)),
+        (l.step_kit[1], Hit::StepKit(1)),
     ] {
         if r.is_positive() && r.contains(pos) {
             return Some(hit);
@@ -1383,6 +1405,8 @@ mod tests {
             }),
             media_scroll: 0,
             window: Some(false),
+            kit: "",
+            kits: true,
         }
     }
 

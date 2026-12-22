@@ -1784,26 +1784,7 @@ impl KitPreset {
             .map_err(|_| "the kit's manifest is not text".to_owned())?;
         let mut out = Self::from_json(manifest);
         // The blob table, then the bytes it describes.
-        let table: Vec<(String, usize)> = serde_json::from_str::<Value>(manifest)
-            .ok()
-            .and_then(|v| v.get("blobs").cloned())
-            .and_then(|v| match v {
-                Value::Array(a) => Some(a),
-                _ => None,
-            })
-            .unwrap_or_default()
-            .iter()
-            .filter_map(|b| {
-                let o = b.as_object()?;
-                Some((
-                    o.get("name")
-                        .and_then(Value::as_str)
-                        .unwrap_or("sample.wav")
-                        .to_owned(),
-                    o.get("len").and_then(Value::as_u64)? as usize,
-                ))
-            })
-            .collect();
+        let table = blob_table(manifest);
         let mut at = len;
         for (name, blen) in table {
             let end = at.saturating_add(blen);
@@ -1868,6 +1849,90 @@ impl KitPreset {
                 .unwrap_or_default();
         }
         Ok(out)
+    }
+}
+
+/// The samples a kit file carries, by its manifest: what each is called and how
+/// many bytes it is, in the order they stand after it.
+fn blob_table(manifest: &str) -> Vec<(String, usize)> {
+    serde_json::from_str::<Value>(manifest)
+        .ok()
+        .and_then(|v| v.get("blobs").cloned())
+        .and_then(|v| match v {
+            Value::Array(a) => Some(a),
+            _ => None,
+        })
+        .unwrap_or_default()
+        .iter()
+        .filter_map(|b| {
+            let o = b.as_object()?;
+            Some((
+                o.get("name")
+                    .and_then(Value::as_str)
+                    .unwrap_or("sample.wav")
+                    .to_owned(),
+                o.get("len").and_then(Value::as_u64)? as usize,
+            ))
+        })
+        .collect()
+}
+
+/// **What a kit file puts on which pad, without its samples**: the text at the
+/// head of the file, which is a few kilobytes of what can be a hundred
+/// megabytes. Enough to tell whether a kit is the one on the pads.
+pub struct KitLayout {
+    kit: KitPreset,
+    sizes: Vec<u64>,
+}
+
+impl KitPreset {
+    /// The layout of the kit in `path`, or nothing for a file that is no kit
+    /// or holds none.
+    pub fn layout(path: &std::path::Path) -> Option<KitLayout> {
+        use std::io::{BufRead as _, Read as _};
+        let mut file = std::io::BufReader::new(std::fs::File::open(path).ok()?);
+        let mut magic = [0u8; MAGIC.len()];
+        file.read_exact(&mut magic).ok()?;
+        let manifest = if magic == *MAGIC {
+            let mut line = Vec::new();
+            file.by_ref().take(32).read_until(b'\n', &mut line).ok()?;
+            let len: u64 = std::str::from_utf8(&line).ok()?.trim().parse().ok()?;
+            let mut text = String::new();
+            file.take(len).read_to_string(&mut text).ok()?;
+            text
+        } else {
+            // A kit from before the samples travelled in it: all of it is the
+            // text. A megabyte is thirty times the longest one there can be.
+            let mut text = magic.to_vec();
+            file.take(1 << 20).read_to_end(&mut text).ok()?;
+            String::from_utf8(text).ok()?
+        };
+        let kit = Self::from_json(&manifest);
+        let sizes = blob_table(&manifest).into_iter().map(|(_, len)| len as u64).collect();
+        (!kit.pads.is_empty()).then_some(KitLayout { kit, sizes })
+    }
+}
+
+impl KitLayout {
+    /// Whether loading this kit onto `on` would leave it as it is: the same
+    /// pads filled, with the same names, knobs and fader, and a sample of the
+    /// same length on each (or, for a kit that carries none, one of the same
+    /// name). `size` answers how long the file a pad names is.
+    pub fn is_on(&self, on: &DrumpadDoc, size: impl Fn(&str) -> u64) -> bool {
+        let filled = on.pads.iter().filter(|p| !p.path.is_empty()).count();
+        let leaf = |p: &std::path::Path| p.file_name().map(std::ffi::OsStr::to_ascii_lowercase);
+        filled == self.kit.pads.len()
+            && on.master == self.kit.master
+            && self.kit.pads.iter().all(|pad| {
+                on.pads.get(pad.key).filter(|slot| !slot.path.is_empty()).is_some_and(|slot| {
+                    slot.name == pad.name
+                        && slot.params == pad.params
+                        && match pad.blob.and_then(|b| self.sizes.get(b)) {
+                            Some(len) => size(&slot.path) == *len,
+                            None => leaf(std::path::Path::new(&slot.path)) == leaf(&pad.file),
+                        }
+                })
+            })
     }
 }
 
