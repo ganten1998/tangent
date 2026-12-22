@@ -455,6 +455,8 @@ after the tempo knob and TAP. `recorder_panel.rs`, `draw_row`.
   resting from lit, in every theme; TAP's word keeps its 3.6:1.
 - A touched button's paint has a reach of its own, 0.165 of the square and two
   and a half device pixels, and it never meets the next button's paint either.
+  Only a window at its narrowest that is then zoomed in lets the two share a
+  third of a pixel, where both are fading out.
 - **What lights is what a press would work.** `TangentApp::band_press` says what
   a press at a point takes, for the press handler and for the light both, and
   `band_refuses` which buttons turn a press down (TAP while the tempo is held).
