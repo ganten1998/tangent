@@ -464,12 +464,15 @@ struct Recorder {
     out_block_wobble: bool,
     /// Dropouts already reported, so only the new ones are announced.
     xruns_seen: u64,
-    /// The render's own count of blocks past their deadline
+    /// The render's own count of blocks past what the system allows them
     /// (`RtLoad::over`), as it stood when dropouts were last reported: the
     /// difference is what the render did while the new ones happened. A new
     /// engine counts from nothing, and the reader chases it down as it does
     /// `xruns_seen`.
     over_seen: u64,
+    /// The late blocks no dropout line has printed yet, and the machine as
+    /// it was a while ago. See [`crate::blockwatch`].
+    late_blocks: crate::blockwatch::Reporter,
     /// What the monitor ring's rest has already said in the log: the frames
     /// it had let go of, and whether its ring had been left its block
     /// (`Engine::monitor_rested`). A new engine counts from nothing.
@@ -4275,39 +4278,87 @@ fn asio_fallback_toast(err: &str, stand_in: &str) -> String {
     }
 }
 
-/// **What the render itself did while the backend counted dropouts**, for
-/// the end of the `audio dropouts:` line.
+/// **The `audio dropouts:` line**: how many the backend counted, and what
+/// held our blocks up while it counted them.
 ///
 /// A dropout is counted by the backend and says nothing about who made it.
-/// The engine times every block against the time that block had
-/// (`RtLoad`), so it can say the one thing that divides the causes: either
-/// blocks of ours ran long since the last report, and the render is where
-/// to look, or none did, and the gap was made around the render - the
-/// callback called late, the device restarting, another program holding
-/// the machine. Every audio open at a 64-frame buffer was logging a few
-/// dropouts in its first second with nothing to say which it was.
+/// The device's callback leaves a record of every block that was late, by the
+/// time the system really allows one and not by its whole length, and the line
+/// is written from those ([`crate::blockwatch`]): how late the callback was
+/// called, where its time went, how much of it was spent on a processor,
+/// which bay was slowest, what the window thread was doing, what the machine
+/// was doing, and last what those numbers allow to be said. It used to name
+/// the worst block since the stream opened, which was usually another block,
+/// and to clear the render whenever none had passed a hundred percent of its
+/// time, which the system never allows.
 ///
-/// `over_new` is the blocks past their deadline since dropouts were last
-/// reported; the worst block is the worst since the stream opened, because
-/// that is the one figure no reader clears.
+/// People grep for its first words, so those stay as they are. `over` is the
+/// render's own count since the last report; `bay` names a bay by the
+/// engine's number for it.
 #[cfg(feature = "recorder")]
-fn dropouts_of_the_render(over_new: u64, worst_ns: u64, deadline_ns: u64) -> String {
-    if deadline_ns == 0 {
-        return "the render has not timed a block yet".to_owned();
-    }
-    let worst = format!(
-        "its worst block since the stream opened took {} us of the {} us a block has",
-        worst_ns / 1000,
-        deadline_ns / 1000
-    );
-    match over_new {
-        0 => format!(
-            "the render kept every block inside its time since the last report ({worst}), \
-             so no block of ours running long made this"
-        ),
-        1 => format!("the render ran 1 block past its time since the last report ({worst})"),
-        n => format!("the render ran {n} blocks past their time since the last report ({worst})"),
-    }
+fn dropouts_of_the_render(
+    total: u64,
+    new: u64,
+    over: u64,
+    report: &crate::blockwatch::Report,
+    bay: &dyn Fn(u32) -> String,
+) -> String {
+    format!("audio dropouts: {total} since this stream opened (+{new} just now) - {}", report.say(over, bay))
+}
+
+/// **Raise a system file panel, marked as one** for the log: it holds the
+/// window thread for as long as somebody looks at it.
+fn while_a_panel_shows<T>(ask: impl FnOnce() -> T) -> T {
+    #[cfg(feature = "recorder")]
+    let _panel = crate::blockwatch::doing(crate::blockwatch::Doing::ShowingAFilePanel);
+    ask()
+}
+
+/// **A bay of the engine's, in the desk's words**, for the log: whose rack it
+/// is in, which bay, and the unit seated there. `flat` is the engine's own
+/// number for it, which a late block carries.
+#[cfg(feature = "recorder")]
+fn bay_in_words(
+    app: &TangentApp,
+    bridge: &crate::engine_bridge::Bridge,
+    engine: &crate::instrument::Engine,
+    flat: u32,
+) -> String {
+    use tangent_ui::desk_id::{Node, Rack};
+    let Some((addr, bay)) = crate::instrument::Engine::bay_of_flat(flat) else {
+        return format!("bay number {flat}");
+    };
+    let unit = engine.insert_at(addr, bay).map_or("nothing seated now", |l| l.class.as_str());
+    let whose = match bridge.bay_at_engine((addr, bay)).map(|sb| sb.seat) {
+        Some(seat) => {
+            let node = match seat.node {
+                Node::Track(id) => {
+                    app.row_of(id).map_or_else(|| "a track".to_owned(), |row| format!("'{}'", app.channel_display_name(row)))
+                }
+                Node::Drums => "the drums".to_owned(),
+                Node::Click => "the click".to_owned(),
+                Node::Fx => "the effects bus".to_owned(),
+                Node::Master => "the master".to_owned(),
+            };
+            match seat.rack {
+                Rack::Chain(0) => node,
+                Rack::Chain(_) => format!("{node} second rack"),
+                Rack::Pedal(p) => format!("{node} pedal {}", p + 1),
+                Rack::Pad(p) => format!("{node} pad {}", p + 1),
+            }
+        }
+        // A lane on its way out, or one the desk has let go of.
+        None => format!("{:?} rack {}", addr.owner, addr.rack),
+    };
+    format!("{whose} bay {} ({unit})", bay + 1)
+}
+
+/// The seat a plugin's state is asked of, for [`crate::blockwatch::saving_state`]
+/// to name in the log when it was slow.
+#[cfg(feature = "recorder")]
+fn seat_in_words(engine: &crate::instrument::Engine, (addr, bay): crate::engine_bridge::EngineBay) -> String {
+    let unit = engine.insert_at(addr, bay).map_or("nothing", |l| l.class.as_str());
+    format!("{unit} in {:?} rack {} bay {}", addr.owner, addr.rack, bay + 1)
 }
 
 /// **Whether the hardware the engine is waiting for is back**, as a pure
@@ -5935,21 +5986,29 @@ impl DesktopApp {
             // **And what the render did meanwhile**, so the line says whose
             // dropouts these were (`dropouts_of_the_render`). A new engine's
             // count starts over, and is chased down as the dropouts' is.
+            // The late blocks are collected on every pass, dropout or not, so
+            // the callback's ring always has room for the next.
+            self.recorder.late_blocks.poll(engine.block_watch());
             let load = engine.rt_load();
             if load.over < self.recorder.over_seen {
                 self.recorder.over_seen = load.over;
             }
             if xruns > self.recorder.xruns_seen {
+                use crate::blockwatch::ns_of;
+                let report = self.recorder.late_blocks.report(
+                    engine.block_watch(),
+                    load.deadline_ns,
+                    engine.worst_render_since_report(),
+                    self.recorder.overload.take_complaints().map(|(first, last)| (ns_of(first), ns_of(last))),
+                );
                 log::warn!(
-                    "audio dropouts: {} since this stream opened (+{} just now) - \
-                     the backend recovered each one, and each is a gap in what \
-                     was heard and recorded; {}",
-                    xruns,
-                    xruns - self.recorder.xruns_seen,
+                    "{}",
                     dropouts_of_the_render(
+                        xruns,
+                        xruns - self.recorder.xruns_seen,
                         load.over - self.recorder.over_seen,
-                        load.high_ns,
-                        load.deadline_ns,
+                        &report,
+                        &|flat| bay_in_words(&self.app, &self.bridge, engine, flat),
                     ),
                 );
                 self.recorder.xruns_seen = xruns;
@@ -7356,7 +7415,7 @@ impl DesktopApp {
                 .set_title(&request.title)
                 .set_parent(frame)
                 .set_directory(start);
-            let picked = dialog.pick_folder();
+            let picked = while_a_panel_shows(|| dialog.pick_folder());
             self.app.native_panel_closed();
             if let Some(dir) = picked {
                 self.finish_dir_choice(request.purpose, dir);
@@ -8959,7 +9018,11 @@ impl DesktopApp {
                     .filter(|g| want.as_deref() != Some(*g))
                     .map(str::to_owned);
                 if let (Some(gone), Some(sb)) = (gone, sb) {
-                    if let Some(blob) = e.save_insert_state_at(rack, bay) {
+                    let asked = crate::blockwatch::saving_state(
+                        || seat_in_words(e, (rack, bay)),
+                        || e.save_insert_state_at(rack, bay),
+                    );
+                    if let Some(blob) = asked {
                         shelve_displaced(displaced, (sb, gone), blob);
                     }
                 }
@@ -9007,7 +9070,11 @@ impl DesktopApp {
             // its instance for them. See `shelf`.
             // Worked out above, where the shelf could still be read.
             let state = bay_state;
-            match e.load_insert_at(rack, bay, path, state.as_deref()) {
+            let seated = {
+                let _loading = crate::blockwatch::doing(crate::blockwatch::Doing::LoadingAPlugin);
+                e.load_insert_at(rack, bay, path, state.as_deref())
+            };
+            match seated {
                 Ok(_) => {
                     *error = None;
                     // **A shelved state is spent once it is seated.** The
@@ -9695,7 +9762,7 @@ impl DesktopApp {
         // again, and they are right to.
         dialog = dialog.add_filter("WAV impulse responses", &["wav", "WAV"]);
         dialog = dialog.add_filter("All files", &["*"]);
-        let file = dialog.pick_file();
+        let file = while_a_panel_shows(|| dialog.pick_file());
         self.app.native_panel_closed();
         self.restore_fullscreen(ctx);
         let Some(file) = file else { return };
@@ -10446,9 +10513,9 @@ impl DesktopApp {
         // one gesture where picking four stems at once is the point; every
         // other picker wants exactly one answer.
         let files: Vec<std::path::PathBuf> = if request.multi {
-            dialog.pick_files().unwrap_or_default()
+            while_a_panel_shows(|| dialog.pick_files()).unwrap_or_default()
         } else {
-            dialog.pick_file().into_iter().collect()
+            while_a_panel_shows(|| dialog.pick_file()).into_iter().collect()
         };
         // **Whether or not anything was chosen**, on both counts: back to
         // fullscreen, because a cancel must not leave the window in a shape
@@ -10551,7 +10618,7 @@ impl DesktopApp {
         // measurements; `save_taken` says what the panel must refuse in the
         // standard panel's place.
         #[cfg(target_os = "macos")]
-        let file = crate::macwin::save_panel(
+        let file = while_a_panel_shows(|| crate::macwin::save_panel(
             frame,
             &crate::macwin::SaveAsk {
                 title: &request.title,
@@ -10559,7 +10626,7 @@ impl DesktopApp {
                 start: &start,
                 taken: Self::save_taken(request.purpose),
             },
-        );
+        ));
         #[cfg(not(target_os = "macos"))]
         let file = {
             let mut dialog = rfd::FileDialog::new()
@@ -10567,7 +10634,7 @@ impl DesktopApp {
                 .set_file_name(&request.suggested)
                 .set_directory(start);
             dialog = dialog.set_parent(frame);
-            dialog.save_file()
+            while_a_panel_shows(|| dialog.save_file())
         };
         self.app.native_panel_closed();
         self.restore_fullscreen(ctx);
@@ -13691,6 +13758,7 @@ impl DesktopApp {
     /// project, and the relaunch pays what this wrote down.
     #[cfg(feature = "recorder")]
     fn save_project_and_states(&mut self) {
+        let _saving = crate::blockwatch::doing(crate::blockwatch::Doing::SavingTheProject);
         self.save_plugin_states();
         let debt = self.owe_states_to_own_home();
         self.app.save_project_doc();
@@ -13938,7 +14006,8 @@ impl DesktopApp {
                 );
                 sb.is_valid().then_some(sb)
             });
-            if let (true, Some(state), Some(sb)) = (ours, e.save_insert_state_at(at.0, at.1), sb) {
+            let state = crate::blockwatch::saving_state(|| seat_in_words(e, *at), || e.save_insert_state_at(at.0, at.1));
+            if let (true, Some(state), Some(sb)) = (ours, state, sb) {
                 crate::shelf::write_state_in(shelf, sb, bundle, &state);
             }
         }
@@ -15991,7 +16060,8 @@ impl DesktopApp {
     #[cfg(feature = "recorder")]
     fn live_state(&self, sb: tangent_ui::desk_id::SeatBay) -> Option<Vec<u8>> {
         let at = self.bridge.engine_bay(sb)?;
-        self.recorder.engine.as_ref()?.save_insert_state_at(at.0, at.1)
+        let e = self.recorder.engine.as_ref()?;
+        crate::blockwatch::saving_state(|| seat_in_words(e, at), || e.save_insert_state_at(at.0, at.1))
     }
 
     /// **Write a bay's state to the live shelf**, under its identity's
@@ -16322,7 +16392,9 @@ impl DesktopApp {
                     e.insert_at(at.0, at.1)
                         .is_some_and(|l| l.bundle == std::path::Path::new(&bundle))
                 })
-                .and_then(|e| e.save_insert_state_at(at.0, at.1));
+                .and_then(|e| {
+                    crate::blockwatch::saving_state(|| seat_in_words(e, at), || e.save_insert_state_at(at.0, at.1))
+                });
             if let (Some(state), Some(sb)) = (state, self.bridge.bay_at_engine(at)) {
                 crate::shelf::write_state(sb, &bundle, &state);
             }
@@ -16911,6 +16983,7 @@ impl DesktopApp {
         if self.recorder.engine.is_some() {
             return;
         }
+        let _opening = crate::blockwatch::doing(crate::blockwatch::Doing::OpeningTheEngine);
         // The CHOICE, and nothing when there is none — so a device left to
         // itself opens at its own rate and Tangent follows it. The input is
         // then given the rate this actually got, which is what keeps the two
@@ -19655,7 +19728,9 @@ fn desk_insert_state(
         e.insert_at(*rack, *bay)
             .is_some_and(|l| l.bundle == std::path::Path::new(bundle))
     })
-    .and_then(|(e, (rack, bay))| e.save_insert_state_at(rack, bay))
+    .and_then(|(e, (rack, bay))| {
+        crate::blockwatch::saving_state(|| seat_in_words(e, (rack, bay)), || e.save_insert_state_at(rack, bay))
+    })
     .or_else(|| shelf.and_then(|sb| crate::shelf::saved_state(sb, bundle)))
 }
 
@@ -19680,6 +19755,7 @@ pub(crate) fn furnish_mirror_bay(
     bundle: &str,
 ) -> Result<(), String> {
     let state = desk_insert_state(live, shelf, bundle);
+    let _loading = crate::blockwatch::doing(crate::blockwatch::Doing::LoadingAPlugin);
     mirror
         .load_insert_at(at.0, at.1, Some(std::path::Path::new(bundle)), state.as_deref())
         .map(|_| ())
@@ -22345,6 +22421,7 @@ impl DesktopApp {
                 rate_poll: RatePoll::start(),
                 xruns_seen: 0,
                 over_seen: 0,
+                late_blocks: crate::blockwatch::Reporter::default(),
                 rested_seen: (0, false),
                 residue_seen: 0,
                 graph_dropouts: tangent_record::audio::GraphDropouts::start(),
@@ -22602,6 +22679,9 @@ impl eframe::App for DesktopApp {
     /// that opens a device, raises a native panel or creates a directory
     /// happens between those two lines.
     fn update(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
+        // What the window thread is doing, for a late block's record.
+        #[cfg(feature = "recorder")]
+        let _drawing = crate::blockwatch::doing(crate::blockwatch::Doing::DrawingAFrame);
         // See `FrameLog`: one bool test per mark when the log is off.
         self.frame_log.begin();
         // **The announced block runs FIRST, before anything else asks for
@@ -36103,26 +36183,80 @@ mod tests {").expect("the tests module")];
         tangent_record::audio::set_system(None);
     }
 
-    /// **A dropout's line says what the render did while it happened**: how
-    /// many of its own blocks ran past their time since the last report, or
-    /// that none did, and the worst block against what a block has. That is
-    /// the one fact that tells a dropout the render made from one made
-    /// around it, and it is read off a log long after the session. A stream
-    /// that has not timed a block says so and claims nothing. Revert check:
-    /// with the `0` arm folded into the `n` arm the second assertion fails
-    /// ("ran 0 blocks past").
+    /// **A dropout's line says what held our blocks up**, after the words
+    /// people grep for: the late block by where its time went and what that
+    /// allows to be said of it, or that no block of ours was late, with the
+    /// longest callback and gap since the last report. A stream that has not
+    /// timed a block claims nothing. The block here is the shape of the
+    /// isolated dropouts of December 2026: 6.6 ms in the render, 540 us of it
+    /// on a processor. Revert check: with the old arm back, which judged the
+    /// render by its worst block since the stream opened, the first
+    /// `ends_with` finds no verdict.
     #[test]
     fn a_dropouts_line_says_what_the_render_did() {
-        let ours = dropouts_of_the_render(3, 2_100_000, 1_451_000);
-        assert!(ours.contains("3 blocks past their time"), "{ours}");
-        assert!(ours.contains("2100 us of the 1451 us"), "{ours}");
-        let not_ours = dropouts_of_the_render(0, 186_000, 1_451_000);
-        assert!(not_ours.contains("kept every block inside its time"), "{not_ours}");
-        assert!(not_ours.contains("186 us of the 1451 us"), "{not_ours}");
-        assert!(dropouts_of_the_render(1, 1_500_000, 1_451_000).contains("1 block past its time"));
-        let unborn = dropouts_of_the_render(0, 0, 0);
-        assert!(unborn.contains("not timed a block"), "{unborn}");
-        assert!(!unborn.contains("kept every block"), "a stream with no blocks claimed a clean render: {unborn}");
+        use crate::blockwatch::{Block, LateBlock, Processor, Report, SlowBay, Split};
+        let opens = "audio dropouts: 7 since this stream opened (+1 just now) - ";
+        let bay = |flat: u32| format!("'Vocals' bay {} (a unit)", flat + 1);
+        let waited = LateBlock {
+            entered_ns: 1_000_000_000,
+            now: Block {
+                period_ns: 5_333_333,
+                gap_ns: 5_340_000,
+                late_ns: Some(12_000),
+                input_ns: Some(8_000),
+                render_ns: 6_640_000,
+                output_ns: 6_652_000,
+                processor: Some(Processor {
+                    total_ns: 540_000,
+                    split: Some(Split { user_ns: 410_000, kernel_ns: 130_000, slow_ns: 0, cycles: 2_160_000 }),
+                }),
+                slowest: Some(SlowBay { flat: 1, ns: 6_020_000, on_hand: false }),
+                pool: None,
+            },
+            steady_ns: 60_000_000_000,
+            rolling: true,
+            ..LateBlock::default()
+        };
+        let report = Report {
+            at_ns: 1_030_000_000,
+            blocks: vec![waited],
+            complained: Some((1_007_000_000, 1_007_000_000)),
+            period_ns: 5_333_333,
+            ..Report::default()
+        };
+        let ours = dropouts_of_the_render(7, 1, 1, &report, &bay);
+        assert!(ours.starts_with(opens), "{ours}");
+        for part in [
+            "0.030 s before this line: called 12 us late",
+            "callback 6660 of 5333 us (the system gives up at about 5013): input 8, render 6640",
+            "on a processor 540 us (410 in our code, 130 in the kernel, none on slow cores, at 4.0 GHz), waiting 6112 us",
+            "slowest bay: 'Vocals' bay 2 (a unit) 6020 us",
+            "pool: not measured",
+            "the system complained 0.023 s before this line",
+        ] {
+            assert!(ours.contains(part), "no {part:?} in {ours}");
+        }
+        assert!(ours.ends_with("; waited inside 'Vocals' bay 2 (a unit)"), "{ours}");
+
+        let quiet = Report {
+            at_ns: 1_030_000_000,
+            period_ns: 1_451_000,
+            longest_callback_ns: 186_000,
+            longest_render_ns: 180_000,
+            longest_gap_ns: 1_500_000,
+            ..Report::default()
+        };
+        let not_ours = dropouts_of_the_render(7, 1, 0, &quiet, &bay);
+        assert!(not_ours.starts_with(opens), "{not_ours}");
+        assert!(not_ours.contains("no block of ours was late since the last report"), "{not_ours}");
+        assert!(
+            not_ours.contains("longest callback 186 of 1451 us, longest render 180, longest gap between callbacks 1500"),
+            "{not_ours}"
+        );
+        assert!(not_ours.ends_with("; cannot tell"), "{not_ours}");
+        let unborn = dropouts_of_the_render(7, 1, 0, &Report::default(), &bay);
+        assert!(unborn.starts_with(opens) && unborn.contains("not timed a block"), "{unborn}");
+        assert!(!unborn.contains("no block of ours"), "a stream with no blocks claimed a clean render: {unborn}");
         for said in [ours, not_ours, unborn] {
             assert!(!said.contains('\u{2014}'), "{said}");
         }

@@ -446,6 +446,18 @@ Versions 1.x are the original Python/Qt app; 2.x is the Rust rewrite.
   "could not be read". Stretching a clip and gluing clips go up to the
   same length.
 
+- **The log says what held a block of audio up.** When the system reports a
+  dropout, the line in `tangent.log` that starts with `audio dropouts:` now
+  goes on to say what was late: how late Tangent was called, how long the
+  block took and how much of that it spent computing rather than waiting,
+  which track's plugin was the slowest, what the window was doing, how busy
+  the Mac was and how short of memory, and in its last words what those
+  numbers allow to be said. It used to say only whether a block had run past
+  its whole length, and the system gives up a little before that, so some
+  blocks of Tangent's own were put down to the machine. A plugin that takes
+  more than 20 ms to hand over its settings is named in the log too. This
+  cures no dropout; it is there to find out what makes them.
+
 ## [5.3.0] - 2026-10-20
 
 ### Changed

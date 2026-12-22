@@ -37,16 +37,37 @@ try is in the last column. The files to listen to are in
 
 ## Known to be wrong, and not done
 
-1. **Audio dropouts that no block of ours made.** Every `audio dropouts:` line
-   in the log says since November whether a block of ours ran past its time.
-   Read on 2026-12-21, over the launches since 2026-11-12: about three in four
-   dropouts fell while every block was inside its time, so the callback was
-   called late, by a machine busy with something else or by the device. Five of
-   the ten launches at 64 frames logged some in their first seconds, against
-   two of twenty-three at larger buffers, and in every one of the seven the
-   render had kept its time. So the launch dropouts are not a new engine's
-   first blocks, and there is nothing in the render to mend for them. The rest
-   are long blocks, most of them on days of heavy building.
+1. **A few audio dropouts whose cause is not known.** Read on 2026-12-22, most
+   of the dropouts in the log fell while a training job or a test program was
+   filling the machine. About fourteen are left that look like Tangent's own:
+   single blocks of 5.4 to 12 ms on ordinary days, in which the audio thread
+   was mostly waiting, and nothing recorded for what. The lines from before
+   that day are also wrong about whose some of them were: they called a block
+   late only past its whole length, and the system gives up at about 94.5
+   percent of it.
+
+   So the log line was made to say what held the block up, and that is the
+   whole of what has been done about them. `blockwatch.rs` is the record a
+   late callback leaves and the words made of it. After
+   `audio dropouts: N since this stream opened (+M just now)` the line has,
+   for up to four late blocks, oldest first:
+   - how long before the line it was, and how late it was called;
+   - the callback's time against the block's, its input and render parts, and
+     how much of the output callback was on a processor (our code, the kernel,
+     slow cores) and how much was waiting;
+   - the slowest bay that took over 200 us, by track, bay and unit;
+   - the lane pool, which reads `not measured` until the render tells it;
+   - what the window thread was doing, and the length of the block before.
+
+   Then when the system complained, the machine's load and memory and the
+   app's page faults (all its threads: there is no count for one) over the
+   last ten seconds or so, and last a verdict: `our own work`,
+   `waited inside` a bay, `waited for the lane pool`,
+   `waited elsewhere in the render`, `the machine did not run us`,
+   `the device was changing`, or `cannot tell`. When no block of ours was late
+   it says so, with the longest callback and the longest gap since the last
+   report. A plugin's state save over 20 ms has a line of its own
+   (`plugin state:`).
 2. **A master plugin that delays, and a tight take.** The master's racks run
    once, so a take with monitoring on holds the player as late as those racks
    make the song, and a withheld input is in the take without them. Both want

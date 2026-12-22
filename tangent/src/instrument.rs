@@ -4500,6 +4500,10 @@ struct Shared {
     rt: RtLoadCells,
     /// The eligibility probe's counters. Untouched unless the probe is on.
     probe: ProbeCells,
+    /// **What held a late block up**: the slowest bay, the pool's waits and
+    /// the ring of late blocks, for the dropout report. See
+    /// [`crate::blockwatch`].
+    watch: crate::blockwatch::BlockWatch,
 }
 
 /// The real-time meter's cells, on a line of their own. See [`Shared::rt`].
@@ -4520,6 +4524,11 @@ struct RtLoadCells {
     /// first one's. The bench takes the clearing one; an on-screen meter
     /// takes this.
     high_ns: AtomicU64,
+    /// The largest since a dropout was last reported. The report clears it
+    /// ([`RtLoadCells::reported`]) and nothing else does, so what it prints
+    /// is about the dropout it is printing and not about the stream's first
+    /// second.
+    worst_since_report_ns: AtomicU64,
     /// Nanoseconds and blocks since the counters were last cleared, which
     /// is what the mean is made of.
     sum_ns: AtomicU64,
@@ -4527,7 +4536,9 @@ struct RtLoadCells {
     /// How long the block had, nanoseconds: the frames the device granted
     /// over the rate. Written with the rest so a reader needs neither.
     deadline_ns: AtomicU64,
-    /// Blocks whose render took longer than the block had. Counted against
+    /// Blocks whose render took longer than the system lets a callback have,
+    /// which is less than the block's whole length
+    /// ([`crate::blockwatch::GIVES_UP_PERCENT`]). Counted against
     /// each block's OWN deadline, as it is rendered, because the histogram
     /// cannot say it afterwards: its buckets are an eighth of an octave
     /// wide and the deadline moves when the device's buffer does. This is
@@ -4547,6 +4558,7 @@ impl Default for RtLoadCells {
             last_ns: AtomicU64::default(),
             peak_ns: AtomicU64::default(),
             high_ns: AtomicU64::default(),
+            worst_since_report_ns: AtomicU64::default(),
             sum_ns: AtomicU64::default(),
             blocks: AtomicU64::default(),
             deadline_ns: AtomicU64::default(),
@@ -4626,7 +4638,7 @@ pub struct RtLoad {
     pub blocks: u64,
     pub deadline_ns: u64,
     /// Blocks since the stream opened whose render took longer than the
-    /// block had. Nothing clears it.
+    /// system lets a callback have. Nothing clears it.
     pub over: u64,
 }
 
@@ -4645,22 +4657,29 @@ impl RtLoad {
 }
 
 impl RtLoadCells {
-    /// Record one block. Five relaxed atomics and a histogram bump, measured
+    /// Record one block. Six relaxed atomics and a histogram bump, measured
     /// at 38 ns all in on this machine: 0.0014% of a 128-frame deadline.
     fn note(&self, ns: u64, deadline_ns: u64) {
         self.last_ns.store(ns, Ordering::Relaxed);
         self.peak_ns.fetch_max(ns, Ordering::Relaxed);
         self.high_ns.fetch_max(ns, Ordering::Relaxed);
+        self.worst_since_report_ns.fetch_max(ns, Ordering::Relaxed);
         self.sum_ns.fetch_add(ns, Ordering::Relaxed);
         self.blocks.fetch_add(1, Ordering::Relaxed);
         self.deadline_ns.store(deadline_ns, Ordering::Relaxed);
         // A block with no deadline (no rate yet) cannot be over one.
-        if deadline_ns > 0 && ns > deadline_ns {
+        if deadline_ns > 0 && ns > crate::blockwatch::gives_up_at(deadline_ns) {
             self.over.fetch_add(1, Ordering::Relaxed);
         }
         if let Some(cell) = self.hist.get(rt_bucket(ns)) {
             cell.fetch_add(1, Ordering::Relaxed);
         }
+    }
+
+    /// The worst block since a dropout was last reported, for the report that
+    /// is being written now: reading it clears it.
+    fn reported(&self) -> u64 {
+        self.worst_since_report_ns.swap(0, Ordering::Relaxed)
     }
 
     /// Read the meter. Clears `peak_ns` and nothing else.
@@ -5122,6 +5141,7 @@ impl Shared {
             stems_dry: AtomicBool::new(false),
             rt: RtLoadCells::default(),
             probe: ProbeCells::default(),
+            watch: crate::blockwatch::BlockWatch::default(),
         }
     }
 
@@ -5400,6 +5420,11 @@ struct CappedAsked {
     refused: AtomicUsize,
     longest: AtomicUsize,
     played: AtomicUsize,
+    /// Microseconds the next block it plays holds the thread for, asleep or
+    /// computing: a plugin that waits for something, and one that works. Each
+    /// is spent by one block.
+    sleeps: AtomicU64,
+    spins: AtomicU64,
 }
 
 #[cfg(test)]
@@ -5427,6 +5452,16 @@ impl CappedPlugin {
             return Err(format!("asked for {frames} frames but the plugin was set up for {}", self.max_block));
         }
         self.asked.played.fetch_add(1, Ordering::Relaxed);
+        let took = |us: &AtomicU64| Duration::from_micros(us.swap(0, Ordering::Relaxed));
+        let sleep = took(&self.asked.sleeps);
+        if !sleep.is_zero() {
+            std::thread::sleep(sleep);
+        }
+        let spin = took(&self.asked.spins);
+        let from = Instant::now();
+        while from.elapsed() < spin {
+            std::hint::spin_loop();
+        }
         Ok(())
     }
 
@@ -8102,24 +8137,27 @@ mod engine_parts {
         assert_eq!(m.over, 0, "a block of an empty desk was counted past its deadline");
     }
 
-    /// **A block that took longer than it had is counted, against its own
-    /// deadline, and a block inside it is not.** The count is what lets the
-    /// host say of a dropout whether the render made it (`audio dropouts:`
-    /// in the log). Each block is judged by the deadline it was handed, so a
-    /// buffer that changes size mid-stream does not re-judge the blocks
-    /// before it; a block with no deadline at all is never over one; and no
-    /// read clears the count. Revert check: with the comparison in `note`
-    /// taken out the first assertion reads 0.
+    /// **A block that took longer than the system lets it is counted, against
+    /// its own deadline, and a block inside that is not.** The count is what
+    /// lets the host say of a dropout whether the render made it (`audio
+    /// dropouts:` in the log), and the system gives up at about 94.5 percent
+    /// of a block's time, not at a hundred. Each block is judged by the
+    /// deadline it was handed, so a buffer that changes size mid-stream does
+    /// not re-judge the blocks before it; a block with no deadline at all is
+    /// never over one; no read clears the count; and the worst block since a
+    /// dropout was reported is cleared by the report and by nothing else.
+    /// Revert check: with `ns > deadline_ns` back in `note` the block of 95
+    /// percent goes uncounted and the first assertion reads 1.
     #[test]
     fn a_block_past_its_deadline_is_counted_and_one_inside_it_is_not() {
         let cells = RtLoadCells::default();
-        cells.note(900, 1_000);
-        cells.note(1_000, 1_000);
-        cells.note(1_001, 1_000);
-        cells.note(5_000, 1_000);
-        assert_eq!(cells.read().over, 2, "two of four blocks ran past a 1,000 ns deadline");
+        cells.note(90_000, 100_000);
+        cells.note(93_000, 100_000);
+        cells.note(95_000, 100_000);
+        cells.note(101_000, 100_000);
+        assert_eq!(cells.read().over, 2, "of 90, 93, 95 and 101 percent the last two are past what the system allows");
         // A longer buffer: what was over the old deadline is inside this one.
-        cells.note(1_500, 4_000);
+        cells.note(150_000, 400_000);
         assert_eq!(cells.read().over, 2, "a block inside a longer deadline was counted");
         // No rate yet, no deadline: nothing to be over.
         cells.note(9_000_000, 0);
@@ -8127,6 +8165,10 @@ mod engine_parts {
         assert_eq!(m.over, 2, "a block with no deadline was counted past one");
         assert_eq!(cells.read().over, 2, "reading the meter cleared the count");
         assert_eq!(m.blocks, 6);
+        assert_eq!(cells.reported(), 9_000_000, "reading the meter cleared the report's worst block");
+        cells.note(93_000, 100_000);
+        assert_eq!(cells.reported(), 93_000, "the worst block of one report was still there for the next");
+        assert_eq!(cells.read().high_ns, 9_000_000, "a report cleared the worst block since the stream opened");
     }
 
     /// **A zero-nanosecond block does not panic**, which it would if the
@@ -13015,10 +13057,13 @@ fn run_rack(
                     b.resize(frames, 0.0);
                 }
             }
-            if p.backend
+            let began = crate::blockwatch::ticks();
+            let refused = p
+                .backend
                 .process_voice(notes, controls, bay_params, transport, host.as_ref(), sample, frames, &mut p.bufs)
-                .is_err()
-            {
+                .is_err();
+            shared.watch.bay(seat * INSERTS + bay, began);
+            if refused {
                 if let Some(a) = p.align.as_deref_mut() {
                     a.rest();
                 }
@@ -13037,7 +13082,9 @@ fn run_rack(
                     }
                 }
             }
+            let began = crate::blockwatch::ticks();
             let refused = p.backend.process_effect(planar, bay_params, host.as_ref(), frames, out, keyed).is_err();
+            shared.watch.bay(seat * INSERTS + bay, began);
             if moving {
                 for (keep, ch) in arrived.iter().zip(planar.iter_mut()) {
                     for (k, x) in keep.iter().zip(ch[..frames].iter_mut()) {
@@ -32631,6 +32678,23 @@ impl Engine {
         self.shared.rt.read()
     }
 
+    /// The late blocks the device's callback left, for the dropout report.
+    pub fn block_watch(&self) -> &crate::blockwatch::BlockWatch {
+        &self.shared.watch
+    }
+
+    /// The worst render since this was last asked, which clears it: the
+    /// dropout report's own figure. See [`RtLoadCells::reported`].
+    pub fn worst_render_since_report(&self) -> u64 {
+        self.shared.rt.reported()
+    }
+
+    /// The bay a late block names ([`crate::blockwatch::SlowBay::flat`]).
+    pub fn bay_of_flat(flat: u32) -> Option<(RackAddr, usize)> {
+        let flat = flat as usize;
+        Some((seat_addr(flat / INSERTS)?, flat % INSERTS))
+    }
+
     /// The eligibility probe's counters. See [`ProbeCells`]. All zero unless
     /// `TANGENT_PROBE` is set in the environment.
     pub fn probe(&self) -> Probe {
@@ -34795,69 +34859,105 @@ fn build_stream(
     }
 }
 
-/// The entire cpal-facing body of the monitor path.
+/// What one output stream's callback owns, moved into it whole.
+struct OutputCall {
+    renderer: Renderer,
+    /// Sized once, by whoever opens the stream. Everything after that is the
+    /// audio thread's and allocates nothing.
+    scratch: Vec<f32>,
+    watch: crate::blockwatch::CallbackWatch,
+    dev_ch: usize,
+    rate: f64,
+}
+
+impl OutputCall {
+    fn new(renderer: Renderer, dev_ch: usize, rate: f64) -> Self {
+        let watch = crate::blockwatch::CallbackWatch::new(&renderer.shared.watch);
+        Self { renderer, scratch: vec![0.0f32; MAX_CALLBACK_FRAMES * dev_ch], watch, dev_ch, rate }
+    }
+}
+
+/// **One call of the device's output callback**, whole: everything the stream
+/// does on the audio thread, in a function a test can call with no device.
 ///
 /// Deliberately a dozen lines: everything that could be wrong is in
-/// [`Renderer::render`], which is reachable from a test with no device.
+/// [`Renderer::render`], and what stands around it is the block's own watch
+/// ([`crate::blockwatch`]), which has to see all of it.
+fn output_callback<T>(call: &mut OutputCall, data: &mut [T], info: &cpal::OutputCallbackInfo)
+where
+    T: cpal::SizedSample + cpal::FromSample<f32>,
+{
+    // **Denormals flushed, every callback.** On x86 a reverb or
+    // limiter tail decaying into denormal floats runs orders of
+    // magnitude slower: fine on this Mac's ARM, breakup and
+    // static on the Windows tester's box at small buffers. Set
+    // per callback because WASAPI owns the thread and may move
+    // us; the two MXCSR ops cost nothing against one block.
+    flush_denormals();
+    let OutputCall { renderer, scratch, watch, dev_ch, rate } = call;
+    let (dev_ch, rate) = (*dev_ch, *rate);
+    // The device's stamp says when the block is due on macOS alone: elsewhere
+    // it is the time of the call, or counts from the stream's own start.
+    let due = if cfg!(target_os = "macos") {
+        tangent_record::audio::stream_instant_nanos(info.timestamp().callback)
+    } else {
+        None
+    };
+    watch.enter(&renderer.shared.watch, due, tangent_record::audio::INPUT_COST.take(), data.len() / dev_ch.max(1), rate);
+    let now = renderer.timebase.now();
+    let heard = now + output_delay_ns(info);
+    let mut done = 0usize;
+    // A callback larger than the mix scratch is rendered in several
+    // passes rather than reallocating it. Each pass is later in the
+    // timeline by exactly the frames already written, or every event
+    // in the second pass would be placed against the first pass's
+    // window.
+    while done + dev_ch <= data.len() {
+        // **Asked of the renderer rather than assumed**, because
+        // the answer halves while the varispeed is engaged: see
+        // `Renderer::max_callback_frames`.
+        let cap = renderer.max_callback_frames();
+        let frames = ((data.len() - done) / dev_ch).min(cap);
+        let samples = frames * dev_ch;
+        let ahead = ((done / dev_ch) as f64 / rate * 1e9) as Nanos;
+        let began = crate::blockwatch::ticks();
+        renderer.render(&mut scratch[..samples], now + ahead, heard + ahead);
+        watch.rendered(began);
+        for (d, s) in data[done..done + samples]
+            .iter_mut()
+            .zip(&scratch[..samples])
+        {
+            *d = T::from_sample(*s);
+        }
+        done += samples;
+    }
+    // A trailing partial frame is silenced rather than left as
+    // whatever the driver had there.
+    for d in data[done..].iter_mut() {
+        *d = T::from_sample(0.0f32);
+    }
+    let rolling = renderer.shared.transport_rolling.load(Ordering::Relaxed);
+    watch.leave(&renderer.shared.watch, rolling);
+}
+
+/// The entire cpal-facing body of the monitor path: [`output_callback`] on
+/// the device's thread, and what its errors mean.
 fn build_for<T>(
     device: &cpal::Device,
     config: &cpal::StreamConfig,
-    mut renderer: Renderer,
+    renderer: Renderer,
     shared: Arc<Shared>,
     fault: Arc<Mutex<Option<String>>>,
 ) -> Result<cpal::Stream, String>
 where
     T: cpal::SizedSample + cpal::FromSample<f32> + Send + 'static,
 {
-    let dev_ch = config.channels as usize;
-    let timebase = renderer.timebase;
-    let rate = f64::from(config.sample_rate.0);
-    // Sized once, on this thread. Everything after this point is the audio
-    // thread's and allocates nothing.
-    let mut scratch = vec![0.0f32; MAX_CALLBACK_FRAMES * dev_ch];
+    let mut call = OutputCall::new(renderer, config.channels as usize, f64::from(config.sample_rate.0));
 
     device
         .build_output_stream::<T, _, _>(
             config,
-            move |data: &mut [T], info: &cpal::OutputCallbackInfo| {
-                // **Denormals flushed, every callback.** On x86 a reverb or
-                // limiter tail decaying into denormal floats runs orders of
-                // magnitude slower — fine on this Mac's ARM, breakup and
-                // static on the Windows tester's box at small buffers. Set
-                // per callback because WASAPI owns the thread and may move
-                // us; the two MXCSR ops cost nothing against one block.
-                flush_denormals();
-                let now = timebase.now();
-                let heard = now + output_delay_ns(info);
-                let mut done = 0usize;
-                // A callback larger than the mix scratch is rendered in several
-                // passes rather than reallocating it. Each pass is later in the
-                // timeline by exactly the frames already written, or every event
-                // in the second pass would be placed against the first pass's
-                // window.
-                while done + dev_ch <= data.len() {
-                    // **Asked of the renderer rather than assumed**, because
-                    // the answer halves while the varispeed is engaged — see
-                    // `Renderer::max_callback_frames`.
-                    let cap = renderer.max_callback_frames();
-                    let frames = ((data.len() - done) / dev_ch).min(cap);
-                    let samples = frames * dev_ch;
-                    let ahead = ((done / dev_ch) as f64 / rate * 1e9) as Nanos;
-                    renderer.render(&mut scratch[..samples], now + ahead, heard + ahead);
-                    for (d, s) in data[done..done + samples]
-                        .iter_mut()
-                        .zip(&scratch[..samples])
-                    {
-                        *d = T::from_sample(*s);
-                    }
-                    done += samples;
-                }
-                // A trailing partial frame is silenced rather than left as
-                // whatever the driver had there.
-                for d in data[done..].iter_mut() {
-                    *d = T::from_sample(0.0f32);
-                }
-            },
+            move |data: &mut [T], info: &cpal::OutputCallbackInfo| output_callback(&mut call, data, info),
             move |err| {
                 // Never panic here: on macOS this fires for a bus-powered
                 // interface browning out, which is a routine event. A contended
@@ -70178,6 +70278,218 @@ mod grain_blocks {
                     assert_eq!(n, 0, "{what} at {buf} frames: {phase} allocated {n} times on the callback");
                 }
             }
+        }
+    }
+}
+
+/// **What a late callback leaves behind**, driven through the device's own
+/// callback ([`output_callback`]) with no device: the stand-in for a hosted
+/// plugin holds a block up, asleep or computing, and the record says which.
+#[cfg(test)]
+mod late_blocks {
+    use super::*;
+    use crate::blockwatch::{now_ns, verdict, LateBlock, Reporter, Verdict};
+
+    const RATE: u32 = 48_000;
+    const LANE: usize = 3;
+    const BAY: usize = 1;
+
+    /// A desk rolling from the top with thirty seconds of a tone on each of
+    /// `lanes`, one clip between them.
+    fn playing(lanes: std::ops::Range<usize>) -> Engine {
+        let mut e = Engine::offline(RATE, Timebase::new()).expect("an offline engine");
+        let samples: Vec<f32> = (0..RATE as usize * 2 * 30).map(|i| (i as f32 * 0.01).sin() * 0.1).collect();
+        let len = samples.len() as u64 / 2;
+        let clip = Arc::new(tangent_record::decode::Clip { samples, rate: RATE, source: PathBuf::from("tone.wav") });
+        e.set_clips(
+            lanes
+                .map(|strip| Placed { clip: Arc::clone(&clip), strip, start: 0, offset: 0, len, fade_in: 0, fade_out: 0, gain: 0.5 })
+                .collect(),
+        );
+        e.set_transport(1, 0);
+        e.set_rolling(true);
+        e
+    }
+
+    /// A desk with the stand-in seated in `LANE`'s own chain and a clip
+    /// playing through it, its renderer moved into a callback as a stream's
+    /// is. The engine is handed back to be kept: its ends of the rings go
+    /// with it.
+    fn stream(frames: usize) -> (Engine, OutputCall, Arc<CappedAsked>) {
+        let mut e = playing(LANE..LANE + 1);
+        let mut out = vec![0.0f32; frames * 2];
+        e.render_offline(&mut out);
+        let asked = Arc::new(CappedAsked::default());
+        let mut r = e.offline.take().expect("the renderer");
+        r.lane_body_mut(LANE).chains[CHAIN_OWN].slots[BAY] = PluginBox(Some(Box::new(Hosted {
+            backend: Backend::Capped(CappedPlugin::new(f64::from(RATE), asked.clone())),
+            bufs: vec![vec![0.0; MAX_BLOCK as usize]; TAP_CHANNELS],
+            channels: TAP_CHANNELS,
+            voice: false,
+            align: None,
+        })));
+        (e, OutputCall::new(*r, 2, f64::from(RATE)), asked)
+    }
+
+    /// One callback, stamped as due ten milliseconds from now.
+    fn call(c: &mut OutputCall, out: &mut [f32]) {
+        let due = now_ns() + 10_000_000;
+        let at = cpal::StreamInstant::new((due / 1_000_000_000) as i64, (due % 1_000_000_000) as u32);
+        let info = cpal::OutputCallbackInfo::new(cpal::OutputStreamTimestamp { callback: at, playback: at });
+        output_callback(c, out, &info);
+    }
+
+    /// The stand-in's own number, as a record names it.
+    fn stand_in() -> u32 {
+        (lane_seat(LANE, CHAIN_OWN) * INSERTS + BAY) as u32
+    }
+
+    /// Every record waiting, taken as the dropout report takes them.
+    fn records(e: &Engine, reporter: &mut Reporter) -> Vec<LateBlock> {
+        reporter.report(e.block_watch(), 0, 0, None).blocks
+    }
+
+    /// **A plugin that waits is named, and a plugin that works is our own
+    /// work.** The same bay holds the same block for the same eight
+    /// milliseconds of a 5.3 ms block, asleep and then computing: the record
+    /// names its seat both times, and only the processor time tells them
+    /// apart. A machine busy with something else can take a computing thread
+    /// off its core, which is a wait and is recorded as one, so the second
+    /// half is tried until a block is let compute. Revert checks: with the
+    /// timer out of `run_rack` no record names the bay, and with the second
+    /// reading of the thread's counters left out of `CallbackWatch::leave`
+    /// the verdict on the bay that slept is `CannotTell`.
+    #[test]
+    fn a_bay_that_waits_is_named_and_one_that_computes_is_our_own_work() {
+        const FRAMES: usize = 256;
+        let (e, mut c, asked) = stream(FRAMES);
+        let mut reporter = Reporter::default();
+        let mut out = vec![0.0f32; FRAMES * 2];
+        for _ in 0..8 {
+            call(&mut c, &mut out);
+        }
+        assert!(asked.played.load(Ordering::Relaxed) >= 8, "the stand-in is not being run");
+        assert!(out.iter().any(|x| *x != 0.0), "the desk is silent");
+        records(&e, &mut reporter);
+        let mut held = |us: &AtomicU64, want: Verdict| -> (bool, String) {
+            let mut last = String::from("no record named the stand-in's bay");
+            for _ in 0..400 {
+                us.store(8_000, Ordering::Relaxed);
+                call(&mut c, &mut out);
+                call(&mut c, &mut out);
+                for b in records(&e, &mut reporter) {
+                    let Some(bay) = b.now.slowest.filter(|s| s.flat == stand_in() && s.ns >= 8_000_000) else { continue };
+                    assert!(!bay.on_hand, "the callback's own thread was taken for a pool's");
+                    assert!(b.now.is_long() && b.now.render_ns >= bay.ns && b.now.output_ns >= b.now.render_ns, "{b:?}");
+                    assert!(b.rolling, "the desk is playing");
+                    let said = verdict(&b);
+                    last = format!("{said:?} of {b:?}");
+                    if said == want {
+                        if want == Verdict::OurOwnWork {
+                            return (true, last);
+                        }
+                        let on = b.now.processor.expect("a thread's processor time").total_ns;
+                        assert!(on < 4_000_000, "a block that slept 8 ms was on a processor for {on} ns");
+                        return (true, last);
+                    }
+                }
+            }
+            (false, last)
+        };
+        let (ok, last) = held(&asked.sleeps, Verdict::InsideABay(stand_in()));
+        assert!(ok, "a bay that slept was not named: {last}");
+        let (ok, last) = held(&asked.spins, Verdict::OurOwnWork);
+        assert!(ok, "a bay that computed was not our own work: {last}");
+        let (addr, bay) = Engine::bay_of_flat(stand_in()).expect("a bay");
+        assert_eq!((addr, bay), (RackAddr { owner: RackOwner::Lane(Slot(LANE as u32)), rack: 0 }, BAY));
+    }
+
+    /// **The watch allocates nothing on the audio thread**, late blocks
+    /// included: a thousand callbacks of 64 frames, one in a hundred held for
+    /// twice its time. Revert check: with a `String` made for each late block
+    /// in `CallbackWatch::leave` this counts two for every one.
+    #[test]
+    fn a_thousand_callbacks_allocate_nothing_late_ones_included() {
+        const FRAMES: usize = 64;
+        let (e, mut c, asked) = stream(FRAMES);
+        let mut out = vec![0.0f32; FRAMES * 2];
+        for _ in 0..32 {
+            call(&mut c, &mut out);
+        }
+        let mut reporter = Reporter::default();
+        records(&e, &mut reporter);
+        let (_, counted) = crate::rt_alloc::least_of(3, || {
+            for i in 0..1_000 {
+                if i % 100 == 50 {
+                    asked.sleeps.store(2_700, Ordering::Relaxed);
+                }
+                call(&mut c, &mut out);
+            }
+        });
+        assert_eq!(counted, crate::rt_alloc::Counted::default(), "the callback went to the allocator");
+        let r = reporter.report(e.block_watch(), 0, 0, None);
+        assert!(r.blocks.len() as u64 + r.more >= 10, "{} records of the ten late blocks", r.blocks.len());
+    }
+
+    /// **What the watch costs**, for `/usr/bin/time -l` and its count of
+    /// instructions: not a test, and run by hand. `TANGENT_WATCH_COST` names
+    /// the run: `call` is the callback on an empty desk, `render` the same
+    /// render and copy without the watch, and `bays` a playing desk of 96
+    /// stand-ins, counted with the timer in `run_rack` and then with it taken
+    /// out. One thread, a fixed number of blocks of 64 frames.
+    #[test]
+    #[ignore = "a count of instructions, run by hand"]
+    fn what_the_watch_costs() {
+        const FRAMES: usize = 64;
+        let what = std::env::var("TANGENT_WATCH_COST").unwrap_or_default();
+        let blocks: usize = std::env::var("TANGENT_WATCH_BLOCKS").ok().and_then(|n| n.parse().ok()).unwrap_or(20_000);
+        let mut e = if what == "bays" {
+            playing(0..LEGACY_LANES)
+        } else {
+            Engine::offline(RATE, Timebase::new()).expect("an offline engine")
+        };
+        let mut out = vec![0.0f32; FRAMES * 2];
+        e.render_offline(&mut out);
+        let mut r = e.offline.take().expect("the renderer");
+        match what.as_str() {
+            "call" => {
+                let mut c = OutputCall::new(*r, 2, f64::from(RATE));
+                for _ in 0..blocks {
+                    call(&mut c, &mut out);
+                }
+            }
+            "render" => {
+                let mut scratch = vec![0.0f32; FRAMES * 2];
+                for _ in 0..blocks {
+                    let due = std::hint::black_box(now_ns() + 10_000_000);
+                    let at = cpal::StreamInstant::new((due / 1_000_000_000) as i64, (due % 1_000_000_000) as u32);
+                    let info = cpal::OutputCallbackInfo::new(cpal::OutputStreamTimestamp { callback: at, playback: at });
+                    let now = r.timebase.now();
+                    r.render(&mut scratch, now, now + output_delay_ns(&info));
+                    out.copy_from_slice(&scratch);
+                }
+            }
+            "bays" => {
+                for lane in 0..LEGACY_LANES {
+                    for slot in &mut r.lane_body_mut(lane).chains[CHAIN_OWN].slots {
+                        *slot = PluginBox(Some(Box::new(Hosted {
+                            backend: Backend::Stray(StrayPlugin { blocks_left: None, at: 0, bad: 0.0 }),
+                            bufs: Vec::new(),
+                            channels: TAP_CHANNELS,
+                            voice: false,
+                            align: None,
+                        })));
+                    }
+                }
+                let before = r.shared.rack_count.load(Ordering::Relaxed);
+                r.shared.rack_count_seat.store(lane_seat(LANE, CHAIN_OWN), Ordering::Relaxed);
+                for _ in 0..blocks {
+                    r.render(&mut out, 0, 0);
+                }
+                let ran = r.shared.rack_count.load(Ordering::Relaxed) - before;
+                println!("lane {LANE}'s rack ran {ran} times in {blocks} blocks, {INSERTS} bays each");
+            }
+            other => println!("TANGENT_WATCH_COST={other:?} is no run"),
         }
     }
 }
