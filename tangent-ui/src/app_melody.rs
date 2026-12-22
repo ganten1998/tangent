@@ -37,6 +37,12 @@ pub(super) struct MelodyUi {
     /// Bring it to the front on its next pass.
     raise: bool,
     click_anchor: Option<(f64, Pos2)>,
+    /// The note held in it this frame, for the host to sound. Taken away at
+    /// the start of every frame and said again by the window as it draws, so
+    /// a window that is gone, or was not drawn, holds nothing.
+    held: Option<melody::Held>,
+    /// What the host made of it.
+    sounding: melody::Sounding,
     /// Where the canvas panel drew last frame.
     rect: Option<Rect>,
     /// Where the window's body did, in its own points.
@@ -94,6 +100,20 @@ impl TangentApp {
         self.melody_on_canvas()
             && (self.melody_ui.panel.as_ref().is_some_and(Panel::busy)
                 || pointer.zip(self.melody_ui.rect).is_some_and(|(p, r)| r.contains(p)))
+    }
+
+    /// **The note somebody is holding down in the window**, as of this frame,
+    /// `None` for none: a level for the host to agree with once a frame, after
+    /// the window has drawn. It makes no undo moment and changes nothing.
+    pub fn melody_hold(&self) -> Option<&melody::Held> {
+        self.melody_ui.held.as_ref()
+    }
+
+    /// What came of it. Answers whether the window has something to redraw.
+    pub fn set_melody_sounding(&mut self, sounding: melody::Sounding) -> bool {
+        let news = self.melody_ui.panel.is_some() && self.melody_ui.sounding != sounding;
+        self.melody_ui.sounding = sounding;
+        news
     }
 
     /// What this machine remembers of the window.
@@ -195,6 +215,7 @@ impl TangentApp {
     /// keyboard: the desk's own keys are read before any panel is drawn, and
     /// among them G is the timeline's magnet and J is reader mode.
     pub(super) fn settle_melody_surface(&mut self, ctx: &egui::Context) {
+        self.melody_ui.held = None;
         if self.melody_ui.panel.is_none() {
             return;
         }
@@ -209,7 +230,7 @@ impl TangentApp {
         }
         let asks = self.with_melody(|p, song| {
             let acts = p.take_acts(ctx);
-            p.act(song, &acts)
+            p.act(ctx, song, &acts)
         });
         self.melody_answers(asks.unwrap_or_default());
     }
@@ -237,6 +258,7 @@ impl TangentApp {
             }
             self.melody_answers(asks);
         }
+        self.melody_ui.held = self.melody_ui.panel.as_mut().and_then(Panel::take_held);
         self.melody_keep_prefs();
     }
 
@@ -342,6 +364,8 @@ impl MelodySong {
             tempo: &self.tempo,
             meter: &self.meter,
             at_s: app.recorder.position_s,
+            rolls: app.recorder.playing || app.recorder.arr_recording || app.recorder.state.is_active(),
+            sounding: &app.melody_ui.sounding,
             flats: app.settings.prefer_flats,
             dress: app.melody_dress(dark),
         }

@@ -659,3 +659,80 @@ fn a_window_left_open_rests() {
     asks(&ctx, &mut app);
     assert_eq!(asks(&ctx, &mut app), 0, "an open window asks for frames: {:?}", ctx.repaint_causes());
 }
+
+/// **A note held down in the window is there for the host, and for as long as
+/// it is held**: the note, its track and its clip, with nothing written and no
+/// moment made. What the host says of it is news once.
+///
+/// Revert check, performed: with the hold not taken from the panel in
+/// `draw_melody` the host never sees one.
+#[test]
+fn a_held_note_is_the_hosts_to_sound() {
+    let (ctx, mut app) = song("melody-held");
+    app.open_bay_face(bay(0));
+    frame(&ctx, &mut app, vec![], Look::MAIN);
+    frame(&ctx, &mut app, vec![], Look::MAIN);
+    let (moments, words) = (app.hist_at, app.arrangement.to_json());
+    let (at, _) = note(&mut app, 1);
+    press(&ctx, &mut app, at, true, Look::MAIN);
+    assert_eq!(app.melody_hold(), None, "a click would be heard");
+    let first = app.melody_heard[&1].analysis.as_ref().expect("heard").notes[1];
+    for _ in 0..12 {
+        frame(&ctx, &mut app, vec![], Look::MAIN);
+    }
+    let held = app.melody_hold().cloned().expect("a note held down is not to be seen");
+    assert_eq!((held.track, held.clip, held.note), (TrackId(700), 1, [first.start, first.vowel, first.end]));
+    let sounds = melody::Sounding::Press(held.press);
+    assert!(app.set_melody_sounding(sounds.clone()) && !app.set_melody_sounding(sounds), "the window is told once");
+    press(&ctx, &mut app, at, false, Look::MAIN);
+    assert_eq!(app.melody_hold(), None, "let go of, it stands");
+    assert_eq!((app.hist_at, app.arrangement.to_json()), (moments, words), "listening is in the song");
+}
+
+/// **Whatever becomes of the window, the song or the track, the hold is gone
+/// with it in the next frame**, and does not come back while the button stays
+/// down.
+///
+/// Revert check, performed: with the hold kept from frame to frame and not
+/// said anew, a Melody that is bypassed leaves its note standing.
+#[test]
+fn nothing_that_happens_leaves_a_note_held() {
+    type Way = fn(&mut TangentApp);
+    let ways: [(&str, Way); 9] = [
+        ("the window closed", |a| a.close_melody()),
+        ("Melody bypassed", |a| {
+            a.toggle_bay_bypass(bay(0));
+        }),
+        ("Melody removed", |a| a.set_plugin(bay(0), None)),
+        ("the song playing", |a| a.recorder.playing = true),
+        ("a take", |a| a.recorder.arr_recording = true),
+        ("the clip deleted", |a| a.arrangement.clips.retain(|c| c.id != 1)),
+        ("the clip on another track", |a| a.arrangement.clips[0].lane = 2),
+        ("the sound gone", |a| a.set_melody_heard(HashMap::new())),
+        ("another song", |a| {
+            a.arrangement = crate::arrangement::Arrangement::default();
+            a.undo_reset();
+        }),
+    ];
+    for (what, go) in ways {
+        let (ctx, mut app) = song("melody-held-ends");
+        // Another clip on its track, so that the track is one to edit still.
+        let mut two = app.arrangement.clips[0].clone();
+        (two.id, two.start_s) = (9, two.len_s);
+        app.arrangement.clips.push(two);
+        app.open_bay_face(bay(0));
+        frame(&ctx, &mut app, vec![], Look::MAIN);
+        frame(&ctx, &mut app, vec![], Look::MAIN);
+        let (at, _) = note(&mut app, 1);
+        press(&ctx, &mut app, at, true, Look::MAIN);
+        for _ in 0..12 {
+            frame(&ctx, &mut app, vec![], Look::MAIN);
+        }
+        assert!(app.melody_hold().is_some(), "{what}: nothing was held");
+        go(&mut app);
+        for i in 0..12 {
+            frame(&ctx, &mut app, vec![], Look::MAIN);
+            assert_eq!(app.melody_hold(), None, "{what}: held {i} frames on");
+        }
+    }
+}

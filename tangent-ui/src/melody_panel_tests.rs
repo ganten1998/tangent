@@ -19,6 +19,12 @@ fn four() -> Arc<Analysis> {
     Arc::new(sing(&spec).1.to_analysis(RATE))
 }
 
+/// Two low notes, for a second track.
+fn low() -> Arc<Analysis> {
+    let spec = VoiceSpec::new(RATE).notes(&[(5500.0, 0.5), (5700.0, 0.5)], 0.1);
+    Arc::new(sing(&spec).1.to_analysis(RATE))
+}
+
 fn frames(s: f64) -> u64 {
     (s * f64::from(RATE)).round() as u64
 }
@@ -366,6 +372,15 @@ struct Rig {
     reader: bool,
     /// What the last frame painted.
     painted: Vec<egui::epaint::ClippedShape>,
+    /// The song is rolling, the window has the focus, and the pointer is its.
+    rolls: bool,
+    focused: bool,
+    live: bool,
+    /// The note the last frame held, and what came of it.
+    held: Option<Held>,
+    sounding: Sounding,
+    /// How long the last frame was content to wait for the next.
+    rests: std::time::Duration,
 }
 
 const DRESS: Dress =
@@ -405,6 +420,12 @@ impl Rig {
             clock: 0.0,
             reader: false,
             painted: Vec::new(),
+            rolls: false,
+            focused: true,
+            live: true,
+            held: None,
+            sounding: Sounding::Silent,
+            rests: std::time::Duration::ZERO,
         };
         rig.panel = Some(Panel::open(TrackId(700), PREFS, &rig.song()));
         rig.frame(vec![]);
@@ -421,6 +442,8 @@ impl Rig {
             tempo: &self.tempo,
             meter: &self.meter,
             at_s: self.at_s,
+            rolls: self.rolls,
+            sounding: &self.sounding,
             flats: false,
             dress: self.dress,
         }
@@ -440,16 +463,25 @@ impl Rig {
 
     fn frame_as(&mut self, events: Vec<egui::Event>, paired: bool) {
         self.clock += 1.0 / 60.0;
-        let input = egui::RawInput { screen_rect: Some(self.rect()), modifiers: self.mods, events, time: Some(self.clock), ..Default::default() };
+        let input = egui::RawInput {
+            screen_rect: Some(self.rect()),
+            modifiers: self.mods,
+            events,
+            time: Some(self.clock),
+            focused: self.focused,
+            ..Default::default()
+        };
         let mut panel = self.panel.take().expect("the window");
         let mut asks = Vec::new();
-        let frame = Frame { live: true, keys: true, paired, reader: self.reader, window: true };
+        let frame = Frame { live: self.live, keys: self.live, paired, reader: self.reader, window: true };
         let out = self.ctx.clone().run(input, |ctx| {
             egui::CentralPanel::default().frame(egui::Frame::NONE).show(ctx, |ui| {
                 asks.extend(panel.show(ui, self.rect(), &self.song(), frame));
             });
         });
         self.painted = out.shapes;
+        self.rests = out.viewport_output.get(&egui::ViewportId::ROOT).map_or(std::time::Duration::MAX, |v| v.repaint_delay);
+        self.held = panel.take_held();
         self.panel = Some(panel);
         for ask in &asks {
             if let Ask::Write { clips, macros } = ask {
@@ -539,6 +571,23 @@ impl Rig {
         }
         self.button(b, false);
         self.clock += 1.0;
+    }
+
+    /// `s` seconds go by with nothing new from the hand. Answers whether any
+    /// frame of them held a note.
+    fn wait(&mut self, s: f64) -> bool {
+        let to = self.clock + s;
+        let mut held = false;
+        while self.clock < to {
+            self.frame(vec![]);
+            held |= self.held.is_some();
+        }
+        held
+    }
+
+    fn key_is(&mut self, key: Key, pressed: bool) {
+        let modifiers = self.mods;
+        self.frame(vec![egui::Event::Key { key, physical_key: None, pressed, repeat: false, modifiers }]);
     }
 
     fn key(&mut self, key: Key) {
@@ -1775,4 +1824,251 @@ fn shots() {
     shoot(&mut one, "42-a-newer-build");
     one.arr.clips.clear();
     shoot(&mut one, "43-no-clip");
+}
+
+// ── a note held down ───────────────────────────────────────────────────────
+
+/// **A note held down is heard after a tenth of a second, and a click never
+/// is**: what is held names the note, its track and the press, and nothing is
+/// written and no undo moment made.
+///
+/// Revert check, performed: with [`HELD_S`] at nothing the click and both
+/// clicks of the pair hold a note.
+#[test]
+fn a_note_held_down_is_heard_and_a_click_is_not() {
+    let a = four();
+    let mut rig = Rig::new(vec![Arc::clone(&a)]);
+    let before = rig.arr.to_json();
+    let at = rig.note(1, 1).center();
+    rig.button(at, true);
+    let click = rig.wait(0.06) || rig.held.is_some();
+    rig.button(at, false);
+    assert!(!click && rig.held.is_none() && !rig.wait(1.0), "a click made a sound");
+    assert_eq!((rig.panel().selected.len(), rig.panel().selected.of(1)), (1, vec![1]), "a click still picks");
+
+    rig.button(at, true);
+    assert!(!rig.wait(0.05), "it spoke too soon");
+    assert!(rig.wait(0.1), "a note held down is not heard");
+    let first = rig.held.clone().expect("held");
+    assert_eq!((first.track, first.clip, first.note), (TrackId(700), 1, [a.notes[1].start, a.notes[1].vowel, a.notes[1].end]));
+    assert_eq!((first.rate, &first.edits), (a.rate, &None));
+    rig.wait(3.0);
+    assert_eq!(rig.held.as_ref(), Some(&first), "it goes on as itself for as long as the button is down");
+    rig.button(at, false);
+    assert!(rig.held.is_none() && !rig.wait(0.5), "it went on after the button came up");
+
+    rig.button(at, true);
+    rig.wait(0.2);
+    assert_ne!(rig.held.as_ref().expect("held again").press, first.press, "a new press is a new note");
+    rig.button(at, false);
+    assert_eq!((rig.writes(), rig.arr.to_json()), (0, before), "listening changed the song");
+
+    rig.button(at, true);
+    rig.button(at, false);
+    assert!(!rig.wait(0.05));
+    rig.button(at, true);
+    assert!(rig.held.is_none(), "the pair that cuts made a blip");
+    rig.button_of(at, false, egui::PointerButton::Primary, true);
+    assert!(rig.held.is_none());
+    assert_eq!(rig.edits(1).expect("cut").notes.len(), 5, "and it still cuts");
+}
+
+/// **The pitch a hand drags a note to is heard as it goes**, step by step, in
+/// the same press; a drag in time changes nothing of what is heard.
+///
+/// Revert check, performed: with the draft not asked no edits come with the
+/// hold, and the pitch heard is the one it was taken up at; with a drag in
+/// time not told apart the edits held are the moved ones.
+#[test]
+fn a_drag_is_heard_at_the_pitch_it_has_come_to() {
+    let mut rig = Rig::new(vec![four()]);
+    let (r, row) = (rig.note(1, 2), rig.stage().row_h());
+    rig.button(r.center(), true);
+    rig.wait(0.2);
+    let press = rig.held.as_ref().expect("held").press;
+    for up in 1..=3 {
+        rig.go(r.center() - Vec2::new(0.0, row * up as f32));
+        rig.wait(0.03);
+        let held = rig.held.clone().expect("still held");
+        assert_eq!(held.press, press, "the note started over");
+        let shifts: Vec<i32> = held.edits.expect("the hand's own").notes.iter().map(|n| n.shift_c).collect();
+        // Ten cents sharp as it was sung, and on a semitone at every step.
+        assert_eq!(shifts, [0, 0, up * 100 - 10, 0]);
+        let same = rig.held.clone();
+        rig.wait(0.1);
+        assert_eq!(rig.held, same);
+        assert_eq!(rig.writes(), 0, "a drag was written before it was let go");
+    }
+    rig.go(r.center());
+    rig.wait(0.03);
+    assert_eq!(rig.held.as_ref().expect("held").edits, None, "back where it was is the document's own");
+    rig.button(r.center(), false);
+    rig.clock += 1.0;
+
+    for (from, by) in [(r.center(), Vec2::new(60.0, 0.0)), (Pos2::new(r.right() - 1.0, r.center().y), Vec2::new(30.0, 0.0))] {
+        rig.button(from, true);
+        rig.wait(0.2);
+        rig.go(from + by);
+        rig.go(from + by * 1.5);
+        assert!(rig.panel().holds(), "nothing was dragged");
+        assert_eq!(rig.held.as_ref().expect("held through it").edits, None);
+        rig.key(Key::Escape);
+        rig.button(from, false);
+        rig.clock += 1.0;
+    }
+}
+
+/// **A note of the track behind sounds through its own track**, and so does
+/// one picked with Shift: neither press is the start of a gesture.
+#[test]
+fn a_note_is_heard_through_the_track_it_is_on() {
+    let mut rig = Rig::new(vec![four(), low()]);
+    rig.panel().set_axis(TrackId(700), Axis { top: 74.0, keys: 24.0 });
+    rig.frame(vec![]);
+    let behind = rig.note(2, 0).center();
+    assert_eq!(rig.panel().track, TrackId(700));
+    rig.button(behind, true);
+    rig.wait(0.2);
+    let held = rig.held.clone().expect("held");
+    assert_eq!((held.track, held.clip), (TrackId(701), 2));
+    rig.button(behind, false);
+    rig.clock += 1.0;
+    rig.mods = Modifiers::SHIFT;
+    rig.button(behind, true);
+    rig.wait(0.2);
+    assert_eq!(rig.held.as_ref().map(|h| h.clip), Some(2));
+    rig.button(behind, false);
+    assert!(rig.held.is_none());
+}
+
+/// **There is no way out of a hold that leaves it standing**, and none that
+/// brings it back while the button stays down.
+///
+/// Revert check, performed, one at a time: with the clip's track, the notes,
+/// the roll, the bypass, the window's own state, the focus or Escape not asked
+/// in `listen` and `act`, the row of that name is red.
+#[test]
+fn every_way_out_ends_a_hold_for_good() {
+    type Way = fn(&mut Rig);
+    let ways: [(&str, Way, Way); 9] = [
+        ("Escape", |r| r.key(Key::Escape), |_| {}),
+        ("the song rolling", |r| r.rolls = true, |r| r.rolls = false),
+        ("the focus gone", |r| r.focused = false, |r| r.focused = true),
+        ("a question over the window", |r| r.live = false, |r| r.live = true),
+        ("the Melody bypassed", |r| r.tracks[0].live = false, |r| r.tracks[0].live = true),
+        ("the track frozen", |r| r.tracks[0].frozen = true, |r| r.tracks[0].frozen = false),
+        // Another is left on the track, so the track is one to edit still.
+        ("the clip gone", |r| (r.arr.clips[0].lane, r.arr.clips[1].lane) = (9, 0), |r| (r.arr.clips[0].lane, r.arr.clips[1].lane) = (0, 1)),
+        ("the notes gone", |r| drop(r.heard.remove(&1)), |r| {
+            r.heard.insert(1, Heard { analysis: Some(four()), hearing: Hearing::Ready });
+        }),
+        ("the Melody taken off", |r| r.tracks.rotate_left(1), |r| r.tracks.rotate_left(1)),
+    ];
+    for by_key in [false, true] {
+        for (what, go, back) in ways {
+            let mut rig = Rig::new(vec![four(), low()]);
+            let at = rig.note(1, 1).center();
+            if by_key {
+                rig.click(at);
+                rig.key_is(Key::L, true);
+            } else {
+                rig.button(at, true);
+            }
+            rig.wait(0.2);
+            assert!(rig.held.is_some(), "{what}: nothing was held");
+            if what == "the Melody taken off" {
+                rig.tracks.remove(0);
+                rig.frame(vec![]);
+                assert!(rig.held.is_none(), "{what}: it still sounds");
+                continue;
+            }
+            go(&mut rig);
+            rig.frame(vec![]);
+            assert!(rig.held.is_none(), "{what}: it still sounds");
+            back(&mut rig);
+            assert!(!rig.wait(0.5), "{what}: it came back");
+            assert!(!rig.asked.contains(&Ask::Close), "{what}: and closed the window");
+        }
+    }
+    // Let go of past the window's edge.
+    let mut rig = Rig::new(vec![four()]);
+    let at = rig.note(1, 1).center();
+    rig.button(at, true);
+    rig.wait(0.2);
+    rig.button(Pos2::new(-400.0, 4000.0), false);
+    assert!(rig.held.is_none() && !rig.wait(0.5));
+    // And the window put away in the middle of it.
+    rig.button(at, true);
+    rig.wait(0.2);
+    let mut panel = rig.panel.take().expect("the window");
+    let _ = panel.close(&rig.song());
+    assert_eq!(panel.take_held(), None);
+}
+
+/// **The key hears the picked note for as long as it is down**, however often
+/// the keyboard repeats it, and the arrows are heard on it: what a hand that
+/// uses no pointer has, on the note the keyboard is on.
+#[test]
+fn the_key_holds_the_picked_note() {
+    let mut rig = Rig::new(vec![four()]);
+    rig.key_is(Key::L, true);
+    assert!(rig.held.is_none() && !rig.wait(0.3), "nothing is picked, so nothing is heard");
+    rig.key_is(Key::L, false);
+    let at = rig.note(1, 1).center();
+    rig.click(at);
+    rig.key_is(Key::L, true);
+    let first = rig.held.clone().expect("heard at once");
+    assert_eq!(first.clip, 1);
+    for _ in 0..5 {
+        rig.key_is(Key::L, true);
+        assert_eq!(rig.held.as_ref(), Some(&first), "a repeat started it over");
+    }
+    rig.key_is(Key::ArrowUp, true);
+    let up = rig.held.clone().expect("held");
+    assert_eq!((up.press, up.edits.expect("the arrow's").notes[1].shift_c), (first.press, 100));
+    rig.key_is(Key::ArrowUp, false);
+    rig.wait(0.1);
+    // Written, it is the document's own again, and the same press.
+    assert_eq!((rig.writes(), rig.edits(1).expect("written").notes[1].shift_c), (1, 100));
+    assert_eq!(rig.held.as_ref().map(|h| (h.press, h.edits.is_none())), Some((first.press, true)));
+    rig.key_is(Key::L, false);
+    assert!(rig.held.is_none() && !rig.wait(0.3));
+}
+
+/// **The note that sounds stands solid, and only while it does**: the window
+/// is told, rather than guessing from what it asked. Once it shows, nothing is
+/// drawn again for its sake.
+///
+/// Revert check, performed: with the mark painted from the press the note is
+/// solid before anything sounds, and nothing changes when it does.
+#[test]
+fn the_note_that_sounds_is_marked_and_the_window_rests() {
+    let mut rig = Rig::new(vec![four()]);
+    let r = rig.note(1, 1);
+    let fills = |rig: &Rig| -> Vec<Color32> {
+        let of = |s: &egui::Shape| match s {
+            egui::Shape::Rect(q) if q.rect.contains(r.center()) && q.rect.height() < r.height() * 1.5 && q.fill != Color32::TRANSPARENT => Some(q.fill),
+            _ => None,
+        };
+        rig.painted.iter().filter_map(|c| of(&c.shape)).collect()
+    };
+    rig.button(r.center(), true);
+    rig.wait(0.2);
+    let waiting = fills(&rig);
+    rig.sounding = Sounding::Press(rig.held.as_ref().expect("held").press);
+    rig.frame(vec![]);
+    let sounds = fills(&rig);
+    assert!(!waiting.is_empty() && sounds != waiting, "nothing shows that it sounds: {sounds:?}");
+    rig.frame(vec![]);
+    assert!(rig.rests > std::time::Duration::from_secs(1), "it draws itself again every {:?}", rig.rests);
+    rig.sounding = Sounding::Press(999);
+    rig.frame(vec![]);
+    assert_eq!(fills(&rig), waiting, "another press's sound marked this one");
+    rig.sounding = Sounding::Refused(rig.held.as_ref().expect("held").press, "A take is being recorded.".to_owned());
+    rig.frame(vec![]);
+    let says = |rig: &Rig| rig.painted.iter().any(|c| matches!(&c.shape, egui::Shape::Text(t) if t.galley.text().contains("being recorded")));
+    assert!(says(&rig), "why it is not heard is not said");
+    rig.button(r.center(), false);
+    rig.frame(vec![]);
+    assert!(!says(&rig));
 }
