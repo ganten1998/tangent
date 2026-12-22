@@ -1029,6 +1029,7 @@ fn a_render_never_waits_for_a_listening() {
         path: PathBuf::new(),
         source,
         sung,
+        waited: false,
     });
     for listens in [true, false] {
         if !listens {
@@ -1040,6 +1041,84 @@ fn a_render_never_waits_for_a_listening() {
             None => assert!(!listens),
         }
     }
+}
+
+/// **A worker matters as much as the job in its hands**: a clip somebody has
+/// just changed is waited for, and a listening, or a render a project opening
+/// asked for, is not. Asked of the system by the worker itself.
+/// Undone (the class not set job by job), the clip that was changed is
+/// rendered at the class the worker was started with.
+#[test]
+#[cfg(target_os = "macos")]
+fn a_worker_is_of_its_jobs_class() {
+    let source = Arc::new(Clip { samples: vec![0.0; 8], rate: RATE, source: PathBuf::new() });
+    let heard = Arc::new(Listened {
+        analysis: Arc::new(Analysis::empty(RATE, 4, 0)),
+        range: Range::Voice,
+        drifts: Drifts::default(),
+    });
+    let render = |waited: bool| {
+        let plan = Plan { pitch: Vec::new(), anchors: vec![plan::TimeAnchor { src: 0, dst: 1 }] };
+        let sung = Sung::new(&heard, plan, &Arc::default()).expect("an edit");
+        sung.stop.store(true, Ordering::Relaxed);
+        Job::Render {
+            key: (PathBuf::new(), 0, String::new()),
+            clip: on_take(0.0),
+            path: PathBuf::new(),
+            source: Arc::clone(&source),
+            sung,
+            waited,
+        }
+    };
+    let hear = Job::Listen {
+        ear: (PathBuf::new(), Range::Voice),
+        source: Arc::clone(&source),
+        known: None,
+        shelf: None,
+        edited: Vec::new(),
+        stop: Arc::new(AtomicBool::new(true)),
+    };
+    let (mut crew, wake) = (Crew::default(), egui::Context::default());
+    for (job, now) in [(render(true), true), (render(false), false), (hear, false), (render(true), true)] {
+        crew.hand(job, now, &wake);
+    }
+    let until = Instant::now() + Duration::from_secs(30);
+    while locked(&crew.board.was).len() < 4 && Instant::now() < until {
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    let was = locked(&crew.board.was).clone();
+    let of = |class| was.iter().filter(|(job, _)| *job == class).count();
+    assert_eq!((of(Class::UserInitiated), of(Class::Utility)), (2, 2), "{was:?}");
+    assert!(was.iter().all(|(job, worker)| *worker == Some(*job)), "{was:?}");
+}
+
+/// **A listening the window stands still for is hurried**, by the worker that
+/// has it: begun for nobody in particular, it would leave the window waiting
+/// on the slower cores.
+/// Undone (the desk not saying that it waits), the worker stays where it was.
+#[test]
+#[cfg(target_os = "macos")]
+fn a_listening_the_desk_waits_for_is_hurried() {
+    let source = Arc::new(Clip { samples: vec![0.0; 8], rate: RATE, source: PathBuf::new() });
+    let ear: EarKey = (PathBuf::from("take"), Range::Voice);
+    let crew = Crew::default();
+    let (board, answered) = (Arc::clone(&crew.board), (ear.clone(), Arc::clone(&source)));
+    let worker = background::spawn("a worker", Class::Utility, move || {
+        let before = background::own_class();
+        let until = Instant::now() + Duration::from_secs(5);
+        while background::own_class() == before && Instant::now() < until {
+            board.hurry();
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        let after = background::own_class();
+        let (ear, source) = answered;
+        board.post(Done::Listened { ear, sound: Sound::of(&source), heard: Err(String::new()), learned: HashMap::new() });
+        (before, after)
+    });
+    let _ = crew.answer(&ear, &source);
+    let seen = worker.expect("a thread").join().expect("its answer");
+    assert_eq!(seen, (Some(Class::Utility), Some(Class::UserInitiated)));
+    assert!(!crew.board.pressed.load(Ordering::Relaxed), "the hurry outlived the wait");
 }
 
 /// **A render nobody wants any more is dropped where it stands**: no region of
@@ -1063,7 +1142,7 @@ fn a_render_called_off_makes_nothing() {
     let mut renders = HashMap::new();
     let left = stretched_clip_audio(&clip, Arc::clone(&source), &path, &mut renders, Some(&sung));
     assert_eq!(left.frames(), source.frames(), "it was stretched for nobody");
-    let job = Job::Render { key: (path.clone(), 0, String::new()), clip, path, source, sung };
+    let job = Job::Render { key: (path.clone(), 0, String::new()), clip, path, source, sung, waited: true };
     assert!(matches!(work(job), Some(Done::Rendered { audio: None, failed: None, .. })));
     assert_eq!(desk.made(), made);
 }

@@ -42,6 +42,7 @@ use tangent_record::audio::{
     self, ClockTap, FrameCursor, InputSelection, InputStream, LevelTracker, Meters as AudioMeters,
     Timebase,
 };
+use tangent_record::background::{self, Class};
 use tangent_record::camera;
 use tangent_record::clock::{Nanos, RateFit, SourceClock, Timeline, MIDIR_SCALE_NS};
 use tangent_record::smf::{Captured, MidiTake};
@@ -914,9 +915,8 @@ impl Audio {
             silence: vec![0.0; channels * 1024],
         };
         let alive = Arc::clone(&running);
-        let thread = std::thread::Builder::new()
-            .name("tangent-writer".into())
-            .spawn(move || {
+        let thread =
+            background::spawn("tangent-writer", Class::UserInitiated, move || {
                 while alive.load(Ordering::Relaxed) {
                     match cmd_rx.try_recv() {
                         Ok(Cmd::Start(args)) => {
@@ -3858,7 +3858,7 @@ mod tests {
     fn the_input_writer_also_keeps_the_newest_tap_on_the_way_out() {
         let src = include_str!("record.rs");
         let body = src
-            .rsplit_once(".name(\"tangent-writer\".into())")
+            .rsplit_once("background::spawn(\"tangent-writer\",")
             .and_then(|(_, rest)| rest.split_once(".map_err("))
             .map(|(body, _)| body)
             .expect("the input writer's thread is spawned in Audio::open");
@@ -4737,9 +4737,8 @@ impl PluginAudio {
         let alive = Arc::clone(&running);
         let meters_for_thread = Arc::clone(&meters);
 
-        let thread = std::thread::Builder::new()
-            .name("tangent-instrument-writer".into())
-            .spawn(move || {
+        let thread =
+            background::spawn("tangent-instrument-writer", Class::UserInitiated, move || {
                 let mut w = PluginWriter {
                     tap: Some(tap),
                     timebase,

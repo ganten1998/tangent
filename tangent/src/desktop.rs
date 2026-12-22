@@ -9991,7 +9991,10 @@ impl DesktopApp {
                         let reference =
                             self.ir.reference.as_ref().map(|r| r.capture.clone());
                         let (tx, rx) = mpsc::channel();
-                        std::thread::spawn(move || {
+                        // A thread that will not start drops the sender,
+                        // which is the failure read below.
+                        let quietly = tangent_record::background::Class::Utility;
+                        let _ = tangent_record::background::spawn("tangent-ir", quietly, move || {
                             let _ = tx.send(process_ir_capture(
                                 &capture, &p.sweep, reference.as_deref(), p.pre, p.rate,
                                 p.f1, p.f2, p.duration,
@@ -24505,9 +24508,11 @@ impl DecodePool {
             let done = self.done_tx.clone();
             let decoder = Arc::clone(&self.decoder);
             let wake = wake.clone();
-            let spawned = std::thread::Builder::new()
-                .name(format!("tangent-decode-{n}"))
-                .spawn(move || loop {
+            // Quietly: a project's worth of these runs for seconds while
+            // somebody may already be playing over it.
+            let quietly = tangent_record::background::Class::Utility;
+            let spawned =
+                tangent_record::background::spawn(format!("tangent-decode-{n}"), quietly, move || loop {
                     // The lock is held only for the `recv`, never for the
                     // decode, so the others keep taking jobs while this
                     // one works. A poisoned lock (a worker died holding it)
@@ -27481,6 +27486,30 @@ mod tests {
             assert_eq!(done.rate, 48_000);
         }
         assert!(pool.working_on().is_some(), "the cover has a name to show");
+    }
+
+    /// **The crew works quietly**: a project's decodes run while somebody may
+    /// be playing over them, so each worker says that nobody is waiting on
+    /// it. Asked of the system from inside the decode. Without the class the
+    /// answer is `None`.
+    #[test]
+    #[cfg(target_os = "macos")]
+    fn the_pool_decodes_quietly() {
+        use tangent_record::background::{own_class, Class};
+        let seen: Arc<Mutex<Vec<Option<Class>>>> = Arc::default();
+        let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let (inner, noted) = (counting_decoder(calls), Arc::clone(&seen));
+        let asked = move |path: &std::path::Path, rate: u32| {
+            noted.lock().expect("the list").push(own_class());
+            inner(path, rate)
+        };
+        let mut pool = DecodePool::with_decoder(2, Arc::new(asked));
+        let ctx = egui::Context::default();
+        for i in 0..4 {
+            pool.submit(Warm::Clip(std::path::PathBuf::from(format!("/takes/{i}.wav"))), Work::Decode, 48_000, &ctx);
+        }
+        assert_eq!(drain_until(&mut pool, 48_000, 4).len(), 4);
+        assert_eq!(*seen.lock().expect("the list"), [Some(Class::Utility); 4]);
     }
 
     /// **A result from another generation or another rate is dropped on

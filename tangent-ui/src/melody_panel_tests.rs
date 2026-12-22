@@ -1038,7 +1038,8 @@ fn the_wheel_zooms_about_the_playhead_and_walks_the_pitches() {
 /// stand still for them: until then the plan is without it.
 ///
 /// Revert check, performed: with the finished drifts thrown away, the plan
-/// never got its flattened curve.
+/// never got its flattened curve. Without the call to [`QUIETLY`] nobody says
+/// the thread may wait.
 #[test]
 fn the_drifts_come_from_beside_the_window() {
     let spec = VoiceSpec::new(RATE).note(SynthNote::new(6000.0, 1.5).drift(60.0).vibrato(Vibrato::new(5.5, 40.0)));
@@ -1046,7 +1047,15 @@ fn the_drifts_come_from_beside_the_window() {
     let mut doc = melody::doc(&rig.arr);
     doc.tracks.insert(TrackId(700).to_string(), TrackMacros { correct: 1.0, ..TrackMacros::default() });
     melody::set_doc(&mut rig.arr, &doc);
+    // Said on the thread that does the work, by its own name.
+    static SAID: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+    let _ = QUIETLY.set(|| {
+        let name = std::thread::current().name().unwrap_or_default().to_owned();
+        SAID.lock().expect("the list").push(name);
+    });
     rig.warm();
+    let said = SAID.lock().expect("the list").clone();
+    assert!(!said.is_empty() && said.iter().all(|n| n == "melody drifts"), "who said it may wait: {said:?}");
     assert!(!rig.panel().scenes[&1].plan.pitch.is_empty(), "the drift is not flattened");
     let clip = &rig.arr.clips[0];
     let a = rig.heard[&1].analysis.clone().expect("notes");

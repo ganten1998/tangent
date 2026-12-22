@@ -39,6 +39,7 @@
 //! silence so the sound stays where it was played; sliding later samples
 //! earlier would drift the take against its own MIDI file.
 
+use crate::background::{self, Class};
 use crate::clock::Nanos;
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -244,7 +245,7 @@ impl Encoder {
         // replaced, and the second take would carry the first's opening.
         let _ = std::fs::remove_file(&tmp);
 
-        let child = crate::proc::command(program())
+        let child = background::command(program())
             .args(["-hide_banner", "-loglevel", "error", "-y"])
             .args(["-f", "rawvideo", "-pixel_format", "bgra"])
             .args(["-video_size", &format!("{}x{}", spec.width, spec.height)])
@@ -267,9 +268,9 @@ impl Encoder {
         let (tx, rx) = sync_channel::<Frame>(QUEUE);
         // The writer owns the pipe for the whole take. It ends when the
         // channel closes, which `finish` does by dropping the sender.
-        let writer = std::thread::Builder::new()
-            .name("tangent-encode".into())
-            .spawn(move || {
+        // It runs for as long as the take does, and behind it.
+        let writer =
+            background::spawn("tangent-encode", Class::Utility, move || {
                 let mut alive = true;
                 // The last picture written, kept so a gap can be filled with
                 // it. One buffer, reused: the padding costs no allocation and
@@ -601,7 +602,7 @@ impl Encoder {
     /// expensive work happens once, while the take runs, and this pass is a
     /// container rewrite plus an AAC encode of the audio.
     fn mux(video: &Path, sink: &AudioSink, out: &Path) -> Result<(), String> {
-        let status = crate::proc::command(program())
+        let status = background::command(program())
             .args(["-hide_banner", "-loglevel", "error", "-y"])
             .args(["-i"])
             .arg(video)
