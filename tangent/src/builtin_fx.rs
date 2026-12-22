@@ -1838,6 +1838,27 @@ impl BuiltinUnit {
         }
     }
 
+    /// **A knob turned while the unit is out of circuit** is taken all the
+    /// same, and is there at once when the unit comes back: nobody can hear
+    /// it travel. These points come once, so one dropped here was a knob
+    /// that stood in one place on the panel and played from another.
+    pub fn apply_unheard(&mut self, points: &[tangent_host::ParamPoint]) {
+        if points.is_empty() {
+            return;
+        }
+        self.apply(points);
+        match self {
+            BuiltinUnit::Comp(u) => u.knobs.settle(),
+            BuiltinUnit::Drive(u) => u.knobs.settle(),
+            BuiltinUnit::Trem(u) => u.knobs.settle(),
+            BuiltinUnit::Chorus(u) => u.knobs.settle(),
+            BuiltinUnit::Echo(u) => u.knobs.settle(),
+            BuiltinUnit::Plate(u) => u.knobs.settle(),
+            BuiltinUnit::Wah(u) => u.knobs.settle(),
+            _ => {}
+        }
+    }
+
     /// The channel in, the channel out — the planar contract `run_rack`
     /// already holds every effect to. Whatever `out` held before is
     /// overwritten for `frames`; channels past what either side carries are
@@ -2007,7 +2028,10 @@ impl BuiltinUnit {
             BuiltinUnit::Imager(u) => u.kernel.clear(),
             // The tape, and the dry line its bypass keeps.
             BuiltinUnit::Tape(u) => u.clear(),
-            BuiltinUnit::Comp(u) => u.kernel.clear(),
+            BuiltinUnit::Comp(u) => {
+                u.kernel.clear();
+                u.knobs.settle();
+            }
             // The denoise's clear keeps what was LEARNED — its kernel
             // documents "forget what was playing, keep the thresholds",
             // which is exactly what a restored preset needs from the
@@ -2025,12 +2049,30 @@ impl BuiltinUnit {
                 u.kernel.clear();
                 u.dry.clear();
             }
-            BuiltinUnit::Drive(u) => u.kernel.clear(),
-            BuiltinUnit::Trem(u) => u.kernel.clear(),
-            BuiltinUnit::Chorus(u) => u.kernel.clear(),
-            BuiltinUnit::Echo(u) => u.kernel.clear(),
-            BuiltinUnit::Plate(u) => u.kernel.clear(),
-            BuiltinUnit::Wah(u) => u.kernel.clear(),
+            BuiltinUnit::Drive(u) => {
+                u.kernel.clear();
+                u.knobs.settle();
+            }
+            BuiltinUnit::Trem(u) => {
+                u.kernel.clear();
+                u.knobs.settle();
+            }
+            BuiltinUnit::Chorus(u) => {
+                u.kernel.clear();
+                u.knobs.settle();
+            }
+            BuiltinUnit::Echo(u) => {
+                u.kernel.clear();
+                u.knobs.settle();
+            }
+            BuiltinUnit::Plate(u) => {
+                u.kernel.clear();
+                u.knobs.settle();
+            }
+            BuiltinUnit::Wah(u) => {
+                u.kernel.clear();
+                u.knobs.settle();
+            }
             // And the convolver's clear keeps the IR itself: tails go, the
             // loaded filter stays, the same knowledge-vs-signal split.
             BuiltinUnit::Ir(u) => {
@@ -2116,6 +2158,84 @@ fn washed(spec: &ParamSpec, value: f32) -> f32 {
         value.clamp(0.0, 1.0)
     } else {
         spec.default
+    }
+}
+
+/// How many frames a pedal's knob takes to where it was put: ten
+/// milliseconds at 48 kHz, the time a bay's own switch takes.
+const TRAVEL_FRAMES: u32 = 480;
+
+/// **A pedal's knobs, on their way.** Its kernel reads each dial once a call,
+/// so a dial that jumped (a preset landing, an undo, a double-click back to
+/// rest) was a step in the middle of a wave, and it ticked under a held note
+/// on every knob that scales the signal. A knob goes over
+/// [`TRAVEL_FRAMES`] instead, a call to the frame: steps of eight frames were
+/// still a staircase somebody could hear. At rest the whole block is one call
+/// at the knobs' own values, exactly as it was before there was any travel.
+struct Knobs<P, const N: usize> {
+    params: P,
+    put: fn(&mut P, usize, f32),
+    at: [f32; N],
+    to: [f32; N],
+    left: u32,
+}
+
+impl<P: Default, const N: usize> Knobs<P, N> {
+    fn new(specs: &[ParamSpec], put: fn(&mut P, usize, f32)) -> Self {
+        debug_assert_eq!(specs.len(), N, "a pedal's table and its knobs are the same length");
+        let rest = std::array::from_fn(|i| specs.get(i).map_or(0.0, |s| s.default));
+        let mut knobs = Self { params: P::default(), put, at: rest, to: rest, left: 0 };
+        knobs.settle();
+        knobs
+    }
+
+    /// Ask for a knob somewhere. An id past the table moves nothing.
+    fn set(&mut self, specs: &[ParamSpec], id: u32, value: f32) {
+        let id = id as usize;
+        let (Some(spec), Some(to)) = (specs.get(id), self.to.get_mut(id)) else {
+            return;
+        };
+        let v = washed(spec, value);
+        if *to != v {
+            *to = v;
+            self.left = TRAVEL_FRAMES;
+        }
+    }
+
+    /// Every knob where it was asked to be, at once: a unit that has just
+    /// been built, or one nobody can hear.
+    fn settle(&mut self) {
+        self.at = self.to;
+        self.left = 0;
+        self.write();
+    }
+
+    fn write(&mut self) {
+        for (i, v) in self.at.iter().enumerate() {
+            (self.put)(&mut self.params, i, *v);
+        }
+    }
+
+    /// `frames` in as many calls as the travel needs: where each starts, how
+    /// many it is, and the dials it runs at.
+    fn run(&mut self, frames: usize, mut call: impl FnMut(usize, usize, &P)) {
+        let mut done = 0;
+        while done < frames {
+            let mut n = frames - done;
+            if self.left > 0 {
+                n = 1;
+                for (at, to) in self.at.iter_mut().zip(self.to) {
+                    *at += (to - *at) / self.left as f32;
+                }
+                self.left -= 1;
+                if self.left == 0 {
+                    self.at = self.to;
+                }
+                self.write();
+            }
+            call(done, n, &self.params);
+            done += n;
+        }
     }
 }
 
@@ -2504,7 +2624,7 @@ pub(crate) fn tape_params_of(values: &[f32]) -> crate::units::tape::TapeParams {
 
 pub struct CompUnit {
     kernel: crate::units::comp::Comp,
-    params: crate::units::comp::CompParams,
+    knobs: Knobs<crate::units::comp::CompParams, 7>,
     scratch: Vec<f32>,
     /// The key's own interleave scratch, beside the main one: the kernel
     /// wants both signals interleaved and aligned chunk for chunk, and
@@ -2517,36 +2637,36 @@ impl CompUnit {
     fn new(sample_rate: f32) -> Self {
         Self {
             kernel: crate::units::comp::Comp::new(sample_rate),
-            params: crate::units::comp::CompParams::default(),
+            knobs: Knobs::new(&COMP_FACE_PARAMS, Self::put),
             scratch: vec![0.0; SCRATCH_FRAMES * 2],
             key_scratch: vec![0.0; SCRATCH_FRAMES * 2],
         }
     }
 
     fn set_param(&mut self, id: u32, value: f32) {
-        let Some(spec) = COMP_FACE_PARAMS.get(id as usize) else {
-            return;
-        };
-        let v = washed(spec, value);
+        self.knobs.set(&COMP_FACE_PARAMS, id, value);
+    }
+
+    fn put(p: &mut crate::units::comp::CompParams, id: usize, v: f32) {
         match id {
-            0 => self.params.threshold = v,
-            1 => self.params.ratio = v,
-            2 => self.params.attack = v,
-            3 => self.params.release = v,
-            4 => self.params.makeup = v,
-            5 => self.params.mix = v,
-            _ => self.params.key_hpf = v,
+            0 => p.threshold = v,
+            1 => p.ratio = v,
+            2 => p.attack = v,
+            3 => p.release = v,
+            4 => p.makeup = v,
+            5 => p.mix = v,
+            _ => p.key_hpf = v,
         }
     }
 
     fn process(&mut self, input: &[Vec<f32>], frames: usize, out: &mut [Vec<f32>]) {
-        let (kernel, params) = (&mut self.kernel, &self.params);
+        let (kernel, knobs) = (&mut self.kernel, &mut self.knobs);
         run_planar(&mut self.scratch, input, frames, out, |buf, n| {
             // No key on THIS call — the unkeyed passes (a send
             // destination's second run, for one) come through here, and the
             // detector honestly follows the main signal on them. The keyed
             // path is `process_keyed` below.
-            kernel.process(buf, n, 2, params, None);
+            knobs.run(n, |at, n, params| kernel.process(&mut buf[at * 2..], n, 2, params, None));
         });
     }
 
@@ -2589,13 +2709,11 @@ impl CompUnit {
                 self.key_scratch[f * 2] = kl;
                 self.key_scratch[f * 2 + 1] = kr;
             }
-            self.kernel.process(
-                &mut self.scratch[..n * 2],
-                n,
-                2,
-                &self.params,
-                Some(&self.key_scratch[..n * 2]),
-            );
+            let (kernel, buf, key) = (&mut self.kernel, &mut self.scratch, &self.key_scratch);
+            self.knobs.run(n, |at, n, params| {
+                let span = at * 2..(at + n) * 2;
+                kernel.process(&mut buf[span.clone()], n, 2, params, Some(&key[span]));
+            });
             for f in 0..n {
                 if let Some(d) = out[0].get_mut(done + f) {
                     *d = self.scratch[f * 2];
@@ -2823,7 +2941,7 @@ impl AmpUnit {
 
 pub struct DriveUnit {
     kernel: crate::units::drive::Drive,
-    params: crate::units::drive::DriveParams,
+    knobs: Knobs<crate::units::drive::DriveParams, 4>,
     scratch: Vec<f32>,
 }
 
@@ -2831,28 +2949,28 @@ impl DriveUnit {
     fn new(sample_rate: f32) -> Self {
         Self {
             kernel: crate::units::drive::Drive::new(sample_rate),
-            params: crate::units::drive::DriveParams::default(),
+            knobs: Knobs::new(&DRIVE_FACE_PARAMS, Self::put),
             scratch: vec![0.0; SCRATCH_FRAMES * 2],
         }
     }
 
     fn set_param(&mut self, id: u32, value: f32) {
-        let Some(spec) = DRIVE_FACE_PARAMS.get(id as usize) else {
-            return;
-        };
-        let v = washed(spec, value);
+        self.knobs.set(&DRIVE_FACE_PARAMS, id, value);
+    }
+
+    fn put(p: &mut crate::units::drive::DriveParams, id: usize, v: f32) {
         match id {
-            0 => self.params.drive = v,
-            1 => self.params.tone = v,
-            2 => self.params.level = v,
-            _ => self.params.symmetry = v,
+            0 => p.drive = v,
+            1 => p.tone = v,
+            2 => p.level = v,
+            _ => p.symmetry = v,
         }
     }
 
     fn process(&mut self, input: &[Vec<f32>], frames: usize, out: &mut [Vec<f32>]) {
-        let (kernel, params) = (&mut self.kernel, &self.params);
+        let (kernel, knobs) = (&mut self.kernel, &mut self.knobs);
         run_planar(&mut self.scratch, input, frames, out, |buf, n| {
-            kernel.process(buf, n, 2, params);
+            knobs.run(n, |at, n, params| kernel.process(&mut buf[at * 2..], n, 2, params));
         });
     }
 }
@@ -2861,7 +2979,7 @@ impl DriveUnit {
 
 pub struct TremUnit {
     kernel: crate::units::trem::Trem,
-    params: crate::units::trem::TremParams,
+    knobs: Knobs<crate::units::trem::TremParams, 3>,
     scratch: Vec<f32>,
 }
 
@@ -2869,27 +2987,27 @@ impl TremUnit {
     fn new(sample_rate: f32) -> Self {
         Self {
             kernel: crate::units::trem::Trem::new(sample_rate),
-            params: crate::units::trem::TremParams::default(),
+            knobs: Knobs::new(&TREM_FACE_PARAMS, Self::put),
             scratch: vec![0.0; SCRATCH_FRAMES * 2],
         }
     }
 
     fn set_param(&mut self, id: u32, value: f32) {
-        let Some(spec) = TREM_FACE_PARAMS.get(id as usize) else {
-            return;
-        };
-        let v = washed(spec, value);
+        self.knobs.set(&TREM_FACE_PARAMS, id, value);
+    }
+
+    fn put(p: &mut crate::units::trem::TremParams, id: usize, v: f32) {
         match id {
-            0 => self.params.speed = v,
-            1 => self.params.depth = v,
-            _ => self.params.stereo = v,
+            0 => p.speed = v,
+            1 => p.depth = v,
+            _ => p.stereo = v,
         }
     }
 
     fn process(&mut self, input: &[Vec<f32>], frames: usize, out: &mut [Vec<f32>]) {
-        let (kernel, params) = (&mut self.kernel, &self.params);
+        let (kernel, knobs) = (&mut self.kernel, &mut self.knobs);
         run_planar(&mut self.scratch, input, frames, out, |buf, n| {
-            kernel.process(buf, n, 2, params);
+            knobs.run(n, |at, n, params| kernel.process(&mut buf[at * 2..], n, 2, params));
         });
     }
 }
@@ -2949,7 +3067,7 @@ impl BitcrushUnit {
 
 pub struct ChorusUnit {
     kernel: crate::units::chorus::Chorus,
-    params: crate::units::chorus::ChorusParams,
+    knobs: Knobs<crate::units::chorus::ChorusParams, 5>,
     scratch: Vec<f32>,
 }
 
@@ -2957,29 +3075,29 @@ impl ChorusUnit {
     fn new(sample_rate: f32) -> Self {
         Self {
             kernel: crate::units::chorus::Chorus::new(sample_rate),
-            params: crate::units::chorus::ChorusParams::default(),
+            knobs: Knobs::new(&CHORUS_FACE_PARAMS, Self::put),
             scratch: vec![0.0; SCRATCH_FRAMES * 2],
         }
     }
 
     fn set_param(&mut self, id: u32, value: f32) {
-        let Some(spec) = CHORUS_FACE_PARAMS.get(id as usize) else {
-            return;
-        };
-        let v = washed(spec, value);
+        self.knobs.set(&CHORUS_FACE_PARAMS, id, value);
+    }
+
+    fn put(p: &mut crate::units::chorus::ChorusParams, id: usize, v: f32) {
         match id {
-            0 => self.params.rate = v,
-            1 => self.params.depth = v,
-            2 => self.params.width = v,
-            3 => self.params.tone = v,
-            _ => self.params.mix = v,
+            0 => p.rate = v,
+            1 => p.depth = v,
+            2 => p.width = v,
+            3 => p.tone = v,
+            _ => p.mix = v,
         }
     }
 
     fn process(&mut self, input: &[Vec<f32>], frames: usize, out: &mut [Vec<f32>]) {
-        let (kernel, params) = (&mut self.kernel, &self.params);
+        let (kernel, knobs) = (&mut self.kernel, &mut self.knobs);
         run_planar(&mut self.scratch, input, frames, out, |buf, n| {
-            kernel.process(buf, n, 2, params);
+            knobs.run(n, |at, n, params| kernel.process(&mut buf[at * 2..], n, 2, params));
         });
     }
 }
@@ -2988,7 +3106,7 @@ impl ChorusUnit {
 
 pub struct EchoUnit {
     kernel: crate::units::echo::Echo,
-    params: crate::units::echo::EchoParams,
+    knobs: Knobs<crate::units::echo::EchoParams, 4>,
     scratch: Vec<f32>,
 }
 
@@ -2996,28 +3114,28 @@ impl EchoUnit {
     fn new(sample_rate: f32) -> Self {
         Self {
             kernel: crate::units::echo::Echo::new(sample_rate),
-            params: crate::units::echo::EchoParams::default(),
+            knobs: Knobs::new(&ECHO_FACE_PARAMS, Self::put),
             scratch: vec![0.0; SCRATCH_FRAMES * 2],
         }
     }
 
     fn set_param(&mut self, id: u32, value: f32) {
-        let Some(spec) = ECHO_FACE_PARAMS.get(id as usize) else {
-            return;
-        };
-        let v = washed(spec, value);
+        self.knobs.set(&ECHO_FACE_PARAMS, id, value);
+    }
+
+    fn put(p: &mut crate::units::echo::EchoParams, id: usize, v: f32) {
         match id {
-            0 => self.params.time = v,
-            1 => self.params.feedback = v,
-            2 => self.params.tone = v,
-            _ => self.params.mix = v,
+            0 => p.time = v,
+            1 => p.feedback = v,
+            2 => p.tone = v,
+            _ => p.mix = v,
         }
     }
 
     fn process(&mut self, input: &[Vec<f32>], frames: usize, out: &mut [Vec<f32>]) {
-        let (kernel, params) = (&mut self.kernel, &self.params);
+        let (kernel, knobs) = (&mut self.kernel, &mut self.knobs);
         run_planar(&mut self.scratch, input, frames, out, |buf, n| {
-            kernel.process(buf, n, 2, params);
+            knobs.run(n, |at, n, params| kernel.process(&mut buf[at * 2..], n, 2, params));
         });
     }
 }
@@ -3026,7 +3144,7 @@ impl EchoUnit {
 
 pub struct PlateUnit {
     kernel: crate::units::plate::Plate,
-    params: crate::units::plate::PlateParams,
+    knobs: Knobs<crate::units::plate::PlateParams, 4>,
     scratch: Vec<f32>,
 }
 
@@ -3034,28 +3152,28 @@ impl PlateUnit {
     fn new(sample_rate: f32) -> Self {
         Self {
             kernel: crate::units::plate::Plate::new(sample_rate),
-            params: crate::units::plate::PlateParams::default(),
+            knobs: Knobs::new(&PLATE_FACE_PARAMS, Self::put),
             scratch: vec![0.0; SCRATCH_FRAMES * 2],
         }
     }
 
     fn set_param(&mut self, id: u32, value: f32) {
-        let Some(spec) = PLATE_FACE_PARAMS.get(id as usize) else {
-            return;
-        };
-        let v = washed(spec, value);
+        self.knobs.set(&PLATE_FACE_PARAMS, id, value);
+    }
+
+    fn put(p: &mut crate::units::plate::PlateParams, id: usize, v: f32) {
         match id {
-            0 => self.params.decay = v,
-            1 => self.params.predelay = v,
-            2 => self.params.width = v,
-            _ => self.params.mix = v,
+            0 => p.decay = v,
+            1 => p.predelay = v,
+            2 => p.width = v,
+            _ => p.mix = v,
         }
     }
 
     fn process(&mut self, input: &[Vec<f32>], frames: usize, out: &mut [Vec<f32>]) {
-        let (kernel, params) = (&mut self.kernel, &self.params);
+        let (kernel, knobs) = (&mut self.kernel, &mut self.knobs);
         run_planar(&mut self.scratch, input, frames, out, |buf, n| {
-            kernel.process(buf, n, 2, params);
+            knobs.run(n, |at, n, params| kernel.process(&mut buf[at * 2..], n, 2, params));
         });
     }
 }
@@ -3064,7 +3182,7 @@ impl PlateUnit {
 
 pub struct WahUnit {
     kernel: crate::units::wah::Wah,
-    params: crate::units::wah::WahParams,
+    knobs: Knobs<crate::units::wah::WahParams, 4>,
     scratch: Vec<f32>,
 }
 
@@ -3072,28 +3190,28 @@ impl WahUnit {
     fn new(sample_rate: f32) -> Self {
         Self {
             kernel: crate::units::wah::Wah::new(sample_rate),
-            params: crate::units::wah::WahParams::default(),
+            knobs: Knobs::new(&WAH_FACE_PARAMS, Self::put),
             scratch: vec![0.0; SCRATCH_FRAMES * 2],
         }
     }
 
     fn set_param(&mut self, id: u32, value: f32) {
-        let Some(spec) = WAH_FACE_PARAMS.get(id as usize) else {
-            return;
-        };
-        let v = washed(spec, value);
+        self.knobs.set(&WAH_FACE_PARAMS, id, value);
+    }
+
+    fn put(p: &mut crate::units::wah::WahParams, id: usize, v: f32) {
         match id {
-            0 => self.params.sens = v,
-            1 => self.params.base = v,
-            2 => self.params.q = v,
-            _ => self.params.mix = v,
+            0 => p.sens = v,
+            1 => p.base = v,
+            2 => p.q = v,
+            _ => p.mix = v,
         }
     }
 
     fn process(&mut self, input: &[Vec<f32>], frames: usize, out: &mut [Vec<f32>]) {
-        let (kernel, params) = (&mut self.kernel, &self.params);
+        let (kernel, knobs) = (&mut self.kernel, &mut self.knobs);
         run_planar(&mut self.scratch, input, frames, out, |buf, n| {
-            kernel.process(buf, n, 2, params);
+            knobs.run(n, |at, n, params| kernel.process(&mut buf[at * 2..], n, 2, params));
         });
     }
 }
@@ -3787,6 +3905,56 @@ mod tests {
             for (s, d) in src.iter().zip(dst) {
                 assert_eq!(s.to_bits(), d.to_bits(), "{s} came out {d}");
             }
+        }
+    }
+
+    /// **A pedal's knob put somewhere else under a held note does not tick**:
+    /// the sharpest corner in the wave while it goes is of the size of the
+    /// ones the note has anyway. Every knob that scales what is playing,
+    /// turned half its travel in one edit, as a preset turns it. With the
+    /// jump going to the kernel whole, as it did, these made corners from
+    /// 19 to 975 times the note's own (the makeup), and now only the makeup
+    /// passes twice, at six.
+    #[test]
+    fn a_pedals_knob_jumps_under_a_held_note_without_a_tick() {
+        for (path, knob, from, to) in [
+            (COMP_PATH, "makeup", 0.3, 0.8),
+            (WAH_PATH, "base", 0.2, 0.7),
+            (WAH_PATH, "q", 0.2, 0.7),
+            (WAH_PATH, "mix", 1.0, 0.5),
+            (DRIVE_PATH, "level", 0.4, 0.9),
+            (CHORUS_PATH, "mix", 1.0, 0.5),
+            (TREM_PATH, "depth", 0.3, 0.8),
+            (ECHO_PATH, "mix", 0.9, 0.4),
+            (PLATE_PATH, "decay", 0.3, 0.8),
+            (PLATE_PATH, "mix", 0.9, 0.4),
+        ] {
+            let spec = spec_for(path).expect("a pedal");
+            let at = spec.params.iter().position(|p| p.symbol == knob).expect("its knob");
+            let mut values = spec.defaults();
+            values[at] = from;
+            let mut unit = spec.create(48_000.0, &values);
+            const BLOCK: usize = 256;
+            const JUMP: usize = 200;
+            let mut got = Vec::new();
+            for n in 0..JUMP + 200 {
+                let ch: Vec<f32> = (0..BLOCK)
+                    .map(|f| 0.2 * (std::f64::consts::TAU * 220.0 * (n * BLOCK + f) as f64 / 48_000.0).sin() as f32)
+                    .collect();
+                let mut out = vec![vec![0.0f32; BLOCK]; 2];
+                if n == JUMP {
+                    unit.set_param(spec.params[at].id, to);
+                }
+                unit.process(&[ch.clone(), ch], BLOCK, &mut out);
+                got.extend_from_slice(&out[0]);
+            }
+            let corner = |r: std::ops::Range<usize>| {
+                got[r].windows(3).map(|w| (w[0] - 2.0 * w[1] + w[2]).abs()).fold(0.0f32, f32::max)
+            };
+            let jump = JUMP * BLOCK;
+            let rest = corner(jump - 12_000..jump - 8).max(corner(jump + 24_000..got.len()));
+            let there = corner(jump - 8..jump + 960);
+            assert!(there < rest * 8.0, "{path} {knob} ticked: {:.1} times the note's own corner", there / rest);
         }
     }
 

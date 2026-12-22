@@ -12866,6 +12866,7 @@ fn run_rack(
             // delay opts in with one arm in that function, or its lane plays
             // early while it is out, because its figure stays in the graph.
             if let Backend::Builtin(u) = &mut p.backend {
+                u.apply_unheard(params.get(bay).copied().unwrap_or(&[]));
                 if u.keeps_its_delay_when_bypassed() {
                     u.bypassed(planar, frames, out);
                     // And its figure, which only this path works out while
@@ -41876,6 +41877,41 @@ mod tests {
         let step = all.windows(2).map(|w| (w[1] - w[0]).abs()).fold(0.0f32, f32::max);
         assert!(step < moved / 200.0, "the switch stepped the sound by {step} of the {moved} it moved it");
         assert_eq!(out[1024..], dry[1024..], "a bypassed bay is not a wire once its switch has settled");
+    }
+
+    /// **A knob turned on a bypassed unit is where it was left when the unit
+    /// comes back.** The edit rides a ring once, and a bypassed bay dropped
+    /// it: the panel showed the new setting and the old one played, which an
+    /// amp's preset would meet on every pedal it switches in. With the edit
+    /// dropped, the comp came back at 0.03, the level it left with.
+    #[test]
+    fn a_knob_turned_on_a_bypassed_unit_is_there_when_it_comes_back() {
+        let seat = MASTER_SEAT;
+        let mut e = Engine::offline(48_000, Timebase::new()).expect("offline");
+        e.load_insert(seat, 0, Some(Path::new(crate::builtin_fx::COMP_PATH)), Some(&fast_deep_comp_state()))
+            .expect("the comp loads")
+            .expect("the bay reports it");
+        let play = |e: &mut Engine, blocks: usize| {
+            let mut out = vec![0.0f32; 256 * 2];
+            for _ in 0..blocks {
+                e.render_offline(&mut out);
+            }
+            out[510]
+        };
+        play(&mut e, 8);
+        e.set_clips(vec![flat_clip(2, 0.9)]);
+        e.set_transport(1, 0);
+        e.set_rolling(true);
+        let squashed = play(&mut e, 40);
+        e.set_insert_bypass(&[(seat, 0)]);
+        let dry = play(&mut e, 20);
+        assert!(dry - squashed > 0.1, "the comp did nothing, so nothing here means anything");
+        // Threshold all the way up: the comp has nothing left to do.
+        assert!(e.set_insert_param(seat, 0, 0, 1.0));
+        play(&mut e, 4);
+        e.set_insert_bypass(&[]);
+        let back = play(&mut e, 25);
+        assert!((back - squashed).abs() > 0.1, "the comp came back at the setting it left with: {back}");
     }
 
     // ── the clip and its lane's rack ───────────────────────────────────────
