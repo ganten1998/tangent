@@ -171,3 +171,48 @@ which directory was asked for. Note that dropping this copy brings ALL THREE fau
 back, and the second and third are invisible to that log line — the app will
 still report handing over the right directory while the panel opens somewhere
 else.
+
+# Vendored `winit`
+
+`winit/` is [`winit` 0.30.13](https://github.com/rust-windowing/winit)
+(Apache-2.0) with **one function changed**, on macOS only. Its `docs`,
+`examples` and `tests` folders are left out, and so are the lines of
+`Cargo.toml` that name them; every other file is upstream's.
+
+## Why
+
+Tangent died twice of `tried to handle event while another event is currently
+being handled` (crash reports of 2026-10-27 and 2026-12-11), the second time
+thirteen seconds after Insert Media opened its panel, with whatever was
+unsaved. Upstream has it open as issue 3992.
+
+winit calls the app through one handler and cannot call it twice at once. An
+event that arrives while the handler is running is queued as a block on the
+main run loop, to be delivered when the handler has returned
+(`AppState::maybe_queue_event`). The block is queued for the default mode
+only, on the reasoning that a native panel opened inside a handler runs the
+loop in the modal mode and so cannot reach it. It can: AppKit turns the loop
+in the default mode too while it brings a panel up. The block then runs with
+the frame that opened the panel still on the stack, and `EventHandler::
+handle_event` panics. A click or a change of focus landing in that moment is
+all it takes.
+
+## The change
+
+`src/platform_impl/macos/app_state.rs`, `handle_event`: an event that finds
+the handler busy is held in a queue instead of being handed over, and the next
+event handled from outside it hands the held ones over first, in order.
+`cleared`, which runs before the loop sleeps, always handles one, so nothing
+waits longer than the handler that was in its way. Look for `TANGENT:`.
+
+`tangent/tests/winit_nested_loop.rs` stands in the panel's place with no
+window on the screen: it sends the app clicks from inside a handler, turns the
+default mode of the run loop, and asks for each click once, in order, after
+the handler has returned. On upstream 0.30.13 it dies with the same message.
+
+## Dropping this copy
+
+When a 0.30 release carries a fix (or eframe moves to a winit that does),
+delete `tangent/vendor/winit`, its line in the root `[patch.crates-io]` and
+its name in the workspace's `exclude`, and run that test: it says whether the
+release did.

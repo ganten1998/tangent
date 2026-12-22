@@ -12,6 +12,12 @@ build = "build.rs"
 name = "tangent"
 path = "src/main.rs"
 
+# An event loop has to be made on the main thread, and the test harness runs
+# every test on another one, so this test is its own `main`.
+[[test]]
+name = "winit_nested_loop"
+harness = false
+
 [features]
 # Full is the default and the recommended install. `--no-default-features`
 # builds Minimal, which cannot open a camera, cannot host a plugin, and does not
@@ -345,6 +351,13 @@ block2 = "0.6"
 # eframe does NOT re-export this, and the trait has to be nameable to be used.
 # Already in the lock at 0.6.2, the same copy eframe itself resolves.
 raw-window-handle = "0.6"
+
+# Tests only: `tests/winit_nested_loop.rs` drives the vendored winit the way a
+# native panel does. The same copy eframe resolves, through `[patch.crates-io]`.
+[target.'cfg(target_os = "macos")'.dev-dependencies]
+winit = { version = "0.30.13", default-features = false }
+# The constructor of a mouse event takes a graphics context, always nil.
+objc2-app-kit = { version = "0.3", default-features = false, features = ["NSGraphicsContext"] }
 
 [target.'cfg(unix)'.dependencies]
 # `statvfs`, the other half of the same question. Already in the tree via cpal;

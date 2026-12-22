@@ -5,7 +5,7 @@ members = ["tangent-core", "tangent-melody", "tangent-ui", "tangent", "tangent-r
 # to be either a member or excluded, and excluded is what it should be: it must
 # stay byte-comparable to upstream 0.3.5, which means no workspace lints and no
 # `cargo test --workspace` opinions about someone else's code.
-exclude = ["tangent-record/vendor/linuxvideo", "tangent-record/vendor/cpal", "tangent-record/vendor/jack-sys", "tangent-record/vendor/asio-sys", "tangent-host/vendor/lv2-sys", "tangent-host/vendor/lilv", "tangent-host/vendor/livi"]
+exclude = ["tangent-record/vendor/linuxvideo", "tangent-record/vendor/cpal", "tangent-record/vendor/jack-sys", "tangent-record/vendor/asio-sys", "tangent-host/vendor/lv2-sys", "tangent-host/vendor/lilv", "tangent-host/vendor/livi", "tangent/vendor/winit"]
 resolver = "2"
 
 # **A patched cpal, for one host that upstream does not have.**
@@ -50,6 +50,12 @@ asio-sys = { path = "tangent-record/vendor/asio-sys" }
 # last remembered. One line removed; the name field is still filled, by the
 # `set_file_name` call two lines below it. See `tangent/vendor/README.md`.
 rfd = { path = "tangent/vendor/rfd" }
+# **An open panel could take the app down with it.** winit 0.30.13 on macOS
+# panics when an event it queued behind a frame is delivered while that frame
+# is still on the stack, which a native panel's own turn of the run loop does.
+# One function of difference, macOS only: the event waits for the frame. See
+# `tangent/vendor/README.md`.
+winit = { path = "tangent/vendor/winit" }
 # **One line of difference, for a crate that refuses to build otherwise.**
 # `lv2-sys` selects pre-generated bindings with a cfg_attr table covering linux
 # and windows, and `compile_error!`s on anything else — so no LV2 host can exist
