@@ -90,6 +90,41 @@ leaves the other sound alone. Values are per strip **and per sound**, so a
 piano track and a Rhodes track keep their own and switching a strip between
 them finds each as it was left.
 
+## Presets
+
+Thirty ship, as ordinary files in `Presets/Tangent Keys/`, the drawer the ten
+sounds share: six on EP Mk.1, four each on the suitcase and the Intimate
+Grand, three each on the Concert and the Electric Grand, two on each of the
+others. The table is `tangent/src/keys/presets.rs`, by the panel's own knob
+names. The theme is the keyboards of records made by session players in the
+1970s and 80s: city pop and AOR from Japan, Brazilian popular song, American
+AOR.
+
+**The menu lists the presets of the sound that is chosen**, so a preset is
+found by choosing its sound first, and every sound has at least two: one whose
+menu said "none saved yet" would read as if nothing had come. Resting the
+pointer on a row shows the preset's `about` line. They arrive once each by
+name, through the folder's `.shipped` stamp, whichever sound's window is
+opened first; a deleted one stays deleted and your own file of the same name
+is never touched (`docs/ANALOG.md`, "Presets", has the whole rule).
+
+**There is no volume knob, so the voicing keeps the level.** On one part per
+sound, every preset and the sound as it ships lie within 3 dB (the widest is
+the clav, 2.6), and no two are nearer than 3.0 dB in tone, ring and motion
+(`audition::apart_db`: third-octave bands every 43 ms, loudness matched, both
+channels). The tests at the foot of the table hold both.
+
+Three things the knobs would not give, measured with `keysrig <sound> knobs`:
+
+- **The throb has a depth and no rate.** The suitcase's runs at 5 Hz whatever
+  the Tremolo knob says, so the slow, wide suitcase of a ballad is a deep one
+  here (Night Harbour swings 13.6 dB a side against the shipped 5.4).
+- **EP Mk.1 ships near the top of its bark.** From 0.5 to 1 the Bark knob adds
+  about a decibel of harmonics at C3, so Basement Session gets there as much
+  by losing its bell and its width.
+- **The reed pianos' Reed knob is hardly heard**: from 0 to 1 it moves their
+  comping part by less than 0.05 dB on that same measure. No preset names it.
+
 ## Why a model and not a recording
 
 The same argument the DX7 makes, one size larger. A convincing sampled piano
@@ -539,6 +574,10 @@ minutes the app takes:
     cargo run --release -- ep    velramp v.wav    # 12 strikes, vel 8..127
     cargo run --release -- ep    report           # the measurement tables
     cargo run --release -- guitar stress /dev/null # the CPU check
+    cargo run --release -- presets out/           # every preset to a WAV, and its numbers
+    cargo run --release -- touch                  # what each does soft, even and hard
+    cargo run --release -- clav   knobs           # what each knob of a sound does
+    cargo run --release -- clav   try Mute=0.8,Tone=0.9   # a setting, against the sound
 
 The ten sounds are `piano ep piano2 suitcase clav clavwah reed reedamp egrand
 guitar`, in slot order. It renders in 128-frame blocks, the same size the
