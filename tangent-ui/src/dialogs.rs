@@ -6576,7 +6576,7 @@ fn paint_export_wave(
     // twenty-eight dressings the well and the window's ground are within
     // 1.1:1 of each other (Urushi, Kiln and Amber on the strip face in both
     // modes are the closest, 1.05:1) and the waveform was floating in a
-    // rectangle with no findable edge. Another twenty-six sit under 1.15:1,
+    // rectangle with no findable edge. Another twenty-seven sit under 1.15:1,
     // so this is not one theme being awkward. The
     // surface cannot move (it is the ground the wave is measured
     // against), so the box gets a line instead, in the theme's own edge

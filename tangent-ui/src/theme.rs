@@ -819,14 +819,14 @@ pub fn factory() -> Vec<Theme> {
             dark: dark_of(&[("background", (0x2b, 0x24, 0x1d))]),
         },
         // ── Stillwater: a snow-capped mountain over a flat grey lake. The band
-        // is the sky and the water, which are the same pale grey, and the page
-        // is the snow. The pressed key is the mountain itself, a slate blue;
-        // the strips are its lower slopes in haze and the wells the dark hill
-        // in front. The knobs are the autumn hillside, lifted from almost black
-        // until the russet shows, and a held key is the peach-grey of the cloud
-        // bank. The pitch dial is the deep blue at the mountain's foot. A light
-        // desk, and the neutral one: Celadon is green, Squall is warm and
-        // Meltwater is plainly blue.
+        // is the sky and the water, which are the same pale grey with the cold
+        // still in it, and the page is the snow. The pressed key is the
+        // mountain itself, a slate blue; the strips are its lower slopes in
+        // haze and the wells the dark hill in front. The knobs are the autumn
+        // hillside, lifted from almost black until the russet shows, and a held
+        // key is the peach-grey of the cloud bank. The pitch dial is the deep
+        // blue at the mountain's foot. A light desk, and the neutral one:
+        // Celadon is green, Squall is warm and Meltwater is plainly blue.
         Theme {
             name: "Stillwater".to_owned(),
             background: c(0xe9, 0xe6, 0xe2),
@@ -838,7 +838,7 @@ pub fn factory() -> Vec<Theme> {
             text: c(0x1c, 0x25, 0x2d),
             theory_line: c(0x8d, 0x94, 0x99),
             interval_text: c(0x35, 0x62, 0x8a),
-            recorder_bg: c(0xd4, 0xcd, 0xd2),
+            recorder_bg: c(0xd4, 0xd6, 0xdc),
             fx_knob: c(0x78, 0x49, 0x36),
             master_knob: c(0xa3, 0x3a, 0x34),
             varispeed: c(0x27, 0x4d, 0x69),
@@ -1012,17 +1012,19 @@ pub fn factory() -> Vec<Theme> {
             channel_palette: Some(13),
             dark: dark_of(&[("background", (0x14, 0x20, 0x1d))]),
         },
-        // ── Causeway: wet basalt columns under a dawn sky. The band is the
-        // rose of the cloud the light has only just reached, and the strips,
-        // the wells and the lanes are the stones: the tops blue-grey and wet,
-        // the gaps between them nearly black. The band was the stone at first,
-        // and a blue-grey band has no free place in this set, with Storm,
-        // Silverface, Daybreak and Woodblock all standing within a few steps of
-        // it; the sky over the stones was free, and it is the half of the scene
-        // that warms a room. The pressed key and the timecode are the peach at
-        // the horizon. The held key and the input chip are that sky lying blue
-        // in the rock pools, the knobs are sea foam, and the page is the
-        // brightest part of the dawn.
+        // ── Causeway: wet basalt columns under a dawn sky. The strips, the
+        // wells and the lanes are the stones, a wet blue, and they are most of
+        // the window because they are most of the scene; the gaps between them
+        // are nearly black. The band is the rose of the cloud the light has
+        // only just reached. It was the stone at first, and there is no free
+        // place for that: a dark blue-grey band stands within a few steps of
+        // Storm, Silverface, Daybreak or Woodblock, and one pale enough to
+        // clear them leaves the marker strip under it no colour of its own. The
+        // sky over the stones was free, and it is the half of the scene that
+        // warms a room. The pressed key and the timecode are the peach at the
+        // horizon. The held key and the input chip are that sky lying blue in
+        // the rock pools, the knobs are sea foam, and the page is the brightest
+        // part of the dawn.
         Theme {
             name: "Causeway".to_owned(),
             background: c(0xee, 0xe5, 0xdf),
@@ -1034,13 +1036,13 @@ pub fn factory() -> Vec<Theme> {
             text: c(0xf4, 0xe6, 0xde),
             theory_line: c(0xa8, 0x9c, 0x98),
             interval_text: c(0xf0, 0xbf, 0xa6),
-            recorder_bg: c(0x61, 0x43, 0x56),
+            recorder_bg: c(0x5e, 0x40, 0x54),
             fx_knob: c(0xa2, 0xbc, 0xcd),
             master_knob: c(0xff, 0x94, 0x7c),
             varispeed: c(0xf6, 0xd8, 0xc4),
-            meter_bg: c(0x11, 0x1b, 0x26),
+            meter_bg: c(0x0e, 0x1b, 0x28),
             scope_draw: c(0xf4, 0xb8, 0x98),
-            fx_strip: c(0x34, 0x46, 0x55),
+            fx_strip: c(0x2f, 0x4a, 0x62),
             input_chip: c(0x6f, 0xa2, 0xbf),
             fretboard: c(0x10, 0x1a, 0x24),
             string: c(0xa9, 0xa6, 0xb0),
@@ -1147,12 +1149,13 @@ pub fn factory() -> Vec<Theme> {
         },
         // ── Pinewood: a pine wood at night, seen from a cabin. The band is the
         // last green the needles still show, the wells are the black between
-        // the trunks, and the lanes sit a step above it, grey with a little
-        // green left in them, so the desk is a quiet wood and not a void. The
-        // knobs and a held key are bare branches, silver with the blue taken
-        // out, and the pitch dial is the brightest twig. The pressed key is the
-        // cabin window, the one lamp out there; nothing else on the keyboard is
-        // lit. The readouts are the same lamp from further off.
+        // the trunks, and the lanes are the floor of the wood where a little
+        // light gets down to it, grey with some green left in it, so the desk
+        // is a quiet wood and not a void. The knobs and a held key are bare
+        // branches, silver with the blue taken out, and the pitch dial is the
+        // brightest twig. The pressed key is the cabin window, the one lamp out
+        // there; nothing else on the keyboard is lit. The readouts are the same
+        // lamp from further off.
         Theme {
             name: "Pinewood".to_owned(),
             background: c(0xdc, 0xd9, 0xd3),
@@ -1164,13 +1167,13 @@ pub fn factory() -> Vec<Theme> {
             text: c(0xe2, 0xdd, 0xd2),
             theory_line: c(0x6f, 0x6f, 0x6c),
             interval_text: c(0xc9, 0xc3, 0xb8),
-            recorder_bg: c(0x0e, 0x27, 0x25),
+            recorder_bg: c(0x0a, 0x2b, 0x29),
             fx_knob: c(0xa8, 0xa2, 0x9a),
             master_knob: c(0xe8, 0x76, 0x4a),
             varispeed: c(0xf2, 0xed, 0xe4),
-            meter_bg: c(0x03, 0x08, 0x07),
+            meter_bg: c(0x0a, 0x14, 0x12),
             scope_draw: c(0xeb, 0xc9, 0xa0),
-            fx_strip: c(0x42, 0x4b, 0x49),
+            fx_strip: c(0x44, 0x4d, 0x49),
             input_chip: c(0x7a, 0x78, 0x73),
             fretboard: c(0x14, 0x1b, 0x19),
             string: c(0x9a, 0x9a, 0x98),
@@ -1320,13 +1323,15 @@ pub fn factory() -> Vec<Theme> {
         },
         // ── Salvia: blue sage in flower, a pale moon on a pond, and one small
         // butterfly. The band is the deep water, much darker than Hydra's teal
-        // and with no green glow in it; the strips are the green blur behind
-        // the stems and the wells the darkest water. The pressed key and the
-        // trace are the rim of the moon, where its cyan is deep enough to show
-        // on a pale page, and the knobs are the petals lifted until they read
-        // on the band. The held key and the input chip are the rust spot on the
-        // butterfly's wing, the only warm marks beside the coral master. The
-        // page is the halo round the moon.
+        // and with no green glow in it. The strips are the petals in shade, a
+        // dark cobalt, and they carry the lanes with them; in the water's own
+        // colour this was Woodblock's desk under a darker band. The wells are
+        // the darkest water. The pressed key and the trace are the rim of the
+        // moon, where its cyan is deep enough to show on a pale page, and the
+        // knobs are the petals lifted until they read on the band. The held key
+        // and the input chip are the rust spot on the butterfly's wing, the
+        // only warm marks beside the coral master. The page is the halo round
+        // the moon.
         Theme {
             name: "Salvia".to_owned(),
             background: c(0xdf, 0xec, 0xee),
@@ -1344,7 +1349,7 @@ pub fn factory() -> Vec<Theme> {
             varispeed: c(0xd8, 0xee, 0xf0),
             meter_bg: c(0x02, 0x1b, 0x2a),
             scope_draw: c(0x6c, 0xc8, 0xf2),
-            fx_strip: c(0x06, 0x3a, 0x4a),
+            fx_strip: c(0x1f, 0x35, 0x66),
             input_chip: c(0xd8, 0x76, 0x2e),
             fretboard: c(0x02, 0x1b, 0x2a),
             string: c(0x86, 0xae, 0xbc),
@@ -1679,14 +1684,15 @@ pub fn factory() -> Vec<Theme> {
             channel_palette: Some(30),
             dark: dark_of(&[("background", (0x17, 0x11, 0x25))]),
         },
-        // ── Orchid: the flower lit from inside. The band is the plum around
-        // the light, and the strips, the wells, the lanes and the dark page are
-        // the same plum going out to black. The pressed key is the orchid pink
-        // of the petal. The peach heart was tried as the pressed key first and
-        // vanished on its own page, so it is the held key instead, deepened,
-        // and the timecode. The knobs are the pale orchid just outside the
-        // heart, the pitch dial the one cool thing here, a blue-green wisp, and
-        // the page is the heart itself, cream with peach in it.
+        // ── Orchid: a star cloud in deep space, lit from inside, and named for
+        // its colour. The band is the plum around the light, and the strips,
+        // the wells, the lanes and the dark page are the same plum going out to
+        // black. The pressed key is the orchid pink of the lit gas. The peach
+        // heart was tried as the pressed key first and vanished on its own
+        // page, so it is the held key instead, deepened, and the timecode. The
+        // knobs are the pale orchid just outside the heart, the pitch dial the
+        // one cool thing here, a blue-green wisp, and the page is the heart
+        // itself, cream with peach in it.
         Theme {
             name: "Orchid".to_owned(),
             background: c(0xf4, 0xe2, 0xda),

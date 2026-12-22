@@ -244,7 +244,7 @@ HUES = {
     "Lichen":     (17, 184),   # broken bark and the lichen on it
     "Meltwater":  (22, 186),   # wet sand and the ice
     "Dune":       (16, 250),   # warm sand and the violet sky
-    "Orchid":     (334, 262),  # the petal's pink and its shade
+    "Orchid":     (334, 262),  # the lit cloud's pink and its shade
     # A retired theme's pair goes with it, into the file it is kept as
     # (docs/retired-themes, for the sixteen that left on 2026-12-21).
 }
