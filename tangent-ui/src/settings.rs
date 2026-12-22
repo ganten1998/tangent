@@ -1304,6 +1304,11 @@ pub struct Settings {
     /// Anybody who wants it to hold still turns it off, and it stays off —
     /// which is the direction that survives being wrong.
     pub theory_follow_midi: bool,
+    /// Each element of the theory band in a moulded frame of its own. **On for
+    /// everybody**, a file from before there were frames included; off is the
+    /// open view, a hairline between two elements and nothing round them. See
+    /// `theory_panel`'s header.
+    pub theory_frames: bool,
     /// The camera preview, as a PANE OF THE WINDOW beside the theory band.
     ///
     /// **This is where the camera lives now, and it is why the video is just
@@ -2393,6 +2398,7 @@ impl Default for Settings {
                 .to_owned(),
             theory_order: String::new(),
             theory_follow_midi: true,
+            theory_frames: true,
             staff_set: "grand".to_owned(),
             staff_note_names: true,
             staff_key: 0,
@@ -3378,6 +3384,7 @@ impl Settings {
             }
         }
         take_bool(&mut map, "theory_follow_midi", &mut s.theory_follow_midi);
+        take_bool(&mut map, "theory_frames", &mut s.theory_frames);
         if let Some(Value::Array(v)) = map.shift_remove("plugin_paths") {
             s.plugin_paths = v
                 .into_iter()
@@ -5148,6 +5155,12 @@ impl Settings {
             "theory_follow_midi".into(),
             Value::Bool(self.theory_follow_midi),
         );
+        // **Written only once it is off**, like `drumpad_window` only once it is
+        // on: whoever has not touched it writes the file they always wrote,
+        // byte for byte, and has the frames for having said nothing.
+        if !self.theory_frames {
+            map.insert("theory_frames".into(), Value::Bool(false));
+        }
         map.insert("staff_set".into(), Value::String(self.staff_set.clone()));
         // Absent rather than null when there is none, the same rule the custom
         // tuning follows, so an older build never meets a key it cannot read.
@@ -6215,6 +6228,7 @@ impl Settings {
         self.fretboard_capo = fresh.fretboard_capo;
         self.capo_style = fresh.capo_style.clone();
         self.theory_follow_midi = fresh.theory_follow_midi;
+        self.theory_frames = fresh.theory_frames;
         self.staff_set = fresh.staff_set.clone();
         self.staff_note_names = fresh.staff_note_names;
         self.staff_key = fresh.staff_key;
@@ -8048,6 +8062,28 @@ mod tests {
         );
         // And the stamp does not leak into `extra`, which would write it twice.
         assert_eq!(json.matches("settings_version").count(), 1, "{json}");
+    }
+
+    /// **The theory band's frames are on for everybody and off for whoever
+    /// turned them off.** A file from before there were any has them, saying
+    /// nothing about them writes nothing, and off survives the file and is
+    /// undone by the reset its neighbours are undone by.
+    ///
+    /// Proof it bites: default it to false and the first line fails, leave the
+    /// read out and "off" comes back on, leave it out of the reset and the last
+    /// line fails.
+    #[test]
+    fn the_theory_frames_are_on_unless_somebody_turned_them_off() {
+        assert!(Settings::default().theory_frames && Settings::first_launch().theory_frames);
+        assert!(Settings::from_json(r#"{"theory_follow_midi": true}"#).theory_frames);
+        assert!(!Settings::default().to_json().contains("theory_frames"), "the default writes itself down");
+
+        let off = Settings { theory_frames: false, ..Settings::default() };
+        let mut back = Settings::from_json(&off.to_json());
+        assert!(!back.theory_frames, "the open view did not survive the file");
+        assert!(!back.extra.contains_key("theory_frames"), "the key was read and not claimed");
+        back.reset(ResetScope::Playing);
+        assert!(back.theory_frames, "a reset left the frames off");
     }
 
     /// **`TANGENT_SETTINGS_PATH` is process-global, and tests are not.**
