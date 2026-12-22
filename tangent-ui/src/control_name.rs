@@ -140,9 +140,11 @@ pub enum ControlName {
     Pitch,
     /// `band:fx:<effect>`
     Fx(Fx),
-    /// `met:level`, the metronome's.
+    /// `met:level`, how loud the metronome is, which is the click strip's
+    /// fader.
     MetLevel,
-    /// `<node>:<control>`. The master's fader is [`ControlName::Master`]:
+    /// `<node>:<control>`. Two faders have a name already, the master's
+    /// ([`ControlName::Master`]) and the click's ([`ControlName::MetLevel`]):
     /// build one with [`ControlName::strip`], which knows.
     Strip(Node, StripControl),
     /// `<node>:send:<node>`, from the strip to a bus or a return.
@@ -177,10 +179,12 @@ pub enum Home {
 
 impl ControlName {
     /// A strip's control. The master's fader comes back as the band's Master
-    /// knob, because the two are one number and one control has one name.
+    /// knob and the click's as the metronome's level, because each pair is one
+    /// number and one control has one name.
     pub const fn strip(node: Node, control: StripControl) -> Self {
         match (node, control) {
             (Node::Master, StripControl::Gain) => ControlName::Master,
+            (Node::Click, StripControl::Gain) => ControlName::MetLevel,
             _ => ControlName::Strip(node, control),
         }
     }
@@ -244,7 +248,7 @@ impl ControlName {
     /// log line must say what it holds), and nothing reads that print back.
     pub fn is_valid(self) -> bool {
         match self {
-            ControlName::Strip(node, control) => !(node == Node::Master && control == StripControl::Gain),
+            ControlName::Strip(node, control) => ControlName::strip(node, control) == self,
             ControlName::Param { bay, .. }
             | ControlName::Bypass(bay)
             | ControlName::PresetNext(bay)
@@ -480,6 +484,10 @@ fn bad(text: &str, why: &'static str) -> BadName {
     BadName { text: text.to_owned(), why }
 }
 
+/// The texts that are read and come back different: a second name, on the
+/// desk, for a control that has one.
+const ALIASES: [&str; 2] = ["master:gain", "click:gain"];
+
 impl fmt::Display for ControlName {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
@@ -551,9 +559,9 @@ impl FromStr for ControlName {
         if !name.is_valid() {
             return Err(bad(s, "past the last one there is"));
         }
-        // The canonical rule, `desk_id`'s, with the one text that is read as
-        // another: the desk's master fader is the band's Master knob.
-        if name.to_string() == s || s == "master:gain" {
+        // The canonical rule, `desk_id`'s, with the two texts that are read as
+        // another name of the same control ([`ControlName::strip`]).
+        if name.to_string() == s || ALIASES.contains(&s) {
             Ok(name)
         } else {
             Err(bad(s, "not in canonical form"))
@@ -713,6 +721,8 @@ mod tests {
 
     /// The saved format, letter by letter. A line here is never edited, only
     /// added: a file somewhere holds it.
+    ///
+    /// Bites: with `highpass` written as `hpf` it fails on the effects' words.
     #[test]
     fn the_words_in_a_file_are_these() {
         let words: Vec<&str> = Action::ALL.iter().map(|a| a.word()).collect();
@@ -754,18 +764,27 @@ mod tests {
         }
     }
 
-    /// The band's Master knob and the desk's master fader are one number, so
-    /// they are one name, whichever a file or a panel says.
+    /// The desk's master fader is the band's Master knob, and the click
+    /// strip's fader is the metronome's level (`metronome_gain`). One number
+    /// is one control and has one name, whichever a file or a panel says.
+    ///
+    /// Bites: with the click's fader left a strip's own it fails on `click:gain`.
     #[test]
-    fn the_master_fader_is_the_bands_master_knob() {
-        assert_eq!("master:gain".parse(), Ok(ControlName::Master));
-        assert_eq!(ControlName::strip(Node::Master, StripControl::Gain), ControlName::Master);
-        assert_eq!(ControlName::Master.to_string(), "band:master");
-        // The rest of the master strip is its own.
-        assert_eq!("master:mute".parse(), Ok(ControlName::Strip(Node::Master, StripControl::Mute)));
-        assert!(!ControlName::Strip(Node::Master, StripControl::Gain).is_valid());
+    fn a_fader_that_is_another_knob_too_has_that_knobs_name() {
+        for (node, name, text) in [
+            (Node::Master, ControlName::Master, "band:master"),
+            (Node::Click, ControlName::MetLevel, "met:level"),
+        ] {
+            assert_eq!(format!("{node}:gain").parse(), Ok(name));
+            assert_eq!(ControlName::strip(node, StripControl::Gain), name);
+            assert_eq!(name.to_string(), text);
+            assert!(!ControlName::Strip(node, StripControl::Gain).is_valid());
+            // The rest of the strip is its own.
+            assert_eq!(format!("{node}:mute").parse(), Ok(ControlName::Strip(node, StripControl::Mute)));
+        }
     }
 
+    /// Bites: without the bounds in `is_valid`, `t7:keys:10:0` parsed.
     #[test]
     fn a_near_miss_is_no_name() {
         for text in [
@@ -776,7 +795,7 @@ mod tests {
             "t7:gain:", "do:play:", "band:tempo:1", "t7:mute:on", "t7:send:t9:pre", "t7-c0-b1:bypass:1",
             "t7:keys:1:2:3", "t7:pad:3:gain:1",
             // a second spelling
-            "t07:gain", "t+7:gain", " t7:gain", "t7:gain ", "t7 :gain", "t7:Gain", "T7:gain", "DO:play", "do:Play",
+            "t07:gain", "t+7:gain", " t7:gain", "t7:gain ", "t7 :gain", "t7:Gain", "T7:gain", "Click:gain", "DO:play", "do:Play",
             "do:marker_next", "Band:tempo", "band:FX:reverb", "t7:send:t09", "t7-c0-b1:p:03", "t7-c0-b1:p:+3",
             "t7-c0-b1:p:0x3", "t07-c0-b1:p:3", "t7:keys:01:2", "t7:pad:036:gain", "Master:gain", "master:gain:",
             // a number too large
@@ -792,8 +811,8 @@ mod tests {
     }
 
     /// Change one byte of a good name in the ways a typo might: whatever
-    /// still parses must print back as exactly that text. The one exception
-    /// is the one the design has.
+    /// still parses must print back as exactly that text. The two exceptions
+    /// are the design's.
     #[test]
     fn a_changed_name_either_fails_or_is_itself_canonical() {
         const ALPHABET: &[u8] = b"0179:-+ tTcpnbGaxm";
@@ -810,7 +829,8 @@ mod tests {
                     for bytes in [swapped, longer] {
                         let text = String::from_utf8(bytes).expect("ascii");
                         if let Ok(read) = text.parse::<ControlName>() {
-                            assert!(read.to_string() == text || text == "master:gain", "{text} is a second spelling");
+                            let known = ALIASES.contains(&text.as_str());
+                            assert!(read.to_string() == text || known, "{text} is a second spelling");
                         }
                     }
                 }
@@ -818,6 +838,7 @@ mod tests {
         }
     }
 
+    /// Bites: with a bay kept where its strip is, `master-c0-b0:p:3` was the app's.
     #[test]
     fn a_names_home_is_the_song_when_it_names_something_of_the_songs() {
         for (text, home) in [
@@ -842,6 +863,7 @@ mod tests {
         }
     }
 
+    /// Bites: with only 120 and up refused, the pedals were sources.
     #[test]
     fn a_source_reads_back_and_a_pedal_is_not_one() {
         let refused: Vec<u8> = (0..=u8::MAX).filter(|n| !Source::Cc(*n).is_valid()).collect();
@@ -862,6 +884,7 @@ mod tests {
         }
     }
 
+    /// Bites: with `offset` written as `offset64` it fails on the words.
     #[test]
     fn a_way_reads_back() {
         let mut all = vec![Way::Pickup, Way::Jump, Way::Press, Way::Follow];
@@ -879,6 +902,7 @@ mod tests {
         }
     }
 
+    /// Bites: with the unknown keys not written back, the text came out shorter.
     #[test]
     fn an_assignment_reads_back_with_what_this_build_does_not_know() {
         let file = json!({
@@ -914,6 +938,7 @@ mod tests {
         assert_eq!((short.from, short.to), (0.0, 1.0));
     }
 
+    /// Bites: with the pedals let through, `source: "cc:64"` was read.
     #[test]
     fn an_entry_with_one_part_wrong_is_refused_whole() {
         let good = Assignment::new("Knobs", 3, Source::Cc(21), ControlName::Tempo, Way::Pickup).to_value();

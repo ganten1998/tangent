@@ -118,6 +118,7 @@ mod tests {
     use crate::desk_id::{Node, Rack, SeatBay};
     use crate::host::Caps;
 
+    /// Bites: without asking the table, the first message was kept.
     #[test]
     fn a_message_nobody_assigned_is_not_kept() {
         let (ctx, mut app) = headless(Caps::DESKTOP);
@@ -132,6 +133,7 @@ mod tests {
         assert!(app.controls.heard.is_empty(), "the next frame would hear it again");
     }
 
+    /// Bites: with any plugin taken for the tenant, it did not wait.
     #[test]
     fn an_assignment_waits_while_another_plugin_is_in_its_bay() {
         let (_ctx, mut app) = headless(Caps::DESKTOP);

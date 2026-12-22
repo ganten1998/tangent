@@ -26,7 +26,9 @@ impl TangentApp {
     /// a switch at 0 or 1, a stepped parameter at its step.
     ///
     /// `None`: it is not there now, or it is an action, which has no value.
-    /// What the control IS and not what a curve is making of it.
+    /// The metronome and the arrangement's snap are named with the actions and
+    /// are switches, so they read 0 or 1 and can be set. What the control IS
+    /// and not what a curve is making of it.
     ///
     /// Not built yet: nothing is there.
     pub fn control_read(&self, _c: &ControlName) -> Option<f32> {

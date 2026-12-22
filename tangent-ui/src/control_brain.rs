@@ -142,6 +142,7 @@ impl ControlBrain {
 mod tests {
     use super::*;
 
+    /// Bites: with the data bytes not looked at, `[0xB0, 21, 128]` was heard.
     #[test]
     fn only_what_can_be_assigned_is_heard() {
         let heard = Heard::of(3, 5, &[0xB2, 21, 127]);

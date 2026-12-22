@@ -300,6 +300,8 @@ mod tests {
     }
 
     /// An entry from a later build is neither lost nor moved nor obeyed.
+    ///
+    /// Bites: with those entries dropped, two of the four were left.
     #[test]
     fn what_a_list_cannot_read_stands_idle_in_its_place() {
         let mut later = knob(3, "t1:gain").to_value();
@@ -320,6 +322,7 @@ mod tests {
         assert!(ControlList::from_value(&json!([])).unwrap().is_empty());
     }
 
+    /// Bites: with the second go added at the end, the first was still there.
     #[test]
     fn a_knob_is_on_a_control_once_and_a_second_go_replaces_the_first() {
         let mut list = ControlList::default();
@@ -337,6 +340,7 @@ mod tests {
         assert_eq!(list.iter().count(), 2);
     }
 
+    /// Bites: with the app's list left out, the master had none.
     #[test]
     fn a_control_finds_its_assignments_in_either_list() {
         let mut map = ControlMap::default();
@@ -350,6 +354,7 @@ mod tests {
         assert!(map.on(&ControlName::Do(Action::Play)).next().is_none());
     }
 
+    /// Bites: with a pair taken for its upper half, controller 39 was free.
     #[test]
     fn the_table_holds_what_it_was_filled_with_and_nothing_beside_it() {
         let table = ControlTable::default();
@@ -398,6 +403,8 @@ mod tests {
 
     /// The release of a pad that was down when it was assigned has to reach
     /// the instrument, or it sounds for ever.
+    ///
+    /// Bites: with everything assigned withheld, `[0x89, 36, 0]` was.
     #[test]
     fn the_release_of_an_assigned_note_is_passed_on() {
         let table = ControlTable::default();
@@ -414,6 +421,8 @@ mod tests {
     }
 
     /// A wheel somebody is playing must not redraw the window for each step.
+    ///
+    /// Bites: without asking whether a person is assigning, controller 1 woke it.
     #[test]
     fn only_what_is_assigned_wakes_the_window_until_a_person_is_assigning() {
         let table = ControlTable::default();

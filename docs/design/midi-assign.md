@@ -81,8 +81,12 @@ only if writing it again gives the same text. `tangent-ui/src/control_name.rs`,
 `master`; `t7-c0-b1`), and `<track>` is a node that is a track, because only
 a track has Keys or pads.
 
-- `band:master` and `master:gain` are one control. `master:gain` is read and
-  turned into `band:master`, and is the one text that comes back different.
+- `band:master` and `master:gain` are one control, and so are `met:level` and
+  `click:gain`: the click strip's fader is how loud the metronome is. The
+  desk's text is read and turned into the other. Those two are the only texts
+  that come back different.
+- `do:metronome` and `do:snap` are switches as well as actions: a button that
+  latches can be followed by them.
 - The grammar does not say which strip has which control. `click:pan` is a
   name, and a strip without that control answers that it is not there.
 - A sound, a knob or a pad past the last one is refused, since each is an
