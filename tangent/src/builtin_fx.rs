@@ -6592,6 +6592,58 @@ mod tests {
         }
     }
 
+    /// **The phaser's picture is what it does**: the arithmetic the face
+    /// restates, against the band's own functions, and its comb against what
+    /// the real chain does to a click, with the loop round it and the sweep
+    /// held still.
+    ///
+    /// Undone (one stage's trim left out of the face's), it draws 14.7 dB
+    /// where 15.0 are made.
+    #[test]
+    fn the_phasers_picture_is_what_it_does() {
+        use crate::effects::{phaser_chain, phaser_coefficient, phaser_corner_hz, phaser_wave, AllPass};
+        use tangent_ui::faces_phaser as face;
+        assert_eq!(face::PHASER_PATH, PHASER_PATH);
+        assert_eq!(face::LOOP, crate::units::phaser::LOOP);
+        for i in 0..64 {
+            let (turn, depth) = (i as f32 / 64.0, i as f32 / 63.0);
+            assert!((face::wave(turn) - phaser_wave(turn)).abs() < 1.0e-6);
+            let (seen, real) = (face::corner_hz(depth, turn), phaser_corner_hz(depth, phaser_wave(turn)));
+            assert!((seen - real).abs() < 0.01, "{seen} Hz drawn, {real} Hz swept");
+        }
+        for stages in 0..4 {
+            for (depth, feedback, mix, turn) in [(0.45, 0.3, 1.0, 0.0), (1.0, 1.0, 1.0, 0.5), (0.6, 0.7, 0.5, 0.2)] {
+                let n = 2 * (stages + 1);
+                let d = (std::f32::consts::PI * phaser_corner_hz(depth, phaser_wave(turn)) / face::DRAW_RATE).tan();
+                let mut line = [AllPass::default(); 8];
+                let (mut last, wet) = (0.0f32, 0.5 * mix);
+                let click: Vec<f64> = (0..32_768)
+                    .map(|i| {
+                        let x = f32::from(u8::from(i == 0));
+                        last = phaser_chain(&mut line[..n], x, last * feedback * face::LOOP[stages], |s, i, v| {
+                            s.process(v, phaser_coefficient(d, i))
+                        });
+                        f64::from(x * (1.0 - wet) + last * wet)
+                    })
+                    .collect();
+                let comb = face::Comb { depth, feedback, stages, mix };
+                for k in 0..40 {
+                    let hz = 60.0 * 200.0f32.powf(k as f32 / 39.0);
+                    let w = std::f64::consts::TAU * f64::from(hz / face::DRAW_RATE);
+                    let (re, im) = click.iter().enumerate().fold((0.0, 0.0), |(re, im), (i, v)| {
+                        (re + v * (w * i as f64).cos(), im - v * (w * i as f64).sin())
+                    });
+                    let real = (10.0 * (re * re + im * im).max(1.0e-9).log10()) as f32;
+                    let seen = comb.db(turn, hz);
+                    // Beside a notch a hair of hertz is decibels, so near one
+                    // it is the size of what is left that has to agree.
+                    let far = (10f32.powf(real / 20.0) - 10f32.powf(seen / 20.0)).abs();
+                    assert!(far < 2.0e-3, "{comb:?} at {hz:.0} Hz: {seen:.2} dB drawn, {real:.2} dB made");
+                }
+            }
+        }
+    }
+
     /// **Seated, it phases a pair and a channel alone, and MIX at nothing is
     /// a wire**; every id turns the dial it is named after; and its picture is
     /// told where the sweep is.

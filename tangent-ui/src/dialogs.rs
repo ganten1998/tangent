@@ -6278,6 +6278,8 @@ const FACE_SIZES: &[(&str, Vec2, Vec2, Vec2)] = &[
     // knob rows, here the stair over six rows where the comp has a needle
     // over seven.
     ("@tangent-bitcrush", Vec2::new(0.344, 0.582), Vec2::new(400.0, 440.0), Vec2::new(640.0, 704.0)),
+    // The phaser's comb over a row of dials.
+    (crate::faces_phaser::PHASER_PATH, Vec2::new(0.344, 0.529), Vec2::new(400.0, 400.0), Vec2::new(640.0, 640.0)),
     // **The tape is a machine in four sections** (`faces_tape`): up to
     // thirteen controls under four captions, room under the transport for
     // the pointer to the desk's tape start and stop, and the footer,
@@ -21248,6 +21250,7 @@ at: None,
             ("@tangent-comp", Vec2::new(400.0, 430.0)),
             ("@tangent-tape", Vec2::new(400.0, 520.0)),
             ("@tangent-bitcrush", Vec2::new(400.0, 440.0)),
+            ("@tangent-phaser", Vec2::new(400.0, 400.0)),
         ];
         for (unit, floor) in was {
             // No monitor is no guess: the floor, which is today's size.

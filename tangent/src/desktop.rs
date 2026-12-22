@@ -6692,7 +6692,7 @@ impl DesktopApp {
                     self.recorder
                         .inserts_loaded
                         .iter()
-                        .filter(|(_, l)| l.as_str() == crate::builtin_fx::COMP_PATH)
+                        .filter(|(_, l)| [crate::builtin_fx::COMP_PATH, crate::builtin_fx::PHASER_PATH].contains(&l.as_str()))
                         .map(|(at, _)| *at),
                 );
                 self.comp_rows_stale = false;
@@ -6707,7 +6707,13 @@ impl DesktopApp {
                 // By the bay's identity: the needle of a comp on a track
                 // past the thirty-second row too (W7-slot-gaps).
                 if let Some(sb) = self.bridge.bay_at_engine((rack, bay)) {
-                    self.app.set_bay_gr(sb, db);
+                    // A phaser that says nothing is one whose sweep stands
+                    // still, and its picture with it: not at nought, as a
+                    // needle would be, but where it was.
+                    let still = db == 0.0 && self.recorder.inserts_loaded.get(&(rack, bay)).is_some_and(|l| l == crate::builtin_fx::PHASER_PATH);
+                    if !still {
+                        self.app.set_bay_gr(sb, db);
+                    }
                 }
             }
         }

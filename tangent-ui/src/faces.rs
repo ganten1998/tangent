@@ -174,7 +174,8 @@ pub fn is_voice_face(path: &str) -> bool {
 #[derive(Default)]
 pub struct FaceLive {
     pub face: BuiltinFace,
-    /// The comp's needle, engine max-hold per frame, positive dB.
+    /// The comp's needle, engine max-hold per frame, positive dB. The
+    /// phaser's says where its sweep is: one and its turn (`faces_phaser`).
     pub gr_db: f32,
     /// Recent stereo frames off the tap, oldest first, for the goniometer.
     pub scope: Vec<(f32, f32)>,
@@ -1134,6 +1135,7 @@ pub fn draw(ui: &mut egui::Ui, st: &FaceStyle, live: &mut FaceLive) -> Option<Fa
         crate::faces_sampler::SAMPLER_PATH => crate::faces_sampler::draw_sampler(ui, st, live),
         crate::faces_bitcrush::BITCRUSH_PATH => crate::faces_bitcrush::draw_bitcrush(ui, st, live),
         crate::faces_hwinsert::HWINSERT_PATH => crate::faces_hwinsert::draw_hwinsert(ui, st, live),
+        crate::faces_phaser::PHASER_PATH => crate::faces_phaser::draw_phaser(ui, st, live),
         crate::faces_tape::TAPE_PATH => crate::faces_tape::draw_tape(ui, st, live),
         // Every unit without a panel of its own, and anything the suite
         // grows before its face does: every parameter as a row, in id
