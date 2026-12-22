@@ -2334,8 +2334,9 @@ impl Default for Settings {
             // **The struct's own answer, which is the DEFAULT theme's** —
             // every colour role above is that theme's, and a name that did
             // not match them would be a desk labelled one thing and painted
-            // another. What SHIPS is Centennial, and it is applied in
-            // [`Settings::first_launch`] where the roles move with the name.
+            // another. A theme that SHIPS other than this one would be
+            // applied in [`Settings::first_launch`], where the roles move
+            // with the name.
             theme_name: "Default".to_owned(),
             routes: crate::routing::Routes::default(),
             insert_keys: crate::routing::KeyEdges::default(),
@@ -5864,6 +5865,14 @@ impl Settings {
         if !self.background_meters {
             map.insert("background_meters".into(), Value::Bool(false));
         }
+        // **The varispeed dial's face**, at the END like every additive key,
+        // and only when it is not the shipped bone. It was read here from
+        // the day it became a role and never written, so a themed dial came
+        // back bone at every launch that did not open a session wearing the
+        // same theme.
+        if self.varispeed_color != Self::default().varispeed_color {
+            map.insert("varispeed_color".into(), Value::String(self.varispeed_color.to_hex()));
+        }
         for (k, v) in &self.extra {
             map.insert(k.clone(), v.clone());
         }
@@ -7076,6 +7085,23 @@ mod tests {
             for b in &roots[i + 1..] {
                 assert_ne!(a, b);
             }
+        }
+    }
+
+    /// **Every colour a theme can name survives the settings file.** The file
+    /// is what the next launch wears, so a role that is read and not written
+    /// is a colour somebody loses. Walked over every factory theme and every
+    /// role, by the theme's own `capture`, so a role added later is asked too.
+    ///
+    /// Revert check: `varispeed_color` was exactly that role; take its line
+    /// out of `to_map` and Valentine's dial comes back bone here.
+    #[test]
+    fn every_themes_colours_survive_the_settings_file() {
+        for theme in crate::theme::factory() {
+            let mut s = Settings::default();
+            theme.apply(&mut s);
+            let back = Settings::from_map(s.to_map());
+            assert_eq!(crate::theme::Theme::capture(&theme.name, &back), theme);
         }
     }
 
@@ -8980,13 +9006,13 @@ mod tests {
     #[test]
     fn defaults_match_spec_table() {
         let s = Settings::default();
-        // **Light theory and arrange, dark editor, Centennial**: the owner's
+        // **Light theory and arrange, dark editor, Default**: the owner's
         // rulings. A settings file that names something else still wins,
         // which is what `theme_name` in the round-trip tests is for.
         assert!(!s.dark_mode && !s.arr_dark && s.me_dark);
-        // The struct's own name matches the roles beside it; the SHIPPED
-        // theme is Centennial and is applied in `first_launch`, which is
-        // also what `reset` goes back to.
+        // The struct's own name matches the roles beside it, and the
+        // SHIPPED theme is the same one: `first_launch` is where another
+        // would be applied, and is also what `reset` goes back to.
         assert_eq!(s.theme_name, "Default");
         let fresh = Settings::first_launch();
         assert_eq!(fresh.theme_name, "Default", "a fresh install wears the Default theme");
