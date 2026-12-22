@@ -345,22 +345,24 @@ fn six(mu: f32) -> [f32; 6] {
     ]
 }
 
-/// One line read at a place that drifts from `d0` to `d1` over the chunk.
+/// One line read at a place that drifts from `d0` to `d1` over the chunk. Each
+/// end has a window of its own: MOTION thrown moves the place by frames in one
+/// chunk, and weights for a place outside their nodes are huge.
 #[inline(always)]
 fn drift(r: &Ring, d0: f32, d1: f32, out: &mut Row) {
-    let n = d0.floor();
-    let (c0, c1) = (six(d0 - n), six(d1 - n));
-    let w = r.win(n as usize + 3);
-    // The weights at the chunk's start, and what they gain by its end.
-    let dc: [f32; 6] = std::array::from_fn(|i| c1[i] - c0[i]);
+    let read = |d: f32| {
+        let n = d.floor();
+        (six(d - n), r.win(n as usize + 3))
+    };
+    let ((c0, w0), (c1, w1)) = (read(d0), read(d1));
     for t in 0..C {
-        let mut y = c0[0] * w[t];
-        let mut z = dc[0] * w[t];
+        let mut y = c0[0] * w0[t];
+        let mut z = c1[0] * w1[t];
         for i in 1..6 {
-            y = mla(c0[i], w[t + i], y);
-            z = mla(dc[i], w[t + i], z);
+            y = mla(c0[i], w0[t + i], y);
+            z = mla(c1[i], w1[t + i], z);
         }
-        out[t] = mla(z, RAMP[t], y);
+        out[t] = mla(z - y, RAMP[t], y);
     }
 }
 
@@ -1469,9 +1471,11 @@ impl Plan {
         };
         let all = (0.5 * (1.0 - first) / (tail + diffuse * diffuse)).sqrt();
         let trim = ten_to(kind.trim / 20.0);
-        g.glide[FEED] = 1.0;
-        g.glide[OUT_A] = (trim * all * outs[0]) as f32;
-        g.glide[OUT_B] = (trim * all * outs[1]) as f32;
+        // On what the tank is fed and not on what is heard of it: a long tail
+        // is a full tank, and with the gain behind it, TIME pulled down would
+        // turn up all that is in there (7 dB in the Hall for 50 ms).
+        g.glide[FEED] = (trim * all) as f32;
+        (g.glide[OUT_A], g.glide[OUT_B]) = (outs[0] as f32, outs[1] as f32);
         g.glide[E3] = (trim * all * diffuse) as f32;
         g.glide[E1] = (trim * (0.5 * first).sqrt()) as f32;
     }
@@ -1498,8 +1502,9 @@ impl Plan {
         }
         let trim = ten_to(self.kinds[SPRING].trim / 20.0);
         g.coil_bend = a as f32;
-        g.glide[COILS_IN] = 1.0;
-        g.glide[COILS_OUT] = (trim * (0.5 / energy).sqrt()) as f32;
+        // On the way in, as the tank's.
+        g.glide[COILS_IN] = (trim * (0.5 / energy).sqrt()) as f32;
+        g.glide[COILS_OUT] = 1.0;
         // The second family is 21 dB under the coils.
         g.glide[E3] = (trim * 0.062 * ask.bright) as f32;
     }
@@ -1704,9 +1709,10 @@ type Joints = [[[f32; 8]; 3]; 2];
 
 fn joints(l: &Slides) -> Joints {
     let (s, c) = (l.join.0 * EIGHTH, l.join.1 * EIGHTH);
+    let fed = l.glide[FEED];
     let near = |k: f32| std::array::from_fn(|i| SIGN[i] * k);
     let far = |k: f32| std::array::from_fn(|i| SIGN[i + 8] * k);
-    [[near(c), near(s), near(l.door.0)], [far(s), far(-c), far(l.door.1)]]
+    [[near(c), near(s), near(fed * l.door.0)], [far(s), far(-c), far(fed * l.door.1)]]
 }
 
 /// Eight and eight through their matrices, then the two halves turned into
@@ -1754,7 +1760,7 @@ impl Tank {
     /// Once round. The loudest of one line comes back when `listen` is a
     /// line's number.
     #[inline(always)]
-    fn chunk(&mut self, a: &mut [Row; CH], turn: &Turn<'_>, listen: Option<usize>, ears: &mut [Row; 2]) -> f32 {
+    fn chunk(&mut self, a: &[Row; CH], turn: &Turn<'_>, listen: Option<usize>, ears: &mut [Row; 2]) -> f32 {
         let (from, to, here) = (turn.from, turn.to, turn.here);
         // Half the lines drift, those that are heard at their ends.
         let still = turn.sines.is_none();
@@ -1832,15 +1838,7 @@ impl Tank {
             }
         }
         let loud = listen.map_or(0.0, |i| r[i].iter().fold(0.0, |m: f32, v| m.max(v.abs())));
-        if turn.strays(FEED, 1.0) {
-            let f = turn.over(FEED);
-            for a in a.iter_mut() {
-                for (a, f) in a.iter_mut().zip(&f) {
-                    *a *= f;
-                }
-            }
-        }
-        if from.join != to.join || from.door != to.door {
+        if from.join != to.join || from.door != to.door || from.glide[FEED] != to.glide[FEED] {
             join::<true>(&mut r, a, &joints(from), &joints(to));
         } else {
             join::<false>(&mut r, a, &joints(to), &joints(to));
@@ -2435,14 +2433,14 @@ impl Engine {
 
         // ── the parts that sound ──
         let mut ears = [[0.0f32; C]; 2];
-        let mut into = self.diffuser.chunk(&self.send, &turn, &mut ears);
+        let into = self.diffuser.chunk(&self.send, &turn, &mut ears);
         let quiet = loud < FLOOR;
         let mut round = 0.0f32;
         if self.tank.on {
             // One line a chunk: all of them are looked at many times over
             // before the unit may sleep, and a tail costs what the sound does.
             let listen = quiet.then_some(self.count % LINES);
-            round = self.tank.chunk(&mut into, &turn, listen, &mut ears);
+            round = self.tank.chunk(&into, &turn, listen, &mut ears);
         }
         if self.coils.on {
             let into: [Row; 2] = std::array::from_fn(|e| {
@@ -2814,9 +2812,12 @@ pub fn picture(p: &VerbParams) -> Vec<f32> {
                 both(-60.0 * s / (0.60 * t), behind - falls * s / t)
             }
             GATED | REVERSE => {
+                let shut = (s - t) / edge;
+                if shut >= 1.0 {
+                    return PICTURE_FLOOR;
+                }
                 let lean = shape * (s / t - if k == GATED { 0.5 } else { 1.0 });
-                let shut = ((s - t) / edge).clamp(0.0, 1.0);
-                lean + 2.0 * db((0.5 * PI * shut).cos())
+                lean + 2.0 * db((0.5 * PI * shut.max(0.0)).cos())
             }
             _ => -60.0 * s / t,
         };
@@ -2861,4 +2862,1116 @@ pub fn picture(p: &VerbParams) -> Vec<f32> {
     out
 }
 
+#[cfg(test)]
+mod tests {
+    use super::*;
 
+    // ── the bench ──
+
+    const FS: f64 = 48_000.0;
+    type Ears = [Vec<f32>; 2];
+
+    /// The ids, where a test sets a dial.
+    const TIME: u32 = 1;
+    const SIZE: u32 = 2;
+    const TONE: u32 = 4;
+    const BASS: u32 = 5;
+    const DISTANCE: u32 = 7;
+    const SHAPE: u32 = 10;
+    const MOVES: u32 = 13;
+    const MIX: u32 = 15;
+
+    /// Only the reverb: MIX and WIDTH at their ends, no PRE-DELAY, no LOW CUT.
+    fn wet(kind: usize, set: &[(u32, f32)]) -> VerbParams {
+        let at = kind as f32 / 6.0;
+        let mut p = VerbParams { kind: at, predelay: 0.0, low_cut: 0.0, width: 1.0, mix: 1.0, ..Default::default() };
+        for (id, v) in set {
+            *p.dial_mut(*id).expect("a dial") = *v;
+        }
+        p
+    }
+
+    fn unit(rate: f64, p: &VerbParams) -> Verb {
+        let mut v = Verb::new(rate as f32);
+        v.set(p);
+        v
+    }
+
+    fn run(v: &mut Verb, x: &Ears, block: usize) -> Ears {
+        let mut y = x.clone();
+        let [l, r] = &mut y;
+        for (l, r) in l.chunks_mut(block).zip(r.chunks_mut(block)) {
+            v.process(l, r);
+        }
+        y
+    }
+
+    /// What a click in both ears leaves behind.
+    fn click(rate: f64, p: &VerbParams, seconds: f64, left: f32, right: f32) -> Ears {
+        let n = (seconds * rate) as usize;
+        let mut x = [vec![0.0; n], vec![0.0; n]];
+        (x[0][0], x[1][0]) = (left, right);
+        run(&mut unit(rate, p), &x, 256)
+    }
+
+    fn quiet(n: usize) -> Ears {
+        [vec![0.0; n], vec![0.0; n]]
+    }
+
+    /// Pink noise at about -20 dB, the same for the same seed.
+    fn pink(n: usize, seed: u64) -> Vec<f32> {
+        let mut r = Rng(seed);
+        let mut b = [0.0f64; 6];
+        const POLES: [(f64, f64); 6] = [
+            (0.99886, 0.0555179),
+            (0.99332, 0.0750759),
+            (0.969, 0.153852),
+            (0.8665, 0.3104856),
+            (0.55, 0.5329522),
+            (-0.7616, -0.016898),
+        ];
+        (0..n)
+            .map(|_| {
+                let w = 3.0 * (r.unit() + r.unit() - 1.0);
+                for (b, (a, g)) in b.iter_mut().zip(POLES) {
+                    *b = a * *b + g * w;
+                }
+                (0.04 * (b.iter().sum::<f64>() + 0.5362 * w)) as f32
+            })
+            .collect()
+    }
+
+    fn db(power: f64) -> f64 {
+        10.0 * power.max(1.0e-30).log10()
+    }
+
+    fn power(y: &[&[f32]]) -> f64 {
+        y.iter().flat_map(|y| y.iter()).map(|v| f64::from(*v).powi(2)).sum()
+    }
+
+    /// Both ears over the same stretch.
+    fn span(y: &Ears, from: usize, to: usize) -> [&[f32]; 2] {
+        [&y[0][from..to], &y[1][from..to]]
+    }
+
+    /// Power in steps of `step` frames.
+    fn steps(y: &Ears, step: usize) -> Vec<f64> {
+        (0..y[0].len() / step).map(|i| power(&span(y, i * step, (i + 1) * step))).collect()
+    }
+
+    /// The slope and the middle of `y` against its own index.
+    fn line(y: &[f64]) -> (f64, f64) {
+        let n = y.len() as f64;
+        let (mx, my) = ((n - 1.0) / 2.0, y.iter().sum::<f64>() / n);
+        let (mut a, mut b) = (0.0, 0.0);
+        for (i, v) in y.iter().enumerate() {
+            let x = i as f64 - mx;
+            (a, b) = (a + x * (v - my), b + x * x);
+        }
+        (a / b, my)
+    }
+
+    fn spread(y: &[f64]) -> f64 {
+        let mean = y.iter().sum::<f64>() / y.len() as f64;
+        (y.iter().map(|v| (v - mean).powi(2)).sum::<f64>() / y.len() as f64).sqrt()
+    }
+
+    fn fft(re: &mut [f64], im: &mut [f64]) {
+        let n = re.len();
+        assert!(n.is_power_of_two() && im.len() == n);
+        for i in 0..n {
+            let j = i.reverse_bits() >> (usize::BITS - n.trailing_zeros());
+            if j > i {
+                re.swap(i, j);
+                im.swap(i, j);
+            }
+        }
+        let mut len = 2;
+        while len <= n {
+            let half = len / 2;
+            let (wr, wi): (Vec<f64>, Vec<f64>) = (0..half).map(|k| (-PI * k as f64 / half as f64).sin_cos()).map(|(s, c)| (c, s)).unzip();
+            for (re, im) in re.chunks_exact_mut(len).zip(im.chunks_exact_mut(len)) {
+                let (ra, rb) = re.split_at_mut(half);
+                let (ia, ib) = im.split_at_mut(half);
+                for k in 0..half {
+                    let (tr, ti) = (rb[k] * wr[k] - ib[k] * wi[k], rb[k] * wi[k] + ib[k] * wr[k]);
+                    (rb[k], ib[k]) = (ra[k] - tr, ia[k] - ti);
+                    (ra[k], ia[k]) = (ra[k] + tr, ia[k] + ti);
+                }
+            }
+            len *= 2;
+        }
+    }
+
+    /// The spectrum of both ears at once: the left is the real part of what
+    /// went in, the right the imaginary.
+    struct Spectrum {
+        re: Vec<f64>,
+        im: Vec<f64>,
+        rate: f64,
+        frames: usize,
+    }
+
+    impl Spectrum {
+        fn of(y: &Ears, rate: f64) -> Self {
+            let frames = y[0].len();
+            let n = (frames + 4_800).next_power_of_two();
+            let wide = |y: &[f32]| y.iter().map(|v| f64::from(*v)).chain(std::iter::repeat(0.0)).take(n).collect::<Vec<_>>();
+            let (mut re, mut im) = (wide(&y[0]), wide(&y[1]));
+            fft(&mut re, &mut im);
+            Self { re, im, rate, frames }
+        }
+
+        fn bins(&self, lo: f64, hi: f64) -> std::ops::Range<usize> {
+            let at = |hz: f64| (hz * self.re.len() as f64 / self.rate).ceil() as usize;
+            at(lo).max(1)..at(hi).min(self.re.len() / 2)
+        }
+
+        /// One bin of the left ear and of the right.
+        fn ears(&self, i: usize) -> [(f64, f64); 2] {
+            let j = self.re.len() - i;
+            let (a, b, c, d) = (self.re[i], self.im[i], self.re[j], self.im[j]);
+            [(0.5 * (a + c), 0.5 * (b - d)), (0.5 * (b + d), 0.5 * (c - a))]
+        }
+
+        /// Power of the left and of the right, and what they share; pink:
+        /// weighed as noise with the same in every octave would find it.
+        fn power(&self, lo: f64, hi: f64, pink: bool) -> [f64; 3] {
+            let mut sum = [0.0; 3];
+            for i in self.bins(lo, hi) {
+                let [l, r] = self.ears(i);
+                let w = if pink { 1.0 / i as f64 } else { 1.0 };
+                sum[0] += w * (l.0 * l.0 + l.1 * l.1);
+                sum[1] += w * (r.0 * r.0 + r.1 * r.1);
+                sum[2] += w * (l.0 * r.0 + l.1 * r.1);
+            }
+            sum
+        }
+
+        /// How much louder pink noise from 80 Hz to 10 kHz in both ears comes
+        /// out, dB, if this is what a click of 1 left.
+        fn gain(&self) -> f64 {
+            let [l, r, _] = self.power(80.0, 10_000.0, true);
+            db(0.5 * (l + r) / self.bins(80.0, 10_000.0).map(|i| 1.0 / i as f64).sum::<f64>())
+        }
+
+        /// Both ears of one band, its edges soft over a sixth of an octave.
+        fn band(&self, lo: f64, hi: f64) -> [Vec<f64>; 2] {
+            let n = self.re.len();
+            let (mut re, mut im) = (self.re.clone(), self.im.clone());
+            for i in 0..n {
+                let hz = i.min(n - i) as f64 * self.rate / n as f64;
+                let edge = |x: f64| (0.5 * PI * (x.log2() * 6.0 + 0.5).clamp(0.0, 1.0)).sin();
+                let g = if hz > 0.0 { edge(hz / lo) * edge(hi / hz) / n as f64 } else { 0.0 };
+                (re[i], im[i]) = (re[i] * g, im[i] * -g);
+            }
+            fft(&mut re, &mut im);
+            re.truncate(self.frames);
+            im.truncate(self.frames);
+            im.iter_mut().for_each(|v| *v = -*v);
+            [re, im]
+        }
+
+        /// The octave round `hz`.
+        fn octave(&self, hz: f64) -> [Vec<f64>; 2] {
+            self.band(hz / SQRT_2, hz * SQRT_2)
+        }
+    }
+
+    /// How long 60 dB take, by backward integration, from the slope between
+    /// -5 and -35 dB. What the recording's end cuts off is put back.
+    fn t60(y: &[Vec<f64>; 2], rate: f64) -> f64 {
+        let hop = (0.002 * rate) as usize;
+        let e: Vec<f64> = (0..y[0].len() / hop)
+            .map(|i| y.iter().flat_map(|y| &y[i * hop..(i + 1) * hop]).map(|v| v * v).sum())
+            .collect();
+        let mut t = 0.0;
+        for _ in 0..3 {
+            let last = e[e.len() * 9 / 10..].iter().sum::<f64>() / (e.len() - e.len() * 9 / 10) as f64;
+            let mut sum = last * 0.95 * t / 13.8155 / 0.002;
+            let mut fall: Vec<f64> = e.iter().rev().map(|v| { sum += v; db(sum) }).collect();
+            fall.reverse();
+            let at = |down: f64| fall.iter().position(|v| *v < fall[0] - down).expect("it falls that far");
+            t = -60.0 * 0.002 / line(&fall[at(5.0)..at(35.0)]).0;
+        }
+        t
+    }
+
+    /// How long the tail of these settings has to be recorded for [`t60`].
+    fn long_enough(p: &VerbParams) -> f64 {
+        let kind = kind_of(p.kind);
+        let t = f64::from(time_s(kind, p.time));
+        if kind >= GATED {
+            t + f64::from(edge_s(p.edge)) + 0.3
+        } else {
+            0.8 * t + 0.2
+        }
+    }
+
+    /// Worst, and where: what a law over many settings keeps.
+    #[derive(Debug)]
+    struct Worst(f64, String);
+    impl Worst {
+        fn new() -> Self {
+            Self(f64::MIN, String::new())
+        }
+        fn see(&mut self, v: f64, at: impl std::fmt::Display) {
+            if v > self.0 || v.is_nan() {
+                *self = Self(v, at.to_string());
+            }
+        }
+        /// Says what it is, and holds it to `most`.
+        fn under(&self, what: &str, most: f64) {
+            println!("{what}: {:.3} ({}), {most} allowed", self.0, self.1);
+            assert!(self.0 <= most, "{what}: {:.3} at {}, over {most}", self.0, self.1);
+        }
+    }
+
+    // ── the maps ──
+
+    #[test]
+    fn every_reading_is_the_contracts() {
+        let near = |a: f32, b: f32| assert!((a / b - 1.0).abs() < 0.02, "{a} is not {b}");
+        assert_eq!(KIND_LABELS.len(), 7);
+        for (k, name) in KIND_LABELS.iter().enumerate() {
+            assert_eq!(kind_of(k as f32 / 6.0), k, "{name}");
+        }
+        for (k, ends) in [(ROOM, (0.175, 2.8)), (HALL, (0.5, 8.0)), (DOME, (1.25, 20.0)), (GATED, (0.0625, 1.0)), (REVERSE, (0.125, 2.0))] {
+            near(time_s(k, 0.0), ends.0);
+            near(time_s(k, 0.5), TIME_NOON[k]);
+            near(time_s(k, 1.0), ends.1);
+        }
+        near(size_at(HALL, 1.0), 113.0);
+        near(size_at(SPRING, 0.0), 12.4);
+        near(tone_hz(ROOM, 0.0), 1_750.0);
+        near(tone_hz(ROOM, 0.75), 11_832.0);
+        near(tone_hz(PLATE, 1.0), 20_000.0);
+        near(tone_hz(DOME, 1.0), 14_000.0);
+        near(bass_at(1.0), 2.0);
+        assert_eq!((bass_db(0.0), bass_db(1.0)), (-6.0, 6.0));
+        assert_eq!(low_cut_hz(0.0), None);
+        near(low_cut_hz(0.4).expect("a pitch"), 87.0);
+        assert_eq!((shape_db(GATED, 0.0), shape_db(REVERSE, 0.0), shape_db(REVERSE, 1.0)), (-24.0, 6.0, 54.0));
+        near(edge_s(0.4), 0.0182);
+        near(predelay_s(0.2), 0.008);
+        assert_eq!(mix_gains(0.25), (1.0, 0.25));
+        near(mix_share(0.25), 0.2);
+        assert_eq!((mix_share(0.0), mix_share(1.0)), (0.0, 1.0));
+    }
+
+    /// A list shorter than the table reads as a fresh bay from where it ends,
+    /// and what is not a number is a dial at rest.
+    #[test]
+    fn a_short_list_and_a_dial_that_is_no_number_are_a_fresh_bay() {
+        let rest = VerbParams::default();
+        assert_eq!(VerbParams::from_values(&[]), rest);
+        assert_eq!(VerbParams::from_values(&[0.5, 0.1]), VerbParams { kind: 0.5, time: 0.1, ..rest });
+        assert_eq!(VerbParams { size: f32::NAN, mix: 7.0, ..rest }.washed(), VerbParams { mix: 1.0, ..rest });
+    }
+
+    // ── the laws of docs/design/verb.md, by their numbers there ──
+
+    /// Law 3. TIME is the 60 dB of the octave round 700 Hz, whatever SIZE is.
+    #[test]
+    fn time_is_the_time_it_reads() {
+        let (mut tanks, mut coils, mut last) = (Worst::new(), Worst::new(), Worst::new());
+        for kind in ROOM..=SPRING {
+            for time in [0.1, 0.5, 0.7] {
+                for size in [0.0, 0.5, 1.0] {
+                    let p = wet(kind, &[(TIME, time), (SIZE, size)]);
+                    let y = Spectrum::of(&click(FS, &p, long_enough(&p), 1.0, 1.0), FS);
+                    let off = 100.0 * (t60(&y.band(500.0, 1_000.0), FS) / f64::from(time_s(kind, time)) - 1.0);
+                    let at = format!("{} at TIME {time}, SIZE {size}: {off:+.1}", KIND_LABELS[kind]);
+                    match kind {
+                        // A trip is a sixth of the whole tail.
+                        SPRING if time < 0.2 && size > 0.9 => last.see(off.abs(), at),
+                        SPRING => coils.see(off.abs(), at),
+                        _ => tanks.see(off.abs(), at),
+                    }
+                }
+            }
+        }
+        tanks.under("percent off TIME, tanks", 7.0);
+        coils.under("percent off TIME, coils", 3.0);
+        last.under("percent off TIME, coils with a long trip and a short tail", 25.0);
+    }
+
+    /// Law 4. TONE is where the tail lasts half as long, and BASS is how much
+    /// longer the bottom lasts.
+    #[test]
+    fn tone_and_bass_are_where_they_say() {
+        let (mut tone, mut noon, mut ends) = (Worst::new(), Worst::new(), Worst::new());
+        for kind in ROOM..=SPRING {
+            let at_noon = f64::from(time_s(kind, 0.5));
+            for bass in [0.5, 0.0, 1.0] {
+                let p = wet(kind, &[(BASS, bass)]);
+                let asked = at_noon * KINDS[kind].bass * f64::from(bass_at(bass));
+                let y = Spectrum::of(&click(FS, &p, 0.8 * asked.max(at_noon) + 0.3, 1.0, 1.0), FS);
+                let off = 100.0 * (t60(&y.octave(63.0), FS) / asked - 1.0);
+                let at = format!("{} at BASS {bass}: {off:+.1}", KIND_LABELS[kind]);
+                if bass == 0.5 {
+                    noon.see(off.abs(), at);
+                    let share = t60(&y.octave(f64::from(tone_hz(kind, 0.5))), FS) / at_noon;
+                    tone.see((share - 0.53).abs(), format!("{}: {share:.2}", KIND_LABELS[kind]));
+                } else {
+                    ends.see(off.abs(), at);
+                }
+            }
+        }
+        tone.under("the octave at TONE against 0.53 of TIME", 0.06);
+        noon.under("percent off at 63 Hz, BASS at noon", 9.0);
+        ends.under("percent off at 63 Hz, BASS at its ends", 22.0);
+    }
+
+    /// Law 5. The gains are worked out, never measured, and they hold.
+    #[test]
+    fn it_is_as_loud_whatever_is_turned() {
+        let level = |kind: usize, set: &[(u32, f32)]| {
+            let p = wet(kind, set);
+            Spectrum::of(&click(FS, &p, long_enough(&p), 1.0, 1.0), FS).gain()
+        };
+        let noon: Vec<f64> = (0..7).map(|k| level(k, &[])).collect();
+        let mean = noon.iter().sum::<f64>() / 7.0;
+        let mut worst = Worst::new();
+        noon.iter().zip(KIND_LABELS).for_each(|(v, k)| worst.see((v - mean).abs(), format!("{k}: {:+.2}", v - mean)));
+        worst.under("dB between a category and their mean at noon", 0.3);
+        for (id, name, most) in [(TIME, "TIME", 0.9), (SIZE, "SIZE", 0.9), (DISTANCE, "DISTANCE", 1.4), (TONE, "TONE", 2.0)] {
+            let mut worst = Worst::new();
+            for (kind, noon) in noon.iter().enumerate() {
+                for v in [0.0, 0.25, 0.75, 1.0] {
+                    let off = level(kind, &[(id, v)]) - noon;
+                    worst.see(off.abs(), format!("{} at {v}: {off:+.2}", KIND_LABELS[kind]));
+                }
+            }
+            worst.under(&format!("dB that {name} moves the loudness"), most);
+        }
+    }
+
+    /// The spread in dB of a tail's spectrum from `from` on for `len`
+    /// seconds, its decay undone octave by octave and its tone taken out by
+    /// third octaves; the mean of both ears and five octaves. Noise that dies
+    /// away reads 5.6.
+    fn colour(y: &Spectrum, from: f64, len: f64) -> f64 {
+        let a = (from * y.rate) as usize;
+        let b = (a + (len * y.rate) as usize).min(y.frames);
+        let hop = (0.02 * y.rate) as usize;
+        let mut sum = 0.0;
+        for hz in [250.0, 500.0, 1_000.0, 2_000.0, 4_000.0] {
+            let z = y.octave(hz).map(|x| {
+                let fall: Vec<f64> = x[a..b].chunks_exact(hop).map(|c| db(c.iter().map(|v| v * v).sum())).collect();
+                let slope = line(&fall).0 / hop as f64;
+                let whole = |i: usize| (0.5 - 0.5 * (TAU * i as f64 / (b - a) as f64).cos()) * ten_to(-slope * i as f64 / 20.0);
+                (0..b - a).map(|i| (1.0e3 * x[a + i] * whole(i)) as f32).collect()
+            });
+            let q = Spectrum::of(&z, y.rate);
+            // One bin for every line the length can tell apart.
+            let step = (q.re.len() as f64 / (b - a) as f64).round().max(1.0) as usize;
+            let at: Vec<usize> = q.bins(hz / 1.33, hz * 1.33).step_by(step).collect();
+            for ear in 0..2 {
+                let e: Vec<f64> = at.iter().map(|i| q.ears(*i)[ear]).map(|(a, b)| a * a + b * b).collect();
+                let mut upto = vec![0.0];
+                e.iter().for_each(|v| upto.push(upto[upto.len() - 1] + v));
+                let sixth = 2f64.powf(1.0 / 6.0);
+                let dbs: Vec<f64> = (0..e.len())
+                    .map(|i| {
+                        let near = |hz: f64| at.partition_point(|j| (*j as f64) < hz);
+                        let (lo, hi) = (near(at[i] as f64 / sixth), near(at[i] as f64 * sixth));
+                        db((e[i] * (hi - lo) as f64 / (upto[hi] - upto[lo])).max(1.0e-9))
+                    })
+                    .collect();
+                sum += spread(&dbs) / 10.0;
+            }
+        }
+        sum
+    }
+
+    fn colour_of(kind: usize, time: f32) -> f64 {
+        let p = wet(kind, &[(TIME, time)]);
+        let t = f64::from(time_s(kind, time));
+        let y = Spectrum::of(&click(FS, &p, 1.0 * t + 0.4, 1.0, 1.0), FS);
+        if kind >= GATED {
+            colour(&y, 0.02, t - 0.03)
+        } else {
+            colour(&y, (0.15 * t).min(0.1), (0.9 * t).clamp(0.3, 3.0))
+        }
+    }
+
+    /// Law 6. Where a tail is even across the pitches it is nobody's ringing
+    /// pipe: long lines, and every line fed alike.
+    #[test]
+    fn it_has_no_colour_of_its_own() {
+        for (kind, time, most) in [
+            (ROOM, 0.5, 6.6),
+            (HALL, 0.5, 7.0),
+            (DOME, 0.5, 8.4),
+            (PLATE, 0.5, 7.3),
+            (GATED, 0.5, 6.3),
+            (REVERSE, 0.5, 6.4),
+            (ROOM, 0.8, 7.6),
+            (HALL, 0.75, 8.2),
+            (PLATE, 0.75, 8.6),
+            (ROOM, 1.0, 10.4),
+        ] {
+            let got = colour_of(kind, time);
+            println!("{} at TIME {time}: {got:.2} dB, {most} allowed", KIND_LABELS[kind]);
+            assert!(got <= most, "{} at TIME {time}: {got:.2} dB, over {most}", KIND_LABELS[kind]);
+        }
+    }
+
+    /// How dense a tail is at `at` seconds: the share of samples further out
+    /// than one deviation, 1 being noise. Over 20 ms, both ears.
+    fn density(y: &Ears, at: f64) -> f64 {
+        let half = (0.0125 * FS) as usize;
+        let win: Vec<f64> = (0..=2 * half).map(|i| 0.5 - 0.5 * (PI * i as f64 / half as f64).cos()).collect();
+        let whole: f64 = win.iter().sum();
+        let mut sum = 0.0;
+        for y in y {
+            for ms in 0..20 {
+                let from = ((at + 0.001 * (f64::from(ms) - 10.0)) * FS) as usize - half;
+                let s = &y[from..from + win.len()];
+                let mean = s.iter().zip(&win).map(|(v, w)| f64::from(*v).powi(2) * w).sum::<f64>() / whole;
+                let out: f64 = s.iter().zip(&win).filter(|(v, _)| f64::from(**v).powi(2) > mean).map(|(_, w)| w).sum();
+                sum += out / whole / 0.3173 / 40.0;
+            }
+        }
+        sum
+    }
+
+    /// Law 7. Thick soon, and no beat in it.
+    #[test]
+    fn it_is_thick_and_does_not_flutter() {
+        let (mut early, mut late, mut beats) = (Worst::new(), Worst::new(), Worst::new());
+        for kind in 0..7 {
+            if kind == SPRING {
+                continue;
+            }
+            let (mut at_50, mut at_200) = (0.0, 0.0);
+            for size in [0.44, 0.48, 0.52, 0.56] {
+                let y = click(FS, &wet(kind, &[(SIZE, size)]), 0.3, 1.0, 1.0);
+                at_50 += density(&y, 0.05) / 4.0;
+                at_200 += density(&y, 0.2) / 4.0;
+            }
+            if matches!(kind, ROOM | PLATE | GATED) {
+                early.see(1.0 - at_50, format!("{}: {at_50:.2}", KIND_LABELS[kind]));
+            }
+            late.see(1.0 - at_200, format!("{}: {at_200:.2}", KIND_LABELS[kind]));
+            if kind > PLATE {
+                continue;
+            }
+            // The envelope in milliseconds, straightened: does it repeat?
+            let p = wet(kind, &[]);
+            let y = Spectrum::of(&click(FS, &p, 1.2 * f64::from(time_s(kind, 0.5)), 1.0, 1.0), FS).band(500.0, 6_000.0);
+            let t = f64::from(time_s(kind, 0.5));
+            let (a, b) = ((0.1 * FS) as usize, ((0.1 + (0.9 * t).min(3.0)) * FS) as usize);
+            for y in &y {
+                let e: Vec<f64> = y[a..b].chunks_exact(48).map(|c| (c.iter().map(|v| v * v).sum::<f64>() + 1.0e-40).ln()).collect();
+                let (slope, middle) = line(&e);
+                let n = e.len() as f64;
+                let e: Vec<f64> = e.iter().enumerate().map(|(i, v)| v - middle - slope * (i as f64 - (n - 1.0) / 2.0)).collect();
+                let whole: f64 = e.iter().map(|v| v * v).sum();
+                for lag in 8..250.min(e.len() / 2) {
+                    let c: f64 = e[lag..].iter().zip(&e).map(|(a, b)| a * b).sum();
+                    beats.see(c / whole * n / (n - lag as f64), format!("{} after {lag} ms", KIND_LABELS[kind]));
+                }
+            }
+        }
+        early.under("short of noise's density at 50 ms", 0.10);
+        late.under("short of noise's density at 200 ms", 0.12);
+        beats.under("the envelope's likeness to itself later on", 0.25);
+    }
+
+    /// The power of a click in 10 ms steps, over nine SIZEs round noon.
+    fn nine(kind: usize, set: &[(u32, f32)], seconds: f64) -> Vec<f64> {
+        let mut sum = vec![0.0; (100.0 * seconds) as usize];
+        for i in 0..9 {
+            let mut p = wet(kind, set);
+            p.size += 0.02 * (i as f32 - 4.0);
+            let e = steps(&click(FS, &p, seconds, 1.0, 1.0), 480);
+            sum.iter_mut().zip(e).for_each(|(s, e)| *s += e);
+        }
+        sum
+    }
+
+    /// Law 8. The sheet dies away from the blow on, without a second swell
+    /// where its lines come round.
+    #[test]
+    fn the_plate_has_no_hole() {
+        let e = nine(PLATE, &[], 0.25);
+        let mut worst = Worst::new();
+        (3..20).for_each(|i| worst.see(db(e[i] / e[i - 1]), format!("{} ms", 10 * i)));
+        worst.under("dB a step rises over the one before it", 0.6);
+    }
+
+    /// Law 9. A gate is a list of places that ends, and so is a reverse: no
+    /// threshold, and nothing after the end.
+    #[test]
+    fn a_gate_shuts_and_a_reverse_breaks() {
+        for (kind, lean, under) in [(GATED, 1.7, 52.0), (REVERSE, 3.2, 43.0)] {
+            let t = f64::from(time_s(kind, 0.5));
+            let end = t + f64::from(edge_s(0.4));
+            for shape in [0.1, 0.5, 0.9] {
+                let e = nine(kind, &[(SHAPE, shape)], end + 0.4);
+                let at = |x: f64| {
+                    let i = (x * t * 100.0) as usize;
+                    db(e[i - 1..=i + 1].iter().sum())
+                };
+                let (rise, asked) = (at(0.85) - at(0.25), 0.6 * f64::from(shape_db(kind, shape)));
+                let top = e.iter().fold(0.0f64, |m, v| m.max(*v));
+                let after = db(top / e[((end + 0.06) * 100.0) as usize]);
+                println!("{} at SHAPE {shape}: {rise:+.1} dB where {asked:+.1} is asked, {after:.0} dB under its top", KIND_LABELS[kind]);
+                assert!((rise - asked).abs() <= lean, "it leans {rise:+.1} dB and not {asked:+.1}");
+                assert!(after >= under, "only {after:.1} dB under its top");
+                assert_eq!(e[((end + 0.2) * 100.0) as usize + 1..].iter().sum::<f64>(), 0.0, "something is left");
+            }
+            // A hit 40 dB quieter is the same tail 40 dB quieter.
+            let whole = |level: f32| steps(&click(FS, &wet(kind, &[]), end + 0.1, level, level), 2_400);
+            let open = (end / 0.05) as usize;
+            for (i, (a, b)) in whole(1.0).iter().zip(whole(0.01)).enumerate() {
+                let off = db(b / a) + 40.0;
+                assert!(off.abs() <= if i < open { 0.05 } else { 0.5 }, "{off:+.2} dB at {} ms", 50 * i);
+            }
+        }
+    }
+
+    /// Law 10. MOTION at 0 is a wall, and a little of it is not a wobble.
+    #[test]
+    fn still_means_still() {
+        for (motion, most) in [(0.0, 0.02), (0.25, 0.3), (0.5, 1.5)] {
+            let mut worst = Worst::new();
+            for kind in ROOM..=SPRING {
+                let from = 1.6 * f64::from(time_s(kind, 0.5));
+                // A thousand Hz: 48 frames a turn.
+                let turn = |i: usize| (TAU * (i % 48) as f64 / 48.0).sin_cos();
+                let x: Vec<f32> = (0..((from + 2.0) * FS) as usize).map(|i| 0.2 * turn(i).0 as f32).collect();
+                let y = run(&mut unit(FS, &wet(kind, &[(MOVES, motion)])), &[x.clone(), x], 512);
+                // Its phase over 40 ms, every 5 ms.
+                let phase: Vec<(f64, f64)> = (0..390)
+                    .map(|j| {
+                        let a = (from * FS) as usize / 48 * 48 + 240 * j;
+                        let mut z = (0.0, 0.0);
+                        for (i, v) in y[0][a..a + 1_920].iter().enumerate() {
+                            let (s, c) = turn(a + i);
+                            let w = f64::from(*v) * (0.5 - 0.5 * (TAU * i as f64 / 1_920.0).cos());
+                            z = (z.0 + w * c, z.1 - w * s);
+                        }
+                        z
+                    })
+                    .collect();
+                let bent = phase.windows(2).map(|w| {
+                    let ((a, b), (c, d)) = (w[0], w[1]);
+                    let by = (d * a - c * b).atan2(c * a + d * b) / TAU / 0.005;
+                    (1_200.0 * (1.0 + by / 1_000.0).log2()).powi(2)
+                });
+                worst.see((bent.sum::<f64>() / 389.0).sqrt(), KIND_LABELS[kind]);
+            }
+            worst.under(&format!("cents of wobble at MOTION {motion}"), most);
+        }
+    }
+
+    fn same(a: &Ears, b: &Ears) -> bool {
+        a.iter().flatten().zip(b.iter().flatten()).all(|(a, b)| a.to_bits() == b.to_bits())
+    }
+
+    /// Law 11. The host's buffer cannot be heard, at rest or while everything
+    /// changes.
+    #[test]
+    fn every_buffer_gives_the_same_bits() {
+        let x = [pink(24_576, 1), pink(24_576, 2)];
+        let half = |x: &Ears, from: usize, to: usize| [x[0][from..to].to_vec(), x[1][from..to].to_vec()];
+        for kind in 0..7 {
+            let p = wet(kind, &[(MOVES, 0.4), (12, 0.3), (MIX, 0.4)]);
+            let whole = |block: usize| run(&mut unit(FS, &p), &x, block);
+            let want = whole(512);
+            for block in [1, 17, 64, 441, 4_096] {
+                assert!(same(&whole(block), &want), "{} in blocks of {block}", KIND_LABELS[kind]);
+            }
+            let turned = |block: usize| {
+                let mut v = unit(FS, &p);
+                let a = run(&mut v, &half(&x, 0, 8_192), block);
+                v.set(&wet((kind + 1) % 7, &[(MOVES, 0.4), (SIZE, 0.7), (MIX, 0.8)]));
+                let b = run(&mut v, &half(&x, 8_192, 24_576), block);
+                [[&a[0][..], &b[0]].concat(), [&a[1][..], &b[1]].concat()]
+            };
+            let want = turned(512);
+            for block in [1, 64, 256, 4_096] {
+                assert!(same(&turned(block), &want), "{} changed, in blocks of {block}", KIND_LABELS[kind]);
+            }
+        }
+    }
+
+    /// Law 12. Nor can the session's rate. A click carries less at a higher
+    /// one, so it is made as much louder.
+    #[test]
+    fn every_rate_sounds_the_same() {
+        const HZ: [f64; 5] = [125.0, 500.0, 2_000.0, 4_000.0, 8_000.0];
+        let (mut loud, mut long, mut coils, mut ends) = (Worst::new(), Worst::new(), Worst::new(), Worst::new());
+        for kind in 0..7 {
+            let p = wet(kind, &[]);
+            let heard = |rate: f64| {
+                let y = Spectrum::of(&click(rate, &p, long_enough(&p), 1.0, 1.0), rate);
+                HZ.map(|hz| {
+                    let b = y.octave(hz);
+                    (t60(&b, rate), db(b.iter().flatten().map(|v| v * v).sum::<f64>() * rate / FS))
+                })
+            };
+            let want = heard(FS);
+            for rate in [44_100.0, 88_200.0, 96_000.0, 192_000.0] {
+                for (((t, level), (t0, level0)), hz) in heard(rate).into_iter().zip(want).zip(HZ) {
+                    let off = 100.0 * (t / t0 - 1.0);
+                    let at = format!("{} at {rate}, {hz} Hz: {off:+.1} %, {:+.2} dB", KIND_LABELS[kind], level - level0);
+                    loud.see((level - level0).abs(), &at);
+                    match kind {
+                        SPRING => &mut coils,
+                        GATED | REVERSE => &mut ends,
+                        _ => &mut long,
+                    }
+                    .see(off.abs(), at);
+                }
+            }
+        }
+        loud.under("dB between the rates", 0.6);
+        long.under("percent of the decay between the rates, tanks", 3.0);
+        coils.under("percent of the decay between the rates, coils", 8.0);
+        ends.under("percent of the decay between the rates, Gated and Reverse", 10.0);
+    }
+
+    /// The loudest 5 ms over 5 kHz from frame `at` on, against the 0.3 s
+    /// before it, dB.
+    fn tick(y: &Ears, at: usize) -> f64 {
+        let mut loudest = 0.0f64;
+        for y in y {
+            let mut y: Vec<f64> = y[at - 4_800..].iter().map(|v| f64::from(*v)).collect();
+            for q in [0.518, 0.707, 1.932] {
+                let (s, c) = (TAU * 5_000.0 / FS).sin_cos();
+                let (al, a0) = (s / (2.0 * q), 1.0 + s / (2.0 * q));
+                let (b, a1, a2) = ((1.0 + c) / 2.0 / a0, -2.0 * c / a0, (1.0 - al) / a0);
+                let mut z = (0.0, 0.0);
+                for v in &mut y {
+                    let o = b * *v + z.0;
+                    z = (-2.0 * b * *v - a1 * o + z.1, b * *v - a2 * o);
+                    *v = o;
+                }
+            }
+            loudest = y[4_800..].chunks_exact(240).fold(loudest, |m, c| m.max(c.iter().map(|v| v * v).sum::<f64>() / 240.0));
+        }
+        let before = power(&span(y, at - 14_400, at)) / 28_800.0;
+        db(loudest / before)
+    }
+
+    /// `x` through settings that change at frame `at`.
+    fn turned(x: &[f32], at: usize, from: &VerbParams, to: &VerbParams) -> Ears {
+        let mut v = unit(FS, from);
+        let mut y = run(&mut v, &[x[..at].to_vec(), x[..at].to_vec()], 128);
+        v.set(to);
+        let z = run(&mut v, &[x[at..].to_vec(), x[at..].to_vec()], 128);
+        y.iter_mut().zip(z).for_each(|(y, z)| y.extend(z));
+        y
+    }
+
+    /// Law 13. No key and no dial ticks under a held chord, and under noise no
+    /// key leaves a hole.
+    #[test]
+    fn nothing_ticks_and_nothing_drops_out() {
+        const AT: usize = 57_600;
+        let chord: Vec<f32> = (0..AT + 16_800)
+            .map(|i| {
+                let t = i as f64 / FS;
+                let g = (4.0 * t).min(1.0);
+                let note = |hz: f64| (TAU * hz * t).sin();
+                (0.1 * g * g * (3.0 - 2.0 * g) * (note(196.0) + 0.6 * note(246.9) + 0.5 * note(392.0))) as f32
+            })
+            .collect();
+        let noise = pink(AT + 12_000, 9);
+        let (mut keys, mut dials, mut deep, mut long) = (Worst::new(), Worst::new(), Worst::new(), Worst::new());
+        for a in 0..7 {
+            for b in (0..7).filter(|b| *b != a) {
+                let at = format!("{} to {}", KIND_LABELS[a], KIND_LABELS[b]);
+                keys.see(tick(&turned(&chord, AT, &wet(a, &[]), &wet(b, &[])), AT), &at);
+                let e = steps(&turned(&noise, AT, &wet(a, &[]), &wet(b, &[])), 480);
+                let now = AT / 480;
+                let before = e[now - 40..now].iter().sum::<f64>() / 40.0;
+                let under: Vec<f64> = e[now..].iter().map(|v| db(v / before)).collect();
+                deep.see(-under.iter().fold(0.0f64, |m, v| m.min(*v)), &at);
+                long.see(10.0 * under.iter().filter(|v| **v < -6.0).count() as f64, &at);
+            }
+            for id in 1..16 {
+                let y = turned(&chord, AT, &wet(a, &[(id, 0.15)]), &wet(a, &[(id, 0.85)]));
+                dials.see(tick(&y, AT), format!("dial {id} in {}", KIND_LABELS[a]));
+            }
+        }
+        keys.under("dB over 5 kHz when a key is pressed", -58.0);
+        dials.under("dB over 5 kHz when a dial is thrown", -60.0);
+        deep.under("dB a change dips", 11.0);
+        long.under("ms a change is under 6 dB", 40.0);
+    }
+
+    /// Law 13, the other way: nothing bursts either. A dial thrown from one end
+    /// to the other, or a key, is never louder than the louder of the two
+    /// settings is by itself, in its peaks and in its level.
+    #[test]
+    fn nothing_bursts() {
+        const AT: usize = 38_400;
+        const LONG: usize = 9_600;
+        let x = [pink(AT + LONG, 21), pink(AT + LONG, 22)];
+        let part = |a: usize, b: usize| [x[0][a..b].to_vec(), x[1][a..b].to_vec()];
+        let (first, then) = (part(0, AT), part(AT, AT + LONG));
+        // The peak after the change, and the level in steps of 50 ms, over
+        // 30 Hz: LOW CUT let go catches some of what lies under that.
+        let cut = butter((PI * 30.0 / FS).tan(), true);
+        let heard = |from: &VerbParams, to: &VerbParams| {
+            let mut v = unit(FS, from);
+            run(&mut v, &first, 256);
+            v.set(to);
+            let mut y = run(&mut v, &then, 256);
+            for y in &mut y {
+                let (mut a, mut b) = (0.0, 0.0);
+                for v in y {
+                    let x = f64::from(*v);
+                    let o = cut[0] * x + a;
+                    (a, b) = (cut[1] * x + cut[3] * o + b, cut[2] * x + cut[4] * o);
+                    *v = o as f32;
+                }
+            }
+            (y.iter().flatten().fold(0.0f32, |m, v| m.max(v.abs())), steps(&y, 2_400))
+        };
+        let (mut peaks, mut level) = (Worst::new(), Worst::new());
+        let mut see = |a: &VerbParams, b: &VerbParams, at: String| {
+            let (turned, a, b) = (heard(a, b), heard(a, a), heard(b, b));
+            peaks.see(f64::from(turned.0 / a.0.max(b.0)), &at);
+            for ((t, a), b) in turned.1.iter().zip(&a.1).zip(&b.1) {
+                level.see(db(t / a.max(*b)), &at);
+            }
+        };
+        for kind in 0..7 {
+            for id in 1..15 {
+                let [a, b] = [0.0, 1.0].map(|v| wet(kind, &[(id, v)]));
+                see(&a, &b, format!("dial {id} up in {}", KIND_LABELS[kind]));
+                see(&b, &a, format!("dial {id} down in {}", KIND_LABELS[kind]));
+            }
+            for to in (0..7).filter(|to| *to != kind) {
+                see(&wet(kind, &[]), &wet(to, &[]), format!("{} to {}", KIND_LABELS[kind], KIND_LABELS[to]));
+            }
+        }
+        peaks.under("times the louder setting's own peak", 1.45);
+        level.under("dB over the louder setting's own level", 3.5);
+    }
+
+    /// A dial turned while it sounds lands where it would have stood from the
+    /// start: whatever has to follow the dial does.
+    #[test]
+    fn a_dial_turned_lands_where_it_would_have_opened() {
+        for kind in 0..7 {
+            for (id, name) in [(TIME, "TIME"), (SIZE, "SIZE"), (TONE, "TONE"), (8, "ECHO"), (9, "CHIRP"), (SHAPE, "SHAPE"), (3, "PRE-DELAY")] {
+                let to = wet(kind, &[(id, 0.8)]);
+                let mut v = unit(FS, &wet(kind, &[(id, 0.3)]));
+                // A sample just over the floor now and then keeps it awake.
+                let mut hum = quiet(24_000);
+                hum.iter_mut().for_each(|x| x.iter_mut().step_by(1_024).for_each(|v| *v = 2.0e-6));
+                run(&mut v, &hum, 256);
+                v.set(&to);
+                run(&mut v, &hum, 256);
+                assert!(!v.asleep);
+                // The fresh one is as many frames into its chunk.
+                let mut x = quiet(24_000);
+                (x[0][0], x[1][0]) = (1.0, 0.5);
+                let (y, want) = (run(&mut v, &x, 256), run(&mut unit(FS, &to), &x, 256));
+                let off: f64 = y.iter().flatten().zip(want.iter().flatten()).map(|(a, b)| f64::from(a - b).powi(2)).sum();
+                let off = db(off / power(&span(&want, 0, 24_000)));
+                assert!(off < -70.0, "{name} in {}: {off:.0} dB off", KIND_LABELS[kind]);
+            }
+        }
+    }
+
+    /// Law 14. MIX pulled down after a word lets its tail ring out, and up to
+    /// noon the dry is the dry.
+    #[test]
+    fn mix_cannot_cut_a_tail() {
+        let x = [pink(24_000, 1), pink(24_000, 2)];
+        for kind in 0..7 {
+            let after = |mix: f32| {
+                let mut v = unit(FS, &wet(kind, &[(MIX, 0.5)]));
+                run(&mut v, &x, 128);
+                v.set(&wet(kind, &[(MIX, mix)]));
+                run(&mut v, &quiet(48_000), 128)
+            };
+            let (kept, pulled) = (after(0.5), after(0.0));
+            for at in [0.1, 0.4, 0.8] {
+                let i = (at * FS) as usize;
+                let (a, b) = (power(&span(&kept, i, i + 4_800)), power(&span(&pulled, i, i + 4_800)));
+                if a > 0.0 && at < f64::from(time_s(kind, 0.5)) {
+                    let off = db(b / a);
+                    assert!(off.abs() <= 0.05, "{} {at} s later: {off:+.2} dB", KIND_LABELS[kind]);
+                }
+            }
+            assert!(same(&run(&mut unit(FS, &wet(kind, &[(MIX, 0.0)])), &x, 128), &x), "{} is no wire", KIND_LABELS[kind]);
+            // What is over the dry in the first chunk is nothing: it is late.
+            let y = run(&mut unit(FS, &wet(kind, &[(MIX, 0.5)])), &x, 128);
+            assert!(y.iter().zip(&x).all(|(y, x)| y[..C] == x[..C]), "the dry is touched");
+        }
+    }
+
+    /// Law 15. A tail ends, the unit rests, and what wakes it is heard as by a
+    /// fresh one.
+    #[test]
+    fn it_rests_and_it_wakes() {
+        let x = [pink(24_000, 1), pink(24_000, 2)];
+        let mut late = quiet(24_000);
+        (late[0][7], late[1][7]) = (0.5, 0.5);
+        for (kind, name) in KIND_LABELS.iter().enumerate() {
+            let t = f64::from(time_s(kind, 0.5));
+            let mut v = unit(FS, &wet(kind, &[]));
+            run(&mut v, &x, 128);
+            let y = run(&mut v, &quiet(((2.2 * t + 0.6) * FS) as usize), 512);
+            let last = y.iter().filter_map(|y| y.iter().rposition(|v| *v != 0.0)).max().expect("a tail") as f64 / FS;
+            println!("{name}: the last sound {last:.2} s after");
+            assert!(last <= 2.2 * t + 0.5, "{name}: {last:.2} s");
+            assert!(last >= if kind >= GATED { t } else { 1.5 * t }, "{name} is cut off after {last:.2} s");
+            assert!(v.asleep, "{name} does not rest");
+            assert!(same(&run(&mut v, &late, 128), &run(&mut unit(FS, &wet(kind, &[])), &late, 128)), "{name} wakes otherwise");
+        }
+    }
+
+    /// Law 16. 280 corners one after another, and then what is no number.
+    #[test]
+    fn nothing_breaks_it() {
+        let x = [pink(12_000, 1), pink(12_000, 2)].map(|x| x.iter().map(|v| 2.0 * v).collect::<Vec<f32>>());
+        let peak = |y: &Ears| y.iter().flatten().fold(0.0f32, |m, v| if v.is_finite() { m.max(v.abs()) } else { f32::INFINITY });
+        let mut r = Rng(4_242);
+        let mut v = Verb::new(FS as f32);
+        let mut worst = Worst::new();
+        let mut p = wet(REVERSE, &[]);
+        for i in 0..280 {
+            for id in 1..15 {
+                *p.dial_mut(id).unwrap() = (r.next() >> 63) as f32;
+            }
+            p.kind = (i % 7) as f32 / 6.0;
+            v.set(&p);
+            worst.see(f64::from(peak(&run(&mut v, &x, 128)) / peak(&x)), format!("{p:?}"));
+        }
+        worst.under("times the input's peak", 3.0);
+        for kind in 0..7 {
+            let mut v = unit(FS, &wet(kind, &[(12, 0.5)]));
+            let mut bad = x.clone();
+            for (i, wrong) in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY, 1.0e30, -1.0e30].into_iter().enumerate() {
+                (bad[0][1_000 + 700 * i], bad[1][1_300 + 700 * i]) = (wrong, wrong);
+            }
+            // MIX is at its end, so the dry is multiplied by nothing; what is
+            // no number still is none there, and that is the host's to stop.
+            let y = run(&mut v, &bad, 128);
+            assert!(y.iter().all(|y| y[4_200..].iter().all(|v| v.is_finite())), "{} goes on", KIND_LABELS[kind]);
+            let y = run(&mut v, &quiet((8.0 * FS) as usize), 512);
+            assert!(peak(&y) < 4.0 && y.iter().all(|y| y[y.len() - 4_800..].iter().all(|v| v.abs() < 1.0e-3)), "{}", KIND_LABELS[kind]);
+        }
+    }
+
+    /// Law 17. The two ears differ and still fold into one.
+    #[test]
+    fn it_folds_and_it_is_stereo() {
+        let (mut fold, mut side, mut coil) = (Worst::new(), Worst::new(), Worst::new());
+        for kind in 0..7 {
+            let p = wet(kind, &[]);
+            let y = Spectrum::of(&click(FS, &p, long_enough(&p), 1.0, 1.0), FS);
+            for i in 0..20 {
+                let hz = 100.0 * 2f64.powf(f64::from(i) / 3.0);
+                let [l, r, both] = y.power(hz / 1.1225, hz * 1.1225, false);
+                fold.see(-db((l + r + 2.0 * both) / (2.0 * (l + r))), format!("{} at {hz:.0} Hz", KIND_LABELS[kind]));
+            }
+            let y = Spectrum::of(&click(FS, &p, long_enough(&p), 1.0, 0.0), FS);
+            let [l, r, both] = y.power(80.0, 10_000.0, true);
+            let (off, like) = (db(r / l), both / (l * r).sqrt());
+            let at = format!("{}: {off:+.1} dB, likeness {like:.2}", KIND_LABELS[kind]);
+            println!("{at}");
+            if kind == SPRING { &mut coil } else { &mut side }.see((off.abs() / 4.0).max(like / 0.6), at);
+        }
+        fold.under("dB a third octave loses in mono", 5.0);
+        side.under("a sound on the left: of 4 dB and a likeness of 0.6", 1.0);
+        coil.under("the same in the Spring: of 6 dB and 0.95", 1.55);
+        let x = pink(24_000, 5);
+        let mut one = x.clone();
+        unit(FS, &VerbParams::default()).process_mono(&mut one);
+        let y = run(&mut unit(FS, &VerbParams::default()), &[x.clone(), x], 256);
+        assert!(one.iter().zip(y[0].iter().zip(&y[1])).all(|(m, (l, r))| *m == 0.5 * (l + r)));
+    }
+
+    /// Law 19. The glass draws what is heard.
+    #[test]
+    fn the_picture_is_the_sound() {
+        for (kind, name) in KIND_LABELS.iter().enumerate() {
+            for (time, pre, near) in [(0.5, 0.2, 0.4), (0.3, 0.6, 1.0), (0.8, 0.0, 0.0)] {
+                let set = [(TIME, time), (3, pre), (DISTANCE, near), (SHAPE, 0.9), (11, 0.5)];
+                let p = VerbParams { mix: 0.25, ..wet(kind, &set) };
+                let v = picture(&p);
+                assert_eq!((v.len() - 3) % 3, 0);
+                let span = f64::from(v[0]);
+                let at = |i: usize| span * ((i as f64 + 0.5) / PICTURE_COLUMNS as f64).powi(2);
+                let line = &v[3..3 + PICTURE_COLUMNS];
+                let start = f64::from(predelay_s(pre));
+                let end = start + f64::from(time_s(kind, time));
+                let first = (0..PICTURE_COLUMNS).find(|i| at(*i) >= start).expect("a start");
+                let last = (0..PICTURE_COLUMNS).find(|i| at(*i) >= end).expect("it is on the glass");
+                assert!(line[..first].iter().all(|v| *v == -60.0), "{name} sounds before PRE-DELAY");
+                let there = if kind >= GATED {
+                    // The corner: up to there it follows SHAPE, then it shuts.
+                    let i = (first..PICTURE_COLUMNS - 1).max_by(|a, b| line[*a].total_cmp(&line[*b])).expect("a top");
+                    i + 1
+                } else {
+                    let top = f64::from(v[1]) - 4.0 + if kind == DOME { db(1.0 + ten_to(-1.0 + f64::from(near))) } else { 0.0 };
+                    (first..PICTURE_COLUMNS).find(|i| f64::from(line[*i]) <= top - 60.0).expect("it falls")
+                };
+                assert!(there.abs_diff(last) <= 1, "{name} ends in column {there}, not {last}");
+                let (dry, wet) = mix_gains(0.25);
+                assert!((v[1] - 20.0 * wet.log10()).abs() + (v[2] - 20.0 * dry.log10()).abs() < 1.0e-3);
+                // Every stroke is on the glass's own clock.
+                assert!(v[3 + 3 * PICTURE_COLUMNS..].chunks(3).all(|s| s[0] >= start as f32 - 1.0e-6 && s[2] >= start as f32 - 1.0e-6));
+            }
+        }
+    }
+
+    // ── the tables, the memory and the cost ──
+
+    /// Every wait of every category at noon, 48 kHz. A generator, a power or a
+    /// seed that changes moves them, and every tail with them.
+    #[test]
+    fn the_tables_are_pinned() {
+        let plan = Plan::new(FS);
+        let sum = |p: &Places| {
+            let mut h = 0xCBF2_9CE4_8422_2325u64;
+            let mut take = |v: u32| h = (h ^ u64::from(v)).wrapping_mul(0x100_0000_01B3);
+            p.at[..p.fours].iter().flatten().for_each(|v| take(*v));
+            p.ch[..p.fours].iter().for_each(|v| take(u32::from(*v)));
+            p.side[..p.fours].iter().flatten().for_each(|v| take(u32::from(*v)));
+            // Gains and pickups to a thousandth: their last bits are the
+            // platform's.
+            p.gain[..p.fours].iter().flatten().chain(&p.part).for_each(|v| take((v * 1.0e3).round() as i32 as u32));
+            p.diff.iter().flatten().chain(&p.line).chain(&p.hear).chain(&p.trip).for_each(|v| take(*v));
+            h
+        };
+        let got: Vec<([u32; LINES], u64)> = (0..7).map(|k| plan.make(&wet(k, &[])).0).map(|p| (p.line, sum(&p))).collect();
+        // The lines in full, and everything else in one sum.
+        const WANT: [([u32; LINES], u64); 7] = [
+            ([2580, 3802, 4559, 5372, 3239, 3409, 3630, 5209, 2290, 4067, 2699, 3060, 4396, 2853, 2444, 4823], 0xF9FB_612D_A1E4_2C6B),
+            ([6829, 8619, 5510, 7755, 4851, 8059, 4563, 5721, 6471, 7127, 6049, 4426, 5123, 9665, 9020, 4204], 0xD4F9_3580_1DB9_02DA),
+            ([4558, 4935, 5233, 5765, 6719, 7181, 7716, 8648, 5678, 6002, 6583, 7395, 8013, 9274, 9700, 11238], 0xC2D4_0BB3_C277_1A3F),
+            ([4414, 6506, 4175, 5393, 8795, 7786, 5655, 4947, 7281, 3615, 4826, 3996, 8396, 6035, 3510, 6922], 0x13F3_2520_F454_23C2),
+            ([2000; LINES], 0x05D1_91C7_E8B9_E55F),
+            ([2000; LINES], 0xF7ED_0C1A_3B0B_352E),
+            ([2000; LINES], 0xAE7B_31D0_4E24_FE4B),
+        ];
+        for ((got, want), name) in got.iter().zip(&WANT).zip(KIND_LABELS) {
+            assert_eq!(got.0, want.0, "{name}'s lines");
+            assert_eq!(got.1, want.1, "{name}: 0x{:016X}", got.1);
+        }
+    }
+
+    /// `docs/design/verb.md`: 2,200,000 bytes an instance at any rate, and all
+    /// of it made in `new`.
+    #[test]
+    fn the_verb_holds_two_megabytes() {
+        for rate in [44_100.0, 48_000.0, 88_200.0, 96_000.0, 176_400.0, 192_000.0] {
+            let held = Verb::new(rate).bytes();
+            println!("{rate} Hz: {held} bytes");
+            assert!((1_500_000..=2_200_000).contains(&held), "{held} bytes at {rate}");
+        }
+    }
+
+    /// What `docs/design/verb.md` says it may cost, in instructions retired a
+    /// stereo frame. It reads the whole process's count, so nothing else may
+    /// run in it:
+    ///
+    /// ```text
+    /// cargo test --release -p tangent --bin tangent -- the_verb_keeps_its_budget --ignored --nocapture --test-threads=1
+    /// ```
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    #[test]
+    #[ignore = "counts the process's instructions: run it alone, in release"]
+    fn the_verb_keeps_its_budget() {
+        unsafe extern "C" {
+            fn proc_pid_rusage(pid: i32, flavor: i32, buffer: *mut u64) -> i32;
+        }
+        /// Instructions this process has retired: the fourth layout's word 31.
+        fn retired() -> f64 {
+            let mut b = [0u64; 64];
+            // SAFETY: flavor 4 writes 37 words.
+            let ok = unsafe { proc_pid_rusage(std::process::id() as i32, 4, b.as_mut_ptr()) };
+            assert_eq!(ok, 0);
+            b[31] as f64
+        }
+        const BUDGET: [f64; 7] = [520.0, 520.0, 540.0, 620.0, 920.0, 540.0, 520.0];
+        let x = [pink(24_000, 3), pink(24_000, 4)];
+        // Instructions a frame of each block, with the unit's dials turned
+        // before every one of them if `turn` says how.
+        let spend = |v: &mut Verb, x: &Ears, block: usize, turn: &dyn Fn(usize) -> Option<VerbParams>| -> Vec<f64> {
+            let mut io = [vec![0.0f32; block], vec![0.0f32; block]];
+            (0..x[0].len() / block)
+                .map(|b| {
+                    let at = b * block..(b + 1) * block;
+                    io[0].copy_from_slice(&x[0][at.clone()]);
+                    io[1].copy_from_slice(&x[1][at]);
+                    let p = turn(b);
+                    let a = retired();
+                    if let Some(p) = &p {
+                        v.set(p);
+                    }
+                    let [l, r] = &mut io;
+                    v.process(l, r);
+                    (retired() - a) / block as f64
+                })
+                .collect()
+        };
+        let still = |_: usize| None;
+        let mean = |v: &[f64]| v.iter().sum::<f64>() / v.len() as f64;
+        // What asking costs, taken off everything after.
+        let asking = (0..2_000).map(|_| -retired() + retired()).fold(f64::MAX, f64::min);
+        let (mut kinds, mut rest, mut moves, mut sleeps, mut even) = (Worst::new(), Worst::new(), Worst::new(), Worst::new(), Worst::new());
+        for (kind, name) in KIND_LABELS.iter().enumerate() {
+            let start = VerbParams { kind: kind as f32 / 6.0, ..Default::default() };
+            let mut v = unit(FS, &start);
+            spend(&mut v, &x, 128, &still);
+            let sound = mean(&spend(&mut v, &x, 128, &still)) - asking / 128.0;
+            let small = spend(&mut v, &x, 32, &still);
+            let tail = mean(&spend(&mut v, &quiet(4_800), 128, &still)) - asking / 128.0;
+            v.clear();
+            let asleep = mean(&spend(&mut v, &quiet(24_000), 128, &still)) - asking / 128.0;
+            let mut sorted: Vec<f64> = small.iter().map(|v| v - asking / 32.0).collect();
+            sorted.sort_by(f64::total_cmp);
+            let ninth = sorted[sorted.len() * 9 / 10] / sorted[sorted.len() / 2];
+            // The dearest of the corners, and then every dial on the move.
+            let mut r = Rng(77 + kind as u64);
+            let mut dearest = (0.0, start);
+            for _ in 0..16 {
+                let mut p = VerbParams { mix: 0.5, ..start };
+                (1..12).for_each(|id| *p.dial_mut(id).unwrap() = (r.next() >> 63) as f32);
+                (p.chirp, p.drive, p.motion) = (1.0, 1.0, 1.0);
+                let mut v = unit(FS, &p);
+                spend(&mut v, &[x[0][..9_600].to_vec(), x[1][..9_600].to_vec()], 128, &still);
+                let cost = mean(&spend(&mut v, &[x[0][..9_600].to_vec(), x[1][..9_600].to_vec()], 128, &still));
+                if cost > dearest.0 {
+                    dearest = (cost, p);
+                }
+            }
+            let moving = |b: usize| {
+                let mut p = dearest.1;
+                for id in 1..16 {
+                    let v = p.dial_mut(id).unwrap();
+                    *v = 0.8 * *v + 0.1 + 0.001 * (b % 100) as f32;
+                }
+                Some(p)
+            };
+            let moved = mean(&spend(&mut unit(FS, &dearest.1), &x, 128, &moving));
+            println!(
+                "{name:<8} sound {sound:.0}, tail {tail:.0} of {}; dearest at rest {:.0}; every dial moving {moved:.0}; asleep {asleep:.1}; 90th block of 32 {ninth:.3}",
+                BUDGET[kind], dearest.0
+            );
+            kinds.see(sound.max(tail) / BUDGET[kind], name);
+            rest.see(dearest.0, name);
+            moves.see(moved, name);
+            sleeps.see(asleep, name);
+            even.see(ninth, name);
+        }
+        kinds.under("of the category's budget", 1.0);
+        rest.under("standing still, anything", 950.0);
+        moves.under("every dial moving", 1_600.0);
+        sleeps.under("asleep", 25.0);
+        even.under("the 90th block of 32 against the middle one", 1.1);
+    }
+}
