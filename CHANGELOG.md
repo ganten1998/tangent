@@ -428,6 +428,15 @@ Versions 1.x are the original Python/Qt app; 2.x is the Rust rewrite.
   which it now does within a quarter of a second.
 - **The metronome running on its own and the IR Wizard follow the meters'
   pace** while the window is in the background.
+- **Tangent uses less processor.** The Drive pedal, the Denoiser's two
+  spectral engines and the last step to an interface with many outputs do
+  the same work with less, and every sample is the one it was. On a Mac,
+  reading in a project's files and Melody's listening now give way to what
+  you are playing, and the network stream rests while it is switched off.
+- **While an audio device is open, Tangent asks macOS not to nap it.** This is
+  a precaution: no case of it has been seen. The Mac may still go to sleep.
+  It replaces `TANGENT_ACTIVITY=1`, which asked for this and, by mistake, for
+  the Mac to stay awake as well; set `TANGENT_ACTIVITY=0` to turn it off.
 - **An audio clip can go on a MIDI track.** Dropping an audio file on a
   MIDI track, choosing Insert Media on one, and dragging an audio clip, or
   a group of clips, onto one all refused ("a MIDI lane cannot take an audio
