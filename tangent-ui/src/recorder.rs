@@ -587,10 +587,13 @@ impl BusRole {
 /// owner ruled on 2026-11-11 that a clip sounds wherever an instrument is,
 /// played as exported, and that a track's kind governs only its live INPUT:
 /// so the editor's lane opens whatever its kind and auditions through the
-/// instrument its track holds. Rule 1 still holds for the keyboard on such a
-/// lane, and that half is not this flag's to say, since one flag cannot tell
-/// a device's note from the editor's: the lane's route admits the app's own
-/// notes and no device's ([`live_midi_route`]).
+/// instrument its track holds. **The keyboard with it** (ruled 2026-12-21):
+/// playing a part to hear it against the notes on the roll is an audition
+/// like a click on them, and on an audio track the keyboard did nothing where
+/// on a MIDI track it played. Rule 1 stands wherever the editor is not: an
+/// audio track the editor is not open on hears no keyboard, armed or not, and
+/// nothing here is a take (what an audio track records is its input's,
+/// `ArrRec::press_takes` in the host, whatever plays it).
 ///
 /// **Rule 2 used to read "armed OR SELECTED", and the owner struck the
 /// selection out on 2026-09-07**: "unarmed tracks still make sounds ... that's
@@ -623,9 +626,8 @@ pub fn live_midi_off(kinds: &[Option<ChannelKind>], armed: &[bool], editor_lane:
     // thirty-two rows could not say at all, and `1 << lane.min(31)` folded
     // an editor open on row 40 onto row 31.
     let midi = |r: usize| kinds.get(r).copied().flatten() == Some(ChannelKind::Midi);
-    // Rule 3 short-circuits, and opens the editor's lane whatever its kind:
-    // the keyboard is kept out of a lane that is not a MIDI channel by its
-    // route, not here (see the note above).
+    // Rule 3 short-circuits, and opens the editor's lane whatever its kind,
+    // to the keyboard as to the app's own notes (see the note above).
     if let Some(lane) = editor_lane {
         return (0..kinds.len()).map(|r| r != lane).collect();
     }
@@ -1026,16 +1028,6 @@ impl MidiRoute {
         chan: u32::MAX,
     };
 
-    /// **The app's own notes and no device's.** [`MIDI_SRC_APP`] is admitted
-    /// by every route, so a route with no device bit admits exactly what the
-    /// app itself plays (the editor's audition, a clicked key) and nothing a
-    /// keyboard sends. What an open editor's lane takes when it is not a MIDI
-    /// channel: see [`live_midi_route`].
-    pub const APP_ONLY: Self = Self {
-        src: 0,
-        chan: u32::MAX,
-    };
-
     /// Whether a message from source slot `src` on wire channel `chan` is
     /// admitted. [`MIDI_SRC_APP`] is admitted unconditionally — see the
     /// constant.
@@ -1069,8 +1061,7 @@ impl Default for MidiRoute {
 /// rack's MIDI-listening effects have always heard the whole room. Narrowing
 /// them here would be a silent behaviour change nobody asked for, and
 /// `live_midi_off` already shuts an audio lane's live MIDI off, but for the
-/// lane an open editor is on, which [`live_midi_route`] narrows on the live
-/// engine alone.
+/// lane an open editor is on, which every keyboard then auditions through.
 pub fn live_midi_routes(
     sels: &[MidiInputSel],
     kinds: &[Option<ChannelKind>],
@@ -1085,30 +1076,6 @@ pub fn live_midi_routes(
             sels.get(ch).map_or(MidiRoute::EVERYTHING, |s| s.route(slots))
         })
         .collect()
-}
-
-/// **The route a row's live notes take on the live engine**: the one the
-/// desk compiled for it ([`live_midi_routes`]), except on the lane an open
-/// editor is on (`edited`) when that lane is not a MIDI channel, which takes
-/// [`MidiRoute::APP_ONLY`].
-///
-/// Rule 3 of [`live_midi_off`] opens the editor's lane whatever its kind, so
-/// a clip on an audio track auditions through the instrument the track holds
-/// (the owner's ruling, 2026-11-11). Rule 1 still keeps the keyboard out of a
-/// track that is not a MIDI channel, and the open flag cannot say so: it
-/// opens the lane to every live note at once. The route can, by the device
-/// each note came from. A MIDI lane under the editor keeps its own route, as
-/// it always has, because its keyboard is meant to reach it.
-///
-/// Not folded into [`live_midi_routes`], which the arrangement record also
-/// snapshots: what a track records is its own input's business, and an
-/// editor open somewhere must not change it.
-pub fn live_midi_route(compiled: MidiRoute, kind: Option<ChannelKind>, edited: bool) -> MidiRoute {
-    if edited && kind != Some(ChannelKind::Midi) {
-        MidiRoute::APP_ONLY
-    } else {
-        compiled
-    }
 }
 
 /// **Every device any track asks for, deduplicated, in desk order.**
@@ -4818,20 +4785,20 @@ mod tests {
     /// owner's ruling of 2026-11-11: a clip sounds wherever an instrument is,
     /// played as exported, and a track's kind governs only its live input).
     /// Rule 3 opens the lane the editor is on whatever its kind and shuts
-    /// every other row, armed or not, as it does for a MIDI lane. On the live
-    /// engine that lane hears the app's own notes (the audition) and no
-    /// device's, because rule 1 still keeps the keyboard out of a track that
-    /// is not a MIDI channel. A MIDI lane under the editor keeps its own
-    /// route, and every row the editor is not on keeps the one compiled for
-    /// it.
+    /// every other row, armed or not, as it does for a MIDI lane. The lane
+    /// then hears the app's own notes and every keyboard's (ruled
+    /// 2026-12-21; it took the app's alone before, and the keyboard did
+    /// nothing under an editor on an audio track): its route is the one the
+    /// desk compiled for it, which for a track that names no device is the
+    /// whole room. A MIDI lane keeps the devices it was narrowed to.
     ///
-    /// Revert checks, performed: with rule 3 answering to rule 1 again this
-    /// fails on "the editor's audio lane stayed shut with [] armed"; with
-    /// `live_midi_route` passing the compiled route through, on row 2 under
-    /// the editor holding the whole room instead of `APP_ONLY`.
+    /// Revert check, performed: with rule 3 answering to rule 1 again this
+    /// fails on "the editor's audio lane stayed shut with [] armed". The
+    /// engine's half, which the keyboard's note goes through, is
+    /// `engine_bridge::tests::an_audition_in_an_editor_on_an_audio_track_sounds_through_its_instrument`.
     #[test]
     fn an_editor_on_an_audio_track_auditions_through_its_instrument() {
-        use super::{live_midi_off, live_midi_route, live_midi_routes, ChannelKind, MidiRoute, MIDI_SOURCES, MIDI_SRC_APP};
+        use super::{live_midi_off, live_midi_routes, ChannelKind, MidiRoute, MIDI_SOURCES, MIDI_SRC_APP};
         let mut kinds = vec![None; CHANNELS];
         kinds[0] = Some(ChannelKind::Midi);
         kinds[1] = Some(ChannelKind::Midi);
@@ -4858,29 +4825,23 @@ mod tests {
         let mut sels = vec![MidiInputSel::EVERYTHING; width];
         sels[1] = sel(&["Keystation 88"], Some(0));
         let compiled = live_midi_routes(&sels, &kinds, &slots());
-        let route = |r: usize, editor: Option<usize>| live_midi_route(compiled[r], kinds[r], editor == Some(r));
         for lane in [2, 5] {
-            let ed = route(lane, Some(lane));
-            assert_eq!(ed, MidiRoute::APP_ONLY, "row {lane} under the editor");
             for ch in 0..16 {
-                assert!(ed.admits(MIDI_SRC_APP, ch), "the audition did not reach row {lane} on channel {ch}");
-            }
-            for src in 0..MIDI_SOURCES as u8 {
-                assert!(!ed.admits(src, 0), "device {src} played row {lane}, which is not a MIDI channel, under the editor");
+                assert!(compiled[lane].admits(MIDI_SRC_APP, ch), "the audition did not reach row {lane} on channel {ch}");
+                for src in 0..MIDI_SOURCES as u8 {
+                    assert!(compiled[lane].admits(src, ch), "device {src} cannot audition through row {lane} under the editor");
+                }
             }
         }
-        // A MIDI lane under the editor keeps its own route: its keyboard is
-        // meant to reach it.
-        assert_eq!(route(1, Some(1)), compiled[1]);
+        // A MIDI lane keeps the device and channel it was narrowed to, under
+        // the editor as anywhere.
+        assert!(compiled[1].admits(0, 0), "row 1 does not hear its own keyboard");
+        assert!(!compiled[1].admits(1, 0) && !compiled[1].admits(0, 1), "row 1's route is not the one it was given");
         assert_ne!(compiled[1], MidiRoute::EVERYTHING, "fixture: row 1's route is the default");
-        // Every row the editor is not on keeps the route compiled for it, an
-        // audio row's the whole room as it always was; and with no editor,
-        // every row does.
-        for r in 0..width {
-            assert_eq!(route(r, Some(2)) == compiled[r], r != 2, "row {r} with the editor on row 2");
-            assert_eq!(route(r, None), compiled[r], "row {r} with no editor open");
-        }
-        assert_eq!(compiled[3], MidiRoute::EVERYTHING);
+        // And with the editor closed the audio rows are shut again, armed or
+        // not: the route is no licence, the flag is the gate.
+        let m = live_midi_off(&kinds, &armed(&[2, 3]), None);
+        assert!(m[2] && m[3] && m[5], "a row that is no MIDI channel heard the keyboard with no editor open");
     }
 
 

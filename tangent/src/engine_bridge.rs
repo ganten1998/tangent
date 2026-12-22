@@ -1660,15 +1660,13 @@ impl Bridge {
                 flags,
                 parent,
                 punch: if live_rule { self.punches.get(row).copied().flatten() } else { None },
-                // The open editor's lane, when it is not a MIDI channel,
-                // hears the app's own notes and no device's: see
-                // `recorder::live_midi_route`.
+                // Which devices reach the row, once `MIDI_OFF` has let it
+                // listen at all. An open editor's lane is let listen whatever
+                // its kind, so a keyboard auditions through an audio track's
+                // instrument while its clip is being edited, and only then
+                // (rule 3 of `recorder::live_midi_off`).
                 midi: if live_rule {
-                    tangent_ui::recorder::live_midi_route(
-                        routes_midi.get(row).copied().unwrap_or(MidiRoute::EVERYTHING),
-                        app.channel_kind(row),
-                        editor == Some(row),
-                    )
+                    routes_midi.get(row).copied().unwrap_or(MidiRoute::EVERYTHING)
                 } else {
                     MidiRoute::EVERYTHING
                 },
@@ -5290,19 +5288,18 @@ mod tests {
     /// `recorder::tests::an_editor_on_an_audio_track_auditions_through_its_instrument`).
     /// For the DX7 and for Keys in an audio track's first bay, beside an
     /// armed MIDI track holding a DX7, with the editor open on the audio
-    /// track's clip: a device's note sounds nowhere (rule 1 keeps the
-    /// keyboard off the audio track, rule 3 shuts the armed one), and the
+    /// track's clip: a device's note (the keyboard, ruled 2026-12-21) and the
     /// app's own note, what the editor's audition sends (`Engine::send_midi`,
-    /// as the desktop's `RecorderRequest::Audition` does), sounds on the
-    /// audio track and not on the armed one. With no editor open the same
-    /// audition reaches the armed MIDI track and not the audio one, as it
-    /// always has.
+    /// as the desktop's `RecorderRequest::Audition` does), each sound on the
+    /// audio track and not on the armed one, which rule 3 shuts. With no
+    /// editor open both reach the armed MIDI track and neither the audio one,
+    /// as they always have.
     ///
     /// Revert checks, performed: with rule 3 answering to rule 1 again, and
-    /// separately on the bridge as it was, the audition peaked at 0 on the
-    /// audio track; with the editor's audio lane given back its compiled
-    /// route (`live_midi_route` passing it through), the device's note
-    /// played the audio track's DX7 at 0.16.
+    /// separately on the bridge as it was before 2026-11-11, the audition
+    /// peaked at 0 on the audio track; with the lane under the editor given a
+    /// route that admits no device (as it was until 2026-12-21), the
+    /// keyboard's note peaked at 0 there.
     #[test]
     fn an_audition_in_an_editor_on_an_audio_track_sounds_through_its_instrument() {
         use tangent_ui::recorder::AUDITION_VELOCITY;
@@ -5320,24 +5317,33 @@ mod tests {
             let (audio, armed) = (b.lane(0).expect("row 0's lane").slot, b.lane(1).expect("row 1's lane").slot);
             let mut hw = e.take_hw_midi().expect("the hardware ring");
             device_note(&mut hw, true, 60);
-            let ([on_audio, on_armed], master) = hear(&mut e, [audio, armed], 24);
-            assert_eq!(
-                (on_audio, on_armed, master),
-                (0.0, 0.0, 0.0),
-                "{unit}: a device's note sounded with the editor on the audio track"
-            );
+            let ([on_audio, on_armed], _) = hear(&mut e, [audio, armed], 24);
+            assert!(on_audio > 0.01, "{unit}: the keyboard did not play the audio track the editor is open on ({on_audio})");
+            assert_eq!(on_armed, 0.0, "{unit}: the keyboard reached the armed MIDI track past the open editor");
+            // Let go and left to die away, so what sounds next is the
+            // audition's alone.
             device_note(&mut hw, false, 60);
+            let _ = hear(&mut e, [audio, armed], 600);
+            let ([rest, _], _) = hear(&mut e, [audio, armed], 1);
+            assert!(rest < 0.001, "fixture: {unit}'s keyboard note is still sounding ({rest})");
             e.send_midi(0, &[0x90, 64, AUDITION_VELOCITY]);
             let ([on_audio, on_armed], _) = hear(&mut e, [audio, armed], 24);
             assert!(on_audio > 0.01, "{unit}: the editor's audition did not sound through the audio track's instrument ({on_audio})");
             assert_eq!(on_armed, 0.0, "{unit}: the editor's audition reached the armed MIDI track too");
             let _ = std::fs::remove_dir_all(&dir);
 
-            // No editor: the armed MIDI track hears the audition, the audio
-            // track does not.
+            // No editor: the armed MIDI track hears the audition and the
+            // keyboard, the audio track neither, armed or not
+            // (`the_keyboard_does_not_play_an_audio_track_that_holds_an_instrument`).
             let (dir, app) = instrument_on_an_audio_track(unit, &format!("audition-closed-{i}"), beside);
             let (mut e, b) = live_with_clips(&app);
             let (audio, armed) = (b.lane(0).expect("row 0's lane").slot, b.lane(1).expect("row 1's lane").slot);
+            let mut hw = e.take_hw_midi().expect("the hardware ring");
+            device_note(&mut hw, true, 60);
+            let ([on_audio, on_armed], _) = hear(&mut e, [audio, armed], 24);
+            assert_eq!(on_audio, 0.0, "{unit}: the keyboard played an audio track with no editor open");
+            assert!(on_armed > 0.01, "{unit}: the keyboard did not play the armed MIDI track ({on_armed})");
+            device_note(&mut hw, false, 60);
             e.send_midi(0, &[0x90, 64, AUDITION_VELOCITY]);
             let ([on_audio, on_armed], _) = hear(&mut e, [audio, armed], 24);
             assert_eq!(on_audio, 0.0, "{unit}: an audition with no editor open sounded on the audio track");
