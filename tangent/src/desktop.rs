@@ -7244,7 +7244,9 @@ impl DesktopApp {
         let mut arr = self.recorder.arr_rec.as_mut();
         let stands = &mut self.recorder.stands;
         let recent = &mut self.recorder.recent_midi;
+        let app = &mut self.app;
         self.recorder.session.pump_midi(|src, t, bytes| {
+            app.hear_control(src, t, bytes);
             // The last second of it, for a record begun on a count's go.
             if let [status, data1, data2] = *bytes {
                 recent.push_back((src, t, [status, data1, data2]));
@@ -7259,6 +7261,9 @@ impl DesktopApp {
                 rec.note_event(src, t, bytes);
             }
         });
+        // What the controllers did, before the settings go to the engine
+        // below: a knob is heard in the frame it was turned in.
+        self.app.move_controls(ctx);
         if let Some(newest) = self.recorder.recent_midi.back().map(|e| e.1) {
             while self.recorder.recent_midi.front().is_some_and(|e| e.1 < newest - RECENT_MIDI_NS) {
                 self.recorder.recent_midi.pop_front();

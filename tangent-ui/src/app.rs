@@ -1611,6 +1611,9 @@ pub struct TangentApp {
     /// The hand on the band's transport row: the button it is over or holding
     /// down, read beside `band_pointer`. See `app_touch.rs`.
     row_hand: app_touch::RowHand,
+    /// The MIDI controllers: what is assigned, and what the frame's messages
+    /// come to. See `app_controls.rs`.
+    controls: app_controls::Controls,
     /// **Did this frame's primary click complete a PAIR?** See
     /// `decide_primary_pair`, which is the only writer, and which every
     /// double-click gesture in this app reads instead of egui's own flag.
@@ -4988,6 +4991,7 @@ impl TangentApp {
             },
             band_pointer: None,
             row_hand: app_touch::RowHand::default(),
+            controls: app_controls::Controls::default(),
             primary_paired: false,
             click_anchor: None,
             click_pass: None,
@@ -37580,6 +37584,7 @@ fn matches_stock(d: &crate::arrangement::DeskSnap, shipped: &[(usize, &str)]) ->
         self.clips_dirty = true;
         self.desk_index_dirty();
         let mid_drag = self.met_drag
+            || self.controls.moves_tempo()
             || self
                 .grabbed
                 .is_some_and(|g| g.hit.is_same_control(recorder_panel::Hit::SetTempo(0.0)));
@@ -43918,6 +43923,9 @@ impl TangentApp {
         crate::shell::viewport_ui(ctx, |ui| self.paint(ui));
         // ...and acted on after it, once every panel has had its turn.
         self.nudge_focused(ctx);
+        // A controller that has come to rest is one step back, and before the
+        // frame's own commit, which waits while it moves.
+        self.rest_controls(ctx);
         // **And the timeline's own grid and window, the editor's feel and
         // the view on show, if one of them moved.** AFTER the paint, because
         // that is where they are moved from. See `commit_view_change`.
@@ -44089,6 +44097,7 @@ impl TangentApp {
             || self.met_drag
             || self.fx_drag.is_some()
             || self.drumpad_grab.is_some()
+            || self.controls.moving()
             || self.midi_edit.as_ref().is_some_and(|m| m.drag.is_some());
         if carrying {
             // Whatever it is now is not what it will be when the hand lets
@@ -96884,6 +96893,7 @@ mod lane_refs_tests {
         ("messages", Exempt("notifications")),
         ("pressed_on", Exempt("where a press landed")),
         ("row_hand", Exempt("a transport button of the band, by what it does")),
+        ("controls", Exempt("assignments, whose targets are named by track and bay identity")),
         ("fx_open", Exempt("a band effect's panel")),
         ("fx_defaults", Exempt("effect defaults")),
         ("export_progress", Exempt("a render's progress")),
@@ -97129,6 +97139,16 @@ mod app_melody;
 /// long a press is shown.
 #[path = "app_touch.rs"]
 mod app_touch;
+
+/// Where a MIDI controller comes into the app: the frame's messages arrive,
+/// and a movement ends.
+#[path = "app_controls.rs"]
+mod app_controls;
+
+/// One control by its name: read, set, pressed and said from outside the
+/// hand.
+#[path = "control_doors.rs"]
+mod control_doors;
 
 /// Two arrangement interactions through the app's own roads: a track routed
 /// into another by one road every gesture takes, and an audio clip allowed
