@@ -4355,7 +4355,7 @@ struct Shared {
 
     // ── the insert tap ──────────────────────────────────────────────────────
     /// **Where the ONE insert tap is aimed**, packed by [`pack_tap`]: the
-    /// rack seat and bay whose audio the open plugin face wants — the EQ's
+    /// rack seat and bay whose audio the plugin face in front wants — the EQ's
     /// analyzer, the imager's vectorscope. Zero is disarmed, and disarmed is
     /// the whole cost: `run_rack` loads this once per call and gets on with
     /// its block.
@@ -33235,8 +33235,9 @@ impl Engine {
 
     /// Aim the ONE insert tap at a rack seat's bay — `Some((seat, bay))` in
     /// the engine's own terms, the ones `load_insert` speaks — or disarm it
-    /// with `None`. Only one plugin face is ever open, so one tap is the
-    /// whole need; the last aim wins.
+    /// with `None`. Several plugin faces may be open at once and share this
+    /// one: it follows the face in front, and the others' analyzers rest
+    /// where they stood until they are in front again. The last aim wins.
     ///
     /// A wild seat or bay is stored and simply never matches anything, which
     /// is the no-op the house rule asks for. Whatever the OLD aim left in
