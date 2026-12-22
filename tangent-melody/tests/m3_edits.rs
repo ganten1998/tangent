@@ -6,9 +6,8 @@
 //! `docs/design/melody-m2-to-m5.md`, the JSON fixed point of `model.rs`'s
 //! header, and what `plan.rs` promises the renderer and the host's warp.
 //!
-//! Every rule here was seen to bite: 36 one-line breaks of the three files
-//! (a tie sent down, a clamp left out, a ghost moved), each failing the test
-//! that names it.
+//! Every rule here was seen to bite: 36 small breaks of the code (a tie sent
+//! down, a clamp left out, a ghost moved) each failed at least one test.
 //!
 //! The one measurement is `#[ignore]`d, to run in release on a quiet machine:
 //!
