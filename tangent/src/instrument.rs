@@ -13750,6 +13750,8 @@ struct Renderer {
     /// out ([`Takeover`]); and how long the chunk before this one was.
     clips_was: Option<(Schedule<Placed>, usize)>,
     clips_ran: usize,
+    /// The newest list there is, while the one before it is still taking over.
+    clips_next: Option<Schedule<Placed>>,
     /// Per-lane note scratch for one block: the live events (armed) and the
     /// clips' both, copied — the rack takes one slice.
     lane_notes: Vec<Note>,
@@ -19734,9 +19736,12 @@ impl Renderer {
         //
         // **While the song rolls the displaced list stays thirty
         // milliseconds when a clip in it was rendered again** ([`Takeover`]),
-        // and the next list waits as long. The slot it goes back through is
-        // the one that was free when it was taken: nothing else is pushed
-        // there.
+        // and the next list waits as long: the newest there is. Lists come off
+        // the ring while one waits and take its place, so a few that arrive
+        // together (several clips rendered again, one after another) are not
+        // each given thirty milliseconds before the last is heard. A list is
+        // taken only while there is a slot for every one held here to go home
+        // through, and one more for the one it displaces.
         let heard = std::mem::replace(&mut self.clips_ran, frames);
         if let Some((_, gone)) = &mut self.clips_was {
             *gone += heard;
@@ -19746,8 +19751,18 @@ impl Renderer {
                 }
             }
         }
-        if self.clips_was.is_none() && self.track_retiring.slots() > 0 {
-            if let Ok(next) = self.track_incoming.pop() {
+        let mut held = usize::from(self.clips_was.is_some()) + usize::from(self.clips_next.is_some());
+        while self.track_retiring.slots() > held {
+            let Ok(next) = self.track_incoming.pop() else { break };
+            match self.clips_next.replace(next) {
+                Some(stale) => {
+                    let _ = self.track_retiring.push(stale);
+                }
+                None => held += 1,
+            }
+        }
+        if self.clips_was.is_none() {
+            if let Some(next) = self.clips_next.take() {
                 let old = Schedule {
                     items: std::mem::replace(&mut self.clips, next.items),
                     gens: std::mem::replace(&mut self.clip_gens, next.gens),
@@ -30008,7 +30023,9 @@ impl Engine {
         // The clip's pair: capacity two, one in flight plus the spare that
         // lets the swap check for room, exactly as a slot's.
         let (track_to_audio, track_incoming) = RingBuffer::<Schedule<Placed>>::new(2);
-        let (track_retiring, track_from_audio) = RingBuffer::<Schedule<Placed>>::new(2);
+        // The way back takes four: the list that is fading out, the one that
+        // waits for it, and what newer ones displace meanwhile.
+        let (track_retiring, track_from_audio) = RingBuffer::<Schedule<Placed>>::new(4);
         let (click_to_audio, click_incoming) = RingBuffer::<Click>::new(2);
         let (click_retiring, click_from_audio) = RingBuffer::<Click>::new(2);
         let (midi_to_audio, midi_incoming) = RingBuffer::<Schedule<PlacedMidi>>::new(2);
@@ -30149,6 +30166,7 @@ impl Engine {
             clip_gens: Vec::new(),
             clips_was: None,
             clips_ran: 0,
+            clips_next: None,
             midi_gens: Vec::new(),
             lane_notes: Vec::with_capacity(MAX_EVENTS_PER_BLOCK * 2),
             // The live list plus at most three pedal moves of its own.
@@ -37901,6 +37919,7 @@ mod tests {
             clip_gens: Vec::new(),
             clips_was: None,
             clips_ran: 0,
+            clips_next: None,
             midi_gens: Vec::new(),
             lane_notes: Vec::with_capacity(MAX_EVENTS_PER_BLOCK * 2),
             // The live list plus at most three pedal moves of its own.
@@ -46895,6 +46914,63 @@ mod tests {
         }
         e.retire_tick();
         assert_eq!(Arc::strong_count(&was.clip), held - 1, "the displaced list never went home");
+    }
+
+    /// **The newest list is the one that is heard**, however many came just
+    /// before it: four renders of one clip land within thirty milliseconds,
+    /// and the last plays by itself two takeovers after it was sent, without a
+    /// step on the way, and the ones that were never heard go home. Undone (one
+    /// list off the ring at a time), it is a hundred milliseconds and more.
+    #[test]
+    fn the_newest_of_several_lists_is_heard_next() {
+        const LEN: usize = 48_000;
+        let level = |v: f32| Placed {
+            clip: Arc::new(tangent_record::decode::Clip {
+                samples: vec![v; LEN * 2],
+                rate: 48_000,
+                source: PathBuf::from("voice.wav"),
+            }),
+            strip: 0,
+            start: 0,
+            offset: 0,
+            len: LEN as u64,
+            fade_in: 0,
+            fade_out: 0,
+            gain: 1.0,
+        };
+        let renders = [0.1f32, 0.2, 0.3, 0.4, 0.5].map(level);
+        for buf in [64usize, 256, 512] {
+            let mut e = Engine::offline(48_000, Timebase::new()).expect("offline");
+            e.set_midi_off(u64::MAX);
+            let mut out = vec![0.0f32; buf * 2];
+            e.set_clips(vec![renders[0].clone()]);
+            e.set_transport(1, 0);
+            e.set_rolling(true);
+            let mut heard: Vec<f32> = Vec::new();
+            let mut sent = 0;
+            let mut last = 0;
+            while heard.len() < 24_000 {
+                // One list a third of thirty milliseconds, from the hundredth on.
+                if sent < 4 && heard.len() >= 4_800 + sent * 480 {
+                    sent += 1;
+                    last = heard.len();
+                    e.set_clips(vec![renders[sent].clone()]);
+                }
+                out.fill(0.0);
+                e.render_offline(&mut out);
+                e.retire_tick();
+                heard.extend(out.chunks_exact(2).map(|f| f[0]));
+            }
+            // What the desk makes of a level of a half, from one clip alone.
+            let whole = heard[23_999];
+            let by = (0..heard.len()).rev().find(|&i| heard[i] != whole).expect("the last list never landed") + 1 - last;
+            assert!(by <= 2 * (TAKEOVER_WAITS + TAKEOVER) + buf, "{buf} frames: the last list is heard {by} frames after it was sent");
+            let step = heard[2_400..].windows(2).map(|w| (w[1] - w[0]).abs()).fold(0.0f32, f32::max);
+            assert!(step < 0.01, "{buf} frames: the sound jumps by {step}");
+            for (i, r) in renders.iter().enumerate().take(4) {
+                assert_eq!(Arc::strong_count(&r.clip), 1, "{buf} frames: list {i} never went home");
+            }
+        }
     }
 
     /// **A block that renders nothing folds nothing.**
