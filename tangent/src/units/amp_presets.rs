@@ -36,6 +36,10 @@ pub struct Seat {
     pub set: &'static [(&'static str, f32)],
 }
 
+/// **The menu's categories, in the order it has them**, which is the owner's.
+/// Every preset below is in one of them, the start as well.
+pub const CATEGORIES: [&str; 6] = ["Clean", "Driven", "Warm/Classic", "Ambient", "Modulated", "Experimental"];
+
 /// The preset a fresh amp is on.
 pub const START: &str = "Front Door";
 
@@ -74,6 +78,8 @@ pub fn at_rest(symbol: &str) -> Option<f32> {
 /// One shipped tone.
 pub struct Factory {
     pub name: &'static str,
+    /// Its group in the menu, one of [`CATEGORIES`].
+    pub category: &'static str,
     pub about: &'static str,
     /// `(symbol, value)` for every one of the amp's dials that is not where
     /// [`AT_REST`] has it.
@@ -109,72 +115,84 @@ pub const FACTORY: [Factory; 18] = [
     // note, there when the hand stops.
     Factory {
         name: START,
+        category: "Clean",
         about: "the amp as it comes, clean and a little warm, a breath of spring: turn it from here",
         amp: &[("volume", 0.75), ("treble", 0.15), ("middle", 0.9), ("bass", 0.08), ("reverb", 0.1), ("cab", ONE_TWELVE), ("mic_pos", 0.85), ("mic_dist", 0.6), ("output", 0.625)],
         board: [off(COMP), off(WAH), off(DRIVE), off(CHORUS), off(TREM), off(ECHO), off(PLATE)],
     },
     Factory {
         name: "Room Twelve",
+        category: "Clean",
         about: "the amp and nothing else, a little spring behind it: for any part that wants to be plain",
         amp: &[("volume", 0.81), ("bass", 0.44), ("reverb", 0.26), ("output", 0.355)],
         board: [off(COMP), off(WAH), off(DRIVE), off(CHORUS), off(TREM), off(ECHO), off(PLATE)],
     },
     Factory {
         name: "Morning Downbeat",
+        category: "Clean",
         about: "compressed, close and dry, as if into the desk: for the take at ten in the morning",
         amp: &[("bright", 1.0), ("volume", 0.55), ("treble", 0.47), ("middle", 0.7), ("bass", 0.4), ("reverb", 0.0), ("cab", ONE_TWELVE), ("mic_dist", 0.05), ("output", 0.585)],
         board: [on(COMP, &[("threshold", 0.62), ("release", 0.45), ("makeup", 0.62), ("key_hpf", 0.8)]), off(WAH), off(DRIVE), off(CHORUS), off(TREM), off(ECHO), off(PLATE)],
     },
     Factory {
         name: "Seventeenth Floor",
+        category: "Modulated",
         about: "a slow chorus thrown wide and a bright plate: for ninths picked a string at a time over the lights",
         amp: &[("bright", 1.0), ("volume", 0.55), ("treble", 0.6), ("middle", 0.35), ("bass", 0.35), ("reverb", 0.1), ("output", 0.44)],
         board: [on(COMP, &[("threshold", 0.68), ("ratio", 0.35), ("makeup", 0.58), ("key_hpf", 0.8)]), off(WAH), off(DRIVE), on(CHORUS, &[("rate", 0.2), ("depth", 0.75), ("width", 1.0), ("tone", 0.8), ("mix", 0.95)]), off(TREM), off(ECHO), on(PLATE, &[("decay", 0.3), ("predelay", 0.15), ("width", 1.0), ("mix", 0.35)])],
     },
     Factory {
         name: "Ticket Gate",
+        category: "Clean",
         about: "short, bright and held tight: for sixteenths high on the neck, on time to the second",
         amp: &[("bright", 1.0), ("volume", 0.58), ("treble", 0.65), ("middle", 0.35), ("bass", 0.52), ("reverb", 0.05), ("cab", ONE_TWELVE), ("mic_pos", 0.12), ("mic_dist", 0.08), ("output", 0.37)],
         board: [on(COMP, &[("threshold", 0.6), ("ratio", 0.65), ("attack", 0.25), ("release", 0.3), ("makeup", 0.7), ("key_hpf", 1.0)]), off(WAH), off(DRIVE), off(CHORUS), off(TREM), off(ECHO), off(PLATE)],
     },
     Factory {
         name: "Parking Level Two",
+        category: "Clean",
         about: "one hard repeat off a concrete wall: for a muted line that doubles the bass",
         amp: &[("volume", 0.6), ("treble", 0.6), ("middle", 0.65), ("bass", 0.4), ("reverb", 0.0), ("mic_pos", 0.3), ("output", 0.455)],
         board: [on(COMP, &[("threshold", 0.6), ("ratio", 0.5), ("attack", 0.4), ("release", 0.35), ("makeup", 0.66), ("key_hpf", 0.8)]), off(WAH), off(DRIVE), off(CHORUS), off(TREM), on(ECHO, &[("time", 0.34), ("feedback", 0.08), ("tone", 0.7), ("mix", 0.6)]), off(PLATE)],
     },
     Factory {
         name: "Saturday Market",
+        category: "Warm/Classic",
         about: "dry, woody and forward, the middle up: for a samba with the thumb on the bass strings",
         amp: &[("volume", 0.65), ("treble", 0.35), ("middle", 0.95), ("bass", 0.15), ("reverb", 0.12), ("cab", ONE_TWELVE), ("mic_pos", 0.45), ("mic_dist", 0.3), ("output", 0.63)],
         board: [off(COMP), off(WAH), off(DRIVE), off(CHORUS), off(TREM), off(ECHO), off(PLATE)],
     },
     Factory {
         name: "Afternoon Shade",
+        category: "Warm/Classic",
         about: "round and soft, the top taken off: for a bossa chord melody played with the fingers",
         amp: &[("volume", 0.63), ("treble", 0.2), ("middle", 0.64), ("reverb", 0.15), ("mic_pos", 0.74), ("mic_dist", 0.35), ("output", 0.605)],
         board: [on(COMP, &[("threshold", 0.62), ("ratio", 0.39), ("attack", 0.5), ("release", 0.6), ("makeup", 0.57), ("key_hpf", 0.35)]), off(WAH), off(DRIVE), off(CHORUS), off(TREM), off(ECHO), on(PLATE, &[("decay", 0.12), ("width", 0.7), ("mix", 0.3)])],
     },
     Factory {
         name: "Downstairs Bar",
+        category: "Warm/Classic",
         about: "a small combo in a low room, dark, the microphone at the edge: for walking under a singer",
         amp: &[("volume", 0.87), ("treble", 0.06), ("middle", 0.91), ("bass", 0.12), ("reverb", 0.18), ("cab", ONE_TWELVE), ("mic_pos", 1.0), ("mic_dist", 0.55), ("output", 0.45)],
         board: [off(COMP), off(WAH), off(DRIVE), off(CHORUS), off(TREM), off(ECHO), off(PLATE)],
     },
     Factory {
         name: "Ceiling Fan",
+        category: "Modulated",
         about: "the amp's own vibrato, slow and deep, and the spring up: for a ballad with room in it",
         amp: &[("volume", 0.66), ("treble", 0.47), ("bass", 0.13), ("vib_on", 1.0), ("vib_speed", 0.1), ("vib_depth", 0.55), ("reverb", 0.35), ("mic_pos", 0.36), ("mic_dist", 0.19), ("output", 0.775)],
         board: [off(COMP), off(WAH), off(DRIVE), off(CHORUS), off(TREM), off(ECHO), off(PLATE)],
     },
     Factory {
         name: "Cabin Lights",
+        category: "Ambient",
         about: "chords that sway from speaker to speaker and hang: for the last flight, everyone asleep",
         amp: &[("volume", 0.68), ("treble", 0.54), ("middle", 0.45), ("bass", 0.18), ("reverb", 0.0), ("mic_pos", 0.29), ("mic_dist", 0.11), ("output", 0.605)],
         board: [off(COMP), off(WAH), off(DRIVE), on(CHORUS, &[("rate", 0.08), ("depth", 0.6), ("tone", 0.5), ("mix", 0.6)]), on(TREM, &[("speed", 0.0), ("depth", 0.42), ("stereo", 1.0)]), off(ECHO), on(PLATE, &[("decay", 0.7), ("predelay", 0.3), ("width", 1.0), ("mix", 0.6)])],
     },
     Factory {
         name: "Outer Loop",
+        category: "Ambient",
         about: "clean and wide, the echo a dotted eighth behind: for a line that drives itself at night",
         amp: &[("bright", 1.0), ("volume", 0.6), ("middle", 0.45), ("bass", 0.35), ("reverb", 0.1), ("output", 0.42)],
         board: [on(COMP, &[("threshold", 0.65), ("ratio", 0.4), ("makeup", 0.62), ("key_hpf", 0.8)]), off(WAH), off(DRIVE), on(CHORUS, &[("rate", 0.15), ("depth", 0.5), ("width", 1.0), ("tone", 0.6), ("mix", 0.6)]), off(TREM), on(ECHO, &[("time", 0.663), ("feedback", 0.4), ("tone", 0.45), ("mix", 0.6)]), off(PLATE)],
@@ -185,36 +203,42 @@ pub const FACTORY: [Factory; 18] = [
     // What that costs is put back at the amp.
     Factory {
         name: "Arcade Floor",
+        category: "Experimental",
         about: "a filter that opens as hard as you pick: for a funk part that talks back",
         amp: &[("volume", 0.82), ("treble", 0.36), ("middle", 0.62), ("bass", 0.41), ("reverb", 0.05), ("cab", ONE_TWELVE), ("mic_pos", 0.3), ("mic_dist", 0.13), ("output", 0.725)],
         board: [on(COMP, &[("threshold", 0.8), ("release", 0.45), ("makeup", 0.42)]), on(WAH, &[("sens", 0.85), ("base", 0.36), ("q", 0.58), ("mix", 0.7)]), off(DRIVE), off(CHORUS), off(TREM), off(ECHO), off(PLATE)],
     },
     Factory {
         name: "Dry Lake",
+        category: "Ambient",
         about: "the spring turned well up and nothing in a hurry: for a slide, or two strings held to the horizon",
         amp: &[("treble", 0.6), ("middle", 0.6), ("bass", 0.25), ("reverb", 0.55), ("mic_pos", 0.2), ("mic_dist", 0.4), ("output", 0.495)],
         board: [on(COMP, &[("threshold", 0.6), ("ratio", 0.4), ("release", 0.6), ("makeup", 0.62), ("key_hpf", 0.7)]), off(WAH), off(DRIVE), off(CHORUS), off(TREM), off(ECHO), off(PLATE)],
     },
     Factory {
         name: "Gravel Turnout",
+        category: "Driven",
         about: "the amp up to where it starts to answer back: for eighths with the windows down",
         amp: &[("bright", 1.0), ("volume", 0.88), ("treble", 0.69), ("middle", 0.55), ("bass", 0.25), ("mic_pos", 0.29), ("output", 0.205)],
         board: [on(COMP, &[("threshold", 0.68), ("ratio", 0.31), ("attack", 0.65), ("release", 0.45), ("makeup", 0.61), ("key_hpf", 0.89)]), off(WAH), off(DRIVE), off(CHORUS), off(TREM), off(ECHO), off(PLATE)],
     },
     Factory {
         name: "Hillside Drive",
+        category: "Driven",
         about: "a little gain into an amp that is already full, one echo behind: for a solo that sings",
         amp: &[("volume", 0.86), ("treble", 0.49), ("middle", 0.7), ("bass", 0.35), ("reverb", 0.15), ("output", 0.345)],
         board: [off(COMP), off(WAH), on(DRIVE, &[("drive", 0.12), ("tone", 0.55), ("level", 0.5)]), off(CHORUS), off(TREM), on(ECHO, &[("time", 0.62), ("feedback", 0.3), ("tone", 0.4), ("mix", 0.35)]), off(PLATE)],
     },
     Factory {
         name: "Long Shadows",
+        category: "Driven",
         about: "smooth, all middle, the notes held up by the pedal and a plate: for the chorus out",
         amp: &[("volume", 0.6), ("treble", 0.4), ("middle", 0.9), ("bass", 0.35), ("reverb", 0.0), ("mic_pos", 0.5), ("output", 0.375)],
         board: [on(COMP, &[("threshold", 0.6), ("makeup", 0.58), ("key_hpf", 0.8)]), off(WAH), on(DRIVE, &[("drive", 0.6), ("tone", 0.35), ("level", 0.6), ("symmetry", 1.0)]), off(CHORUS), off(TREM), off(ECHO), on(PLATE, &[("decay", 0.45), ("predelay", 0.2), ("width", 1.0), ("mix", 0.4)])],
     },
     Factory {
         name: "Standing Room",
+        category: "Driven",
         about: "the volume all the way round and a clean push into it: for whole chords, late, with the drummer",
         amp: &[("volume", 1.0), ("middle", 0.7), ("bass", 0.27), ("reverb", 0.1), ("mic_dist", 0.24), ("output", 0.14)],
         board: [on(COMP, &[("threshold", 1.0), ("ratio", 0.0), ("makeup", 0.69)]), off(WAH), off(DRIVE), off(CHORUS), off(TREM), off(ECHO), off(PLATE)],
