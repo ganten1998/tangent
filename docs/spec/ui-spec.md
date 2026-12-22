@@ -466,7 +466,8 @@ after the tempo knob and TAP. `recorder_panel.rs`, `draw_row`.
 - The buttons act on the press, and go down on that frame. A press is shown
   until the button is let go, wherever the hand has slid to, and for 100 ms at
   the least; one frame is asked for, at the end of that. It ends by itself when
-  the release goes to somebody else: with the focus, with the window, under the
+  the release goes to somebody else: when the focus is lost (a click that brings
+  the window forward may come before the focus does), with the window, under the
   cover over a long job, or when the system says that no button is down. A
   focused button pressed from the keyboard goes down for the same 100 ms.
 - A take's picture and a stream never show the hand.

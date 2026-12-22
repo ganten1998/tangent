@@ -475,7 +475,7 @@ fn a_tap_in_one_frame_is_seen_and_the_app_rests_after_it() {
 fn the_hold_costs_one_frame() {
     let ctx = egui::Context::default();
     let mut hand = Bench::new("row-cost");
-    hand.app.row_hand.press = Some(Press { on: Hit::Stop, since: 0.0, held: false });
+    hand.app.row_hand.press = Some(Press { on: Hit::Stop, since: 0.0, held: false, focused: true });
     // The app's own frame asks for things of its own, so this drives the one
     // function by itself.
     let mut run = |t: f64| {
@@ -577,6 +577,57 @@ fn a_press_never_sticks() {
     b.press(stop);
     b.press(play);
     assert_eq!(b.shown(), Some((Hit::Play, true)));
+}
+
+/// **A press that brings the window forward is a press like any other.** The
+/// click can arrive before the news that the window has the keyboard, and the
+/// button stays down until it is let go. Once the focus has been there, losing
+/// it ends the press as ever, and the system's word that the hand is up ends
+/// one it never came to.
+///
+/// Proof it bites: ask `sense_row` for the focus and not for its loss, and the
+/// button is up again a tenth of a second into the hold.
+#[test]
+fn a_press_that_brings_the_window_forward_stays_down() {
+    let down = Some((Hit::Stop, true));
+    for late in [1, 3, 30] {
+        let mut b = Bench::new("row-front");
+        let at = b.at(Hit::Stop);
+        b.focused = false;
+        b.press(at);
+        assert!(b.acted(), "the press did nothing");
+        for n in 0..late + 12 {
+            assert_eq!(b.shown(), down, "{n} frames in, with the focus {late} late");
+            b.focused = n + 1 >= late;
+            b.frame(vec![]);
+        }
+        assert_eq!(b.shown(), down, "with the focus {late} late");
+        assert_eq!(b.asks(), 0, "a button held down asks for frames");
+        // Lost again, for one frame.
+        b.focused = false;
+        b.frame(vec![]);
+        assert_eq!(b.shown(), None, "the focus went");
+        b.focused = true;
+        b.frame(vec![]);
+        assert_eq!(b.shown(), None, "the focus came back, and the press with it");
+        b.release(at);
+        assert_eq!(b.shown(), Some((Hit::Stop, false)));
+    }
+    for told in [false, true] {
+        let mut b = Bench::new("row-behind");
+        let at = b.at(Hit::Stop);
+        b.focused = false;
+        b.press(at);
+        b.wait();
+        assert_eq!(b.shown(), down, "the focus never came, and the button is held");
+        if told {
+            b.app.set_host_gesture(crate::host::Gesture { mouse_known: true, mouse_down: false, ..Default::default() });
+            b.frame(vec![]);
+        } else {
+            b.release(at);
+        }
+        assert_eq!(b.shown(), Some((Hit::Stop, false)), "let go (told by the system: {told})");
+    }
 }
 
 /// **A button pressed from the keyboard goes down for as long as a tap does.**

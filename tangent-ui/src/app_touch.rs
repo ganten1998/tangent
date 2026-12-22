@@ -28,6 +28,10 @@ struct Press {
     /// The button that made it is still down, as far as anybody can tell.
     /// Once false it stays false: only another press starts another.
     held: bool,
+    /// The window has had the keyboard since. The click that brings a window
+    /// forward can arrive before the news that it has, and only a focus that
+    /// was there can be lost.
+    focused: bool,
 }
 
 /// What a primary press on the band takes hold of.
@@ -97,12 +101,12 @@ impl TangentApp {
     /// the focus, with the window and with the host's own word that the hand
     /// is up.
     pub(super) fn sense_row(&mut self, ctx: &egui::Context) {
-        let (now, frame_s) = ctx.input(|i| (i.time, f64::from(i.predicted_dt)));
+        let (now, frame_s, focused) = ctx.input(|i| (i.time, f64::from(i.predicted_dt), i.focused));
         let (pressed, down, at) =
-            ctx.input(|i| (i.pointer.primary_pressed(), i.pointer.primary_down() && i.focused, i.pointer.interact_pos()));
+            ctx.input(|i| (i.pointer.primary_pressed(), i.pointer.primary_down(), i.pointer.interact_pos()));
         if pressed {
             if let Some(on) = at.and_then(|p| self.row_button_at(ctx, p)) {
-                self.row_hand.press = Some(Press { on, since: now, held: true });
+                self.row_hand.press = Some(Press { on, since: now, held: true, focused });
             } else if let Some(p) = &mut self.row_hand.press {
                 // This press began somewhere else, so the last one is over,
                 // heard or not.
@@ -111,7 +115,9 @@ impl TangentApp {
         }
         let gone = !down || self.splash_up || self.hand_is_provably_up() || self.sight == crate::host::Sight::Hidden;
         if let Some(p) = &mut self.row_hand.press {
-            p.held &= !gone;
+            p.focused |= focused;
+            let unfocused = p.focused && !focused;
+            p.held &= !(gone || unfocused);
             let shown = now - p.since;
             if !p.held {
                 if (0.0..HOLD_S).contains(&shown) {
@@ -149,7 +155,8 @@ impl TangentApp {
     /// a tap does. The key itself brings the frame that shows it.
     pub(super) fn show_key_press(&mut self, ctx: &egui::Context, hit: Hit) {
         if hit.is_row_button() && !self.band_refuses(hit) {
-            self.row_hand.press = Some(Press { on: hit, since: ctx.input(|i| i.time), held: false });
+            let (since, focused) = ctx.input(|i| (i.time, i.focused));
+            self.row_hand.press = Some(Press { on: hit, since, held: false, focused });
         }
     }
 }
