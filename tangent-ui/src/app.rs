@@ -1497,6 +1497,9 @@ pub struct TangentApp {
     /// Per-clip pictures the host pushed after decoding: the PLAYED span's
     /// wave and the file's length in seconds, by clip id.
     clip_infos: HashMap<u64, crate::ports::ClipInfo>,
+    /// What the host heard in each clip a Melody reaches, by clip id. Never
+    /// saved: the document holds the edits, and the notes are heard again.
+    melody_heard: HashMap<u64, crate::melody::Heard>,
     /// **Where the quantize window's detector says the attacks are, and
     /// where they would land** - per clip, source-relative seconds, pushed
     /// by the host while that window is open and empty the rest of the
@@ -4821,6 +4824,7 @@ impl TangentApp {
             arr_pending: None,
             arrangement_rect: None,
             clip_infos: HashMap::new(),
+            melody_heard: HashMap::new(),
             clip_marks: HashMap::new(),
             arr_wave_at: None,
             open_insert_on_load: None,
@@ -15466,6 +15470,36 @@ fn matches_stock(d: &crate::arrangement::DeskSnap, shipped: &[(usize, &str)]) ->
     /// nothing to say and the app has nothing showing.
     pub fn has_clip_marks(&self) -> bool {
         !self.clip_marks.is_empty()
+    }
+
+    /// **Every clip a live Melody reaches**, with its track: what
+    /// the host listens to and renders. See [`crate::melody::reached`].
+    pub fn melody_reached(&self) -> Vec<(&crate::arrangement::ArrClip, crate::desk_id::TrackId)> {
+        crate::melody::reached(&self.arrangement, self.plugins(), self.bypass(), |lane| self.track_at(lane))
+    }
+
+    /// **What one clip sounds like now**, over what the host heard in it: the
+    /// plan the host renders and the window draws.
+    pub fn melody_plan(
+        &self,
+        clip: &crate::arrangement::ArrClip,
+        track: crate::desk_id::TrackId,
+        analysis: &tangent_melody::analysis::Analysis,
+    ) -> tangent_melody::plan::Plan {
+        let macros = crate::melody::macros(&crate::melody::doc(&self.arrangement), track);
+        crate::melody::plan(clip, analysis, Some(&macros), &self.live_tempo_map(), &self.live_meter_map())
+    }
+
+    /// What the host heard in each clip a Melody reaches. The whole set, so a
+    /// clip that has left it is forgotten.
+    pub fn set_melody_heard(&mut self, heard: HashMap<u64, crate::melody::Heard>) {
+        self.melody_heard = heard;
+    }
+
+    /// What the host heard in one clip, `None` for a clip it has not been
+    /// asked about.
+    pub fn melody_heard(&self, clip: u64) -> Option<&crate::melody::Heard> {
+        self.melody_heard.get(&clip)
     }
 
     /// The pictures the host made of each clip after decoding: the played

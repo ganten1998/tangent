@@ -20,6 +20,9 @@
 //!
 //! No sample is read here and no file is named.
 
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
+
 use serde_json::Value;
 
 use tangent_melody::analysis::Analysis;
@@ -27,7 +30,7 @@ use tangent_melody::model::{ClipEdits, GridSnap, MelodyDoc, TrackMacros};
 use tangent_melody::plan::{self, Plan, TimeMap};
 
 use crate::arrangement::{ArrClip, Arrangement, ClipKind, STRETCH_RATIO};
-use crate::desk_id::TrackId;
+use crate::desk_id::{Node, SeatBay, TrackId};
 use crate::quantize::Grid;
 use crate::tempo::{MeterMap, TempoMap};
 
@@ -85,6 +88,62 @@ pub fn macros(doc: &MelodyDoc, track: TrackId) -> TrackMacros {
 #[must_use]
 pub fn is_newer(entry: Option<&Value>, read: bool) -> bool {
     entry.is_some() && !read
+}
+
+/// **How a clip stands with the host**, for the window to say.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub enum Hearing {
+    /// The file is still being decoded or listened to: no notes yet.
+    #[default]
+    Listening,
+    /// What plays is what the plan says.
+    Ready,
+    /// The plan has moved on and its render is on its way. The clip plays
+    /// the last one meanwhile.
+    Rendering,
+    /// There will be no notes, and why, in words for a person: a file that
+    /// cannot be read, or one too long to render.
+    Refused(String),
+}
+
+/// **What the host heard in one clip**, pushed whenever it changes
+/// (`TangentApp::set_melody_heard`).
+#[derive(Debug, Clone, Default)]
+pub struct Heard {
+    /// The file's notes and curves, shared with the host's cache. Kept
+    /// through a re-listen, so a change of range does not blank the window.
+    pub analysis: Option<Arc<Analysis>>,
+    pub hearing: Hearing,
+}
+
+/// **Every clip a live Melody reaches**, with the track whose macros it
+/// follows: the audio clips of each track that has one seated and not
+/// bypassed. On a bus, a folder or the master there is no clip to reach.
+///
+/// The host renders these and no others; the window shows these and no
+/// others. `row` answers which track a lane is.
+pub fn reached<'a>(
+    song: &'a Arrangement,
+    plugins: &BTreeMap<SeatBay, String>,
+    bypass: &BTreeSet<SeatBay>,
+    row: impl Fn(usize) -> Option<TrackId>,
+) -> Vec<(&'a ArrClip, TrackId)> {
+    let live: BTreeSet<TrackId> = plugins
+        .iter()
+        .filter(|(bay, unit)| unit.as_str() == UNIT && !bypass.contains(*bay))
+        .filter_map(|(bay, _)| match bay.seat.node {
+            Node::Track(id) => Some(id),
+            _ => None,
+        })
+        .collect();
+    if live.is_empty() {
+        return Vec::new();
+    }
+    song.clips
+        .iter()
+        .filter(|c| c.kind == ClipKind::Audio)
+        .filter_map(|c| row(c.lane).filter(|id| live.contains(id)).map(|id| (c, id)))
+        .collect()
 }
 
 /// **A map of frames to frames as a warp reads it**: straight between its
@@ -363,6 +422,28 @@ mod tests {
         let mut c = clip();
         set_edits(&mut c, None);
         assert!(c.extra.is_empty());
+    }
+
+    /// Seated and in circuit, on an audio track: nothing else is reached.
+    #[test]
+    fn only_a_live_melody_on_a_track_reaches_its_clips() {
+        use crate::desk_id::Rack;
+        let on = |lane: usize, kind: ClipKind| ArrClip { lane, kind, ..ArrClip::default() };
+        let song = Arrangement {
+            clips: vec![on(0, ClipKind::Audio), on(1, ClipKind::Audio), on(1, ClipKind::Midi), on(2, ClipKind::Audio)],
+            ..Arrangement::default()
+        };
+        let row = |lane: usize| Some(TrackId(lane as u32 + 10));
+        let bay = |node| SeatBay::new(node, Rack::Chain(0), 0);
+        let seated = |node| BTreeMap::from([(bay(node), UNIT.to_owned())]);
+        let lanes = |plugins: &BTreeMap<SeatBay, String>, bypass: &BTreeSet<SeatBay>| -> Vec<usize> {
+            reached(&song, plugins, bypass, row).iter().map(|(c, _)| c.lane).collect()
+        };
+        let one = Node::Track(TrackId(11));
+        assert_eq!(lanes(&seated(one), &BTreeSet::new()), [1]);
+        assert!(lanes(&seated(one), &BTreeSet::from([bay(one)])).is_empty(), "a bypassed one still reached");
+        assert!(lanes(&seated(Node::Master), &BTreeSet::new()).is_empty(), "the master has no clips");
+        assert!(lanes(&BTreeMap::new(), &BTreeSet::new()).is_empty());
     }
 
     /// A newer build's entry is played as nothing and left where it is.
