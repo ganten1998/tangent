@@ -2359,8 +2359,9 @@ impl Engine {
                 COILS_OUT => now != SPRING,
                 _ => false,
             };
-            // The old place goes on feeding an old tank, not a new one.
-            let kept = matches!(i, E1 | E3) || i == FEED && now > PLATE;
+            // The old place goes on as it was, with the Plate's chirp or
+            // without, and goes on feeding an old tank, not a new one.
+            let kept = matches!(i, E1 | E3 | CHIRPED) || i == FEED && now > PLATE;
             if (left && rings) || (kept && keeps) {
                 continue;
             }
@@ -3611,7 +3612,8 @@ mod tests {
 
     /// Law 13. No key and no dial ticks under a held chord, and under noise no
     /// key leaves a hole.
-    /// Red with the lines moved without the fade (-25 dB), and with the old place
+    /// Red with the lines moved without the fade (-25 dB), with the Plate's chirp
+    /// let in while the old place still sounds (-60 dB), and with the old place
     /// let go at once on the way into the Spring (a dip of 38 dB).
     #[test]
     fn nothing_ticks_and_nothing_drops_out() {
@@ -3642,7 +3644,7 @@ mod tests {
                 dials.see(tick(&y, AT), format!("dial {id} in {}", KIND_LABELS[a]));
             }
         }
-        keys.under("dB over 5 kHz when a key is pressed", -58.0);
+        keys.under("dB over 5 kHz when a key is pressed", -64.0);
         dials.under("dB over 5 kHz when a dial is thrown", -60.0);
         deep.under("dB a change dips", 11.0);
         long.under("ms a change is under 6 dB", 40.0);

@@ -369,7 +369,8 @@ twentieth a chunk. Nothing is ever left to ring without its category's own loss,
 was empty starts at the new place at once. The old place goes on being fed and heard
 while the new one says nothing yet: into Spring for 1.1 trips + pre-delay + 12 ms, since
 a coil is silent until the sound has crossed it; out of Gated and Reverse, which have
-nothing that could ring out, for 60 ms.
+nothing that could ring out, for 60 ms. The Plate's chirp, which sits on the way in,
+waits for that too.
 
 **Rest.** When nothing over 1e-6 has gone in or come round for as long as the
 longest way through (farthest tap + diffuser + longest line, or two trips of the
@@ -487,14 +488,15 @@ the test that changes. Wet only means MIX 1, WIDTH 1, PRE-DELAY 0, LOW CUT off.
     half-band out.
 13. **Nothing ticks, nothing drops out, nothing bursts.** Three held low notes; the
     loudest 5 ms over 5 kHz against the wet level, wet only. All 42 category changes
-    under -58 dB, every dial thrown from 0.15 to 0.85 under -60. Measured -60 (Gated to
-    Plate) and -63 (DRIVE, its own overtones), most -70 to -90. Under noise a key never
-    leaves a dip deeper than 11 dB, nor one of 6 dB for more than 40 ms. Measured 9.1 and
+    under -64 dB, every dial thrown from 0.15 to 0.85 under -60. Measured -66 (Gated to
+    Room) and -63 (DRIVE, its own overtones), most -70 to -90. Under noise a key never
+    leaves a dip deeper than 11 dB, nor one of 6 dB for more than 40 ms. Measured 9.7 and
     20. And under bright noise neither a key nor a dial thrown from end to end is louder
     than the louder of its two settings by more than 3.5 dB in any 50 ms over 30 Hz, or
     by a factor of 1.45 in its peak; TIME pulled down by no more than 1 dB. Measured 3.3
     (TIME up in the Hall), 1.37, 0.07. Fails: move the lines' lengths without the fade
-    (-25); let the old place go at once on the way into Spring (a dip of 38); put the
+    (-25); let the Plate's chirp in while the old place still sounds (-60); let the old place
+    go at once on the way into Spring (a dip of 38); put the
     loudness gain behind the tank (3.0 dB for TIME pulled down); read a drifting line
     through one window (peaks 2.9 times as high).
     A dial turned while it sounds lands where a fresh unit with that setting stands: a
@@ -1015,8 +1017,7 @@ of the table, and nothing here has to change for it.
 
 The first kernel kept every law it came with. These are the places where a stricter
 measure, or a second try at what was known to be weak, gave a different one. All of it
-fits the budget; at rest it costs what the first did, within 4 percent. The one thing that
-measures worse is the tick on the way from Gated to Plate, -60 dB where it was -62.
+fits the budget; at rest it costs what the first did, within 4 percent.
 
 **Long, bright tails rang.** What decides the colour of a tail is how many modes there
 are to a hertz for how long they last: the length of all the lines together over TIME.
@@ -1064,8 +1065,8 @@ coloured thing, and whose loops can be told apart; the Room with TIME at its end
 click into Reverse; and MOTION at its end, where a held 1 kHz wobbles by 2.6 cents rms in
 the Hall and 4.2 in the Spring.
 
-What is known to be less than perfect: out of Reverse into another place there is a dip of 6
-to 9 dB for 20 to 30 ms, because the swell has nothing behind it to ring out; TIME
+What is known to be less than perfect: out of Gated or Reverse into another place there is a
+dip of 4 to 10 dB for up to 30 ms, because neither has anything that could ring out; TIME
 thrown from nothing to full lifts the level by 3 dB for a tenth of a second, since what is
 in the lines is suddenly kept; at TIME 0.1 with SIZE at 1 the Spring lasts a fifth
 longer than it reads; SIZE or TIME turned while it sounds doubles the cost while it
