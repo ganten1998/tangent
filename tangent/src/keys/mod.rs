@@ -1018,7 +1018,8 @@ impl Mechanism {
     /// voice is ringing, or would have to replace it. The modal instruments
     /// always land — a resonator takes new coefficients under its motion
     /// without a step — and the clav's loop lands when its design is the
-    /// one ringing; see `clav::ClavVoice::lands`.
+    /// one ringing; see `clav::ClavVoice::lands`. The reed lands unless its
+    /// Reed knob has moved under it; see `reed::WurliVoice::lands`.
     fn lands(&self, pitch: u8, params: &[f32; MAX_PARAMS]) -> bool {
         match self.patch {
             Patch::Piano1 => self.grand.lands(
@@ -1034,7 +1035,7 @@ impl Mechanism {
             Patch::EpMk1 | Patch::EpSuitcase => !self.ep.finished(),
             Patch::Clav => self.clav.lands(pitch, &ClavKnobs::from_params(params)),
             Patch::ClavWah => self.clav.lands(pitch, &ClavKnobs::from_params_wah(params)),
-            Patch::Wurli200 | Patch::Wurli140 => !self.wurli.finished(),
+            Patch::Wurli200 | Patch::Wurli140 => self.wurli.lands(&WurliKnobs::from_params(params)),
             Patch::ElectricGrand => self.egrand.lands(
                 pitch,
                 &egrand::EGrandKnobs::from_params(params),

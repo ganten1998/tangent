@@ -166,8 +166,9 @@ Versions 1.x are the original Python/Qt app; 2.x is the Rust rewrite.
   is now round and hollow, close to a bare fundamental; turned up, you hear
   the metal of the reed itself, a rasp and a clang on the front of every note
   that the harder strikes bring out. The loudness stays close to where it was,
-  so nothing needs a fader. A soft note high up is as plain as it gets
-  already, so turning the knob down leaves that one alone. In the middle,
+  so nothing needs a fader. A key struck again takes the knob where it stands,
+  even while its last note still rings. A soft note high up is as plain as it
+  gets already, so turning the knob down leaves that one alone. In the middle,
   where it ships, both sounds are exactly what they were, and so is every
   song and preset that never touched it.
 - **The MIDI editor's piano column has white keys on the light skins.** They
