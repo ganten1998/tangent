@@ -1707,9 +1707,8 @@ struct Tank {
 /// the first eight and then for the second.
 type Joints = [[[f32; 8]; 3]; 2];
 
-fn joints(l: &Slides) -> Joints {
+fn joints(l: &Slides, fed: f32) -> Joints {
     let (s, c) = (l.join.0 * EIGHTH, l.join.1 * EIGHTH);
-    let fed = l.glide[FEED];
     let near = |k: f32| std::array::from_fn(|i| SIGN[i] * k);
     let far = |k: f32| std::array::from_fn(|i| SIGN[i + 8] * k);
     [[near(c), near(s), near(fed * l.door.0)], [far(s), far(-c), far(fed * l.door.1)]]
@@ -1760,7 +1759,7 @@ impl Tank {
     /// Once round. The loudest of one line comes back when `listen` is a
     /// line's number.
     #[inline(always)]
-    fn chunk(&mut self, a: &[Row; CH], turn: &Turn<'_>, listen: Option<usize>, ears: &mut [Row; 2]) -> f32 {
+    fn chunk(&mut self, a: &mut [Row; CH], turn: &Turn<'_>, listen: Option<usize>, ears: &mut [Row; 2]) -> f32 {
         let (from, to, here) = (turn.from, turn.to, turn.here);
         // Half the lines drift, those that are heard at their ends.
         let still = turn.sines.is_none();
@@ -1838,10 +1837,22 @@ impl Tank {
             }
         }
         let loud = listen.map_or(0.0, |i| r[i].iter().fold(0.0, |m: f32, v| m.max(v.abs())));
-        if from.join != to.join || from.door != to.door || from.glide[FEED] != to.glide[FEED] {
-            join::<true>(&mut r, a, &joints(from), &joints(to));
+        // How much is fed slides on the eight channels: that is cheaper than
+        // drawing it through the matrix.
+        let mut fed = to.glide[FEED];
+        if from.glide[FEED] != fed {
+            fed = 1.0;
+            let f = turn.over(FEED);
+            for a in a.iter_mut() {
+                for (a, f) in a.iter_mut().zip(&f) {
+                    *a *= f;
+                }
+            }
+        }
+        if from.join != to.join || from.door != to.door {
+            join::<true>(&mut r, a, &joints(from, fed), &joints(to, fed));
         } else {
-            join::<false>(&mut r, a, &joints(to), &joints(to));
+            join::<false>(&mut r, a, &joints(to, fed), &joints(to, fed));
         }
         for (l, r) in self.lines.iter_mut().zip(&r) {
             l.put(r);
@@ -2433,14 +2444,14 @@ impl Engine {
 
         // ── the parts that sound ──
         let mut ears = [[0.0f32; C]; 2];
-        let into = self.diffuser.chunk(&self.send, &turn, &mut ears);
+        let mut into = self.diffuser.chunk(&self.send, &turn, &mut ears);
         let quiet = loud < FLOOR;
         let mut round = 0.0f32;
         if self.tank.on {
             // One line a chunk: all of them are looked at many times over
             // before the unit may sleep, and a tail costs what the sound does.
             let listen = quiet.then_some(self.count % LINES);
-            round = self.tank.chunk(&into, &turn, listen, &mut ears);
+            round = self.tank.chunk(&mut into, &turn, listen, &mut ears);
         }
         if self.coils.on {
             let into: [Row; 2] = std::array::from_fn(|e| {
@@ -3161,6 +3172,7 @@ mod tests {
 
     /// A list shorter than the table reads as a fresh bay from where it ends,
     /// and what is not a number is a dial at rest.
+    /// Red with the dials clamped only.
     #[test]
     fn a_short_list_and_a_dial_that_is_no_number_are_a_fresh_bay() {
         let rest = VerbParams::default();
@@ -3170,8 +3182,11 @@ mod tests {
     }
 
     // ── the laws of docs/design/verb.md, by their numbers there ──
+    //
+    // Each was seen red once, by the change its last line names.
 
     /// Law 3. TIME is the 60 dB of the octave round 700 Hz, whatever SIZE is.
+    /// Red with every line given the loss of the mean line: 21 % off.
     #[test]
     fn time_is_the_time_it_reads() {
         let (mut tanks, mut coils, mut last) = (Worst::new(), Worst::new(), Worst::new());
@@ -3198,11 +3213,24 @@ mod tests {
 
     /// Law 4. TONE is where the tail lasts half as long, and BASS is how much
     /// longer the bottom lasts.
+    /// Red with the top's pole left out of the sum at 700 Hz: TONE at 0.75 takes
+    /// 18 % off the Spring's middle.
     #[test]
     fn tone_and_bass_are_where_they_say() {
-        let (mut tone, mut noon, mut ends) = (Worst::new(), Worst::new(), Worst::new());
+        let (mut tone, mut noon, mut ends, mut middle) = (Worst::new(), Worst::new(), Worst::new(), Worst::new());
         for kind in ROOM..=SPRING {
             let at_noon = f64::from(time_s(kind, 0.5));
+            for v in [0.25, 0.75] {
+                let p = wet(kind, &[(TONE, v)]);
+                let y = Spectrum::of(&click(FS, &p, long_enough(&p), 1.0, 1.0), FS);
+                let [at_tone, at_700] = [f64::from(tone_hz(kind, v)), 700.0].map(|hz| t60(&y.octave(hz), FS) / at_noon);
+                let at = format!("{} at TONE {v}: {at_tone:.2} and {at_700:.2}", KIND_LABELS[kind]);
+                // Under noon in the Spring the two octaves are nearly one.
+                if kind != SPRING || v > 0.5 {
+                    tone.see((at_tone - 0.53).abs(), &at);
+                }
+                middle.see(100.0 * (at_700 - 1.0).abs(), at);
+            }
             for bass in [0.5, 0.0, 1.0] {
                 let p = wet(kind, &[(BASS, bass)]);
                 let asked = at_noon * KINDS[kind].bass * f64::from(bass_at(bass));
@@ -3219,11 +3247,13 @@ mod tests {
             }
         }
         tone.under("the octave at TONE against 0.53 of TIME", 0.06);
+        middle.under("percent that TONE moves the middle", 6.0);
         noon.under("percent off at 63 Hz, BASS at noon", 9.0);
         ends.under("percent off at 63 Hz, BASS at its ends", 22.0);
     }
 
     /// Law 5. The gains are worked out, never measured, and they hold.
+    /// Red with the tail's power taken as 1 instead of worked out: 1.5 dB at noon.
     #[test]
     fn it_is_as_loud_whatever_is_turned() {
         let level = |kind: usize, set: &[(u32, f32)]| {
@@ -3235,9 +3265,10 @@ mod tests {
         let mut worst = Worst::new();
         noon.iter().zip(KIND_LABELS).for_each(|(v, k)| worst.see((v - mean).abs(), format!("{k}: {:+.2}", v - mean)));
         worst.under("dB between a category and their mean at noon", 0.3);
-        for (id, name, most) in [(TIME, "TIME", 0.9), (SIZE, "SIZE", 0.9), (DISTANCE, "DISTANCE", 1.4), (TONE, "TONE", 2.0)] {
+        for (id, name, most) in [(TIME, "TIME", 0.9), (SIZE, "SIZE", 0.9), (BASS, "BASS", 0.9), (DISTANCE, "DISTANCE", 1.4), (TONE, "TONE", 2.0)] {
             let mut worst = Worst::new();
-            for (kind, noon) in noon.iter().enumerate() {
+            // In Gated and Reverse BASS is a shelf, and there to be heard.
+            for (kind, noon) in noon.iter().enumerate().filter(|(k, _)| id != BASS || *k <= SPRING) {
                 for v in [0.0, 0.25, 0.75, 1.0] {
                     let off = level(kind, &[(id, v)]) - noon;
                     worst.see(off.abs(), format!("{} at {v}: {off:+.2}", KIND_LABELS[kind]));
@@ -3298,6 +3329,8 @@ mod tests {
 
     /// Law 6. Where a tail is even across the pitches it is nobody's ringing
     /// pipe: long lines, and every line fed alike.
+    /// Red with the shorter lines this began with (29 to 73 ms in the Room), and
+    /// with the two halves of the tank not joined.
     #[test]
     fn it_has_no_colour_of_its_own() {
         for (kind, time, most) in [
@@ -3338,6 +3371,8 @@ mod tests {
     }
 
     /// Law 7. Thick soon, and no beat in it.
+    /// Red without the diffuser's third stage: Gated has a quarter of noise's
+    /// density at 50 ms.
     #[test]
     fn it_is_thick_and_does_not_flutter() {
         let (mut early, mut late, mut beats) = (Worst::new(), Worst::new(), Worst::new());
@@ -3394,6 +3429,7 @@ mod tests {
 
     /// Law 8. The sheet dies away from the blow on, without a second swell
     /// where its lines come round.
+    /// Red with the first cluster alone at the same power: 1.9 dB.
     #[test]
     fn the_plate_has_no_hole() {
         let e = nine(PLATE, &[], 0.25);
@@ -3404,6 +3440,7 @@ mod tests {
 
     /// Law 9. A gate is a list of places that ends, and so is a reverse: no
     /// threshold, and nothing after the end.
+    /// Red with the tank left fed behind them: 36 dB under the top.
     #[test]
     fn a_gate_shuts_and_a_reverse_breaks() {
         for (kind, lean, under) in [(GATED, 1.7, 52.0), (REVERSE, 3.2, 43.0)] {
@@ -3434,6 +3471,7 @@ mod tests {
     }
 
     /// Law 10. MOTION at 0 is a wall, and a little of it is not a wobble.
+    /// Red with a depth of 0.05 ms left at 0: 0.1 cents.
     #[test]
     fn still_means_still() {
         for (motion, most) in [(0.0, 0.02), (0.25, 0.3), (0.5, 1.5)] {
@@ -3474,6 +3512,8 @@ mod tests {
 
     /// Law 11. The host's buffer cannot be heard, at rest or while everything
     /// changes.
+    /// Red with the count of chunks moved on once a call: dials are taken up
+    /// elsewhere.
     #[test]
     fn every_buffer_gives_the_same_bits() {
         let x = [pink(24_576, 1), pink(24_576, 2)];
@@ -3501,6 +3541,7 @@ mod tests {
 
     /// Law 12. Nor can the session's rate. A click carries less at a higher
     /// one, so it is made as much louder.
+    /// Red without the half-band filter on the way down.
     #[test]
     fn every_rate_sounds_the_same() {
         const HZ: [f64; 5] = [125.0, 500.0, 2_000.0, 4_000.0, 8_000.0];
@@ -3570,6 +3611,8 @@ mod tests {
 
     /// Law 13. No key and no dial ticks under a held chord, and under noise no
     /// key leaves a hole.
+    /// Red with the lines moved without the fade (-25 dB), and with the old place
+    /// let go at once on the way into the Spring (a dip of 38 dB).
     #[test]
     fn nothing_ticks_and_nothing_drops_out() {
         const AT: usize = 57_600;
@@ -3608,9 +3651,12 @@ mod tests {
     /// Law 13, the other way: nothing bursts either. A dial thrown from one end
     /// to the other, or a key, is never louder than the louder of the two
     /// settings is by itself, in its peaks and in its level.
+    /// Red with the loudness gain behind the tank instead of ahead of it (3 dB
+    /// when TIME is pulled down), and with one window for a line that drifts by
+    /// more than its nodes in a chunk (peaks 2.9 times as high).
     #[test]
     fn nothing_bursts() {
-        const AT: usize = 38_400;
+        const AT: usize = 28_800;
         const LONG: usize = 9_600;
         let x = [pink(AT + LONG, 21), pink(AT + LONG, 22)];
         let part = |a: usize, b: usize| [x[0][a..b].to_vec(), x[1][a..b].to_vec()];
@@ -3634,30 +3680,38 @@ mod tests {
             }
             (y.iter().flatten().fold(0.0f32, |m, v| m.max(v.abs())), steps(&y, 2_400))
         };
-        let (mut peaks, mut level) = (Worst::new(), Worst::new());
-        let mut see = |a: &VerbParams, b: &VerbParams, at: String| {
-            let (turned, a, b) = (heard(a, b), heard(a, a), heard(b, b));
-            peaks.see(f64::from(turned.0 / a.0.max(b.0)), &at);
+        let (mut peaks, mut level, mut pulled) = (Worst::new(), Worst::new(), Worst::new());
+        type Heard = (f32, Vec<f64>);
+        let mut see = |turned: &Heard, [a, b]: [&Heard; 2], at: String| {
             for ((t, a), b) in turned.1.iter().zip(&a.1).zip(&b.1) {
-                level.see(db(t / a.max(*b)), &at);
+                // TIME pulled down: what is left of a long tail is no louder.
+                let which = if at.starts_with("dial 1 down") { &mut pulled } else { &mut level };
+                which.see(db(t / a.max(*b)), &at);
             }
+            peaks.see(f64::from(turned.0 / a.0.max(b.0)), at);
         };
         for kind in 0..7 {
             for id in 1..15 {
-                let [a, b] = [0.0, 1.0].map(|v| wet(kind, &[(id, v)]));
-                see(&a, &b, format!("dial {id} up in {}", KIND_LABELS[kind]));
-                see(&b, &a, format!("dial {id} down in {}", KIND_LABELS[kind]));
-            }
-            for to in (0..7).filter(|to| *to != kind) {
-                see(&wet(kind, &[]), &wet(to, &[]), format!("{} to {}", KIND_LABELS[kind], KIND_LABELS[to]));
+                // Bright, so that what goes wrong between two samples shows.
+                let [a, b] = [0.0, 1.0].map(|v| wet(kind, &[(TONE, 1.0), (id, v)]));
+                let rest = [&heard(&a, &a), &heard(&b, &b)];
+                see(&heard(&a, &b), rest, format!("dial {id} up in {}", KIND_LABELS[kind]));
+                see(&heard(&b, &a), rest, format!("dial {id} down in {}", KIND_LABELS[kind]));
             }
         }
-        peaks.under("times the louder setting's own peak", 1.45);
+        let noon: Vec<VerbParams> = (0..7).map(|k| wet(k, &[])).collect();
+        let rest: Vec<Heard> = noon.iter().map(|p| heard(p, p)).collect();
+        for (a, b) in (0..49).map(|i| (i / 7, i % 7)).filter(|(a, b)| a != b) {
+            see(&heard(&noon[a], &noon[b]), [&rest[a], &rest[b]], format!("{} to {}", KIND_LABELS[a], KIND_LABELS[b]));
+        }
+        pulled.under("dB over the louder of the two when TIME is pulled down", 1.0);
         level.under("dB over the louder setting's own level", 3.5);
+        peaks.under("times the louder setting's own peak", 1.45);
     }
 
     /// A dial turned while it sounds lands where it would have stood from the
     /// start: whatever has to follow the dial does.
+    /// Red with TIME left out of what moves the places: the Room is 13 dB off.
     #[test]
     fn a_dial_turned_lands_where_it_would_have_opened() {
         for kind in 0..7 {
@@ -3684,6 +3738,7 @@ mod tests {
 
     /// Law 14. MIX pulled down after a word lets its tail ring out, and up to
     /// noon the dry is the dry.
+    /// Red with the wet share on the way out.
     #[test]
     fn mix_cannot_cut_a_tail() {
         let x = [pink(24_000, 1), pink(24_000, 2)];
@@ -3712,6 +3767,8 @@ mod tests {
 
     /// Law 15. A tail ends, the unit rests, and what wakes it is heard as by a
     /// fresh one.
+    /// Red with the end judged on what comes out instead of on the lines, and with
+    /// no wait for what is under way.
     #[test]
     fn it_rests_and_it_wakes() {
         let x = [pink(24_000, 1), pink(24_000, 2)];
@@ -3732,6 +3789,7 @@ mod tests {
     }
 
     /// Law 16. 280 corners one after another, and then what is no number.
+    /// Red without the guard on the way in.
     #[test]
     fn nothing_breaks_it() {
         let x = [pink(12_000, 1), pink(12_000, 2)].map(|x| x.iter().map(|v| 2.0 * v).collect::<Vec<f32>>());
@@ -3765,6 +3823,7 @@ mod tests {
     }
 
     /// Law 17. The two ears differ and still fold into one.
+    /// Red with lines 4 to 7 turned over in neither ear: a likeness of 0.8.
     #[test]
     fn it_folds_and_it_is_stereo() {
         let (mut fold, mut side, mut coil) = (Worst::new(), Worst::new(), Worst::new());
@@ -3794,6 +3853,9 @@ mod tests {
     }
 
     /// Law 19. The glass draws what is heard.
+    /// Red with PRE-DELAY left out; with the Dome's back drawn 60 dB down at 1.05
+    /// of TIME by itself; and with a short Reverse drawn rising again after it
+    /// broke.
     #[test]
     fn the_picture_is_the_sound() {
         for (kind, name) in KIND_LABELS.iter().enumerate() {
@@ -3831,6 +3893,7 @@ mod tests {
 
     /// Every wait of every category at noon, 48 kHz. A generator, a power or a
     /// seed that changes moves them, and every tail with them.
+    /// Red with one seed moved by 1.
     #[test]
     fn the_tables_are_pinned() {
         let plan = Plan::new(FS);
@@ -3865,6 +3928,7 @@ mod tests {
 
     /// `docs/design/verb.md`: 2,200,000 bytes an instance at any rate, and all
     /// of it made in `new`.
+    /// Red with a quarter of a second more in the ring.
     #[test]
     fn the_verb_holds_two_megabytes() {
         for rate in [44_100.0, 48_000.0, 88_200.0, 96_000.0, 176_400.0, 192_000.0] {
@@ -3881,6 +3945,9 @@ mod tests {
     /// ```text
     /// cargo test --release -p tangent --bin tangent -- the_verb_keeps_its_budget --ignored --nocapture --test-threads=1
     /// ```
+    ///
+    /// Red with what the tank is fed drawn through the matrix instead of
+    /// sliding on the channels: 1,752 with every dial of the Plate moving.
     #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
     #[test]
     #[ignore = "counts the process's instructions: run it alone, in release"]
@@ -3958,19 +4025,28 @@ mod tests {
                 Some(p)
             };
             let moved = mean(&spend(&mut unit(FS, &dearest.1), &x, 128, &moving));
+            // A key pressed: the old place rings out beside the new one.
+            let mut keyed = 0.0f64;
+            for to in (0..7).filter(|to| *to != kind) {
+                let mut v = unit(FS, &start);
+                let short = [x[0][..9_600].to_vec(), x[1][..9_600].to_vec()];
+                spend(&mut v, &short, 128, &still);
+                v.set(&VerbParams { kind: to as f32 / 6.0, ..start });
+                keyed = keyed.max(mean(&spend(&mut v, &short, 128, &still)[..37]));
+            }
             println!(
-                "{name:<8} sound {sound:.0}, tail {tail:.0} of {}; dearest at rest {:.0}; every dial moving {moved:.0}; asleep {asleep:.1}; 90th block of 32 {ninth:.3}",
+                "{name:<8} sound {sound:.0}, tail {tail:.0} of {}; dearest at rest {:.0}; every dial moving {moved:.0}; 100 ms after a key {keyed:.0}; asleep {asleep:.1}; 90th block of 32 {ninth:.3}",
                 BUDGET[kind], dearest.0
             );
             kinds.see(sound.max(tail) / BUDGET[kind], name);
             rest.see(dearest.0, name);
-            moves.see(moved, name);
+            moves.see(moved.max(keyed), name);
             sleeps.see(asleep, name);
             even.see(ninth, name);
         }
         kinds.under("of the category's budget", 1.0);
         rest.under("standing still, anything", 950.0);
-        moves.under("every dial moving", 1_600.0);
+        moves.under("every dial moving, or a key pressed", 1_600.0);
         sleeps.under("asleep", 25.0);
         even.under("the 90th block of 32 against the middle one", 1.1);
     }
