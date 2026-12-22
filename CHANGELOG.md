@@ -138,7 +138,6 @@ Versions 1.x are the original Python/Qt app; 2.x is the Rust rewrite.
   auditions on every track; they now sound through that track's
   instrument. Plugin instruments and drum kits on an audio track already
   played their clips, and still do.
-
 - **An insert that is moved keeps its bypass.** A bypassed insert dragged to
   another bay, or traded with the one beside it, came back in circuit. It
   now arrives as it left, and undo puts both back.
