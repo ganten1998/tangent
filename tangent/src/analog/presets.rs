@@ -30,9 +30,15 @@
 
 use super::{defaults, spec, PARAMS, PARAM_SLOTS};
 
+/// **The menu's categories, in the order it has them**: by what a sound
+/// plays, which is how a synthesiser's are looked for.
+pub const CATEGORIES: [&str; 7] = ["Leads", "Basses", "Brass", "Pads", "Strings", "Plucks and Bells", "Arps"];
+
 /// One shipped sound.
 pub struct Factory {
     pub name: &'static str,
+    /// Its group in the menu, one of [`CATEGORIES`].
+    pub category: &'static str,
     pub about: &'static str,
     /// `(symbol, value)` for every dial that is not at its default.
     pub set: &'static [(&'static str, f32)],
@@ -139,6 +145,7 @@ pub const FACTORY: [Factory; 37] = [
     // ── leads ──
     Factory {
         name: "First Lead",
+        category: "Leads",
         about: "two saws a few cents apart, gliding, the one everybody plays first",
         set: &[
             ("voice_mode", MONO), ("priority", LAST), ("glide", 0.32),
@@ -151,6 +158,7 @@ pub const FACTORY: [Factory; 37] = [
     },
     Factory {
         name: "Sync Lead",
+        category: "Leads",
         about: "oscillator two drags oscillator one's reset up a fifth: the tearing lead",
         set: &[
             ("voice_mode", MONO), ("sync", ON), ("o1_range", RANGE_4), ("mix_o1", 0.85),
@@ -162,6 +170,7 @@ pub const FACTORY: [Factory; 37] = [
     },
     Factory {
         name: "Whistle",
+        category: "Leads",
         about: "two squares an octave up, a slow vibrato, the filter nearly closed",
         set: &[
             ("voice_mode", MONO), ("glide", 0.28), ("o1_range", RANGE_4), ("o1_wave", SQUARE),
@@ -174,6 +183,7 @@ pub const FACTORY: [Factory; 37] = [
     },
     Factory {
         name: "Fat Unison",
+        category: "Leads",
         about: "eight voices on one key, detuned and thrown across the field",
         set: &[
             ("voice_mode", UNISON), ("voices", voices(8)), ("detune", 0.45), ("unison_spread", 0.75),
@@ -185,6 +195,7 @@ pub const FACTORY: [Factory; 37] = [
     },
     Factory {
         name: "Pulse Lead",
+        category: "Leads",
         about: "a wide and a narrow pulse, the LFO moving both edges",
         set: &[
             ("voice_mode", MONO), ("trigger", RETRIG), ("o1_wave", WIDE), ("o2_wave", NARROW),
@@ -197,6 +208,7 @@ pub const FACTORY: [Factory; 37] = [
     // ── basses ──
     Factory {
         name: "Model Bass",
+        category: "Basses",
         about: "the 1970 machine's bass: two saws and a square an octave under, low-note priority",
         set: &[
             ("voice_mode", MONO), ("priority", LOW), ("o1_range", RANGE_16), ("o2_range", RANGE_16),
@@ -208,6 +220,7 @@ pub const FACTORY: [Factory; 37] = [
     },
     Factory {
         name: "Pedal Bass",
+        category: "Basses",
         about: "two saws at 32 feet and a square above them, driven, for the left foot",
         set: &[
             ("voice_mode", MONO), ("priority", LOW), ("o1_range", RANGE_32), ("o2_range", RANGE_32),
@@ -219,6 +232,7 @@ pub const FACTORY: [Factory; 37] = [
     },
     Factory {
         name: "Pluck Bass",
+        category: "Basses",
         about: "a square and a saw with the contour doing the plucking",
         set: &[
             ("voice_mode", MONO), ("o1_range", RANGE_16), ("o1_wave", SQUARE), ("o2_range", RANGE_16),
@@ -230,6 +244,7 @@ pub const FACTORY: [Factory; 37] = [
     },
     Factory {
         name: "Sub Bass",
+        category: "Basses",
         about: "a triangle two octaves down and nothing in its way",
         set: &[
             ("voice_mode", MONO), ("priority", LOW), ("o1_range", RANGE_32), ("o1_wave", TRI),
@@ -240,6 +255,7 @@ pub const FACTORY: [Factory; 37] = [
     },
     Factory {
         name: "Acid Bass",
+        category: "Basses",
         about: "one saw, the ladder near singing, the notes sliding into each other",
         set: &[
             ("voice_mode", MONO), ("glide", 0.3), ("o1_range", RANGE_16), ("mix_o1", 0.85),
@@ -250,6 +266,7 @@ pub const FACTORY: [Factory; 37] = [
     // ── brass ──
     Factory {
         name: "Poly Brass",
+        category: "Brass",
         about: "two saws and a slow filter bite, eight voices, a little drift between them",
         set: &[
             ("o2_wave", SAW), ("o2_tune", cents(6.0)), ("mix_o2", 0.7), ("cutoff", 0.55),
@@ -260,6 +277,7 @@ pub const FACTORY: [Factory; 37] = [
     },
     Factory {
         name: "Brass Stab",
+        category: "Brass",
         about: "the same section hit hard and let go quickly",
         set: &[
             ("o2_wave", SAW), ("o2_tune", cents(-5.0)), ("mix_o2", 0.7), ("o3_range", RANGE_16),
@@ -270,6 +288,7 @@ pub const FACTORY: [Factory; 37] = [
     },
     Factory {
         name: "SEM Brass",
+        category: "Brass",
         about: "the two-pole filter's brass: rounder, no bass lost to the resonance",
         set: &[
             ("filter_model", SEM), ("sem_mode", 0.0), ("o2_wave", SAW), ("o2_tune", cents(7.0)),
@@ -281,6 +300,7 @@ pub const FACTORY: [Factory; 37] = [
     // ── pads ──
     Factory {
         name: "Warm Pad",
+        category: "Pads",
         about: "saws a few cents apart under a slow filter, the first ensemble setting behind them",
         set: &[
             ("o2_wave", SAW), ("o2_tune", cents(8.0)), ("mix_o2", 0.7), ("cutoff", 0.5),
@@ -291,6 +311,7 @@ pub const FACTORY: [Factory; 37] = [
     },
     Factory {
         name: "Glass Pad",
+        category: "Pads",
         about: "a triangle and a pulse the LFO keeps moving, through the SEM leaning high",
         set: &[
             ("filter_model", SEM), ("sem_mode", 0.62), ("emphasis", 0.35), ("o1_wave", TRI),
@@ -302,6 +323,7 @@ pub const FACTORY: [Factory; 37] = [
     },
     Factory {
         name: "Dark Pad",
+        category: "Pads",
         about: "sixteen voices, a saw an octave under the other, the filter low and the big ensemble",
         set: &[
             ("voices", voices(16)), ("o2_range", RANGE_16), ("o2_wave", SAW), ("o2_tune", cents(4.0)),
@@ -313,6 +335,7 @@ pub const FACTORY: [Factory; 37] = [
     },
     Factory {
         name: "Hollow Pad",
+        category: "Pads",
         about: "squares an octave apart through the notch, the empty middle that reads as distance",
         set: &[
             ("filter_model", SEM), ("sem_mode", 0.5), ("emphasis", 0.45), ("o1_wave", SQUARE),
@@ -325,6 +348,7 @@ pub const FACTORY: [Factory; 37] = [
     // ── plucks ──
     Factory {
         name: "Pluck",
+        category: "Plucks and Bells",
         about: "a saw with a square an octave up, the contour snapping shut",
         set: &[
             ("o2_range", RANGE_4), ("o2_wave", SQUARE), ("mix_o2", 0.3), ("cutoff", 0.45),
@@ -336,6 +360,7 @@ pub const FACTORY: [Factory; 37] = [
     },
     Factory {
         name: "Harp",
+        category: "Plucks and Bells",
         about: "a triangle and a saw two octaves up, plucked through the SEM, a little chorus",
         set: &[
             ("filter_model", SEM), ("o1_wave", TRI), ("mix_o1", 0.8), ("o2_range", RANGE_4),
@@ -346,6 +371,7 @@ pub const FACTORY: [Factory; 37] = [
     },
     Factory {
         name: "Clav Pluck",
+        category: "Plucks and Bells",
         about: "two narrow pulses, driven, a short sharp filter: the funk one",
         set: &[
             ("o1_wave", NARROW), ("o2_wave", NARROW), ("o2_tune", cents(9.0)), ("mix_o2", 0.6),
@@ -358,6 +384,7 @@ pub const FACTORY: [Factory; 37] = [
     // ── strings ──
     Factory {
         name: "Strings",
+        category: "Strings",
         about: "sixteen slow saws, drifting, through the second ensemble setting",
         set: &[
             ("voices", voices(16)), ("o2_wave", SAW), ("o2_tune", cents(5.0)), ("mix_o2", 0.7),
@@ -369,6 +396,7 @@ pub const FACTORY: [Factory; 37] = [
     },
     Factory {
         name: "Ensemble Strings",
+        category: "Strings",
         about: "three saws at three feet through the big ensemble: the string machine",
         set: &[
             ("voices", voices(12)), ("o2_range", RANGE_4), ("o2_wave", SAW), ("mix_o2", 0.5),
@@ -381,6 +409,7 @@ pub const FACTORY: [Factory; 37] = [
     // ── arpeggios ──
     Factory {
         name: "Arp Pluck",
+        category: "Arps",
         about: "the pluck walked up two octaves in sixteenths, held",
         set: &[
             ("o2_range", RANGE_4), ("o2_wave", SQUARE), ("mix_o2", 0.3), ("cutoff", 0.5),
@@ -393,6 +422,7 @@ pub const FACTORY: [Factory; 37] = [
     },
     Factory {
         name: "Arp Bass Line",
+        category: "Arps",
         about: "a square and a saw at 16 feet, up and down in eighths, one octave",
         set: &[
             ("voice_mode", MONO), ("o1_range", RANGE_16), ("o1_wave", SQUARE), ("o2_range", RANGE_16),
@@ -407,6 +437,7 @@ pub const FACTORY: [Factory; 37] = [
     // the Keys' presets are after ──
     Factory {
         name: "Skyline Brass",
+        category: "Brass",
         about: "bright saws with a quick bite, wide across the field: the hits that open a chorus",
         set: &[
             ("o2_wave", SAW), ("o2_tune", cents(9.0)), ("mix_o2", 0.75), ("cutoff", 0.58),
@@ -418,6 +449,7 @@ pub const FACTORY: [Factory; 37] = [
     },
     Factory {
         name: "Velvet Brass",
+        category: "Brass",
         about: "the section asked to play softly: a round, slow swell under a verse",
         set: &[
             ("filter_model", SEM), ("sem_mode", 0.0), ("o2_wave", SAW), ("o2_tune", cents(-6.0)),
@@ -428,6 +460,7 @@ pub const FACTORY: [Factory; 37] = [
     },
     Factory {
         name: "Rooftop Strings",
+        category: "Strings",
         about: "a string machine, thin on purpose: high saws in the big ensemble, for one long line",
         set: &[
             ("voices", voices(12)), ("o1_range", RANGE_4), ("mix_o1", 0.7), ("o2_wave", SAW),
@@ -438,6 +471,7 @@ pub const FACTORY: [Factory; 37] = [
     },
     Factory {
         name: "Slow Dusk Pad",
+        category: "Pads",
         about: "two saws over a low triangle, the filter opening slowly under a held chord and closing again",
         set: &[
             ("voices", voices(12)), ("o2_wave", SAW), ("o2_tune", cents(10.0)), ("mix_o2", 0.7),
@@ -449,6 +483,7 @@ pub const FACTORY: [Factory; 37] = [
     },
     Factory {
         name: "Sea Air Pad",
+        category: "Pads",
         about: "a triangle, a moving pulse and a breath of noise: light enough to leave on all song",
         set: &[
             ("filter_model", SEM), ("sem_mode", 0.35), ("o1_wave", TRI), ("o2_range", RANGE_4),
@@ -461,6 +496,7 @@ pub const FACTORY: [Factory; 37] = [
     },
     Factory {
         name: "Coast Road Lead",
+        category: "Leads",
         about: "one voice sliding from note to note, vibrato on the wheel: the last chorus's solo",
         set: &[
             ("voice_mode", MONO), ("priority", LAST), ("glide", 0.5), ("o2_wave", SQUARE),
@@ -472,6 +508,7 @@ pub const FACTORY: [Factory; 37] = [
     },
     Factory {
         name: "Breath Lead",
+        category: "Leads",
         about: "a hollow square with a soft front, the filter half shut: a solo that sounds blown",
         set: &[
             ("voice_mode", MONO), ("glide", 0.15), ("o1_wave", SQUARE), ("mix_noise", 0.12),
@@ -483,6 +520,7 @@ pub const FACTORY: [Factory; 37] = [
     },
     Factory {
         name: "Paper Flute",
+        category: "Leads",
         about: "a triangle and a puff of air: a flute's line over a bossa, vibrato on the wheel",
         set: &[
             ("voice_mode", MONO), ("glide", 0.1), ("o1_range", RANGE_4), ("o1_wave", TRI),
@@ -495,6 +533,7 @@ pub const FACTORY: [Factory; 37] = [
     },
     Factory {
         name: "Round Bass",
+        category: "Basses",
         about: "a triangle, a little saw and the filter low: round notes that leave the kick alone",
         set: &[
             ("voice_mode", MONO), ("o1_range", RANGE_16), ("o1_wave", TRI), ("mix_o1", 0.9),
@@ -506,6 +545,7 @@ pub const FACTORY: [Factory; 37] = [
     },
     Factory {
         name: "Thumb Bass",
+        category: "Basses",
         about: "two pulses and a very quick filter that opens with the touch: the slapped one",
         set: &[
             ("voice_mode", MONO), ("trigger", RETRIG), ("o1_range", RANGE_16), ("o1_wave", WIDE),
@@ -517,6 +557,7 @@ pub const FACTORY: [Factory; 37] = [
     },
     Factory {
         name: "Poolside Bell",
+        category: "Plucks and Bells",
         about: "three triangles, two of them far above the note, struck and left to ring",
         set: &[
             ("o1_wave", TRI), ("mix_o1", 0.9), ("o2_range", RANGE_2), ("o2_wave", TRI), ("mix_o2", 0.3),
@@ -528,6 +569,7 @@ pub const FACTORY: [Factory; 37] = [
     },
     Factory {
         name: "Soft Mallet",
+        category: "Plucks and Bells",
         about: "short, wooden and round: it doubles an electric piano's top line",
         set: &[
             ("o1_wave", TRI), ("mix_o1", 0.9), ("o2_range", RANGE_4), ("o2_wave", SQUARE),
@@ -539,6 +581,7 @@ pub const FACTORY: [Factory; 37] = [
     },
     Factory {
         name: "Muted Double",
+        category: "Plucks and Bells",
         about: "a tight, bright pulse, gone at once: it doubles a muted guitar line note for note",
         set: &[
             ("o1_wave", WIDE), ("mix_o1", 1.0), ("o2_wave", SAW), ("o2_tune", cents(-7.0)),

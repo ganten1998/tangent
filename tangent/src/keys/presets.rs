@@ -34,10 +34,18 @@
 
 use super::{Patch, MAX_PARAMS};
 
+/// **The menu's categories, in the order it has them**: the amp's six, since
+/// what a keyboard does through one is said in the same words. Written out
+/// here because the bench builds this folder without the units; a test in
+/// `factory.rs` holds the two lists together.
+pub const CATEGORIES: [&str; 6] = ["Clean", "Driven", "Warm/Classic", "Ambient", "Modulated", "Experimental"];
+
 /// One shipped sound.
 pub struct Factory {
     pub patch: Patch,
     pub name: &'static str,
+    /// Its group in the menu, one of [`CATEGORIES`].
+    pub category: &'static str,
     pub about: &'static str,
     /// `(knob, value)` for every knob that is not where the sound ships it,
     /// by the name the panel prints.
@@ -71,36 +79,42 @@ pub const FACTORY: [Factory; 30] = [
     Factory {
         patch: Patch::EpMk1,
         name: "Bright Avenue",
+        category: "Clean",
         about: "hard tips and a clear bell over every note: the polished one, for a ballad's verse",
         set: &[("Voicing", 0.85), ("Bell", 0.86), ("Bark", 0.3), ("Decay", 0.6), ("Width", 0.85)],
     },
     Factory {
         patch: Patch::EpMk1,
         name: "Basement Session",
+        category: "Warm/Classic",
         about: "no bell, no width, the tines close to the pickup: warm when touched, barking when leaned on",
         set: &[("Bell", 0.0), ("Bark", 1.0), ("Decay", 0.3), ("Tonebar", 0.85), ("Release", 0.65), ("Width", 0.0)],
     },
     Factory {
         patch: Patch::EpMk1,
         name: "Glass Terrace",
+        category: "Clean",
         about: "nearly all bell, long and wide: the glassy electric piano of the eighties",
         set: &[("Voicing", 1.0), ("Bell", 0.95), ("Bark", 0.05), ("Chime", 0.7), ("Decay", 0.8), ("Width", 1.0)],
     },
     Factory {
         patch: Patch::EpMk1,
         name: "Last Set",
+        category: "Warm/Classic",
         about: "soft tips, tines well back from the pickup: round, sleepy chords for after midnight",
         set: &[("Voicing", 0.0), ("Bell", 0.0), ("Bark", 0.0), ("Decay", 0.6), ("Release", 0.7)],
     },
     Factory {
         patch: Patch::EpMk1,
         name: "Quick Hands",
+        category: "Clean",
         about: "dry and quick off the key: tight sixteenth-note comping that leaves the bass its room",
         set: &[("Voicing", 0.8), ("Bell", 0.6), ("Bark", 0.75), ("Decay", 0.05), ("Release", 0.1), ("Width", 0.3)],
     },
     Factory {
         patch: Patch::EpMk1,
         name: "Paper Lantern",
+        category: "Ambient",
         about: "the tonebar turned up: long notes beat slowly by themselves, so leave them room",
         set: &[("Tonebar", 0.95), ("Decay", 0.75), ("Bell", 0.65), ("Bark", 0.4), ("Width", 0.9)],
     },
@@ -108,24 +122,28 @@ pub const FACTORY: [Factory; 30] = [
     Factory {
         patch: Patch::EpSuitcase,
         name: "Night Harbour",
+        category: "Modulated",
         about: "the two speakers trading every chord, deep and wide: hold it and let it move",
         set: &[("Voicing", 0.2), ("Bell", 0.3), ("Bark", 0.3), ("Tremolo", 0.9), ("Decay", 0.75), ("Width", 1.0)],
     },
     Factory {
         patch: Patch::EpSuitcase,
         name: "Motorway at Dusk",
+        category: "Modulated",
         about: "a bright bell and only a little throb: verses that keep moving",
         set: &[("Voicing", 0.85), ("Bell", 0.95), ("Bark", 0.35), ("Tremolo", 0.25), ("Decay", 0.6)],
     },
     Factory {
         patch: Patch::EpSuitcase,
         name: "Velvet Booth",
+        category: "Warm/Classic",
         about: "no bell, soft tips, a steady throb: dark chords under a low voice",
         set: &[("Voicing", 0.0), ("Bell", 0.0), ("Bark", 0.0), ("Tremolo", 0.5), ("Release", 0.7)],
     },
     Factory {
         patch: Patch::EpSuitcase,
         name: "House Band",
+        category: "Driven",
         about: "the amp worked hard: bark on the accents, short notes, the throb filling the gaps",
         set: &[("Voicing", 0.7), ("Bark", 1.0), ("Tremolo", 0.5), ("Decay", 0.25), ("Release", 0.3), ("Width", 0.5)],
     },
@@ -133,24 +151,28 @@ pub const FACTORY: [Factory; 30] = [
     Factory {
         patch: Patch::Piano1,
         name: "Sunday Veranda",
+        category: "Warm/Classic",
         about: "soft felt, short strings, close and small: bossa comping behind a quiet voice",
         set: &[("Voicing", 0.2), ("Decay", 0.42), ("Brilliance", 0.3), ("Width", 0.3), ("Unison", 0.3), ("Soundboard", 0.6)],
     },
     Factory {
         patch: Patch::Piano1,
         name: "Evening Rain",
+        category: "Ambient",
         about: "long strings, warm felt and the whole body speaking: slow chords, played alone",
         set: &[("Voicing", 0.3), ("Decay", 0.75), ("Soundboard", 0.7), ("Unison", 0.3), ("Release", 0.65)],
     },
     Factory {
         patch: Patch::Piano1,
         name: "Dry Room",
+        category: "Clean",
         about: "bright felt and damped strings, narrow, no room round it: sits in a full mix without spreading",
         set: &[("Voicing", 0.9), ("Decay", 0.3), ("Brilliance", 0.7), ("Width", 0.1), ("Soundboard", 0.0)],
     },
     Factory {
         patch: Patch::Piano1,
         name: "Corner Piano",
+        category: "Warm/Classic",
         about: "strings drifted apart in every course: the piano in the corner of the bar, for a samba",
         set: &[("Voicing", 0.7), ("Unison", 1.0), ("Stretch", 1.0), ("Decay", 0.35), ("Brilliance", 0.7), ("Width", 0.3)],
     },
@@ -158,18 +180,21 @@ pub const FACTORY: [Factory; 30] = [
     Factory {
         patch: Patch::Piano2,
         name: "Front Row",
+        category: "Clean",
         about: "hard hammers and a quick top: eighth-note chords bright enough to cut through a whole band",
         set: &[("Voicing", 1.0), ("Brilliance", 0.75), ("Decay", 0.45), ("Width", 0.75), ("Unison", 0.6)],
     },
     Factory {
         patch: Patch::Piano2,
         name: "Hotel Ballroom",
+        category: "Ambient",
         about: "long, wide and deep: the pedalled introduction, before the strings come in",
         set: &[("Voicing", 0.4), ("Decay", 0.75), ("Soundboard", 0.8), ("Width", 1.0), ("Brilliance", 0.6)],
     },
     Factory {
         patch: Patch::Piano2,
         name: "Far Balcony",
+        category: "Ambient",
         about: "dark felt, wide and deep in its own soundboard: a grand heard from the back of the hall",
         set: &[("Voicing", 0.0), ("Brilliance", 0.1), ("Decay", 0.6), ("Soundboard", 1.0), ("Width", 1.0)],
     },
@@ -177,12 +202,14 @@ pub const FACTORY: [Factory; 30] = [
     Factory {
         patch: Patch::Clav,
         name: "Tight Alley",
+        category: "Clean",
         about: "the damper pad pushed in, fresh hard tips: short and dry, all rhythm",
         set: &[("Voicing", 0.9), ("Mute", 0.8), ("Tone", 0.9), ("Release", 0.25), ("Snap", 0.3)],
     },
     Factory {
         patch: Patch::Clav,
         name: "Neon Stairs",
+        category: "Clean",
         about: "one coil against the other: thin, nasal and bright, for the gaps the guitar leaves",
         set: &[("Voicing", 0.7), ("Pickup", 1.0), ("Tone", 1.0), ("Snap", 0.65), ("Mute", 0.2)],
     },
@@ -190,12 +217,14 @@ pub const FACTORY: [Factory; 30] = [
     Factory {
         patch: Patch::ClavWah,
         name: "Loose Talk",
+        category: "Modulated",
         about: "the filter opens on every accent: a clav that answers the singer",
         set: &[("Voicing", 0.75), ("Wah", 0.62), ("Mute", 0.35), ("Decay", 0.4), ("Snap", 0.4)],
     },
     Factory {
         patch: Patch::ClavWah,
         name: "Half Open",
+        category: "Modulated",
         about: "the filter sits low and moves only when you dig in: round and vocal, behind the beat",
         set: &[("Voicing", 0.35), ("Pickup", 0.0), ("Wah", 0.57), ("Decay", 0.6)],
     },
@@ -203,12 +232,14 @@ pub const FACTORY: [Factory; 30] = [
     Factory {
         patch: Patch::Wurli200,
         name: "Practice Room",
+        category: "Warm/Classic",
         about: "soft hammer, long reeds, no amp: hollow quarter-note chords under a singer",
         set: &[("Voicing", 0.0), ("Growl", 0.0), ("Thump", 0.0), ("Decay", 0.8), ("Release", 0.7), ("Width", 0.5)],
     },
     Factory {
         patch: Patch::Wurli200,
         name: "Loading Dock",
+        category: "Driven",
         about: "packed hammers and quick reeds with a little throb: it barks and lets go",
         set: &[("Voicing", 1.0), ("Growl", 1.0), ("Thump", 0.85), ("Decay", 0.15), ("Release", 0.25), ("Tremolo", 0.25)],
     },
@@ -216,12 +247,14 @@ pub const FACTORY: [Factory; 30] = [
     Factory {
         patch: Patch::Wurli140,
         name: "Low Lamp",
+        category: "Modulated",
         about: "the amp's throb turned well up, the hammer soft: slow songs, one light on",
         set: &[("Voicing", 0.0), ("Growl", 0.1), ("Tremolo", 1.0), ("Decay", 0.85), ("Release", 0.7), ("Width", 0.8)],
     },
     Factory {
         patch: Patch::Wurli140,
         name: "Gravel Lot",
+        category: "Driven",
         about: "hard hammers into the amp and barely a throb: a shuffle with grit on it",
         set: &[("Voicing", 1.0), ("Growl", 1.0), ("Tremolo", 0.1), ("Decay", 0.2), ("Thump", 0.8), ("Release", 0.3)],
     },
@@ -229,18 +262,21 @@ pub const FACTORY: [Factory; 30] = [
     Factory {
         patch: Patch::ElectricGrand,
         name: "Upper Tier",
+        category: "Ambient",
         about: "long strings, a slow shimmer, octaves under the pedal: the ballad that fills a stadium",
         set: &[("Voicing", 0.6), ("Decay", 0.8), ("Unison", 0.8), ("Width", 1.0), ("Brilliance", 0.65)],
     },
     Factory {
         patch: Patch::ElectricGrand,
         name: "Chrome Rail",
+        category: "Clean",
         about: "lacquered hammers on short, stiff strings: hard and bright, halfway to a guitar",
         set: &[("Voicing", 1.0), ("Decay", 0.3), ("Brilliance", 0.9), ("Unison", 0.15), ("Stretch", 0.8), ("Width", 0.5)],
     },
     Factory {
         patch: Patch::ElectricGrand,
         name: "Slow Ferry",
+        category: "Warm/Classic",
         about: "soft hammers, the pickups at their roundest: a stage piano that has calmed down",
         set: &[("Voicing", 0.0), ("Decay", 0.7), ("Brilliance", 0.1), ("Pickup", 0.0), ("Unison", 0.65)],
     },
@@ -248,12 +284,14 @@ pub const FACTORY: [Factory; 30] = [
     Factory {
         patch: Patch::Guitar,
         name: "Kitchen Table",
+        category: "Clean",
         about: "close and dry, a little nail on the string: thumb and fingers in a small room",
         set: &[("Voicing", 0.75), ("Body", 0.1), ("Width", 0.2), ("Decay", 0.25), ("Position", 0.45), ("Strings", 0.0)],
     },
     Factory {
         patch: Patch::Guitar,
         name: "Open Courtyard",
+        category: "Ambient",
         about: "fingertips over the soundhole, the open strings ringing on: slow chords with air round them",
         set: &[("Voicing", 0.3), ("Body", 0.75), ("Width", 1.0), ("Decay", 0.7), ("Position", 0.65), ("Strings", 1.0), ("Release", 0.75)],
     },
