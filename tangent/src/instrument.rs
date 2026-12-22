@@ -41849,7 +41849,7 @@ mod tests {
                     .expect("the comp loads")
                     .expect("the bay reports it");
             }
-            let mut play = |e: &mut Engine, blocks: usize| {
+            let play = |e: &mut Engine, blocks: usize| {
                 let mut got = Vec::new();
                 for _ in 0..blocks {
                     let mut out = vec![0.0f32; 256 * 2];
@@ -68940,7 +68940,7 @@ mod clip_wheel {
             // Another keyboard chosen for the track, under a key held on the
             // one it had: that key's release comes from a keyboard the track
             // no longer hears.
-            let hw = std::cell::RefCell::new(None);
+            let hw = RefCell::new(None);
             let from_device = |e: &mut Engine, status: u8, vel: u8| {
                 let mut hw = hw.borrow_mut();
                 let tx = hw.get_or_insert_with(|| e.take_hw_midi().expect("the hardware ring"));
