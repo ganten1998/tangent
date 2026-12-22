@@ -241,6 +241,74 @@ const ONSET_S: f32 = 0.001;
 /// octave sits 7.2 dB under its fundamental).
 const GROWL_REACH: f32 = 0.4;
 
+// ── the Reed knob ───────────────────────────────────────────────────────────
+//
+// **What REED turns** (`WurliKnobs::reed`, 0..2, 1 the tables' own voice).
+// It was a scale on the bar's second mode after the plate, which the tables
+// hold 22 to 60 dB under the note: the whole travel moved the comping part
+// by less than 0.05 dB. It has two halves now, and each is nothing at the
+// middle, to the bit.
+//
+// **Under the middle the plate stands off.** A reed is heard as metal
+// because it swings deep into its slot; a plate set back reads the same
+// swing as fewer gaps, and what is left is the bar's first mode alone. So
+// the swing the plate sees is drawn in, the deeper the more, while the
+// note's level is still set by the level law. The haze and the hammer's
+// hard-contact burst go down with it, being metal too.
+//
+// **Over the middle the bar's second and third modes move the reed in the
+// plate's field**, where the tables' overtone is added after it. They sit
+// where the beam puts them ([`WurliBase::overtones`]) and the plate reads
+// them through a slope that turns over twice a cycle as the reed goes
+// through its plane, so on a deep swing each comes out as a cluster of lines
+// two fundamentals apart (f2 at C4 is 4.7 f0, and speaks at 2.7 and 6.7 as
+// well): a rasp on the harmonics, and not the one clear line of a tine's
+// bell. Each is set in dB under the note as the plate reads it, whatever
+// the swing, and dies long before the note does.
+
+/// How hard the swing is drawn in with REED at 0, per gap of it, by key:
+/// `s / (1 + pull s)`. At C4 v80 1.43 gaps become 0.53. The treble reed
+/// hardly leaves its rest, and what it has to lose is its octave.
+const BARE_PULL: &[(f32, f32)] = &[(36.0, 0.9), (60.0, 1.2), (84.0, 6.0)];
+/// How the pull grows down the knob, `((1 + b)^t - 1) / b`: straight, the
+/// first quarter turn from the bottom did a third of what the second did.
+const BARE_BEND: f32 = 8.0;
+/// What a bare note is lifted by, dB, by key: the level law holds the rms,
+/// and a low note that has lost its harmonics seems softer at the same one.
+const BARE_LIFT_DB: &[(f32, f32)] = &[(28.0, 4.5), (36.0, 3.0), (48.0, 0.0)];
+/// How far the haze and the hard-contact burst go down with it, dB.
+const BARE_HAZE_DB: f32 = 14.0;
+const BARE_BURST_DB: f32 = 9.0;
+
+/// The bar's second and third modes with REED at 1 and a v80 strike, dB re
+/// the note's level as the plate reads them, by key. They thin out toward
+/// the top, where the second mode of C7 is at 9.8 kHz.
+const METAL_DB: [&[(f32, f32)]; 2] = [
+    &[(36.0, -10.0), (60.0, -10.0), (84.0, -20.0), (96.0, -31.0), (108.0, -50.0)],
+    &[(36.0, -12.0), (60.0, -15.0), (84.0, -30.0), (96.0, -60.0)],
+];
+/// How they follow the touch, dB per dB of velocity, under v80 and over it.
+/// Felt rounds a soft strike off, and the slope keeps a harmonic the
+/// loudest thing over the fundamental there too (C3 to C6 from v30 up:
+/// `the_reed_turned_up_is_still_a_reed`).
+const METAL_TOUCH: (f32, f32) = (1.8, 0.7);
+/// How the modes' amplitude grows up the knob: a power of its upper half.
+const METAL_BEND: f32 = 1.5;
+/// How long they ring, over [`WurliBase::overtone_t60`], by key (1.2 s at
+/// C4), and the third mode's share of that.
+const METAL_RING: &[(f32, f32)] = &[(36.0, 1.0), (60.0, 2.2)];
+const METAL_THIRD_RING: f32 = 0.8;
+/// How much further the reed swings with REED at 1, by key: enough that the
+/// harmonics grow under the bar's lines rather than give way to them.
+const METAL_SWING: &[(f32, f32)] = &[(36.0, 0.12), (60.0, 0.12), (84.0, 0.6)];
+/// Where a mode is let go, as a share of the swing the strike left: 80 dB
+/// down, 1.1 s into a C4, after which the voice costs what it did.
+const METAL_FLOOR: f32 = 1e-4;
+/// What the note's level moves by for them, dB, by key: a little down where
+/// chords are played, so their peak stays put, and up in the treble, whose
+/// fundamental has the less of a deeper swing's rms and is what rings on.
+const METAL_LEVEL_DB: &[(f32, f32)] = &[(60.0, -0.5), (84.0, 1.0)];
+
 /// What separates the two shipped reed pianos before any knob moves: the
 /// reeds, their regulation, their plate and their decay — tables over the
 /// key, fitted to the reference's two reed pianos (`analysis/reed.md`) and
@@ -779,6 +847,25 @@ impl Plate {
         (self.wa * d1 - self.wb * d2) * self.c0
     }
 
+    /// How much of a small motion on top of a swing `a` the plate passes:
+    /// the rms of the read's slope over a cycle, output per gap. What the
+    /// bar's own modes are levelled by. Strike time only.
+    fn slope(&self, a: f32, sines: &[f32; CYCLE]) -> f32 {
+        let fall = |u: f32| {
+            let c = PLATE_CURVE.at(u);
+            -2.0 * u * c * c
+        };
+        let sq: f32 = sines
+            .iter()
+            .map(|sn| {
+                let x = a * sn;
+                let d = self.wa * fall(self.x0 + x) + self.wb * fall(self.x0 - x);
+                d * d
+            })
+            .sum();
+        (sq / CYCLE as f32).sqrt()
+    }
+
     /// What one cycle of a swing `a` reads as: its mean, rms about the mean,
     /// the fundamental's in-phase coefficient (sign kept: the plate's
     /// fundamental against `sin θ` of the reed), and the peak about the mean.
@@ -1115,6 +1202,12 @@ pub struct WurliVoice {
     freqs: [f32; MODES],
     t60s: [f32; MODES],
     pending: [Pending; MODES],
+    /// The bar's second and third modes in the plate's field, in gaps, and
+    /// whether either is ringing: only with REED over its middle
+    /// ([`METAL_DB`]). Under the floor, in gaps, a mode is let go.
+    metal: [Mode; 2],
+    metal_on: bool,
+    metal_floor: f32,
     onset_n: usize,
     onset_left: usize,
     plate: Plate,
@@ -1244,6 +1337,9 @@ impl WurliVoice {
             freqs: [0.0; MODES],
             t60s: [1.0; MODES],
             pending: [Pending::default(); MODES],
+            metal: [Mode::default(); 2],
+            metal_on: false,
+            metal_floor: 0.0,
             onset_n: 0,
             onset_left: 0,
             plate: Plate::new(0.3, 0.1),
@@ -1325,6 +1421,12 @@ impl WurliVoice {
         // further for packed felt. Below the law's softest point the swing
         // follows the velocity itself; a strike of nothing is nothing.
         let swing = curve(base.swing80, key) * base.swing_law(key, v) * hard.powf(0.25);
+        // REED, as how far it stands under its middle and how far over: a
+        // plate that stands off, or a reed that swings a little further.
+        let bare = (1.0 - k.reed).clamp(0.0, 1.0);
+        let metal = (k.reed - 1.0).clamp(0.0, 1.0);
+        let pull = curve(BARE_PULL, key) * ((1.0 + BARE_BEND).powf(bare) - 1.0) / BARE_BEND;
+        let swing = swing / (1.0 + pull * swing) * (1.0 + curve(METAL_SWING, key) * metal);
         let vr = (v / V80).max(1e-4);
 
         // **The level law**, separate from the timbre: the key's level at
@@ -1429,7 +1531,8 @@ impl WurliVoice {
         // would sound: a soft strike on a loud note does not turn it down, a
         // loud one on a soft note brings it up, and eight at one velocity
         // land where one does.
-        let target = if landing { level.max(level_now) } else { level };
+        let own = level * gain_of(curve(BARE_LIFT_DB, key) * bare + curve(METAL_LEVEL_DB, key) * metal);
+        let target = if landing { own.max(level_now) } else { own };
         self.k_lvl = target / a_post.max(1e-9);
         self.beta = curve(HOLD_H1, key);
         self.ln_k = self.k_lvl.max(1e-30).ln() + self.beta * (h1.abs().max(1e-12) / rms).ln();
@@ -1459,6 +1562,26 @@ impl WurliVoice {
         let ot_db = curve(base.overtone_db, key) + curve(base.overtone_slope, key) * vdb;
         let ot = level * std::f32::consts::SQRT_2 * gain_of(ot_db) * k.reed * hard.powf(1.5);
         let ot_t60 = curve(base.overtone_t60, key) * k.decay;
+
+        // **The bar's own modes in the plate's field**, REED over its middle
+        // ([`METAL_DB`]): in gaps, so that the plate at this swing reads each
+        // at its level under the note. A strike on a bar still ringing tops
+        // each up to what this strike alone would leave, in energy, so a run
+        // of repeats does not pile them up.
+        if metal > 0.0 {
+            let per_note = std::f32::consts::SQRT_2 * rms / self.plate.slope(a_top, &self.sines).max(1e-6);
+            let touch = if vdb < 0.0 { METAL_TOUCH.0 } else { METAL_TOUCH.1 } * vdb;
+            let scale = per_note * (level / target) * metal.powf(METAL_BEND);
+            let ring = ot_t60 * curve(METAL_RING, key);
+            for (i, (f, t60)) in [(f0 * bar.f2, ring), (f0 * bar.f3, ring * METAL_THIRD_RING)].into_iter().enumerate() {
+                let want = scale * gain_of(curve(METAL_DB[i], key) + touch);
+                let has = self.metal[i].amplitude();
+                let add = (want * want - has * has).max(0.0).sqrt();
+                self.metal[i].kick_add(f, t60, self.rate, if add.is_finite() { add } else { 0.0 });
+            }
+            self.metal_on = true;
+            self.metal_floor = a_post * METAL_FLOOR;
+        }
 
         // **The knock**, key-tracking, relative to a sine at the note's
         // level. The reference's knock holds about its level re the note up
@@ -1518,7 +1641,7 @@ impl WurliVoice {
 
         // **The pianissimo haze**: a second harmonic that does not come
         // from the plate, phase-locked to the strike.
-        let hz = level * std::f32::consts::SQRT_2 * gain_of(curve(base.haze_db, key));
+        let hz = level * std::f32::consts::SQRT_2 * gain_of(curve(base.haze_db, key) - BARE_HAZE_DB * bare);
 
         // Install every mode and queue its share of the strike.
         self.fund_unit = self.fund.prime(f0, tf, self.rate);
@@ -1571,7 +1694,8 @@ impl WurliVoice {
         self.hf_amp = peak * gain_of(curve(base.hf_db, key) + base.hf_slope * 20.0 * v.max(1e-4).log10())
             * k.thump
             * hard.powf(3.0)
-            * added;
+            * added
+            * gain_of(-BARE_BURST_DB * bare);
         self.hf_dec = (-1.0 / (0.002 * self.rate)).exp();
         self.hf_bp = bandpass(4_500.0_f32.min(self.rate * 0.4), 0.8, self.rate);
 
@@ -1636,6 +1760,10 @@ impl WurliVoice {
         for m in &mut self.modes {
             m.clear();
         }
+        for m in &mut self.metal {
+            m.clear();
+        }
+        self.metal_on = false;
         self.onset_left = 0;
         self.hp_x1 = self.rest;
         self.hp_y1 = 0.0;
@@ -1836,6 +1964,14 @@ impl WurliVoice {
                 }
             }
         }
+        if self.metal_on {
+            for m in &mut self.metal {
+                if m.amplitude() <= self.metal_floor {
+                    m.clear();
+                }
+            }
+            self.metal_on = self.metal.iter().any(|m| !m.silent());
+        }
         if self.hf_amp <= 1e-7 && self.kn_amp <= 1e-7 && self.kn_tail <= 1e-7 && self.kf_amp <= 1e-7 && self.kn_mode.silent() {
             self.hf_z = [0.0; 2];
             self.kn_z = [0.0; 4];
@@ -1920,8 +2056,19 @@ impl WurliVoice {
         // The plate, memoryless: a loop the compiler can run four wide.
         let mut p = [0.0_f32; BLOCK];
         let plate = self.plate;
-        for i in 0..n {
-            p[i] = plate.read(x[i]);
+        if self.metal_on {
+            // The reed as the plate sees it, the bar's own modes on its
+            // swing; `x` stays the swing alone, which the bloom and the
+            // build-up are taken from.
+            let mut seen = x;
+            Mode::add_pair(&mut self.metal, step, &mut seen[..n]);
+            for i in 0..n {
+                p[i] = plate.read(seen[i]);
+            }
+        } else {
+            for i in 0..n {
+                p[i] = plate.read(x[i]);
+            }
         }
         // The load, the gain, the bloom and the build-up, the phase stage,
         // the burst, the tone.
@@ -3367,9 +3514,15 @@ mod tests {
     /// sample, the host's block otherwise [`BLOCK`]: the real path, whose
     /// voices are reused slot by slot. Mid and both channels.
     fn through_keys(patch: Patch, events: &[(f64, u8, u8)], secs: f64) -> (Vec<f32>, Vec<(f32, f32)>) {
+        through_keys_reed(patch, 0.5, events, secs)
+    }
+
+    /// [`through_keys`] with the panel's Reed at `reed`, 0..1.
+    fn through_keys_reed(patch: Patch, reed: f32, events: &[(f64, u8, u8)], secs: f64) -> (Vec<f32>, Vec<(f32, f32)>) {
         use super::super::Keys;
         let mut k = Keys::new(RATE);
         k.set_patch(patch);
+        k.set_param(3, reed);
         let frames = at(secs);
         let mut out = Vec::with_capacity(frames);
         let mut scratch = vec![0.0_f32; BLOCK * 2];
@@ -3698,6 +3851,305 @@ mod tests {
                 } else {
                     assert!((after - want).abs() <= 6.0, "Amp key {key} held {held} s: the tick at {after:+.1} dB re the strike's peak, the reference's {want:+.1}");
                 }
+            }
+        }
+    }
+
+    // ── the Reed knob ──
+
+    /// Where the panel's Reed stands in the voice's own units, and the five
+    /// places its travel is read at.
+    fn reed_at(knob: f32) -> WurliKnobs {
+        let mut p = Patch::Wurli200.defaults();
+        p[3] = knob;
+        WurliKnobs::from_params(&p)
+    }
+    const TRAVEL: [f32; 5] = [0.0, 0.25, 0.5, 0.75, 1.0];
+
+    /// The power per bin of `x`'s first `secs`, through a Hann window and a
+    /// 32 768-point transform.
+    fn lines(x: &[f32], secs: f64) -> Vec<f64> {
+        const N: usize = 1 << 15;
+        let n = at(secs).min(x.len()).min(N);
+        let mut z: Vec<(f64, f64)> = (0..N).map(|i| if i < n { (f64::from(x[i]) * hann(i, n), 0.0) } else { (0.0, 0.0) }).collect();
+        let mut j = 0;
+        for i in 1..N {
+            let mut bit = N >> 1;
+            while j & bit != 0 {
+                j ^= bit;
+                bit >>= 1;
+            }
+            j |= bit;
+            if i < j {
+                z.swap(i, j);
+            }
+        }
+        let mut len = 2;
+        while len <= N {
+            for k in 0..len / 2 {
+                let (sn, cs) = (-std::f64::consts::TAU * k as f64 / len as f64).sin_cos();
+                for a in (k..N).step_by(len) {
+                    let (u, v) = (z[a], z[a + len / 2]);
+                    let t = (v.0 * cs - v.1 * sn, v.0 * sn + v.1 * cs);
+                    z[a] = (u.0 + t.0, u.1 + t.1);
+                    z[a + len / 2] = (u.0 - t.0, u.1 - t.1);
+                }
+            }
+            len *= 2;
+        }
+        z[..N / 2].iter().map(|(re, im)| re * re + im * im).collect()
+    }
+
+    /// The power between two frequencies of [`lines`].
+    fn between(l: &[f64], lo: f64, hi: f64) -> f64 {
+        let bin = |f: f64| ((f * 2.0 * l.len() as f64 / f64::from(RATE)) as usize).min(l.len() - 1);
+        l[bin(lo)..=bin(hi)].iter().sum()
+    }
+
+    /// **Reed is heard on every register and at every touch.** At C2, C4 and
+    /// C6, softly, evenly and hard, the share of a note's power over its
+    /// third harmonic grows all the way up the knob, and by 8 dB or more
+    /// from one end to the other (measured: 22.9 dB at the least, a hard C2
+    /// on the Amp patch), while its level stays within 3.5 dB, 3 of which are
+    /// the lift a bare C2 is given. Seen to fail on the knob as it was, a
+    /// scale on the overtone after the plate: 0.0 dB at a hard C2.
+    #[test]
+    fn the_reed_knob_is_heard_on_every_register_and_at_every_touch() {
+        let mut bad = Vec::new();
+        for (name, base) in BASES {
+            for key in [36_u8, 60, 84] {
+                for v in [40_u8, 80, 115] {
+                    let f0 = f0_of(key);
+                    let read: Vec<(f64, f64)> = TRAVEL
+                        .iter()
+                        .map(|r| {
+                            let l = lines(&strike(key, vel(v), &reed_at(*r), &base, 0.6), 0.6);
+                            let all = between(&l, 20.0, 23_000.0);
+                            (10.0 * (between(&l, 3.5 * f0, 23_000.0) / all).log10(), 10.0 * all.log10())
+                        })
+                        .collect();
+                    let up: Vec<String> = read.iter().map(|(h, _)| format!("{h:.1}")).collect();
+                    println!("  {name} {key} v{v}: over the third harmonic {} dB", up.join(" "));
+                    let moved = read[4].0 - read[0].0;
+                    if moved < 8.0 {
+                        bad.push(format!("{name} {key} v{v}: Reed moves it {moved:.1} dB"));
+                    }
+                    // A soft C6 is a bare fundamental already: under the
+                    // middle there is nothing there to take away.
+                    if read.windows(2).any(|w| w[1].0 < w[0].0 - 0.05) {
+                        bad.push(format!("{name} {key} v{v}: not a sweep, {}", up.join(" ")));
+                    }
+                    let level = read.iter().map(|r| r.1).fold((f64::MAX, f64::MIN), |m, l| (m.0.min(l), m.1.max(l)));
+                    if level.1 - level.0 > 3.5 {
+                        bad.push(format!("{name} {key} v{v}: {:.1} dB of level across the travel", level.1 - level.0));
+                    }
+                }
+            }
+        }
+        assert!(bad.is_empty(), "{}", bad.join("\n"));
+    }
+
+    /// **The knob's middle is the voice it was, to the bit**: both patches
+    /// through `Keys` over soft and hard strikes on five keys, two of them
+    /// landing on a reed still ringing, and the dampers. Pinned on the voice
+    /// before Reed had anything to do (2026-12-22), once for each profile:
+    /// the reed pianos round a last bit differently in a test build and an
+    /// optimised one, and did before (`sine_apart` has the measurement), so
+    /// each build is held to what the old voice gave in that build.
+    #[test]
+    fn reed_at_its_middle_is_the_voice_it_was() {
+        let ev = [
+            (0.0, 36, 40),
+            (0.1, 60, 80),
+            (0.2, 84, 115),
+            (0.5, 60, 110),
+            (0.7, 60, 50),
+            (0.9, 36, 0),
+            (1.0, 60, 0),
+            (1.1, 84, 0),
+            (1.2, 48, 127),
+            (1.3, 96, 64),
+        ];
+        let got = [Patch::Wurli200, Patch::Wurli140].map(|patch| {
+            let (_, out) = through_keys(patch, &ev, 1.8);
+            let bytes = out.iter().flat_map(|(l, r)| [l, r]).flat_map(|v| v.to_bits().to_le_bytes());
+            bytes.fold(0xcbf2_9ce4_8422_2325_u64, |h, b| (h ^ u64::from(b)).wrapping_mul(0x0000_0100_0000_01b3))
+        });
+        let want = if cfg!(debug_assertions) {
+            [2_900_891_807_979_050_157, 1_545_609_666_232_107_723]
+        } else {
+            [5_455_567_900_764_861_441, 10_540_765_006_211_189_019]
+        };
+        assert_eq!(got, want, "a reed piano moved with Reed at its middle");
+    }
+
+    /// **Turned up it is still a reed** (the tine's side of this is
+    /// `the_reed_speaks_harmonics_where_the_tine_speaks_a_bell`, at the
+    /// shipped knobs): with Reed at 1 the loudest thing over the fundamental
+    /// is still one of the plate's harmonics, C3 to C6 and v30 to v127, and
+    /// the bar's own modes are gone 20 dB in half a second, where the note
+    /// has hardly begun to fall. Measured: 4.0 dB clear at the least, a C4
+    /// at v30, and 16 to 24 at v80. Seen to fail with [`METAL_DB`] 6 dB up.
+    #[test]
+    fn the_reed_turned_up_is_still_a_reed() {
+        let mut bad = Vec::new();
+        for (name, base) in BASES {
+            for key in [48_u8, 60, 72, 84] {
+                for v in [30_u8, 50, 80, 115, 127] {
+                    let f0 = f0_of(key);
+                    let l = lines(&strike(key, vel(v), &reed_at(1.0), &base, 0.3), 0.25);
+                    let (mut on, mut off) = (0.0_f64, 0.0_f64);
+                    let mut f = 1.5 * f0;
+                    while f < 14.0 * f0 {
+                        let p = between(&l, f - 8.0, f + 8.0);
+                        let apart = (f / f0 - (f / f0).round()).abs();
+                        if apart < 0.08 {
+                            on = on.max(p);
+                        } else if apart > 0.15 {
+                            off = off.max(p);
+                        }
+                        f += 2.0;
+                    }
+                    let clear = 10.0 * (on / off).log10();
+                    println!("  {name} {key} v{v}: its loudest harmonic is {clear:.1} dB over the bar's loudest line");
+                    if clear < 3.0 {
+                        bad.push(format!("{name} {key} v{v}: the bar is {:.1} dB off the loudest harmonic", -clear));
+                    }
+                }
+            }
+            let mut voice = WurliVoice::new(RATE);
+            voice.strike_knobs(60, 1.0, &reed_at(1.0), &base);
+            play(&mut voice, 0.1);
+            let then = (voice.metal[0].amplitude(), voice.fund.amplitude());
+            play(&mut voice, 0.5);
+            let fell = |a: f32, b: f32| db(f64::from(a / b));
+            let (bar, note) = (fell(then.0, voice.metal[0].amplitude()), fell(then.1, voice.fund.amplitude()));
+            assert!(bar > 20.0 && note < 6.0, "{name}: in half a second the bar fell {bar:.1} dB and the note {note:.1}");
+        }
+        assert!(bad.is_empty(), "{}", bad.join("\n"));
+    }
+
+    /// **A run of repeats does not pile the bar up**: sixteen hard strikes
+    /// 90 ms apart with Reed at 1 leave the bar's modes no more than 3 dB
+    /// over what one leaves (each lands in whatever phase it meets, and tops
+    /// the energy up). Seen to fail with every strike added whole: 7.1 dB.
+    #[test]
+    fn repeats_do_not_pile_the_metal_up() {
+        for (name, base) in BASES {
+            for key in [36_u8, 60, 84] {
+                let mut voice = WurliVoice::new(RATE);
+                voice.strike_knobs(key, vel(110), &reed_at(1.0), &base);
+                let one = [voice.metal[0].amplitude(), voice.metal[1].amplitude()];
+                let mut most = [0.0_f32; 2];
+                for _ in 0..16 {
+                    play(&mut voice, 0.09);
+                    voice.strike_knobs(key, vel(110), &reed_at(1.0), &base);
+                    for (m, mode) in most.iter_mut().zip(&voice.metal) {
+                        *m = m.max(mode.amplitude());
+                    }
+                }
+                for i in 0..2 {
+                    let over = db(f64::from(most[i] / one[i]));
+                    println!("  {name} {key}, mode {}: {over:+.1} dB over one strike", i + 2);
+                    assert!(over < 3.2, "{name} {key}: sixteen strikes leave mode {} {over:.1} dB over one", i + 2);
+                }
+            }
+        }
+    }
+
+    /// **No chord clips at either end of the knob**: the fortissimo chords of
+    /// `the_loudest_chords_stay_under_full_scale`, with Reed at 0 and at 1.
+    #[test]
+    fn the_loudest_chords_stay_under_full_scale_at_both_ends_of_reed() {
+        let chords: [&[u8]; 5] = [&[60, 64, 67], &[48, 55, 60, 64], &[36, 48, 55, 60, 64], &[72, 76, 79, 84], &[36, 43, 48]];
+        for patch in [Patch::Wurli200, Patch::Wurli140] {
+            for reed in [0.0, 1.0] {
+                let mut ev = Vec::new();
+                let mut t = 0.1;
+                for c in chords {
+                    for (i, &key) in c.iter().enumerate() {
+                        ev.push((t + 0.009 * i as f64, key, 127));
+                        ev.push((t + 0.6 + 0.009 * i as f64, key, 0));
+                    }
+                    t += 1.2;
+                }
+                let (_, st) = through_keys_reed(patch, reed, &ev, t);
+                let pk = st.iter().fold(0.0_f32, |m, (l, r)| m.max(l.abs()).max(r.abs()));
+                println!("  {patch:?}, Reed {reed}: the loudest of the chords peaks at {:+.2} dBFS", db(f64::from(pk)));
+                assert!(pk < 1.0, "{patch:?}, Reed {reed}: a chord peaks at {:+.2} dBFS", db(f64::from(pk)));
+            }
+        }
+    }
+
+    /// **With Reed at its middle the bar's modes are not even running**, and
+    /// turned up they stop when they have rung down, so a voice pays for them
+    /// only while they sound. Seen to fail with no [`METAL_FLOOR`].
+    #[test]
+    fn the_metal_runs_only_while_it_rings() {
+        for (name, base) in BASES {
+            for knob in [0.0, 0.5] {
+                let mut voice = WurliVoice::new(RATE);
+                voice.strike_knobs(60, 1.0, &reed_at(knob), &base);
+                assert!(!voice.metal_on, "{name}: the bar's modes run with Reed at {knob}");
+            }
+            let mut voice = WurliVoice::new(RATE);
+            voice.strike_knobs(60, 1.0, &reed_at(1.0), &base);
+            assert!(voice.metal_on, "{name}: Reed at 1 did not start them");
+            play(&mut voice, 4.0);
+            assert!(!voice.metal_on && !voice.finished(), "{name}: four seconds on, the bar's modes still run");
+        }
+    }
+
+    /// **The host's block is not in the sound with the bar ringing either**:
+    /// Reed at 1, struck, struck again and damped, rendered in calls of 128,
+    /// 1, 37 and 50 frames, the same to the bit. And [`Mode::add_pair`] is
+    /// two modes ticked one at a time, damped and not.
+    #[test]
+    fn the_metal_is_the_same_however_short_the_calls() {
+        let take = |call: usize| {
+            let mut voice = WurliVoice::new(RATE);
+            let mut out = Vec::new();
+            for (v, frames) in [(100_u8, 6_000_usize), (60, 6_000), (0, 6_000)] {
+                if v > 0 {
+                    voice.strike_knobs(60, vel(v), &reed_at(1.0), &WurliBase::TWO_HUNDRED);
+                } else {
+                    voice.damp();
+                }
+                let mut left = frames;
+                while left > 0 {
+                    let n = call.min(left);
+                    let (mut l, mut r, mut d) = ([0.0_f32; BLOCK], [0.0_f32; BLOCK], [0.0_f32; BLOCK]);
+                    voice.render(&mut l[..n], &mut r[..n], &mut d[..n]);
+                    out.extend(l[..n].iter().map(|x| x.to_bits()));
+                    left -= n;
+                }
+            }
+            out
+        };
+        let whole = take(BLOCK);
+        for call in [1, 37, 50] {
+            let differ = whole.iter().zip(take(call)).filter(|(a, b)| **a != *b).count();
+            assert_eq!(differ, 0, "calls of {call} frames: {differ} samples differ");
+        }
+
+        for step in [1.0_f32, 0.999] {
+            let mut pair = [Mode::default(); 2];
+            pair[0].kick(1_230.0, 1.2, RATE, 0.3);
+            pair[1].kick(3_010.0, 0.9, RATE, 0.1);
+            let mut apart = pair;
+            let mut out = [0.0_f32; 97];
+            Mode::add_pair(&mut pair, step, &mut out);
+            for (i, o) in out.iter().enumerate() {
+                let want: f32 = apart
+                    .iter_mut()
+                    .map(|m| {
+                        if step < 1.0 {
+                            m.scale(step);
+                        }
+                        m.tick()
+                    })
+                    .sum();
+                assert!((o - want).abs() < 1e-6, "step {step}, sample {i}: {o} for {want}");
             }
         }
     }

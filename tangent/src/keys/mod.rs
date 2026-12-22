@@ -899,7 +899,11 @@ pub struct WurliKnobs {
     pub width: f32,
     /// Multiplier on the reed's t60.
     pub decay: f32,
-    /// Scale on the bar overtones' weight.
+    /// How much of the bar's metal is in the note, on the knob's 0..2: 1 is
+    /// the voice the tables hold, 0 the first mode nearly alone (the plate
+    /// stands off), 2 the bar's second and third modes in the plate's field
+    /// as well. Read at the strike. See `reed::BARE_PULL` and
+    /// `reed::METAL_DB`.
     pub reed: f32,
     /// The reed's rest offset from the plate plane, on the knob's 0..2:
     /// 1 is the base's own per-key regulation (0.15 gap in the bass on
