@@ -279,6 +279,10 @@ const BARE_LIFT_DB: &[(f32, f32)] = &[(28.0, 4.5), (36.0, 3.0), (48.0, 0.0)];
 /// How far the haze and the hard-contact burst go down with it, dB.
 const BARE_HAZE_DB: f32 = 14.0;
 const BARE_BURST_DB: f32 = 9.0;
+/// How far REED may move, on the voice's 0..2, before a strike no longer
+/// lands on the ringing reed ([`WurliVoice::lands`]): a twentieth of the
+/// knob, over which the swing moves by 1.3 dB at the most.
+const REED_LANDS: f32 = 0.1;
 
 /// The bar's second and third modes with REED at 1 and a v80 strike, dB re
 /// the note's level as the plate reads them, by key. They thin out toward
@@ -1208,6 +1212,9 @@ pub struct WurliVoice {
     metal: [Mode; 2],
     metal_on: bool,
     metal_floor: f32,
+    /// REED at the last strike from silence, which set the scale of the
+    /// swing that is ringing ([`Self::lands`]).
+    reed_from: f32,
     onset_n: usize,
     onset_left: usize,
     plate: Plate,
@@ -1340,6 +1347,7 @@ impl WurliVoice {
             metal: [Mode::default(); 2],
             metal_on: false,
             metal_floor: 0.0,
+            reed_from: 1.0,
             onset_n: 0,
             onset_left: 0,
             plate: Plate::new(0.3, 0.1),
@@ -1401,6 +1409,20 @@ impl WurliVoice {
         }
     }
 
+    /// Whether a strike with these knobs lands on the reed as it rings, or
+    /// has to start a new one while this one fades (`Keys::note_on`).
+    ///
+    /// **REED is the scale the swing is read at**, so a strike landing with
+    /// the knob elsewhere adds one scale to another. Turned up from 0 to 1
+    /// under a ringing C6 it read the full swing at the bare note's gain and
+    /// spiked 9 to 11 dB over the note; turned down, the old swing rang on
+    /// and a C3 stayed 26 dB too bright. A move of less than
+    /// [`REED_LANDS`] since the reed was struck from silence still lands, so
+    /// a slow turn does not start every note of a run over.
+    pub fn lands(&self, k: &WurliKnobs) -> bool {
+        !self.done && (k.reed - self.reed_from).abs() <= REED_LANDS
+    }
+
     pub fn strike_knobs(&mut self, pitch: u8, velocity: f32, k: &WurliKnobs, base: &WurliBase) {
         // The strike lands on the reed as this frame finds it: the control
         // block it falls in ends here, and the next starts with the strike.
@@ -1454,6 +1476,7 @@ impl WurliVoice {
         // strike keeps the regulation the ringing reed was struck with —
         // moving the rest under a reed that has not moved steps the read.
         if !landing {
+            self.reed_from = k.reed;
             let reach = 2.0_f32.powf((1.0 - k.growl.clamp(0.0, 2.0)) * GROWL_REACH);
             let x0 = (curve(base.regulation, key) * reach).max(0.08);
             self.plate = Plate::new(x0, curve(base.even, key));
@@ -1663,11 +1686,14 @@ impl WurliVoice {
         // **Bloom**: the plate's fundamental per gap at this swing, gated.
         // The plate's fundamental re its rms at this swing, sign kept: the
         // bloom adds that much of the reed's own motion per unit of `b`, at
-        // the note's level, so it decays with the note.
+        // the note's level, so it decays with the note. It is what the
+        // fundamental takes over from the harmonics, and goes with them as
+        // REED takes them away: on a bare C2 it was the whole note that
+        // swelled, and sixteen forte repeats climbed 4.5 dB.
         self.bloom_h1 = h1 / rms;
         let (g0, g1) = base.bloom_gate;
         let gate = ((v - g0) / (g1 - g0).max(1e-3)).clamp(0.0, 1.0);
-        self.bloom_amt = curve(base.bloom, key) * gate * gate * (3.0 - 2.0 * gate);
+        self.bloom_amt = curve(base.bloom, key) * gate * gate * (3.0 - 2.0 * gate) * (1.0 - bare);
 
         // **Build-up**: from silence, or on a release tail under
         // `REARM_SHARE` of what this strike leaves, where it holds back only
@@ -3519,10 +3545,16 @@ mod tests {
 
     /// [`through_keys`] with the panel's Reed at `reed`, 0..1.
     fn through_keys_reed(patch: Patch, reed: f32, events: &[(f64, u8, u8)], secs: f64) -> (Vec<f32>, Vec<(f32, f32)>) {
+        through_keys_turned(patch, [reed, reed], 0.0, events, secs)
+    }
+
+    /// [`through_keys_reed`] with the knob at the first of `reed`, and at the
+    /// second for every strike from `turned` seconds on.
+    fn through_keys_turned(patch: Patch, reed: [f32; 2], turned: f64, events: &[(f64, u8, u8)], secs: f64) -> (Vec<f32>, Vec<(f32, f32)>) {
         use super::super::Keys;
         let mut k = Keys::new(RATE);
         k.set_patch(patch);
-        k.set_param(3, reed);
+        k.set_param(3, reed[0]);
         let frames = at(secs);
         let mut out = Vec::with_capacity(frames);
         let mut scratch = vec![0.0_f32; BLOCK * 2];
@@ -3530,7 +3562,10 @@ mod tests {
         while out.len() < frames {
             let f = out.len();
             while next < events.len() && at(events[next].0) <= f {
-                let (_, key, v) = events[next];
+                let (t, key, v) = events[next];
+                if t >= turned {
+                    k.set_param(3, reed[1]);
+                }
                 if v > 0 {
                     k.note_on(key, vel(v));
                 } else {
@@ -3957,6 +3992,10 @@ mod tests {
     /// optimised one, and did before (`sine_apart` has the measurement), so
     /// each build is held to what the old voice gave in that build.
     #[test]
+    #[cfg_attr(
+        not(all(target_arch = "aarch64", target_os = "macos")),
+        ignore = "the hashes are aarch64 macOS floats"
+    )]
     fn reed_at_its_middle_is_the_voice_it_was() {
         let ev = [
             (0.0, 36, 40),
@@ -4052,6 +4091,88 @@ mod tests {
                     let over = db(f64::from(most[i] / one[i]));
                     println!("  {name} {key}, mode {}: {over:+.1} dB over one strike", i + 2);
                     assert!(over < 3.2, "{name} {key}: sixteen strikes leave mode {} {over:.1} dB over one", i + 2);
+                }
+            }
+        }
+    }
+
+    /// **Reed turned between two strikes of a ringing key is a new note, not
+    /// a spike**: a key struck, the knob taken from one end to the other a
+    /// quarter of a second on, and the key struck again. The first 5 ms of
+    /// the second strike peak no higher than what rang before it or what the
+    /// same strike makes from silence, and the note that follows has the
+    /// harmonics of the knob where it stands now. Seen to fail with every
+    /// strike landing, as they did: turned up, a C6 at v110 spiked 8.9 dB
+    /// over on the 200 and 10.9 on the Amp patch, and turned down, a C3 kept
+    /// 26 dB of harmonics it should not have. Two strikes with the knob left alone are the voice as it was
+    /// (`reed_at_its_middle_is_the_voice_it_was`).
+    #[test]
+    fn reed_turned_between_two_strikes_does_not_spike() {
+        const T: f64 = 0.25;
+        let mut bad = Vec::new();
+        for patch in [Patch::Wurli200, Patch::Wurli140] {
+            for reed in [[0.0, 1.0], [1.0, 0.0]] {
+                for key in [36_u8, 48, 60, 72, 84, 96] {
+                    for (first, second) in [(110, 110), (110, 40), (40, 110)] {
+                        let (x, _) = through_keys_turned(patch, reed, T, &[(0.0, key, first), (T, key, second)], T + 0.4);
+                        let (y, _) = through_keys_reed(patch, reed[1], &[(T, key, second)], T + 0.4);
+                        let most = peak(&x, T - 0.02, T).max(peak(&y, T, T + 0.03));
+                        let over = db(peak(&x, T, T + 0.005) / most);
+                        let share = |x: &[f32]| {
+                            let l = lines(&x[at(T + 0.05)..], 0.3);
+                            10.0 * (between(&l, 3.5 * f0_of(key), 23_000.0) / between(&l, 20.0, 23_000.0)).log10()
+                        };
+                        let (has, wants) = (share(&x), share(&y));
+                        // The amp has a memory of its own: for half a second
+                        // it colours a soft note by the loud one before it.
+                        let kept = patch == Patch::Wurli200 && (has.max(-60.0) - wants.max(-60.0)).abs() > 1.5;
+                        if over > 1.5 || kept {
+                            bad.push(format!(
+                                "{patch:?} {key}, Reed {reed:?}, v{first} then v{second}: {over:+.1} dB over the note, {has:.1} dB over the third harmonic for {wants:.1}"
+                            ));
+                        }
+                    }
+                }
+            }
+        }
+        assert!(bad.is_empty(), "{}", bad.join("\n"));
+    }
+
+    /// **A slow turn does not start every note of a run over**: a strike
+    /// lands while Reed stands within a twentieth of where it was when the
+    /// reed was struck from silence, and small moves add up.
+    #[test]
+    fn a_strike_lands_while_reed_has_hardly_moved() {
+        let mut voice = WurliVoice::new(RATE);
+        assert!(!voice.lands(&reed_at(0.5)), "nothing rings, and a strike lands on it");
+        for knob in [0.5, 0.53] {
+            voice.strike_knobs(60, 0.8, &reed_at(knob), &WurliBase::TWO_HUNDRED);
+            play(&mut voice, 0.1);
+            assert!(voice.lands(&reed_at(0.46)) && voice.lands(&reed_at(0.54)), "struck at {knob}, a hair starts it over");
+            assert!(!voice.lands(&reed_at(0.44)) && !voice.lands(&reed_at(0.56)), "struck at {knob}, a turn lands on the old swing");
+        }
+    }
+
+    /// **A run of bare bass notes keeps its level**: sixteen forte C2s and
+    /// C3s a tenth of a second apart, Reed at 0 and a quarter up, none louder
+    /// than the first by more than 2 dB. Seen to fail with the bloom left
+    /// whole: with no harmonics to give way to it, it swelled the note, and
+    /// the run climbed 4.5 dB at C2.
+    #[test]
+    fn a_run_of_bare_bass_notes_does_not_climb() {
+        for patch in [Patch::Wurli200, Patch::Wurli140] {
+            for reed in [0.0, 0.25] {
+                for key in [36_u8, 48] {
+                    let strikes = (0..16).map(|i| 0.1 * f64::from(i));
+                    let ev: Vec<_> = strikes.clone().flat_map(|t| [(t, key, 105), (t + 0.06, key, 0)]).collect();
+                    let (x, _) = through_keys_reed(patch, reed, &ev, 1.6);
+                    let level = |t: f64| {
+                        let s = &x[at(t)..at(t + 0.1)];
+                        10.0 * (s.iter().map(|v| f64::from(*v).powi(2)).sum::<f64>() / s.len() as f64).log10()
+                    };
+                    let climb = strikes.map(level).fold(f64::MIN, f64::max) - level(0.0);
+                    println!("  {patch:?} {key}, Reed {reed}: the loudest of the run {climb:+.1} dB over its first");
+                    assert!(climb < 2.0, "{patch:?} {key}, Reed {reed}: a run of repeats climbs {climb:.1} dB");
                 }
             }
         }
