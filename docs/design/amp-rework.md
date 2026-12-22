@@ -121,3 +121,9 @@ air, then the pedals down to the chips they are today. A knob never shrinks
 below what a hand can use and nothing is ever cut off (`face::fit` holds
 every face to that). Every control keeps its automation, reset, typing,
 wheel and reader-mode manners from the kit.
+
+As built (`tangent-ui/src/faces_amp.rs`, whose header is the long form): a
+pedal can also be dragged along the board, by the trade a rack's bays make;
+the seven seeded pedals wear a small mark of what they do to a wave; past an
+empty seat the cable hangs on to the next pedal there is; and there is no
+wheel manner to keep, because no dial in the kit answers the wheel.

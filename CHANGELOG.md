@@ -155,9 +155,23 @@ Versions 1.x are the original Python/Qt app; 2.x is the Rust rewrite.
   auditions on every track; they now sound through that track's
   instrument. Plugin instruments and drum kits on an audio track already
   played their clips, and still do.
+- **An insert that is moved keeps its bypass.** A bypassed insert dragged to
+  another bay, or traded with the one beside it, came back in circuit. It
+  now arrives as it left, and undo puts both back.
 
 ### Changed
 
+- **The amp has a panel, and its pedals are pedals.** The amp's window used
+  to be nine rows of sliders over seven chips. It is an amp now: one strip
+  of dials with the volume the largest, a grille with the speakers showing
+  through the cloth, and a pedalboard on the floor in front, joined up by
+  its cable. Drag the microphone across the cone, or down to back it off;
+  double-click puts it back, the arrow keys move it, and it says where it
+  stands. Each pedal has a lamp and a footswitch: the footswitch takes it
+  in and out of circuit, the box opens it, and dragging one along the board
+  puts the pedals in another order. Alt-click still empties a seat and
+  Shift-click still bypasses. The pilot lamp at the end of the strip is the
+  amp's own bypass. The window opens larger and can be dragged larger still.
 - **A Tangent window in the background no longer redraws at the screen's
   refresh rate.** With a microphone monitored and the window behind another
   app, the moving meters kept it redrawing at full speed, about 60 % of a
