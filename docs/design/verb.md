@@ -132,9 +132,10 @@ when the key changes, and the reading always shows real seconds, metres, hertz.
 
 ## The engine
 
-The kernel every figure here was measured on became `units/verb.rs`, and the
-measures it was judged by became that file's tests. The numbers below are the
-ones in it. Where the two differ, one of them has a mistake: ask, do not pick.
+The kernel is `units/verb.rs`, and the measures it was judged by are that file's
+tests. The numbers below are the ones in it. Where the two differ, one of them has a
+mistake: ask, do not pick. What was changed after the first kernel was measured,
+and why, is in "What building it changed" near the end.
 
 ```
 in -> MIX's wet share -> LOW CUT -> DRIVE -> CHIRP (Plate) -> SEND RING, stereo
@@ -168,14 +169,14 @@ longest swell 2.0, the longest edge 0.5, the longest pre-delay 0.2, and room.
 | TIME at noon, s | 0.7 | 2.0 | 5.0 | 2.0 | 2.0 | 0.25 | 0.5 |
 | TONE at noon, Hz | 7,000 | 6,000 | 3,500 | 8,000 | 2,600 | 6,500 | 5,000 |
 | bottom at BASS noon, x TIME | 1.00 | 1.12 | 0.92 | 1.25 | 1.00 | | |
-| lines, shortest to longest, ms | 29 to 73 | 67 to 163 | 73 to 199 | 47 to 127 | | | |
+| lines, shortest to longest, ms | 46.4 to 116.8 | 84 to 204 | 88 to 239 | 70 to 190 | | | |
 | diffuser, longest wait of each stage, ms | 2.3, 6.7, 17 | 3.7, 12.7, 35 | 4.3, 15, 43 | 1.9, 6.7, 19 | 1.3, 4.1, 9.7 | from the smear | from the smear |
 | join of the two halves, degrees | 45 | 45 | 14 | 45 | | | |
 | wet top, Hz | 12,000 | 10,000 | 9,000 | 10,500 | 9,000 | 12,000 | 12,000 |
 | shelf under 300 Hz, dB | 1.0 | 1.5 | 1.0 | 0.5 | 0.0 | 1.0 | 0.5 |
 | deepest drift of a line, ms | 0.55 | 0.80 | 0.80 | 0.75 | 0.75 | | |
-| seed of its tables | 6 | 30 | 1 | 2 | 1 | 1 | 1 |
-| trim, dB | 1.5 | 2.0 | 2.3 | 0.6 | 3.6 | 0.2 | 0.6 |
+| seed of its tables | 142 | 188 | 292 | 256 | 1 | 1 | 1 |
+| trim, dB | 1.1 | 1.6 | 2.5 | 0.6 | 3.5 | 0.2 | 0.9 |
 
 The diffuser's stages may never wait longer than 11, 30 and 76 ms. `bright` below
 is 16^(0.6 (TONE's v - 0.5)); the wet top is multiplied by it, held between
@@ -226,10 +227,13 @@ and read in fours that share a channel. Channels 0 to 3 are left, 4 to 7 right.
   side's at round n (1 + 0.029 n), with e the dial and f also times
   10^(-3 round n / TIME + 0.14). Those two channels are bright: high-passed as
   0.8 x - 0.6 lp(x) at 900 Hz.
-- *Plate:* three clusters of eight, at (0, 1.1, 1.9, 2.6), 20.0 + 1.7 q + 0.6 side
-  and 42.0 + 1.9 q + 0.7 side ms (q the channel within its side), times the small
-  law of SIZE, gains 0.38925, 0.27247, 0.15570. Without the second and third the
-  sheet has a hole of 3 dB at 45 ms, before its lines have come round.
+- *Plate:* four clusters of eight, one tap a channel. They begin at 0, 20, 42 and 66
+  ms, their channels stand 0.9, 1.7, 1.9 and 2.1 ms apart, the right side is 0.2, 0.6,
+  0.7 and 0.5 ms later, and their gains are 1, 0.70, 0.40 and 0.25; all of it times the
+  small law of SIZE, each also times 10^(-3 t / TIME) for its own t, and then scaled to a
+  power of 1 a side. Which channel takes which tap is different in each (`PLATE_WAYS`).
+  Without the later three the sheet has a hole before its lines have come round. The
+  fourth costs nothing: every channel's four had an empty seat.
 - *Spring:* the faint second family, the top that crosses about twice as fast as
   the coil can carry it: 8 passes of 3 coils at trip x coil x (0.47 (2n + 1) +
   0.013 n), dying in 0.42 of TIME, high-passed at 4,800 Hz, 21 dB under the coils.
@@ -258,10 +262,10 @@ Waits, as a share of the stage's longest, for channels 0 to 7:
 
 | | stage 1 | stage 2 | stage 3 |
 |---|---|---|---|
-| Room | 0.258 0.000 0.800 0.359 0.967 0.654 0.525 0.141 | 0.110 0.913 0.410 0.816 0.716 0.000 0.551 0.241 | 0.000 0.661 0.321 0.939 0.444 0.553 0.806 0.124 |
-| Hall | 0.365 0.910 0.829 0.527 0.102 0.000 0.314 0.715 | 0.000 0.862 0.970 0.147 0.437 0.257 0.593 0.637 | 0.965 0.000 0.791 0.514 0.156 0.364 0.255 0.695 |
-| Dome | 0.274 0.994 0.446 0.000 0.853 0.696 0.100 0.572 | 0.960 0.129 0.630 0.000 0.773 0.236 0.501 0.375 | 0.920 0.248 0.095 0.000 0.396 0.538 0.823 0.640 |
-| Plate | 0.858 0.630 0.574 0.131 0.000 0.973 0.253 0.450 | 0.000 0.490 0.364 0.656 0.131 0.260 0.799 0.988 | 0.823 0.717 0.165 0.318 0.459 0.000 0.926 0.577 |
+| Room | 0.962 0.622 0.152 0.315 0.813 0.498 0.423 0.000 | 0.306 0.147 0.838 0.993 0.418 0.531 0.000 0.641 | 0.151 0.857 0.721 0.932 0.000 0.456 0.323 0.538 |
+| Hall | 0.956 0.218 0.123 0.000 0.591 0.710 0.862 0.358 | 0.565 0.913 0.823 0.261 0.000 0.165 0.684 0.379 | 0.715 0.000 0.521 0.772 0.281 0.456 0.918 0.152 |
+| Dome | 0.304 0.994 0.705 0.155 0.791 0.000 0.436 0.497 | 0.559 0.782 0.706 0.105 0.000 0.298 0.932 0.457 | 0.000 0.549 0.144 0.403 0.292 0.634 0.838 0.912 |
+| Plate | 0.164 0.000 0.323 0.858 0.713 0.996 0.368 0.524 | 0.818 0.225 0.935 0.578 0.000 0.685 0.401 0.124 | 0.222 0.541 0.779 0.713 0.000 0.357 0.097 0.900 |
 | Spring | 0.697 0.981 0.151 0.000 0.588 0.408 0.248 0.779 | 0.445 0.784 0.273 0.509 0.129 0.000 0.971 0.694 | 0.805 0.948 0.704 0.565 0.000 0.359 0.307 0.096 |
 | Gated | 0.939 0.552 0.000 0.264 0.445 0.658 0.857 0.176 | 0.528 0.324 0.000 0.971 0.831 0.623 0.188 0.422 | 0.947 0.412 0.707 0.000 0.820 0.156 0.225 0.541 |
 | Reverse | 0.960 0.445 0.660 0.763 0.137 0.538 0.000 0.223 | 0.087 0.503 0.779 0.670 0.000 0.937 0.319 0.374 | 0.432 0.953 0.510 0.300 0.000 0.632 0.808 0.113 |
@@ -273,16 +277,17 @@ of the shortest to the longest and are the space behind.
 
 | | place of lines 0 to 15, 0 the shortest and 1 the longest | where lines 1, 3, 5 ... 15 are heard | frames at noon, 48 kHz |
 |---|---|---|---|
-| Room | 0.8296 0.6418 0.9809 0.9199 0.5811 0.2619 0.3538 0.2169 0.1128 0.5139 0.4726 0.7238 0.8024 0.1345 0.3914 0.0510 | 0.3641 0.6759 0.5010 0.5978 0.7863 0.2698 0.1861 0.1265 | 2994 2517 3443 3254 2380 1773 1930 1701 1545 2237 2153 2715 2920 1576 1998 1459 |
-| Hall | 0.5832 0.7213 0.8546 0.3585 0.4700 0.9114 0.9602 0.2222 0.1763 0.6685 0.4269 0.5348 0.2969 0.0155 0.7783 0.0924 | 0.6375 0.7285 0.1373 0.2827 0.7940 0.4088 0.5317 0.1624 | 5401 6107 6875 4423 4884 7232 7552 3918 3762 5827 4700 5174 4187 3261 6424 3491 |
-| Dome | 0.0273 0.1519 0.3507 0.4559 0.5503 0.7007 0.8100 0.9526 0.0575 0.1468 0.3373 0.4772 0.5797 0.6756 0.8414 0.9724 | 0.2660 0.1080 0.3987 0.8284 0.4958 0.1691 0.6885 0.6377 | 3579 3944 4606 5000 5382 6051 6589 7365 4650 4978 5758 6407 6929 7455 8462 9353 |
-| Plate | 0.2347 0.1598 0.0107 0.5435 0.8561 0.5929 0.7971 0.8895 0.0881 0.3614 0.3856 0.6452 0.9685 0.7249 0.2781 0.4847 | 0.3020 0.6911 0.1158 0.5697 0.4683 0.8212 0.4033 0.1932 | 2849 2644 2280 3872 5283 4067 4983 5462 2463 3231 3310 4284 5908 4637 2975 3652 |
+| Room | 0.1592 0.5794 0.7759 0.9537 0.4057 0.4610 0.5290 0.9204 0.0301 0.6523 0.2083 0.3440 0.7366 0.2682 0.1007 0.8370 | 0.2960 0.7335 0.5739 0.0800 0.7846 0.4254 0.4970 0.1995 | 2580 3802 4559 5372 3239 3409 3630 5209 2290 4067 2699 3060 4396 2853 2444 4823 |
+| Hall | 0.5938 0.8563 0.3520 0.7372 0.2084 0.7805 0.1393 0.3944 0.5332 0.6419 0.4572 0.1051 0.2698 0.9853 0.9074 0.0472 | 0.7706 0.2868 0.3979 0.5039 0.2004 0.6178 0.1052 0.6667 | 6829 8619 5510 7755 4851 8059 4563 5721 6471 7127 6049 4426 5123 9665 9020 4204 |
+| Dome | 0.0981 0.2004 0.2761 0.4008 0.5981 0.6839 0.7765 0.9235 0.0747 0.1476 0.2694 0.4224 0.5279 0.7202 0.7793 0.9728 | 0.4643 0.3057 0.0609 0.4019 0.5613 0.6915 0.7828 0.1932 | 4558 4935 5233 5765 6719 7181 7716 8648 5678 6002 6583 7395 8013 9274 9700 11238 |
+| Plate | 0.2733 0.6618 0.2175 0.4739 0.9637 0.8417 0.5213 0.3875 0.7745 0.0733 0.3627 0.1736 0.9172 0.5865 0.0436 0.7238 | 0.3750 0.6210 0.1293 0.3305 0.8047 0.1696 0.4999 0.7175 | 4414 6506 4175 5393 8795 7786 5655 4947 7281 3615 4826 3996 8396 6035 3510 6922 |
 
 What comes out of the lines goes through its losses, then each eight through a
 Hadamard, then the two halves are turned into each other by the join: at 45
 degrees that is one Hadamard of 16, at a few degrees two spaces with a door
-between. In the Dome the angle is 14 x min(2, sqrt(5 / TIME)) degrees, so that the
-bend between its two slopes stays where it is; only the front half is fed. The
+between. In the Dome the angle is 14 x min(2, sqrt(5 G / TIME)) degrees, G being the
+small law of SIZE and never under 1, so that the leak is so much a second and the bend
+between its two slopes stays where it is; only the front half is fed. The
 lines are written with the signs + - + + - + + + - + + - + + + -, the same for
 every category, because a sign cannot slide.
 
@@ -291,7 +296,8 @@ time asked for at that pitch. One pole for the top and one shelf at 160 Hz for
 the bottom are solved so that this is exact at three places: TONE (half of TIME),
 700 Hz (TIME), and the bottom (TIME x 4^(BASS - 0.5) x the category's). In the
 Dome the front asks for 0.60 of TIME and the back for 1.05, and the back is given
-back what leaks through the door.
+back what leaks through the door. Where the longest line is over 0.15 of TIME there are
+too few passes for that, and the front asks for 1.4 times what is over it more.
 
 *Pickups.* The even lines are heard at their ends, the odd ones at the share of
 their length in the table, less the loss up to there. The left ear hears all
@@ -309,16 +315,26 @@ Dome, none in the Plate. The diffuse part stands against the tail at 0.55
 in the Plate. In the Dome the front is heard at 1 - 0.5 d and the back at 0.9 + d.
 The trims in the table are what pink noise still found between the seven.
 
+*Where that gain sits.* On what the tank is fed, and the same for the coils; what is
+heard of them is multiplied by nothing but DISTANCE's share in the Dome. A long tail is
+a full tank and a small gain. With the gain behind the tank, TIME pulled down turned up
+everything that was still in there, 3 to 5 dB for 50 ms; ahead of it, what is in there
+rings out as loud as it was.
+
 *MOTION.* The eight even lines drift on a sine each, 0.113, 0.171, 0.211, 0.137,
 0.307, 0.479, 0.557 and 0.353 Hz, by the table's depth x v^2 x
-min(1, sqrt(2 / TIME)), read by a six-point Lagrange. At 0 nothing is
+min(1, sqrt(2 / TIME)), read by a six-point Lagrange. The chunk's start and its end each
+have a window of their own, because MOTION thrown moves a place by up to four frames in
+one chunk and weights for a place outside their nodes are huge. At 0 nothing is
 interpolated and the lines are as still as a wall.
 
 **Springs.** Three coils at 0.917, 1.0 and 1.127 of the trip, at a fifth of the
 inner rate (9.6 kHz at 48, 8.82 at 44.1), in and out through one 112-tap filter
 at 4,250 Hz (Kaiser, beta 5.6). Each is a loop of two trips; a trip is a plain
 wait and eight chains of 17 first order allpasses, all 48 chains side by side in
-registers. Coefficient a = 0.92 v up to noon, then 0.46 + 0.5 (v - 0.5). The wait
+registers. Coefficient a = 0.92 v up to noon, then 0.46 + 0.5 (v - 0.5), at 9.6 kHz. At
+8.82 kHz it is the one that parts 3 kHz from 0 Hz by the same time (a bisection of 24
+steps), or a session at 44.1 kHz would have a longer wire. The wait
 is what the trip still needs after the allpasses' own delay at 0 Hz, never less
 than 1. Low notes arrive first: at noon 1, 2, 2.7 and 3.3 kHz at 34, 37, 40 and
 43 ms. In: 0.80, 0.25, 0.54 of the left, 0.25, 0.80, 0.54 of the right. Out: 0.86,
@@ -339,17 +355,25 @@ out, because low notes reach both ears alike. Then WIDTH times the difference.
 
 **How things move.** A place cannot slide without bending the pitch, so every
 place (taps, diffuser, lines, pickups, trips, pre-delay) is faded from the old
-list to the new one over 48 chunks, 32 ms. While a fade runs only the newest
-wish waits. Everything else glides a tenth of the way a chunk (the lines' losses a
-twentieth), and is drawn as a straight line inside the chunk, never a step at its
-edge; after 226 chunks a glide is set to its goal and the drawing stops. The
-join's sine glides and its cosine is worked out from it, so the matrix loses
-nothing on the way. A dial's move is taken up on every fourth chunk. Entering
-Spring, the old place is kept for one trip + pre-delay + 3 ms, since the coils
-say nothing before; leaving it, the coils are kept 18 ms.
+list to the new one over 48 chunks, 32 ms. TIME belongs to the places too: how loud a
+line is on its way to the pickup, the Plate's clusters and the Dome's returns all follow
+it. While a fade runs only the newest wish waits. Everything else glides a tenth of the
+way a chunk (the lines' losses a twentieth), and is drawn as a straight line inside the
+chunk, never a step at its edge; after 226 chunks a glide is set to its goal and the
+drawing stops. The join's sine glides and its cosine is worked out from it, so the matrix
+loses nothing on the way. A dial's move is taken up on every fourth chunk.
+
+*A key pressed.* A tank or a set of coils that is being left is fed no more, keeps its
+lines and its losses and rings out as it would have: untouched for 100 ms, then down by a
+twentieth a chunk. Nothing is ever left to ring without its category's own loss, and what
+was empty starts at the new place at once. The old place goes on being fed and heard
+while the new one says nothing yet: into Spring for 1.1 trips + pre-delay + 12 ms, since
+a coil is silent until the sound has crossed it; out of Gated and Reverse, which have
+nothing that could ring out, for 60 ms.
 
 **Rest.** When nothing over 1e-6 has gone in or come round for as long as the
-longest way through (farthest tap + diffuser + longest line + 24 chunks), the unit
+longest way through (farthest tap + diffuser + longest line, or two trips of the
+coils, + 24 chunks), the unit
 empties itself and dozes: input x dry share, until a sample over 1e-7 arrives.
 That sample is heard at full wet: nothing fades in. The check looks at one line a
 chunk and only while the input is quiet, so a tail costs what the sound does.
@@ -367,22 +391,25 @@ frame blocks, pink noise in, everything else at rest.
 
 | | Room | Hall | Dome | Plate | Spring | Gated | Reverse |
 |---|---|---|---|---|---|---|---|
-| measured, sound or tail | 450 | 445 | 465 | 520 | 810 | 465 | 450 |
+| measured, sound or tail | 465 | 467 | 487 | 541 | 823 | 460 | 447 |
 | **the budget** | **520** | **520** | **540** | **620** | **920** | **540** | **520** |
-| dearest settings, standing still | 535 | 540 | 560 | 755 | 825 | 480 | 465 |
-| every dial moving at once | 990 | 985 | 1,290 | 1,385 | 1,110 | 1,020 | 980 |
-| 96 kHz | 295 | 293 | 305 | 330 | 475 | 305 | 298 |
-| 192 kHz | 178 | 177 | 183 | 195 | 267 | 182 | 178 |
+| dearest settings, standing still | 614 | 611 | 631 | 817 | 882 | 531 | 507 |
+| every dial moving at once | 1,110 | 1,104 | 1,392 | 1,502 | 1,200 | 1,065 | 1,033 |
+| 100 ms after the dearest key | 1,221 | 1,219 | 1,237 | 1,356 | 1,393 | 1,112 | 1,094 |
+| 96 kHz | 294 | 295 | 305 | 332 | 468 | 296 | 291 |
+| 192 kHz | 174 | 174 | 180 | 192 | 260 | 174 | 171 |
 
-- **Standing still, anything: 950. Every dial moving: 1,600. Asleep: 25.** The
-  plate the suite has today takes about 1,180 for ever; asleep this one
-  took 5, and 16 to 21 with the copy in and out around it.
+- **Standing still, anything: 950. Every dial moving, or a key pressed: 1,600.
+  Asleep: 25.** The plate the suite has today takes about 1,180 for ever; asleep this
+  one took 5, and 16 to 21 with the copy in and out around it.
 - **Even.** At 32 frame buffers 90 blocks in 100 were within 1 percent of the
-  middle one, and within 8 in Spring, whose slower clock does not divide 32.
+  middle one, and within 9 in Spring, whose slower clock does not divide 32.
 - **Many.** Seventy bays of all seven kinds, all sounding, took 245 to 295 cycles
-  a frame each, caches included: about a quarter of one core of 4 GHz at 48 kHz.
-- **Memory: 1,997,232 bytes an instance at 48 kHz, 2,000,304 at the most; the
-  budget is 2,200,000.** Send ring 1.06 MB, lines 0.69, diffuser 0.20,
+  a frame each, caches included: about a quarter of one core of 4 GHz at 48 kHz. That
+  was the first kernel. The one that ships holds a fifth more in its lines and was not timed
+  again, because the count of instructions is what the test holds.
+- **Memory: 2,151,000 bytes an instance at 48 kHz, 2,155,608 at the most; the
+  budget is 2,200,000.** Send ring 1.06 MB, lines 0.84, diffuser 0.20,
   springs 0.03. All of it is written once in `new`, on the thread that loads.
 - **No heap, no lock, no free** in `process`, `set`, `land` or `clear`.
 
@@ -397,88 +424,109 @@ than the budget, at 44.1, 48, 96 and 192 kHz.
 
 ## What must be true, each a test with the number in it
 
-In `units/verb.rs` unless a file is named. "Measured" is the kernel that comes
-with this. "Fails" is the change that must be seen to turn the test red, once,
-before it is trusted; if it stays green the test is too weak, and it is the test that
-changes. Wet only means MIX 1, WIDTH 1, PRE-DELAY 0, LOW CUT off.
+In `units/verb.rs` unless a file is named. "Measured" is the kernel that ships.
+"Fails" is the change that turned the test red, once, before it was trusted (laws 3 to
+17 and 19), or that must be seen to; if it stays green the test is too weak, and it is
+the test that changes. Wet only means MIX 1, WIDTH 1, PRE-DELAY 0, LOW CUT off.
 
 1. **The table is frozen** (`builtin_fx.rs`). Sixteen ids, symbols, steps and
    defaults, spelled out a second time in the test. Fails: renumber one.
 2. **The start is one thing** (`units/verb_presets.rs`). `VERB_FACE_PARAMS`' defaults, `VerbParams::default()`
    and the preset "Sitting Room" are equal, all sixteen. Fails: move one default.
 3. **TIME is the time it reads.** T60 of 500 to 1,000 Hz by backward integration, -5
-   to -35 dB, at TIME 0.1, 0.5 and 0.7 against SIZE 0, 0.5 and 1: within 10 percent
-   in Room, Hall, Dome, Plate; within 5 in Spring but for TIME 0.1 with SIZE 1,
-   where a trip is a sixth of the whole and 25 is allowed. Measured: 8.3, 2.0 and
-   21. Fails: give every line the loss of the mean line.
-4. **TONE and BASS are where they say.** At noon the octave at TONE lasts 0.42 to
-   0.60 of the middle; the octave at 63 Hz lasts within 30 percent of TIME x 4^(BASS
-   - 0.5) x the category's at BASS 0 and 1, within 10 at noon. Measured 0.53 to
-   0.56; +25 to -14; 6. Fails: solve the pole at DC instead of 700 Hz.
+   to -35 dB, at TIME 0.1, 0.5 and 0.7 against SIZE 0, 0.5 and 1: within 7 percent
+   in Room, Hall, Dome, Plate; within 3 in Spring but for TIME 0.1 with SIZE 1,
+   where a trip is a sixth of the whole and 25 is allowed. Measured: 5.4, 1.9 and
+   22. Fails: give every line the loss of the mean line (21).
+4. **TONE and BASS are where they say.** At TONE 0.25, 0.5 and 0.75 the octave at TONE
+   lasts 0.47 to 0.59 of TIME (in the Spring from noon up: under it the two octaves are
+   nearly one) and the octave at 700 Hz lasts within 6 percent of TIME; the octave at 63
+   Hz lasts within 22 percent of TIME x 4^(BASS - 0.5) x the category's at BASS 0 and 1,
+   within 9 at noon. Measured 0.49 to 0.58; 3.9; +18 to -16; 6.5. Fails: solve the
+   middle's gain as if the top's pole did nothing at 700 Hz (18 off the middle).
 5. **It is as loud whatever is turned.** Pink noise 80 Hz to 10 kHz, wet only: all
-   seven within 1 dB of each other at noon; TIME end to end moves none by more than
-   1.5 dB; SIZE and DISTANCE 2; TONE 2.5. Measured: 0.5, 0.9, 1.4, 1.9. Fails: take
-   the energy at one pitch only.
+   seven within 0.3 dB of their mean at noon; TIME, SIZE and, where there is a tail,
+   BASS from end to end move none by more than 0.9 dB; DISTANCE 1.4; TONE 2.0. Measured:
+   0.13, 0.57, 0.56, 0.52, 0.95, 1.56. Fails: take the tail's power for 1 (1.5 at noon).
+   Taking it at one pitch instead of three moves nothing by more than 0.5 dB, so the
+   three are worth little; they stay because they cost nothing.
 6. **It has no colour of its own.** The spread of the tail's spectrum in dB, decay
-   undone and tone taken out by third octaves; noise reads 5.6. At noon Room and
-   Hall under 7.2, Plate under 8.3, Dome under 9.2, Gated under 6.3, Reverse under
-   7; Room at TIME 0.85 under 11, Hall and Plate at 0.75 under 9.2 and 11.8.
-   Measured 6.3, 6.6, 7.8, 8.5, 5.5, 6.3, 10.2, 8.3, 10.8. Fails: feed the back
-   eight lines nothing, or put the lines' places in order.
-7. **It is thick and does not flutter.** Echo density (25 ms window, 1 is noise)
-   over 0.80 by 200 ms in all but Spring, over 0.9 by 50 ms in Room, Plate and
-   Gated; no repeat in the envelope from 8 to 250 ms over 0.30, Spring excepted.
-   Measured 0.85, 0.94, 0.23. Fails: skip the third stage of the diffuser.
+   undone and tone taken out by third octaves, the mean of both ears and five octaves;
+   noise reads 5.6. At noon Room under 6.6, Hall 7.0, Plate 7.3, Dome 8.4, Gated 6.3,
+   Reverse 6.4; Room at TIME 0.8 under 7.6 and at 1 under 10.4, Hall and Plate at 0.75
+   under 8.2 and 8.6. Measured 6.0, 6.4, 6.6, 7.9, 5.6, 5.8; 7.0, 9.7, 7.7, 8.0. Fails:
+   the lines the first kernel had, or the two halves of the tank not joined. Putting the
+   lines' places in order, or feeding only half of them, does not show here any more:
+   the length of the lines is what counts.
+7. **It is thick and does not flutter.** Echo density (25 ms window, 1 is noise), over
+   20 ms, both ears and four SIZEs: 0.88 or more at 200 ms in all but Spring, 0.90 or more
+   at 50 ms in Room, Plate and Gated; no repeat in the envelope from 8 to 250 ms over
+   0.25 in the four tanks. Measured 0.93, 0.92, 0.18. Fails: leave the third stage of the
+   diffuser without its waits (Gated 0.23 at 50 ms).
 8. **The Plate has no hole.** In 10 ms steps, averaged over nine SIZEs round noon,
-   no step of the first 200 ms rises more than 1.0 dB over the one before it after
-   20 ms. Measured 0.4, and 1.5 with the first cluster alone at the same power.
-   Fails: take out the second and third clusters and give the first their power.
+   no step of the first 200 ms rises more than 0.6 dB over the one before it after
+   20 ms. Measured 0.03. Fails: the first cluster alone at the same power (1.9).
 9. **A gate shuts and a reverse breaks.** At noon and at SHAPE 0.1 and 0.9, averaged
    over nine SIZEs: from a quarter to 0.85 of TIME the level moves by 0.6 of what
-   SHAPE reads, within 2.5 dB in Gated and 3.5 in Reverse (whose top opens as it
-   comes); 60 ms after TIME + EDGE it is 50 dB under its top in Gated and 42 in
-   Reverse; 0.2 s later it is exact zeros. Measured 1.0 and 2.3; 54 and 45. Neither
-   has a threshold: a hit 40 dB quieter gives the same tail 40 dB quieter, to 0.1 dB
-   up to TIME + EDGE and to 0.5 in what is left after it. Measured 0.00 and 0.30.
-   Fails: leave the tank fed in those two.
+   SHAPE reads, within 1.7 dB in Gated and 3.2 in Reverse (whose top opens as it
+   comes); 60 ms after TIME + EDGE it is 52 dB under its top in Gated and 43 in
+   Reverse; 0.2 s later it is exact zeros. Measured 0.9 and 2.3; 54 and 45. Neither
+   has a threshold: a hit 40 dB quieter gives the same tail 40 dB quieter, to 0.05 dB
+   up to TIME + EDGE and to 0.5 in what is left after it. Fails: leave a tank fed in
+   those two (36 dB under the top).
 10. **Still means still.** MOTION 0: a held 1 kHz comes out with less than 0.02
     cents of wobble. MOTION 0.25: under 0.3 rms; 0.5: under 1.5. Measured 0.00,
-    0.10, 0.61. Fails: leave the sines a depth of 0.05 ms at 0.
+    0.10, 0.69. Fails: leave the sines a depth of 0.05 ms at 0 (0.10).
 11. **The buffer cannot be heard.** Blocks of 1, 17, 64, 441 and 4,096 give the bits
     of 512 in all seven, with MOTION and DRIVE up; and 1, 64, 256, 512 and 4,096
     agree when the category, SIZE and MIX change together at frame 8,192. Fails:
-    take a dial up at the start of a block instead of a chunk of the count.
+    let the count of chunks move on with every call.
 12. **Nor can the rate.** 44.1, 88.2, 96 and 192 against 48 kHz, octaves at 125,
-    500, 2k, 4k and 8k: level within 0.5 dB, decay within 5 percent; in Spring 0.8
-    dB and 15 percent, in Gated and Reverse 10 percent. Measured 0.25 and 1.2, 0.5
-    and 12, 6. Fails: leave the half-band out.
-13. **Nothing ticks.** Three held low notes; the loudest 5 ms over 5 kHz against the
-    wet level, wet only. All 42 category changes under -58 dB, every dial thrown
-    from 0.15 to 0.85 under -60. Measured -62 and -63 (DRIVE, its own overtones),
-    most -70 to -90. Under noise a change never leaves a dip of 6 dB for more than
-    60 ms. Fails: move the lines' lengths without the fade.
+    500, 2k, 4k and 8k: level within 0.6 dB, decay within 3 percent in the four tanks,
+    8 in Spring, 10 in Gated and Reverse. Measured 0.41, 1.3, 4.7, 9.2. Fails: leave the
+    half-band out.
+13. **Nothing ticks, nothing drops out, nothing bursts.** Three held low notes; the
+    loudest 5 ms over 5 kHz against the wet level, wet only. All 42 category changes
+    under -58 dB, every dial thrown from 0.15 to 0.85 under -60. Measured -60 (Gated to
+    Plate) and -63 (DRIVE, its own overtones), most -70 to -90. Under noise a key never
+    leaves a dip deeper than 11 dB, nor one of 6 dB for more than 40 ms. Measured 9.1 and
+    20. And under bright noise neither a key nor a dial thrown from end to end is louder
+    than the louder of its two settings by more than 3.5 dB in any 50 ms over 30 Hz, or
+    by a factor of 1.45 in its peak; TIME pulled down by no more than 1 dB. Measured 3.3
+    (TIME up in the Hall), 1.37, 0.07. Fails: move the lines' lengths without the fade
+    (-25); let the old place go at once on the way into Spring (a dip of 38); put the
+    loudness gain behind the tank (3.0 dB for TIME pulled down); read a drifting line
+    through one window (peaks 2.9 times as high).
+    A dial turned while it sounds lands where a fresh unit with that setting stands: a
+    click differs by less than -70 dB, for TIME, SIZE, TONE, PRE-DELAY, ECHO, CHIRP and
+    SHAPE in all seven. Fails: leave TIME out of what moves the places (-13 dB).
 14. **MIX cannot cut a tail, and the dry is the dry.** MIX from 0.5 to 0 after a
     sound: 0.1, 0.4 and 0.8 s later the tail is what it would have been, to 0.05 dB.
     At MIX 0 with the tail over, the bits of the input. Up to noon the dry is
     multiplied by exactly 1. Fails: put the wet share on the way out.
 15. **It rests and it wakes.** After half a second of noise at noon the last sample
-    that is not zero comes within 2.2 x TIME + 0.5 s (measured 1.3 Room, 4.0 Hall,
-    10.0 Dome, 4.3 Plate and Spring, 0.34 Gated, 0.6 Reverse); then exact zeros; and
-    a click into the sleeping unit gives the bits a fresh one gives, MOTION at 0.
-    Fails: judge the end on the output instead of the lines.
+    that is not zero comes within 2.2 x TIME + 0.5 s (measured 1.3 Room, 4.1 Hall,
+    9.9 Dome, 4.6 Plate, 4.4 Spring, 0.38 Gated, 0.64 Reverse) and not before 1.5 x TIME;
+    then exact zeros; and a click into the sleeping unit gives the bits a fresh one
+    gives, MOTION at 0. Fails: judge the end on the output instead of the lines, or do
+    not wait for what is under way.
 16. **Nothing breaks it.** 280 random corners (every dial at 0 or 1) one after
-    another under noise: finite, peaks under 4 times the input's (measured 2.8). Not
-    a number, infinity and 1e30 in: every sample after the last of them is finite,
-    and it is silent within 8 s. Fails: drop the guard.
+    another under noise: finite, peaks under 3 times the input's (measured 1.9; 2.9 with
+    other seeds). Not a number, infinity and 1e30 in: every sample after the last of them
+    is finite, and it is silent within 8 s. Fails: drop the guard.
 17. **It folds and it is stereo.** Same sound in both ears: no third octave of the
-    mono sum more than 5.5 dB under the sides' mean (measured 4.7, Room at 200 Hz).
+    mono sum more than 5 dB under the sides' mean (measured 4.0, Plate at 2.5 kHz).
     A sound on the left alone comes out of the right within 4 dB, likeness under 0.6
-    (Spring 6 dB and 0.95). A one-channel bay is processed, not passed: it gets half
-    the sum. Fails: turn over every other line in both ears alike.
+    (Spring 8 dB and 0.93; measured 1.1 and 0.21, 5.0 and 0.83). A one-channel bay is
+    processed, not passed: it gets half the sum. Fails: turn lines over in neither ear.
 18. **No heap** (`rt_alloc.rs:326`, which walks the table and needs nothing new).
 19. **The picture is the sound.** `picture`'s middle line falls to -60 dB below its
     start at PRE-DELAY + TIME within one column, in the five that decay; the corner
-    of Gated and Reverse stands at PRE-DELAY + TIME. Fails: draw TIME alone.
+    of Gated and Reverse stands at PRE-DELAY + TIME; before PRE-DELAY there is nothing.
+    In the Dome that takes a back that starts 10 - 10 DISTANCE dB under the front and falls
+    so that the two together are 60 dB down at TIME: with 1.05 of TIME for the back alone
+    they would be 64 down. Fails: draw TIME alone; draw the back by itself; let a short
+    Reverse go on rising after it has broken, as the first kernel's picture did.
 20. **The face draws the kernel's own maps** (`builtin_fx.rs`, as the bitcrusher's
     does): `faces_verb`'s path, category words, noons of TIME and spans are the
     kernel's.
@@ -963,6 +1011,47 @@ high cut (TONE does it), an output level (the level is held), freeze, ducking, s
 which `Backend` has and drops. It would be id 16, `beat`, two steps, default 0, at the end
 of the table, and nothing here has to change for it.
 
+## What building it changed
+
+The first kernel kept every law it came with. These are the places where a stricter
+measure, or a second try at what was known to be weak, gave a different one. All of it
+fits the budget; at rest it costs what the first did, within 4 percent. The one thing that
+measures worse is the tick on the way from Gated to Plate, -60 dB where it was -62.
+
+**Long, bright tails rang.** What decides the colour of a tail is how many modes there
+are to a hertz for how long they last: the length of all the lines together over TIME.
+A hundred other draws of the lines' places moved the Room at TIME 0.85 from 10.2 to 9.9
+dB at best; the same places a third longer gave 8.4. So the lines are longer, 50 to 60
+percent in Room and Plate, 20 to 25 in Hall and Dome, and their tables start from the best
+of 400 seeds at those lengths. A longer line comes round later, which the diffuse part
+covers in all but the Plate: that got its fourth cluster.
+
+| colour, dB, noise 5.6 | first kernel | now |
+|---|---|---|
+| Room, TIME 1.0 (2.8 s) | 14.3 | 9.7 |
+| Room, TIME 0.8 (1.6 s) | 9.1 | 7.0 |
+| Plate, TIME 0.75 (4 s) | 10.9 | 8.0 |
+| Hall, TIME 0.75 (4 s) | 8.5 | 7.7 |
+| Plate and Dome at noon | 7.7, 8.3 | 6.6, 7.9 |
+
+Weighed and left out: a matrix that turns slowly (it breaks law 10), allpasses in the loop
+(the same gain as longer lines, and they cost), lines that follow TIME (TIME would
+have to fade its places from one end to the other), more pickups a line (more ripple), and
+24 lines (outside the budget).
+
+**The Spring.** Pressing its key left 17 to 21 dB of hole for up to 50 ms, because the
+coils' first trip is silent. The old place is now kept until they speak, and rings out
+beside them: 5.6 dB at the deepest, and none of it under 6. Its octave at 4 kHz lasted 12
+percent longer at 44.1 kHz than at 48, since the same coefficient is a longer wire
+there; bent to part the same pitches by the same time, it is 5 percent shorter.
+
+**Faults of the first kernel**, all found by its own laws made stricter: TIME turned by
+itself left the pickups' losses, the Plate's clusters and the Dome's returns where they
+had been (16 dB off in the Room); TIME pulled down turned up what a long tail had left in
+the tank (5 dB in the Room); MOTION thrown under a bright sound gave one spike of nearly
+three times the peak; the Dome with TIME at 0.1 and SIZE at 1 lasted 8 percent short; a
+short Reverse was drawn rising again after its break.
+
 ## Not from a measurement but by judgment
 
 Which seconds, metres and hertz are each category's classic; 0.7 s and 20 percent as the
@@ -971,17 +1060,19 @@ taper of ECHO; that Reverse opens its top as it comes; the 33 presets. These are
 listening is for.
 
 What to listen for first: the Spring, whose colour is 21.7 dB because a spring is a
-coloured thing, and whose loops can be told apart; the Plate over TIME 0.75, 10.8 dB; a
-click into Reverse; and MOTION near its end, where a held note wobbles by 5 cents rms in
-Room and 7 in the Dome.
+coloured thing, and whose loops can be told apart; the Room with TIME at its end, 9.7 dB; a
+click into Reverse; and MOTION at its end, where a held 1 kHz wobbles by 2.6 cents rms in
+the Hall and 4.2 in the Spring.
 
-What is known to be less than perfect: into Spring the reverb dips for up to 50 ms,
-because a coil says nothing until the sound has crossed it; Spring's decay at 4 kHz is 12
-percent longer at 44.1 and 88.2 kHz; at TIME 0.1 with SIZE at 1 it lasts a fifth longer
-than it reads; SIZE turned while it sounds doubles the cost while it moves, and an
-automated SIZE does so for as long as it moves; and the instruction counts are of a
-64-bit ARM core, where a multiply and an add are one: an x86 build without fused
-multiply-add will count more, and is not held to the table.
+What is known to be less than perfect: out of Reverse into another place there is a dip of 6
+to 9 dB for 20 to 30 ms, because the swell has nothing behind it to ring out; TIME
+thrown from nothing to full lifts the level by 3 dB for a tenth of a second, since what is
+in the lines is suddenly kept; at TIME 0.1 with SIZE at 1 the Spring lasts a fifth
+longer than it reads; SIZE or TIME turned while it sounds doubles the cost while it
+moves, and automated does so for as long as it moves; LOW CUT let go from high to off
+lets through a push under 30 Hz; and the instruction counts are of a 64-bit ARM core,
+where a multiply and an add are one: an x86 build without fused multiply-add will count
+more, and is not held to the table.
 
 An export stops 2.0 s after its range (`desktop.rs:670`) and a stopped track's rack parks
 once it has been quiet for 8 s (`instrument.rs:6658`). Neither is touched here. The first
