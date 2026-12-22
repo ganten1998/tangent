@@ -826,6 +826,9 @@ a list of 3 + 3 x 96 + 3 n numbers:
   Plate one at PRE-DELAY with its foot 40 ms x CHIRP later than its head; Gated and
   Reverse none.
 
+The list is not cut to the glass: a line that has died reads as low as -120 dB, a gate
+that leans can stand over 0, and both are for the glass to cut.
+
 The face fills 125 Hz in the `Label` ink, 4 kHz over the middle, the middle in
 `Primary` at 0.35 and 4 kHz in `Primary`, so that they differ in lightness and not in
 hue; the dry is one stroke at the left edge; the strokes 1.2 points. Middle against
@@ -854,7 +857,7 @@ change.
 
 | File, line | What |
 |---|---|
-| `units/verb.rs` | new: the kernel, `VerbParams`, `Verb::{new, set, process, land, clear}`, the maps (`time_s`, `size_at`, `tone_hz`, `bass_at`, `low_cut_hz`, `shape_db`, `edge_s`, `predelay_s`, `mix_share`), `KIND_LABELS`, `picture`, its tests |
+| `units/verb.rs` | new: the kernel, `VerbParams`, `Verb::{new, set, process, process_mono, land, clear}`, the maps (`kind_of`, `time_s`, `size_at`, `tone_hz`, `bass_at`, `bass_db`, `low_cut_hz`, `shape_db`, `edge_s`, `predelay_s`, `mix_gains`, `mix_share`), `KIND_LABELS`, `picture`, its tests |
 | `units/verb_presets.rs` | new: `FACTORY`, 33 of `{ name, about, set: [f32; 16] }` |
 | `units/mod.rs:44` | `pub mod verb;` between `valve` and `wah`, and `verb_presets` behind `feature = "recorder"` as `amp_presets` is at `:16` |
 | `builtin_fx.rs:90` | `pub const VERB_PATH` after `BITCRUSH_PATH` |
@@ -870,7 +873,7 @@ change.
 | `:1890` | `process` |
 | `:2006` | `keeps_its_delay_when_bypassed`: no change, it has none |
 | `:2044` | `clear` |
-| after `:3095` | `VerbUnit { kernel, params, moved }`: `set_param` writes the field through `washed` and sets `moved`; `process` hands the kernel all sixteen once, before the block, if `moved`. Two channels: the input is copied to `out` and worked there in place, as `BitcrushUnit` does (`:3053`). One in and two out: it goes to both. One out: both ears get the input and half their sum comes out, through a 512 frame scratch made in `new`. Channels past the second are copied |
+| after `:3095` | `VerbUnit { kernel, params, moved }`: `set_param` writes the field through `washed` and sets `moved`; `process` hands the kernel all sixteen once, before the block, if `moved`. Two channels: the input is copied to `out` and worked there in place, as `BitcrushUnit` does (`:3053`). One in and two out: it goes to both. One out: `Verb::process_mono`, which gives both ears the input and hands back half their sum. Channels past the second are copied |
 | `:4188` | the defaults test: a block for `VerbParams::default()`, sixteen fields |
 | `:5757`, `:6330`, `:6365` | tests of the readings, choices and typed values, and of the face's maps, after the bitcrusher's |
 | `factory.rs:73` | a fourth `Table`: `VERB_PATH`, `before_the_stamp: &[]`, `verb_sounds` |
