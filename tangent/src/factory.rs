@@ -102,6 +102,13 @@ pub struct Table {
     sounds: fn() -> Vec<Sound>,
 }
 
+/// The table of an effect with a handful of presets: it shipped none before
+/// these, so a folder with no stamp in it is owed all of them, and a fresh one
+/// opens on its own defaults and on none of them.
+const fn small(owns: fn(&str) -> bool, sounds: fn() -> Vec<Sound>) -> Table {
+    Table { owns, before_the_stamp: &[], start: None, categories: &crate::units::unit_presets::CATEGORIES, sounds }
+}
+
 pub const TABLES: &[Table] = &[
     // The ten Keys sounds keep one drawer, so any of them brings the whole
     // set: the drawer is filled once, not a sound at a time.
@@ -119,6 +126,13 @@ pub const TABLES: &[Table] = &[
         categories: &crate::analog::presets::CATEGORIES,
         sounds: analog_sounds,
     },
+    // Six of the effects with a handful each (`units::unit_presets_b`).
+    small(|unit| unit == crate::builtin_fx::TREM_PATH, || crate::units::unit_presets_b::TREM.sounds()),
+    small(|unit| unit == crate::builtin_fx::CHORUS_PATH, || crate::units::unit_presets_b::CHORUS.sounds()),
+    small(|unit| unit == crate::builtin_fx::ECHO_PATH, || crate::units::unit_presets_b::ECHO.sounds()),
+    small(|unit| unit == crate::builtin_fx::PLATE_PATH, || crate::units::unit_presets_b::PLATE.sounds()),
+    small(|unit| unit == crate::builtin_fx::WAH_PATH, || crate::units::unit_presets_b::WAH.sounds()),
+    small(|unit| unit == crate::builtin_fx::BITCRUSH_PATH, || crate::units::unit_presets_b::BITCRUSH.sounds()),
     // The amp shipped none before these, so a folder with no stamp in it is
     // the user's own saves and is owed all of them.
     Table {

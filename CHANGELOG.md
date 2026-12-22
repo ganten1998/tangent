@@ -120,6 +120,15 @@ Versions 1.x are the original Python/Qt app; 2.x is the Rust rewrite.
   long as you are on it: turn a knob and the name goes, put it back or undo
   and it returns. On the amp, Init takes you back to Front Door, pedals and
   all, and one undo takes that back.
+- **Factory presets for Trem, Chorus, Echo, Plate, Wah and Bitcrush.** Five
+  or six each, thirty-five in all, named by what they are for: a slow sway
+  under held chords, a slap for a voice, a plate that is gone before the next
+  backbeat, a wah that leaves the bottom of a bass alone. Each is set for a
+  track, so the track goes on under it, and the line beside its name says
+  which kind. They keep a track about as loud as it was, but for three deep
+  tremolos: that effect only takes level away. The same presets are in the
+  menu of a pedal you open from the amp. They arrive once, in a preset folder
+  you already have too, and a fresh effect still opens on its own settings.
 
 - **Several plugins open at once.** Tangent's own plugins each open in a
   window of their own, and opening a second no longer closes the first, so
