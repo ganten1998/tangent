@@ -218,6 +218,66 @@ impl Analysis {
     pub fn duration_s(&self) -> f64 {
         if self.rate == 0 { 0.0 } else { self.frames as f64 / f64::from(self.rate) }
     }
+
+    /// **The same analysis, counted in the frames of another decode of the
+    /// same audio**: `frames` frames at `rate`, which it then
+    /// [`fits`](Self::fits). What an export at another rate renders with, so
+    /// it hears the notes the live render heard instead of detecting its own
+    /// (R10).
+    ///
+    /// Hops are seconds, so the curves are the same curves (the same `Arc`s,
+    /// unless the other decode holds a hop more or fewer) and only the notes'
+    /// frames move. `content` stays the key of the decode that was analysed:
+    /// nobody has analysed the other one. An analysis that already fits is
+    /// handed back as it is.
+    #[must_use]
+    pub fn at_rate(&self, rate: u32, frames: u64) -> Analysis {
+        if self.fits(rate, frames) || self.rate == 0 {
+            return Self { rate, frames, ..self.clone() };
+        }
+        let there = |f: u64| rescale(f, self.rate, rate).min(frames);
+        let notes: Vec<Detected> = self
+            .notes
+            .iter()
+            .map(|d| Detected { start: there(d.start), vowel: there(d.vowel), end: there(d.end), ..*d })
+            .filter(|d| d.start <= d.vowel && d.vowel < d.end)
+            .collect();
+        let whole = hop_count(frames, rate, self.hop_s);
+        let hops = if self.done { whole } else { self.hops().min(whole) };
+        let seconds = if rate == 0 { 0.0 } else { frames as f64 / f64::from(rate) };
+        Self {
+            rate,
+            frames,
+            content: self.content,
+            hop_s: self.hop_s,
+            f0_cents: with_len(&self.f0_cents, hops, f32::NAN),
+            voiced: with_len(&self.voiced, hops, 0),
+            energy_db: with_len(&self.energy_db, hops, i8::MIN),
+            alt_cents: self.alt_cents.as_ref().map(|a| with_len(a, hops, f32::NAN)),
+            notes: Arc::from(notes),
+            analysed_to_s: if self.done { seconds } else { self.analysed_to_s.min(seconds) },
+            done: self.done,
+        }
+    }
+}
+
+/// A curve of exactly `n` hops: itself when it is, else cut or filled out.
+fn with_len<T: Copy>(curve: &Arc<[T]>, n: usize, fill: T) -> Arc<[T]> {
+    if curve.len() == n {
+        return Arc::clone(curve);
+    }
+    curve.iter().copied().chain(std::iter::repeat(fill)).take(n).collect()
+}
+
+/// **A frame counted at `from`, counted at `to`**: the same instant, to the
+/// nearest frame (halves up). In integers, so it is exact at any length and
+/// never puts two frames out of order.
+pub(crate) fn rescale(frame: u64, from: u32, to: u32) -> u64 {
+    if from == to || from == 0 {
+        return frame;
+    }
+    let (from, to) = (u128::from(from), u128::from(to));
+    u64::try_from((u128::from(frame) * to + from / 2) / from).unwrap_or(u64::MAX)
 }
 
 /// [`Analysis::hops_in`] for curves of `hops` hops of `hop_frames` frames,
