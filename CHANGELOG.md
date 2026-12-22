@@ -66,7 +66,9 @@ Versions 1.x are the original Python/Qt app; 2.x is the Rust rewrite.
   for a pedal you do not have, its place is left empty and Tangent says so.
   Loading one while you play does not click: the pedals' knobs and
   footswitches now ease over instead of jumping, by hand too, and a knob you
-  turn on a pedal that is off is where you left it when you switch it on.
+  turn on a pedal that is off is where you left it when you switch it on. An
+  echo you switch off and on again comes back empty, not with the last chord
+  still in it.
 
 - **Several plugins open at once.** Tangent's own plugins each open in a
   window of their own, and opening a second no longer closes the first, so

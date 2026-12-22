@@ -193,7 +193,9 @@ stands in each place, its switch and its knobs. The format, what a load does
 to the board and to undo, and the seventeen with their measurements are in
 [presets-1979.md](presets-1979.md).
 
-Two things a load asked of the pedals hold for a hand on them too. A pedal's
-knob travels to where it is put over 480 frames instead of stepping there at
-the next block, and its footswitch fades over 960 instead of cutting. And a knob turned on a pedal that is off, or on an amp that is
-bypassed, is where it was left when it comes back on.
+Three things a load asked of the pedals hold for a hand on them too. A
+pedal's knob travels to where it is put over 480 frames instead of stepping
+there at the next block. Its footswitch fades over 960 instead of cutting, and
+once it is out the pedal is emptied, so it comes back without what was ringing
+in it. And a knob turned on a pedal that is off, or on an amp that is bypassed,
+is where it was left when it comes back on.

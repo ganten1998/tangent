@@ -47,8 +47,11 @@ not name stands at its default, so files go both ways between builds
 - **Nothing clicks.** The amp's own knobs always travelled; the seven pedals'
   now do too, over 480 frames. The switch of any of our units that answers
   its input at once takes 960: the unit is fed first and heard second, so an
-  echo does not begin to record in the middle of a wave. A pedal that is swapped for another changes
-  over as it does by hand.
+  echo does not begin to record in the middle of a wave. A pedal that is
+  swapped for another changes over as it does by hand.
+- **A pedal comes back empty.** One that is switched out is faded and then
+  emptied, so an echo does not keep the last chord on its tape and play it
+  when a later preset, or a foot, switches it in again.
 - **A preset with no board** (saved before this) turns the amp and leaves the
   pedals alone.
 - **A pedal this machine does not have** leaves its place empty and the load
@@ -77,36 +80,52 @@ Clean first, because the amp is. `tangent/src/units/amp_presets.rs`:
 | Afternoon Shade | comp, plate | bossa chord melody, round and soft |
 | Downstairs Bar | nothing on | a jazz box in a small combo, microphone at the edge |
 | Ceiling Fan | nothing on | a ballad on the amp's own vibrato |
-| Cabin Lights | chorus, tremolo, plate | chords that cross the speakers and hang |
+| Cabin Lights | chorus, tremolo, plate | chords that sway between the speakers and hang |
 | Outer Loop | comp, chorus, echo | night drive: clean and wide, a dotted eighth |
-| Arcade Floor | comp, wah | auto-wah funk |
+| Arcade Floor | comp, wah | auto-wah funk: the filter opens as hard as you pick |
 | Dry Lake | comp | slide and held pairs, the spring well up |
-| Low Water Crossing | comp | rolling country rock, at the edge |
+| Gravel Turnout | comp | rolling country rock, at the edge |
 | Hillside Drive | drive, echo | a lead that sings: little drive, full amp |
 | Long Shadows | comp, drive, plate | the smooth late solo, middle and sustain |
 | Standing Room | comp as a clean push | the amp full up, whole chords |
 
 They were voiced by measurement on a guitar the bench plays
 (`audition::guitar`: a plucked string with a pickup near the neck or the
-bridge, at the level a part is recorded at), each on its own part and all of
-them on one verse. Held by the tests in the same file:
+bridge, at the level a part is recorded at), each on its own part, all of them
+on one verse, and all of them on `audition::low_guitar`: the same player tuned
+down a fourth, on the low strings, 3.7 dB louder. That third one is there
+because of a real guitar played straight in, with most of its power under
+200 Hz. The first voicing was level on the other two and lay 9 dB apart on
+that, the clean amps loudest: a clean amp hands on every decibel it is given
+and more bass is more level, where a full amp or a compressor holds it down.
+Output cannot settle that, since it moves all three alike, so the clean ones
+gave up some bass, the pushed ones some treble and squeeze, and Arcade Floor
+was voiced again. Held by the tests in the same file:
 
-- on their own parts and on the verse they lie within 2.9 dB of each other,
-  and no two are nearer than 3.0 dB in tone, ring and motion (Afternoon Shade
-  and Downstairs Bar);
-- the highest true peak is -5.1 dBFS;
-- a hard chord comes back with 0.5 to 2.4 % of other notes in it from the
-  clean ones, 4 % from Low Water Crossing, and 19 to 42 % from the three that
+- on their own parts, on the verse and on the low guitar they lie within
+  2.8 dB of each other, and no two are nearer than 3.2 dB in tone, ring and
+  motion (Morning Downbeat and Ticket Gate);
+- the highest true peak is -5.3 dBFS, and -1.4 on the low guitar, which is
+  hotter than a part should be;
+- a hard chord comes back with 0.4 to 2.4 % of other notes in it from the
+  clean ones, 4 % from Gravel Turnout, and 18 to 42 % from the three that
   are pushed;
+- Arcade Floor's filter follows the pick: 345 to 1301 Hz over its own part,
+  and no further than 381 when the part is picked 9 dB softer. The wah's
+  follower is full at about -15 dBFS, so the compressor in front of it holds
+  the level down and the amp makes it up;
+- Ceiling Fan's vibrato is slower than the amp's own speed (three times a
+  second against four) and 7 dB deep, and Cabin Lights goes 7 dB from side to
+  side. The tremolo's slowest is two and a half times a second, so nothing on
+  the board crosses the speakers slowly;
 - every knob of the amp and of every pedal is in the file, so none of them is
   read as an amp from before the spring and the cabinet.
 
 Output is what levels them; Volume is tone. The echoes are in seconds, not
 beats: Outer Loop's dotted eighth is one at 112 beats a minute, and its Time
-is there to be turned. Each was then measured on a real guitar played
-straight in, one tuned low with most of its power under 200 Hz. All stay under
-full scale on it, but they lie 9 dB apart there, the bass-heavy ones loudest
-and Arcade Floor, whose filter takes the low strings out, quietest.
+is there to be turned. On the real guitar the seventeen now lie 2.7 dB apart
+and stay under -1.6 dBFS. Another guitar, or the same one in another hand,
+will find other differences: these are the four that were measured.
 
 ## The keyboards'
 
