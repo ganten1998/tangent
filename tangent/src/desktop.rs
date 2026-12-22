@@ -9992,9 +9992,10 @@ impl DesktopApp {
                             self.ir.reference.as_ref().map(|r| r.capture.clone());
                         let (tx, rx) = mpsc::channel();
                         // A thread that will not start drops the sender,
-                        // which is the failure read below.
-                        let quietly = tangent_record::background::Class::Utility;
-                        let _ = tangent_record::background::spawn("tangent-ir", quietly, move || {
+                        // which is the failure read below. The wizard stands
+                        // at "deconvolving" until the answer is here.
+                        let waited = tangent_record::background::Class::UserInitiated;
+                        let _ = tangent_record::background::spawn("tangent-ir", waited, move || {
                             let _ = tx.send(process_ir_capture(
                                 &capture, &p.sweep, reference.as_deref(), p.pre, p.rate,
                                 p.f1, p.f2, p.duration,
@@ -24508,11 +24509,14 @@ impl DecodePool {
             let done = self.done_tx.clone();
             let decoder = Arc::clone(&self.decoder);
             let wake = wake.clone();
-            // Quietly: a project's worth of these runs for seconds while
-            // somebody may already be playing over it.
-            let quietly = tangent_record::background::Class::Utility;
-            let spawned =
-                tangent_record::background::spawn(format!("tangent-decode-{n}"), quietly, move || loop {
+            // **No class on purpose** (`tangent_record::background`). As a
+            // utility thread it gives way to whatever else the Mac is doing,
+            // and a person is waiting: with the machine full, a project of
+            // twenty files took 16.8 s to read where it had taken 0.8 s. The
+            // stretch somebody has just asked for is made here as well.
+            let spawned = std::thread::Builder::new()
+                .name(format!("tangent-decode-{n}"))
+                .spawn(move || loop {
                     // The lock is held only for the `recv`, never for the
                     // decode, so the others keep taking jobs while this
                     // one works. A poisoned lock (a worker died holding it)
@@ -27488,13 +27492,14 @@ mod tests {
         assert!(pool.working_on().is_some(), "the cover has a name to show");
     }
 
-    /// **The crew works quietly**: a project's decodes run while somebody may
-    /// be playing over them, so each worker says that nobody is waiting on
-    /// it. Asked of the system from inside the decode. Without the class the
-    /// answer is `None`.
+    /// **A decode worker has the class every thread starts with**: a project
+    /// opening waits for the crew, and at a lower one it is many times slower
+    /// on a busy Mac (see `DecodePool::hire`). Asked of the system from inside
+    /// the decode. With the crew hired at `Utility`, four answers of
+    /// `Some(Utility)`.
     #[test]
     #[cfg(target_os = "macos")]
-    fn the_pool_decodes_quietly() {
+    fn a_decode_worker_is_of_the_default_class() {
         use tangent_record::background::{own_class, Class};
         let seen: Arc<Mutex<Vec<Option<Class>>>> = Arc::default();
         let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
@@ -27509,7 +27514,7 @@ mod tests {
             pool.submit(Warm::Clip(std::path::PathBuf::from(format!("/takes/{i}.wav"))), Work::Decode, 48_000, &ctx);
         }
         assert_eq!(drain_until(&mut pool, 48_000, 4).len(), 4);
-        assert_eq!(*seen.lock().expect("the list"), [Some(Class::Utility); 4]);
+        assert_eq!(*seen.lock().expect("the list"), [None::<Class>; 4]);
     }
 
     /// **A result from another generation or another rate is dropped on

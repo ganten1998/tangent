@@ -1,10 +1,16 @@
 //! **How much a helper thread matters, said by the thread itself.**
 //!
-//! A thread that says nothing runs at the default importance, beside the
-//! window and above every program in the background. Tangent's helpers said
-//! nothing: a project's decodes, Melody's listening and an encoder all asked
-//! for the same cores, on the same terms, as the work somebody was waiting
-//! for. Here each one is started with a [`Class`].
+//! A thread that says nothing runs at the default importance, above every
+//! program in the background, whatever its work is worth. Tangent's helpers
+//! said nothing, so work somebody was waiting for and work done ahead for
+//! nobody asked for the same cores on the same terms. Here a helper is started
+//! with a [`Class`].
+//!
+//! **`Utility` is only for work nobody waits for.** On a busy Mac it is not a
+//! little slower but many times: with the machine full, a project of twenty
+//! files whose decodes were `Utility` took 16.8 s to read where it had taken
+//! 0.8 s, and 2.3 s against 0.6 s on a less busy one. So what a person waits
+//! for is `UserInitiated` or has no class at all.
 //!
 //! macOS only. Elsewhere a class is written down and changes nothing.
 //!
@@ -13,8 +19,6 @@
 //! built on. `every_thread_says_how_much_it_matters` lists them, and fails on
 //! a thread nobody decided about.
 
-use std::ffi::OsStr;
-use std::process::Command;
 use std::thread::JoinHandle;
 
 /// What a helper thread's work is worth to somebody at the screen.
@@ -22,8 +26,8 @@ use std::thread::JoinHandle;
 pub enum Class {
     /// Somebody asked for it and is waiting to hear or see it.
     UserInitiated,
-    /// It has to be done and nobody is watching: it may take the slower cores
-    /// and give way to everything else.
+    /// It has to be done and nobody is waiting: it may take the slower cores
+    /// and give way to everything else, for as long as that lasts.
     Utility,
 }
 
@@ -75,8 +79,8 @@ pub fn spawn<T: Send + 'static>(
 
 /// **Another hand for the calling thread's own work**: a scoped thread of the
 /// class the caller has. A new thread starts at the default whoever starts
-/// it, so a quiet worker that spread its work over the machine did most of it
-/// loudly.
+/// it, so a worker that spread its work over the machine did most of it at
+/// another class than its own.
 pub fn beside<'scope, 'env>(
     scope: &'scope std::thread::Scope<'scope, 'env>,
     work: impl FnOnce() + Send + 'scope,
@@ -90,7 +94,7 @@ pub fn beside<'scope, 'env>(
     });
 }
 
-/// **Give the calling thread this class**, for a worker whose jobs differ.
+/// **Give the calling thread this class**, for one that is already running.
 /// Answers whether it took: a thread with a real-time policy refuses, and a
 /// helper that cannot be reclassed still does its work.
 pub fn set_class(class: Class) -> bool {
@@ -106,7 +110,7 @@ pub fn set_class(class: Class) -> bool {
 }
 
 /// The calling thread's class, or `None` for one that was never given one of
-/// these: the window's own, and every thread off macOS.
+/// these: the window's own, a decode's, and every thread off macOS.
 pub fn own_class() -> Option<Class> {
     #[cfg(target_os = "macos")]
     {
@@ -118,33 +122,12 @@ pub fn own_class() -> Option<Class> {
     }
 }
 
-/// **A child process that matters as much as the thread starting it.**
-///
-/// macOS does not hand a thread's class on to a child: a converter started by
-/// a utility thread ran at the default importance, which left the thread
-/// quiet and its work loud. So a utility thread's child is started through
-/// the system's own `taskpolicy`, which becomes the program (same process,
-/// same pipes, same exit code) with a ceiling on it. There is no such road
-/// upwards, so any other thread's child starts as it always did.
-pub fn command(program: impl AsRef<OsStr>) -> Command {
-    #[cfg(target_os = "macos")]
-    if own_class() == Some(Class::Utility) && std::path::Path::new(TASKPOLICY).exists() {
-        let mut cmd = crate::proc::command(TASKPOLICY);
-        cmd.args(["-c", "utility"]).arg(program);
-        return cmd;
-    }
-    crate::proc::command(program)
-}
-
-#[cfg(target_os = "macos")]
-const TASKPOLICY: &str = "/usr/sbin/taskpolicy";
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     /// **A thread has the class it was started with**, asked of the system
-    /// from inside it, and can change it between jobs. A thread nobody
+    /// from inside it, and can change it while it runs. A thread nobody
     /// classed has none. Without the call in `spawn` the first answer is
     /// `None`.
     #[test]
@@ -179,36 +162,15 @@ mod tests {
         assert_eq!(std::thread::spawn(beside_one).join().expect("its answer"), None);
     }
 
-    /// **A utility thread's child runs under the same ceiling**, and any
-    /// other thread's is started as before. Read off the command, and then
-    /// off the child itself: it is the program and not a wrapper around it,
-    /// so its output, its pid and its exit code are its own.
-    #[test]
-    #[cfg(target_os = "macos")]
-    fn a_quiet_threads_child_is_quiet() {
-        let made = |class| {
-            let ask = move || {
-                let mut cmd = command("/bin/sh");
-                let program = cmd.get_program().to_string_lossy().into_owned();
-                let child = cmd.args(["-c", "echo $$; exit 7"]).stdout(std::process::Stdio::piped()).spawn().expect("a shell");
-                let pid = child.id();
-                let out = child.wait_with_output().expect("its end");
-                (program, String::from_utf8_lossy(&out.stdout).trim() == pid.to_string(), out.status.code())
-            };
-            spawn("starts one", class, ask).expect("a thread").join().expect("its answer")
-        };
-        assert_eq!(made(Class::Utility), (TASKPOLICY.to_owned(), true, Some(7)));
-        assert_eq!(made(Class::UserInitiated), ("/bin/sh".to_owned(), true, Some(7)));
-    }
-
     /// The threads that are started without a class, and why each may be.
     /// `(file, what its own lines say, why)`.
-    const BARE: [(&str, &str, &str); 10] = [
+    const BARE: [(&str, &str, &str); 11] = [
         ("tangent-record/src/background.rs", "name(name.into())", "`spawn` itself"),
         ("tangent-record/src/reastream.rs", "reastream-send", "audio on its way out, on time or not at all"),
         ("tangent-record/src/audio.rs", "graph-dropouts", "Linux only, where a class changes nothing"),
         ("tangent-record/src/camera/linux.rs", "camera", "a camera's pictures, off macOS"),
         ("tangent-record/src/camera/windows.rs", "camera", "a camera's pictures, off macOS"),
+        ("tangent/src/desktop.rs", "tangent-decode-", "a project opening waits for these: see `DecodePool::hire`"),
         ("tangent/src/desktop.rs", "tangent-rate-watch", "watches the device the sound goes to"),
         ("tangent/src/desktop.rs", "audio-reprobe", "watches for the device the sound should go to"),
         ("tangent/src/rtwork.rs", "tangent-lane-", "the lane pool, which takes a real-time policy of its own"),
@@ -218,11 +180,10 @@ mod tests {
 
     /// The threads that are started with one, and which: a class is a
     /// decision, so changing one is changing this.
-    const CLASSED: [(&str, &str, Class); 6] = [
+    const CLASSED: [(&str, &str, Class); 5] = [
         ("tangent-record/src/encode/ffmpeg.rs", "tangent-encode", Class::Utility),
-        ("tangent/src/desktop.rs", "tangent-decode-", Class::Utility),
-        ("tangent/src/desktop.rs", "tangent-ir", Class::Utility),
-        ("tangent/src/melody_host.rs", "melody-{n}", Class::Utility),
+        ("tangent/src/desktop.rs", "tangent-ir", Class::UserInitiated),
+        ("tangent/src/melody_host.rs", "melody-{n}", Class::UserInitiated),
         ("tangent/src/record.rs", "tangent-writer", Class::UserInitiated),
         ("tangent/src/record.rs", "tangent-instrument-writer", Class::UserInitiated),
     ];

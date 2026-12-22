@@ -564,9 +564,6 @@ enum Job {
         path: PathBuf,
         source: Arc<Clip>,
         sung: Sung,
-        /// Somebody changed this clip and is waiting to hear it, as against
-        /// a project that has just opened.
-        waited: bool,
     },
 }
 
@@ -593,15 +590,6 @@ impl Job {
             Job::Render { sung, .. } => sung.called_off(),
         }
     }
-
-    /// What this one is worth to whoever is at the screen: see
-    /// `tangent_record::background`.
-    fn class(&self) -> Class {
-        match self {
-            Job::Render { waited: true, .. } => Class::UserInitiated,
-            Job::Render { .. } | Job::Listen { .. } => Class::Utility,
-        }
-    }
 }
 
 /// Do one job. Never panics out: a file that cannot be listened to or a chain
@@ -609,20 +597,10 @@ impl Job {
 /// called off has none: nobody is counting on it. A render always answers,
 /// because the desk will not ask for it again before it has.
 fn work(job: Job) -> Option<Done> {
-    work_beside(job, &|| ())
-}
-
-/// [`work`], looking up now and then: `look_up` is called as often as a
-/// listening asks whether it is still wanted.
-fn work_beside(job: Job, look_up: &dyn Fn()) -> Option<Done> {
     match job {
         Job::Listen { ear, source, known, shelf, edited, stop } => {
-            let wanted = || {
-                look_up();
-                !stop.load(Ordering::Relaxed)
-            };
             let made = catch_unwind(AssertUnwindSafe(|| {
-                let heard = listen(&source, ear.1, known.as_ref(), shelf.as_ref(), &wanted)?;
+                let heard = listen(&source, ear.1, known.as_ref(), shelf.as_ref(), &|| !stop.load(Ordering::Relaxed))?;
                 let learned = edited
                     .into_iter()
                     .map(|(clip, edits)| {
@@ -640,7 +618,7 @@ fn work_beside(job: Job, look_up: &dyn Fn()) -> Option<Done> {
             };
             Some(Done::Listened { ear, sound: Sound::of(&source), heard, learned })
         }
-        Job::Render { key, clip, path, source, sung, .. } => {
+        Job::Render { key, clip, path, source, sung } => {
             let made = catch_unwind(AssertUnwindSafe(|| {
                 let audio = stretched_clip_audio(&clip, source, &path, &mut HashMap::new(), Some(&sung));
                 // Asked after the chain and never before: a stop raised while
@@ -663,6 +641,10 @@ fn work_beside(job: Job, look_up: &dyn Fn()) -> Option<Done> {
 /// **The threads that listen and render**, hired by the first job and let go
 /// when the desk goes. One of them never listens, so a note let go while a
 /// folder of takes is being heard waits for nobody.
+///
+/// All of it is work somebody waits for, a project's first listening as much
+/// as the note just let go: until it is done the notes are not on the screen
+/// and the clip plays as it was recorded.
 struct Crew {
     board: Arc<Board>,
     hired: usize,
@@ -688,12 +670,10 @@ struct Board {
     done: Mutex<Vec<Done>>,
     /// Rung for every answer: see [`Crew::answer`].
     posted: Condvar,
-    /// The desk is standing still for an answer, so what is being listened
-    /// to is suddenly worth more than it was.
-    pressed: AtomicBool,
-    /// What each worker was, by its own account, when it took a job up.
+    /// What each worker was, by its own account, when it took a job up, and
+    /// whether that was a listening.
     #[cfg(test)]
-    was: Mutex<Vec<(Class, Option<Class>)>>,
+    was: Mutex<Vec<(bool, Option<Class>)>>,
 }
 
 #[derive(Default)]
@@ -713,12 +693,11 @@ impl Crew {
     fn hire(&mut self, wake: &egui::Context) {
         for n in self.hired..Self::workers() {
             let (board, wake) = (Arc::clone(&self.board), wake.clone());
-            let hired = background::spawn(format!("melody-{n}"), Class::Utility, move || {
+            let hired = background::spawn(format!("melody-{n}"), Class::UserInitiated, move || {
                 while let Some(job) = board.next(n > 0) {
-                    background::set_class(job.class());
                     #[cfg(test)]
-                    locked(&board.was).push((job.class(), background::own_class()));
-                    if let Some(done) = work_beside(job, &|| board.hurry()) {
+                    locked(&board.was).push((matches!(job, Job::Listen { .. }), background::own_class()));
+                    if let Some(done) = work(job) {
                         board.post(done);
                         wake.request_repaint();
                     }
@@ -787,16 +766,11 @@ impl Crew {
     /// **Wait for a listening somebody has begun**, and take its answer off
     /// the board. Only for one that is asked for and not called off: those
     /// always answer, a file that cannot be listened to included.
-    ///
-    /// The window stands still meanwhile, so the listening is not left at the
-    /// class of one nobody waits for: see [`Board::hurry`].
     fn answer(&self, ear: &EarKey, source: &Arc<Clip>) -> Done {
-        self.board.pressed.store(true, Ordering::Relaxed);
         let mut done = locked(&self.board.done);
         loop {
             let here = |d: &Done| matches!(d, Done::Listened { ear: e, sound, .. } if e == ear && same(&sound.decode, source));
             if let Some(at) = done.iter().position(here) {
-                self.board.pressed.store(false, Ordering::Relaxed);
                 return done.remove(at);
             }
             done = self.board.posted.wait(done).unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -812,15 +786,6 @@ impl Drop for Crew {
 }
 
 impl Board {
-    /// **Raise the calling worker while the desk waits**: it was begun for
-    /// nobody in particular, and a window that stands still for it must not
-    /// wait on the slower cores. The next job sets the class afresh.
-    fn hurry(&self) {
-        if self.pressed.load(Ordering::Relaxed) && background::own_class() == Some(Class::Utility) {
-            background::set_class(Class::UserInitiated);
-        }
-    }
-
     fn post(&self, done: Done) {
         locked(&self.done).push(done);
         self.posted.notify_all();
@@ -1463,7 +1428,6 @@ impl MelodyHost {
                 path: path.to_path_buf(),
                 source: Arc::clone(source),
                 sung,
-                waited: !first,
             };
             self.crew.hand(job, !first, &pass.wake);
         } else {
