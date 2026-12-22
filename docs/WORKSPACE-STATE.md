@@ -76,8 +76,9 @@ These are preserved tasks, not promises that their implementations are complete.
    window server (the tests drive it embedded) and wants the owner at the
    machine: moving the window by its strip, focus and Space, Escape, the
    cross, fullscreen and back, a second display, quitting with it up.
-   Still to come by the same road: the MIDI editor, Melody's editor, more
-   than one plugin face at a time, a resizable panel window.
+   The MIDI editor and the Melody window have come by the same road since,
+   both resizable, and want the same things tried at the machine. Still to
+   come: more than one plugin face at a time.
 4. **Arrangement interactions: built.** A track is routed by dragging its
    routing control onto another track, in both views, and an audio clip may
    sit on any track that is not a bus

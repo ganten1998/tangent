@@ -11,6 +11,26 @@ Versions 1.x are the original Python/Qt app; 2.x is the Rust rewrite.
 
 ### Added
 
+- **Melody has a window: the notes you sang, to move, cut and join.** Press
+  the chip of a Melody and its window opens on the track's clip at the
+  playhead. Every note is a bar at the pitch it was sung, as thick as it was
+  loud, with the waveform faint behind it, the curve you sang thin over it
+  and what will be played drawn in the track's colour. Drag a note up or
+  down and it lands on the key, or on a semitone where the track has none;
+  drag it sideways and it lands on the grid; Alt puts it exactly where your
+  hand is. An edge moves that end of the note, a double-click cuts it there,
+  J joins, Delete marks a sound that is not a note and gives it back, and
+  the arrows nudge. A right-click has the same as a menu, with "back to what
+  was sung". Along the bottom PITCH, DRIFT and TIME are the whole track's,
+  or, with notes picked, those notes' alone, beside the track's key and
+  scale. SUGGEST offers the two keys the singing fits best and changes
+  nothing until you press one. Every track with a Melody is in the one
+  window, in its own colour, over each other or stacked with STACK; click a
+  note and its track comes to the front. The window goes anywhere, is any
+  size, and remembers both, and Space, T, undo, redo and save work from it.
+  In fullscreen and in screen-reader mode it is a panel in the main window.
+  Its keys are on its own card, on H.
+
 - **The drumpad can have a window of its own.** Press WIN on the drumpad's
   strip and the open drumpad moves out of the main window into a window of
   its own, which you can put anywhere, on another display included; press
