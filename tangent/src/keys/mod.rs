@@ -899,7 +899,11 @@ pub struct WurliKnobs {
     pub width: f32,
     /// Multiplier on the reed's t60.
     pub decay: f32,
-    /// Scale on the bar overtones' weight.
+    /// How much of the bar's metal is in the note, on the knob's 0..2: 1 is
+    /// the voice the tables hold, 0 the first mode nearly alone (the plate
+    /// stands off), 2 the bar's second and third modes in the plate's field
+    /// as well. Read at the strike. See `reed::BARE_PULL` and
+    /// `reed::METAL_DB`.
     pub reed: f32,
     /// The reed's rest offset from the plate plane, on the knob's 0..2:
     /// 1 is the base's own per-key regulation (0.15 gap in the bass on
@@ -1014,7 +1018,8 @@ impl Mechanism {
     /// voice is ringing, or would have to replace it. The modal instruments
     /// always land — a resonator takes new coefficients under its motion
     /// without a step — and the clav's loop lands when its design is the
-    /// one ringing; see `clav::ClavVoice::lands`.
+    /// one ringing; see `clav::ClavVoice::lands`. The reed lands unless its
+    /// Reed knob has moved under it; see `reed::WurliVoice::lands`.
     fn lands(&self, pitch: u8, params: &[f32; MAX_PARAMS]) -> bool {
         match self.patch {
             Patch::Piano1 => self.grand.lands(
@@ -1030,7 +1035,7 @@ impl Mechanism {
             Patch::EpMk1 | Patch::EpSuitcase => !self.ep.finished(),
             Patch::Clav => self.clav.lands(pitch, &ClavKnobs::from_params(params)),
             Patch::ClavWah => self.clav.lands(pitch, &ClavKnobs::from_params_wah(params)),
-            Patch::Wurli200 | Patch::Wurli140 => !self.wurli.finished(),
+            Patch::Wurli200 | Patch::Wurli140 => self.wurli.lands(&WurliKnobs::from_params(params)),
             Patch::ElectricGrand => self.egrand.lands(
                 pitch,
                 &egrand::EGrandKnobs::from_params(params),

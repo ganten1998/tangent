@@ -34,8 +34,7 @@
 //! need it, so it is not built here.
 
 use std::net::UdpSocket;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread::JoinHandle;
 
 /// ReaStream's default UDP port. The receiver listens here unless told otherwise.
@@ -115,15 +114,71 @@ impl Default for ReaStreamConfig {
 ///
 /// The control is an `Option<ReaStreamConfig>` so that ONE sender, started once
 /// per engine when the tap is first taken, serves every later change: `None`
-/// stops sending (and discards what the ring holds so a re-enable starts
-/// clean), `Some` (re)targets the socket when the host or port moves. The
-/// once-only tap is never re-taken, and the real-time thread touches none of
-/// this — the engine's `reastream_on` atomic gates the push, this only gates the
-/// send.
+/// stops sending (and a re-enable first discards what the ring still holds, so
+/// it starts clean), `Some` (re)targets the socket when the host or port moves.
+/// The once-only tap is never re-taken, and the real-time thread touches none
+/// of this: the engine's `reastream_on` atomic gates the push, this only gates
+/// the send.
+///
+/// **With nothing to send to, the thread sleeps until it is told otherwise.**
+/// There is one of these per engine whether or not anybody streams, and it
+/// used to look at its control two hundred times a second for the whole of
+/// every session.
 pub struct ReaStreamSender {
-    control: Arc<Mutex<Option<ReaStreamConfig>>>,
-    stop: Arc<AtomicBool>,
+    control: Arc<Control>,
     thread: Option<JoinHandle<()>>,
+}
+
+/// What the sender's thread is told, and the bell that says it has changed.
+struct Control {
+    orders: Mutex<Orders>,
+    bell: Condvar,
+    /// Times the thread has looked at its orders.
+    #[cfg(test)]
+    passes: std::sync::atomic::AtomicUsize,
+}
+
+struct Orders {
+    config: Option<ReaStreamConfig>,
+    stop: bool,
+}
+
+impl Control {
+    /// The orders. A thread that died holding them left them whole.
+    fn orders(&self) -> MutexGuard<'_, Orders> {
+        self.orders.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// What the thread is to do now.
+    fn now(&self) -> Order {
+        self.looked();
+        let orders = self.orders();
+        match &orders.config {
+            _ if orders.stop => Order::Over,
+            Some(config) => Order::Send(config.clone()),
+            None => Order::Rest,
+        }
+    }
+
+    /// Sleep until there is somewhere to send, or nothing left to do.
+    fn rest(&self) {
+        let mut orders = self.orders();
+        while orders.config.is_none() && !orders.stop {
+            orders = self.bell.wait(orders).unwrap_or_else(PoisonError::into_inner);
+            self.looked();
+        }
+    }
+
+    fn looked(&self) {
+        #[cfg(test)]
+        self.passes.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
+enum Order {
+    Send(ReaStreamConfig),
+    Rest,
+    Over,
 }
 
 impl ReaStreamSender {
@@ -134,10 +189,13 @@ impl ReaStreamSender {
         sample_rate: u32,
         config: Option<ReaStreamConfig>,
     ) -> Self {
-        let control = Arc::new(Mutex::new(config));
-        let stop = Arc::new(AtomicBool::new(false));
-        let control_thread = Arc::clone(&control);
-        let stop_thread = Arc::clone(&stop);
+        let control = Arc::new(Control {
+            orders: Mutex::new(Orders { config, stop: false }),
+            bell: Condvar::new(),
+            #[cfg(test)]
+            passes: std::sync::atomic::AtomicUsize::new(0),
+        });
+        let told = Arc::clone(&control);
         let thread = std::thread::Builder::new()
             .name("reastream-send".to_owned())
             .spawn(move || {
@@ -148,16 +206,21 @@ impl ReaStreamSender {
                 // host or port change reconnects and nothing else does.
                 let mut sock: Option<UdpSocket> = None;
                 let mut target: Option<(String, u16)> = None;
-                while !stop_thread.load(Ordering::Relaxed) {
-                    let cfg = control_thread.lock().map(|g| g.clone()).unwrap_or(None);
-                    let Some(cfg) = cfg else {
-                        // Not streaming: throw away anything queued so a later
-                        // enable does not open with stale audio, then idle.
-                        while frames.pop().is_ok() {}
-                        sock = None;
-                        target = None;
-                        std::thread::sleep(std::time::Duration::from_millis(5));
-                        continue;
+                loop {
+                    let cfg = match told.now() {
+                        Order::Send(cfg) => cfg,
+                        Order::Rest => {
+                            sock = None;
+                            target = None;
+                            inter.clear();
+                            told.rest();
+                            // Whatever was queued before now is from before:
+                            // thrown away, so the stream does not open with
+                            // stale audio.
+                            while frames.pop().is_ok() {}
+                            continue;
+                        }
+                        Order::Over => break,
                     };
                     if target.as_ref() != Some(&(cfg.host.clone(), cfg.port)) {
                         sock = UdpSocket::bind(("0.0.0.0", 0)).ok().and_then(|s| {
@@ -199,7 +262,6 @@ impl ReaStreamSender {
             .expect("spawn reastream sender");
         Self {
             control,
-            stop,
             thread: Some(thread),
         }
     }
@@ -207,15 +269,15 @@ impl ReaStreamSender {
     /// Point the sender at a new receiver, or `None` to stop sending. Cheap and
     /// lock-guarded; the audio thread never touches this.
     pub fn set_config(&self, config: Option<ReaStreamConfig>) {
-        if let Ok(mut g) = self.control.lock() {
-            *g = config;
-        }
+        self.control.orders().config = config;
+        self.control.bell.notify_one();
     }
 }
 
 impl Drop for ReaStreamSender {
     fn drop(&mut self) {
-        self.stop.store(true, Ordering::Relaxed);
+        self.control.orders().stop = true;
+        self.control.bell.notify_one();
         if let Some(t) = self.thread.take() {
             let _ = t.join();
         }
@@ -302,6 +364,87 @@ mod tests {
         assert_eq!(read_f32(p, 51), 0.25);
         assert_eq!(read_f32(p, 55), -0.5);
         assert_eq!(read_f32(p, 59), -0.25);
+    }
+
+    /// **A sender with nowhere to send does nothing at all.** Put back on a
+    /// five-millisecond poll it looked at its orders 36 times in the second
+    /// this gives it, on a machine too busy to keep to five.
+    #[test]
+    fn an_idle_sender_sleeps() {
+        let (_tx, rx) = rtrb::RingBuffer::<f32>::new(1024);
+        let sender = ReaStreamSender::start(rx, 48_000, None);
+        std::thread::sleep(std::time::Duration::from_secs(1));
+        let passes = sender.control.passes.load(std::sync::atomic::Ordering::Relaxed);
+        assert!(passes <= 2, "an idle sender looked at its orders {passes} times in a second");
+    }
+
+    /// **Switched on, it sends at once, and nothing from before.** The ring
+    /// is left full of an older performance; what arrives must be the new
+    /// one, inside 50 ms. Without the drain the first packet is the old
+    /// audio; without the bell in `set_config` no packet ever comes.
+    ///
+    /// The quickest of five tries is what is held to the time: a busy
+    /// machine can hold any one of them up, and none can hurry one.
+    #[test]
+    fn a_sender_switched_on_starts_at_once_and_clean() {
+        const OLD: f32 = 0.75;
+        const NEW: f32 = 0.25;
+        let mut quickest = std::time::Duration::MAX;
+        for _ in 0..5 {
+            let recv = UdpSocket::bind(("127.0.0.1", 0)).expect("bind receiver");
+            recv.set_read_timeout(Some(std::time::Duration::from_millis(1))).unwrap();
+            let port = recv.local_addr().unwrap().port();
+            let (mut tx, rx) = rtrb::RingBuffer::<f32>::new(4096);
+            let sender = ReaStreamSender::start(rx, 48_000, None);
+            // Let it go to sleep first, then leave the old audio behind.
+            while sender.control.passes.load(std::sync::atomic::Ordering::Relaxed) == 0 {
+                std::thread::yield_now();
+            }
+            for _ in 0..2048 {
+                tx.push(OLD).unwrap();
+            }
+            let on = std::time::Instant::now();
+            sender.set_config(Some(ReaStreamConfig { port, ..ReaStreamConfig::default() }));
+            let mut buf = [0u8; 2048];
+            let got = loop {
+                assert!(on.elapsed().as_secs() < 5, "switched on, and nothing was ever sent");
+                // The engine plays on. Only once the old audio is gone, so
+                // the first packet cannot be a mix of the two.
+                if tx.slots() == 4096 {
+                    for _ in 0..8 {
+                        tx.push(NEW).unwrap();
+                    }
+                }
+                if let Ok(n) = recv.recv(&mut buf) {
+                    break n;
+                }
+            };
+            quickest = quickest.min(on.elapsed());
+            let first = read_f32(&buf[..got], 47);
+            assert_eq!(first, NEW, "the stream opened with what was played before it was switched on");
+        }
+        assert!(quickest.as_millis() < 50, "the first packet took {quickest:?} at best");
+    }
+
+    /// **Letting go of a sender does not wait for it**, asleep or sending.
+    /// Without the bell in `drop` the sleeping one is never woken and this
+    /// never ends. The quickest of five tries, as above.
+    #[test]
+    fn dropping_a_sender_is_quick() {
+        for config in [None, Some(ReaStreamConfig::default())] {
+            let quickest = (0..5)
+                .map(|_| {
+                    let (_tx, rx) = rtrb::RingBuffer::<f32>::new(64);
+                    let sender = ReaStreamSender::start(rx, 48_000, config.clone());
+                    std::thread::sleep(std::time::Duration::from_millis(5));
+                    let at = std::time::Instant::now();
+                    drop(sender);
+                    at.elapsed()
+                })
+                .min()
+                .unwrap_or_default();
+            assert!(quickest.as_millis() < 100, "{config:?}: letting go took {quickest:?} at best");
+        }
     }
 
     #[test]

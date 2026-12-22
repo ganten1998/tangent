@@ -68,9 +68,10 @@ chime on the attack), **Bark** (how hard the tine leans on the pickup),
 **Chime** (where the bell partial sits above the note), Release and
 **Tonebar**; the suitcase trades Chime for its amp's **Tremolo**. The clavs
 have **Pickup** (where the coil sits under the string), **Tone** or **Wah**,
-**Snap** and **Mute** (the sliding damper pad); the reed pianos **Reed**,
-**Growl** (where the reed rests in the plate's field), **Tremolo** and
-**Thump**; the electric grand the piano's string knobs with a **Pickup**
+**Snap** and **Mute** (the sliding damper pad); the reed pianos **Reed** (how
+much of the bar's own metal speaks: a round, hollow, nearly bare fundamental
+at 0, the bar's own partials in the plate's field at 1), **Growl** (where the
+reed rests in that field), **Tremolo** and **Thump**; the electric grand the piano's string knobs with a **Pickup**
 (where the pickups read the strings) in place of the soundboard; the guitar
 **Position** (where the finger plucks), **Body** (the hollow body's air),
 **Pick** (how long the finger holds the string before letting go) and
@@ -114,7 +115,7 @@ the clav, 2.6), and no two are nearer than 3.0 dB in tone, ring and motion
 (`audition::apart_db`: third-octave bands every 43 ms, loudness matched, both
 channels). The tests at the foot of the table hold both.
 
-Three things the knobs would not give, measured with `keysrig <sound> knobs`:
+Two things the knobs would not give, measured with `keysrig <sound> knobs`:
 
 - **The throb has a depth and no rate.** The suitcase's runs at 5 Hz whatever
   the Tremolo knob says, so the slow, wide suitcase of a ballad is a deep one
@@ -122,8 +123,47 @@ Three things the knobs would not give, measured with `keysrig <sound> knobs`:
 - **EP Mk.1 ships near the top of its bark.** From 0.5 to 1 the Bark knob adds
   about a decibel of harmonics at C3, so Basement Session gets there as much
   by losing its bell and its width.
-- **The reed pianos' Reed knob is hardly heard**: from 0 to 1 it moves their
-  comping part by less than 0.05 dB on that same measure. No preset names it.
+
+**The reed pianos' Reed knob was a third until 2026-12-22**: it scaled the
+bar's second mode, which the tables hold 22 to 60 dB under the note, and moved
+the comping part by less than 0.05 dB from 0 to 1. It now moves it by 17.0 dB
+on Reed 200 and 14.6 on Reed Amp, each quarter turn a step of its own (8.5,
+8.2, 4.2, 4.2 and 7.4, 6.8, 3.2, 3.9), with the loudness inside 0.5 dB:
+
+- **Under the middle the plate stands off the reed.** The swing it sees is
+  drawn in, the deeper the more, and the haze and the hammer's click go down
+  with it. The level law still sets the note's level, with up to 4.5 dB more
+  for the bass, which seems softer once its harmonics have gone. The bloom,
+  which is the fundamental taking over from the harmonics, goes with them:
+  left whole it made a run of forte C2s climb by 4.5 dB.
+- **Over the middle the bar's second and third modes move the reed in the
+  plate's field**, at the ratios the beam gives them. The plate reads them
+  through a slope that turns over twice a cycle, so on a deep swing each is a
+  cluster of lines two fundamentals apart: a rasp on the harmonics, not a
+  tine's bell. The loudest thing over the fundamental is still a harmonic
+  from C3 to C6 and from v30 up, and at C4 the bar is down 60 dB in 1.2 s.
+
+It is read at the strike, as Voicing and Growl are, so a note already held
+keeps the sound it was struck with. Struck again with the knob more than a
+twentieth away from where it was, a ringing key starts afresh while the old
+note fades in 4 ms (`WurliVoice::lands`): the knob is the scale the swing is
+read at, and a strike landing on a swing of the other scale spiked by 9 to 11
+dB at C6 turned up, and stayed 26 dB too bright at C3 turned down.
+
+The energy over the third harmonic grows all the way up the knob: by 21 to 25
+dB at C2, 25 to 37 at C4 and over 40 at C6, softly, evenly and hard. In the
+bass that is nearly all the lower half's doing. A C2 at v80 ships with two
+fifths of its energy up there already, and what the upper half adds is the
+bar's own lines among the harmonics, from 36 dB under them to 17, and not more
+of the whole. It is no
+other knob's: neither Voicing, Growl nor Thump, turned alone or all three
+together, comes more than a tenth of the way to either end. At the middle both sounds are what they were to the
+bit, and no preset names it. What it cannot do is take away what is not there:
+a soft note from C5 up is a bare fundamental as it ships, and the lower half of
+the knob leaves it alone. The bar's modes cost nothing up to the middle, and
+with the knob at 1 between 2 and 4 % of a voice while they ring and 1 to 2 %
+over a held note (instructions, 32 voices). The numbers and the reasons are at `BARE_PULL`
+and `METAL_DB` in `reed.rs`.
 
 ## Why a model and not a recording
 
@@ -556,6 +596,14 @@ the lane reports in the study folder have the tables.
     stay muted until the choked voices finish (up to 1.7 s on the electric
     grand), until a key is struck; and keys outside A0..C8 are silent on
     the two pianos and the electric grand.
+16. **A hard strike on a soft treble reed that still rings** spikes, on both
+    reed pianos as they ship and at every setting of Reed. The gain follows
+    the swing across a whole control block, and the hammer brings the swing
+    in a quarter of that. At v110 on a v40 note struck 0.3 s before, the peak
+    is 16 dB over the same strike from silence at C6 on Reed 200 (+0.8 dBFS,
+    one note) and 8 on Reed Amp; v100 on v60 reads 7 and 6. Under C5 it is
+    within 1 dB on both. Found on 2026-12-22 and left alone, because mending
+    it changes how both sounds ship.
 
 ## The bench
 

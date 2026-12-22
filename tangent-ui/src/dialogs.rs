@@ -6576,7 +6576,7 @@ fn paint_export_wave(
     // twenty-eight dressings the well and the window's ground are within
     // 1.1:1 of each other (Urushi, Kiln and Amber on the strip face in both
     // modes are the closest, 1.05:1) and the waveform was floating in a
-    // rectangle with no findable edge. Another twenty-seven sit under 1.15:1,
+    // rectangle with no findable edge. Another twenty-eight sit under 1.15:1,
     // so this is not one theme being awkward. The
     // surface cannot move (it is the ground the wave is measured
     // against), so the box gets a line instead, in the theme's own edge
@@ -6685,10 +6685,12 @@ fn show_export_rows(
 /// where neither ink wins. The sweep dresses thirty-two factory themes in
 /// two modes against the two faces this window can read, which is a
 /// hundred and twenty-eight dressings, and the shipped red comes out under
-/// 3:1 on FOUR of them: both of Sandstone's strip wells (2.06:1 on the dark
-/// one, the lowest) and the dark strip wells of Default and Celadon. A red
-/// line on a cream ground that the eye has to hunt for. That was survivable while the wave was 96 points tall in
-/// the corner of a small window. It is not now that the wave IS the window.
+/// 3:1 on SEVEN of them: both of Sandstone's strip wells (2.06:1 on the dark
+/// one, the lowest), Centennial's dark strip well and its band's in both
+/// modes, and the dark strip wells of Default and Celadon. A red line on a
+/// cream ground that the eye has to hunt for. That was survivable while the
+/// wave was 96 points tall in the corner of a small window. It is not now
+/// that the wave IS the window.
 ///
 /// So the red is moved off the well by the house helper every other surface
 /// here uses, at the NON-TEXT floor of 3:1 — this is a one-point marker and
@@ -6698,10 +6700,10 @@ fn show_export_rows(
 /// measured on the surface rather than guessed from a role, and it is what
 /// keeps this line honest when the palette moves under it.
 ///
-/// In practice it leaves a hundred and twenty-four of the hundred and
+/// In practice it leaves a hundred and twenty-one of the hundred and
 /// twenty-eight dressings on the shipped red untouched (every theme added
 /// since was designed to move it nowhere, and `palgen.py --themes` refuses
-/// one of the 2026-12-21 sixteen that does), and at its furthest lands on
+/// one of the 2026-12-21 skins that does), and at its furthest lands on
 /// `#B42D3D`, so the playhead is plainly red everywhere and findable
 /// everywhere.
 fn playhead_ink(well: Color32) -> Color32 {
@@ -20673,7 +20675,7 @@ at: None,
         // would leave the marker as the body ink, and nobody would ever see
         // a playhead again — so every answer has to read as red, and the
         // shipped red itself has to survive untouched on the dressings that
-        // can carry it (it does on 124 of the 128).
+        // can carry it (it does on 121 of the 128).
         assert!(
             reds.contains(&(0xE8, 0x3A, 0x4E)),
             "the walk moved the playhead on every theme; it is no longer the \
@@ -20685,16 +20687,17 @@ at: None,
                 "the playhead came out #{r:02X}{g:02X}{b:02X}, which is not red"
             );
         }
-        // **The exact count, because the doc quotes it.** Four of the 128
-        // need the move and 124 do not. It was seven while Centennial was in
-        // the set, which needed three, and no theme designed since adds any.
+        // **The exact count, because the doc quotes it.** Seven of the 128
+        // need the move and 121 do not. Three of the seven are Centennial's:
+        // it was four for the day that theme was out of the set, and no theme
+        // designed since adds any.
         // A palette change that moves this number is not a bug, it is a fact
         // the prose above `playhead_ink` is claiming, and this is what makes
         // the two argue.
         assert_eq!(
-            moved, 4,
+            moved, 7,
             "the shipped red now needs moving on {moved} of {swept} dressings, \
-             not the four `playhead_ink` says"
+             not the seven `playhead_ink` says"
         );
         // And it IS the house helper, not a walk of its own. `distinct_
         // surface_at` is the rule every other surface here is measured with;

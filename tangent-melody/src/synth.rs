@@ -419,6 +419,29 @@ impl Truth {
     }
 }
 
+/// **How far the mean pitch of a voice is above `hz`**, cents: how fast its
+/// fundamental turns against it. `x` is one channel, and the voice in it
+/// within a couple of semitones of `hz` all the way.
+#[must_use]
+pub fn above(x: &[f32], rate: u32, hz: f64) -> f64 {
+    let w = TAU * hz / f64::from(rate);
+    let (long, step) = ((4.0 * f64::from(rate) / hz) as usize, rate as usize / 400);
+    let phase = |from: usize| {
+        let (mut re, mut im) = (0.0, 0.0);
+        for (i, s) in x.iter().enumerate().skip(from).take(long) {
+            let hann = 0.5 - 0.5 * (TAU * (i - from) as f64 / long as f64).cos();
+            let (sin, cos) = (w * i as f64).sin_cos();
+            re += f64::from(*s) * cos * hann;
+            im -= f64::from(*s) * sin * hann;
+        }
+        im.atan2(re)
+    };
+    let phases: Vec<f64> = (0..x.len().saturating_sub(long)).step_by(step).map(phase).collect();
+    let turned: f64 = phases.windows(2).map(|p| (p[1] - p[0] + 1.5 * TAU).rem_euclid(TAU) - 0.5 * TAU).sum();
+    let frames = phases.len().saturating_sub(1).max(1) * step;
+    1200.0 * (1.0 + turned / frames as f64 / w).log2()
+}
+
 /// **Two identical channels, interleaved**: a mono voice as the decode
 /// road delivers it (interleaved stereo at the engine rate).
 #[must_use]

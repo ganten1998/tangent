@@ -39,7 +39,12 @@ Versions 1.x are the original Python/Qt app; 2.x is the Rust rewrite.
   was sung". Along the bottom PITCH, DRIFT and TIME are the whole track's,
   or, with notes picked, those notes' alone, beside the track's key and
   scale. SUGGEST offers the two keys the singing fits best and changes
-  nothing until you press one. Every track with a Melody is in the one
+  nothing until you press one. **Hold a note down and you hear it**, with the
+  song stopped: as it is tuned and timed, through its own track's effects and
+  fader, for as long as you hold it. Drag it up or down and the pitch you
+  hear goes with it. A click is still only a click. It sounds on a muted
+  track too, and is never in a recording or an export. Held down, L does the
+  same for the picked note. Every track with a Melody is in the one
   window, in its own colour, over each other or stacked with STACK; click a
   note and its track comes to the front. The window goes anywhere, is any
   size, and remembers both, and Space, T, undo, redo and save work from it.
@@ -161,6 +166,28 @@ Versions 1.x are the original Python/Qt app; 2.x is the Rust rewrite.
 
 ### Fixed
 
+- **The reed pianos' Reed knob does something.** On Reed 200 and Reed Amp it
+  could be turned from end to end and hardly be heard. Turned down, the note
+  is now round and hollow, close to a bare fundamental; turned up, you hear
+  the metal of the reed itself, a rasp and a clang on the front of every note
+  that the harder strikes bring out. The loudness stays close to where it was,
+  so nothing needs a fader. A key struck again takes the knob where it stands,
+  even while its last note still rings. A soft note high up is as plain as it
+  gets already, so turning the knob down leaves that one alone. In the middle,
+  where it ships, both sounds are exactly what they were, and so is every
+  song and preset that never touched it.
+- **A plugin's window drags as smoothly as Melody's, on macOS.** Most plugin
+  windows lagged behind a drag. Each was tied to the main window, so that it
+  stays in front of it, and watched, so that macOS could not move it between
+  workspaces, and that held it back under the hand. Now it is let off while
+  you drag it by its bar or size it by its corner, a third-party plugin's own
+  window as well, and tied again when it has come to rest. An open plugin
+  window also no longer asks for sixty repaints a second of every window
+  Tangent has while you drag it.
+- **A plugin's window you let go of stays where you let go.** The guard that
+  puts a window back when macOS moves it between workspaces could take the
+  end of a quick drag for such a move, most easily on a third-party plugin's
+  own window.
 - **The MIDI editor's piano column has white keys on the light skins.** They
   were drawn in the panel's ink, which on a pale panel is near black, so they
   could hardly be told from the black ones; and a drum's name on a sounding
@@ -174,6 +201,16 @@ Versions 1.x are the original Python/Qt app; 2.x is the Rust rewrite.
   up (Insert Media, Open, Load Kit) could close the whole program, with
   whatever was not saved. It now waits its turn and is acted on when the
   panel has gone.
+- **The panels under the gear, the cassette and the record button no longer
+  close Tangent in a narrow window.** With the window at its narrowest and
+  the zoom at 150% or more, opening one of them, or zooming in with one open,
+  took the whole program down. They are now as wide as the window when it has
+  less room than they would like.
+- **Files read in at the same moment are no longer mistaken for each
+  other.** On a Mac, opening a project reads several files at once, and two
+  that had to be converted (an MP3, a mono file, one at another sample rate)
+  could be handed the same temporary file. One of the clips then stayed
+  silent, or played the other file's audio.
 - **An import that fails because the disk is full says so.** Bringing in a
   compressed file on a full disk ended in "ExtAudioFileWrite failed (-40)",
   and the file stayed refused after you had made room, until the project was
@@ -361,6 +398,22 @@ Versions 1.x are the original Python/Qt app; 2.x is the Rust rewrite.
 
 ### Changed
 
+- **The audio thread no longer gives its core away while it waits.** When
+  the tracks of a song are shared between cores, the audio thread does its
+  part and then waits for the last of the others. On a Mac that wait could
+  hand the core to any other program for up to ten milliseconds, which is
+  longer than a whole block at most buffer sizes. It sleeps now, and is woken
+  the moment the last track is done. That closes one way for a busy Mac to
+  hold a block up. It is not known to have been behind any dropout you have
+  heard.
+- **Tracks are shared between cores when it helps, and not otherwise.** A
+  song whose tracks need only a small part of the buffer's time is played on
+  one core and the others are left asleep. When the tracks need more, or the
+  master and the room leave them less, they are shared as before. So is a
+  second of the song from every moment something new comes in: when you press
+  play, jump somewhere else, load an effect or change the desk, when a loop
+  goes round, and when a track that was resting has its next clip or its next
+  note. What you hear and what you export are the same, to the sample.
 - **The transport buttons are moulded, like the knobs beside them.** Record,
   play, stop, pause, the cassette, the folder, the gear and TAP were flat
   signs. They are small parts now, standing on the panel under one light,
@@ -369,7 +422,11 @@ Versions 1.x are the original Python/Qt app; 2.x is the Rust rewrite.
   with them; a lit one is brighter, or deeper on the pale skins, by enough to
   tell without the colour, in every skin. The cassette is a cassette, TAP is a
   key in the tempo knob's orange, and in a small window the detail goes and
-  the signs stay.
+  the signs stay. They answer the hand as well: a thin lip lights round the one
+  the pointer is on, and a pressed one goes down into its well and darkens
+  until you let go. Nothing lights where a click would not get to the button,
+  as under a window or a menu, or on TAP while the tempo is held, and a
+  recorded video never shows it.
 - **The theory band's elements are framed.** The circle of fifths, the
   Tonnetz, the harmonic triangles and the sheet music each stand in a frame of
   their own, with clear ground between them, in the skin's own line colour.
@@ -379,24 +436,25 @@ Versions 1.x are the original Python/Qt app; 2.x is the Rust rewrite.
   seen on every skin, light and dark. To have the open view back, right-click
   and choose Theory > Hide Theory Frames; it is exactly the view it was.
   Follow MIDI is in the same menu now.
-- **Sixteen new themes, drawn from nature.** Half of the thirty-two are new,
-  each one taken from a scene in nature, made to be calm to work in for
-  hours, the arrangement in dark mode first of all: Moorland, Fern, Pinewood
-  and Lichen from the hills and the woods; Stillwater, Meltwater, Causeway
-  and Squall from cold water; Daybreak, Afterglow and Dune from the sky at
-  either end of the day; Nebula and Orchid from the stars; Salvia and
-  Fittonia from the garden; and Ember, which is lava. Each has its own set of
-  track colours, and every one of them shows on that theme's lanes. They take
-  the places of Ochre, Centennial, Zinc, Moss, Prism, Phosphor, Paperback,
-  Malachite, Sodium, Lapis, Chartres, Overprint, Toffee, Confetti, Lamplight
-  and Ditto. If you are wearing one of those you go on wearing it, and so does
-  every project that names it, until you pick another; choose Save Theme As...
-  while it is on screen and it stays in your menu for good. All sixteen are
-  also in the source, in `docs/retired-themes`, as files to copy into the
-  `user themes` folder. A colour you gave a track yourself does not change. A
-  track that takes its colour from an old theme now takes it from the one in
-  its place. If a theme of your own has one of the new names, give yours
-  another: the one that ships is what opens under that name.
+- **Fifteen new themes, drawn from nature.** Nearly half of the thirty-two
+  are new, each one taken from a scene in nature, made to be calm to work in
+  for hours, the arrangement in dark mode first of all: Fern, Pinewood and
+  Lichen from the woods; Stillwater, Meltwater, Causeway and Squall from cold
+  water; Daybreak, Afterglow and Dune from the sky at either end of the day;
+  Nebula and Orchid from the stars; Salvia and Fittonia from the garden; and
+  Ember, which is lava. Each has its own set of track colours, and every one
+  of them shows on that theme's lanes. They take the places of Ochre, Zinc,
+  Moss, Prism, Phosphor, Paperback, Malachite, Sodium, Lapis, Chartres,
+  Overprint, Toffee, Confetti, Lamplight and Ditto; the other seventeen,
+  Centennial among them, are as they were. If you are wearing one that left
+  you go on wearing it, and so does every project that names it, until you
+  pick another; choose Save Theme As... while it is on screen and it stays in
+  your menu for good. All fifteen are also in the source, in
+  `docs/retired-themes`, as files to copy into the `user themes` folder. A
+  colour you gave a track yourself does not change. A track that takes its
+  colour from an old theme now takes it from the one in its place. If a theme
+  of your own has one of the new names, give yours another: the one that
+  ships is what opens under that name.
 
 - **The amp has a panel, and its pedals are pedals.** The amp's window used
   to be nine rows of sliders over seven chips. It is an amp now: one strip
@@ -428,6 +486,15 @@ Versions 1.x are the original Python/Qt app; 2.x is the Rust rewrite.
   which it now does within a quarter of a second.
 - **The metronome running on its own and the IR Wizard follow the meters'
   pace** while the window is in the background.
+- **Tangent uses less processor.** The Drive pedal, the Denoiser on every
+  setting and the last step to an interface with many outputs do the same
+  work with less, and every sample is the one it was. The network stream
+  rests while it is switched off.
+- **While an audio device is open, Tangent asks macOS not to nap it.** This is
+  a precaution: no case of it has been seen. It does not keep the Mac awake by
+  itself; an open audio device does that, as it always has. It replaces
+  `TANGENT_ACTIVITY=1`, which asked for this and, by mistake, for the Mac to
+  stay awake as well; set `TANGENT_ACTIVITY=0` to turn it off.
 - **An audio clip can go on a MIDI track.** Dropping an audio file on a
   MIDI track, choosing Insert Media on one, and dragging an audio clip, or
   a group of clips, onto one all refused ("a MIDI lane cannot take an audio
@@ -445,6 +512,20 @@ Versions 1.x are the original Python/Qt app; 2.x is the Rust rewrite.
   refused with its length and the limit at your sample rate, instead of
   "could not be read". Stretching a clip and gluing clips go up to the
   same length.
+
+- **The log says what held a block of audio up.** When the system reports a
+  dropout, the line in `tangent.log` that starts with `audio dropouts:` now
+  goes on to say what was late: how late Tangent was called, how long the
+  block took and how much of that it spent computing rather than waiting,
+  which track's plugin was the slowest, what the window was doing, how busy
+  the Mac was and how short of memory, and in its last words what those
+  numbers allow to be said. It used to say only whether a block had run past
+  its whole length, and the system gives up a little before that, so some
+  blocks of Tangent's own were put down to the machine. A plugin that takes
+  more than 20 ms to hand over its settings is named in the log too. After
+  twenty of these lines in ten minutes they are cut short, so that one bad hour
+  does not push the older ones out of the log. This cures no dropout; it is
+  there to find out what makes them.
 
 ## [5.3.0] - 2026-10-20
 

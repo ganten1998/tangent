@@ -1042,6 +1042,47 @@ impl Mode {
         y
     }
 
+    /// Two modes run side by side and added to `out`: [`Self::tick`] for
+    /// each, sample for sample, with [`Self::scale`] by `step` before it
+    /// while a damper is down. The state is held for the whole run and the
+    /// pair goes two wide, four samples a turn when nothing damps it, which
+    /// is a third of what two loops of `tick` cost; every sample is the same
+    /// sums in the same order, so where a run is cut changes nothing. What it
+    /// leaves out is the check for a number that is not one: the caller kicks
+    /// these with finite amplitudes, and the recursion only shrinks.
+    pub(super) fn add_pair(pair: &mut [Mode; 2], step: f32, out: &mut [f32]) {
+        let [a, b] = pair;
+        let (b1, b2) = ([a.b1, b.b1], [a.b2, b.b2]);
+        let (mut y1, mut y2) = ([a.y1, b.y1], [a.y2, b.y2]);
+        let next = |y1: [f32; 2], y2: [f32; 2]| [b1[0] * y1[0] + b2[0] * y2[0], b1[1] * y1[1] + b2[1] * y2[1]];
+        if step < 1.0 {
+            for o in out {
+                (y1, y2) = ([y1[0] * step, y1[1] * step], [y2[0] * step, y2[1] * step]);
+                (y1, y2) = (next(y1, y2), y1);
+                *o += y1[0] + y1[1];
+            }
+        } else {
+            let mut fours = out.chunks_exact_mut(4);
+            for four in &mut fours {
+                let p = next(y1, y2);
+                let q = next(p, y1);
+                let r = next(q, p);
+                let s = next(r, q);
+                let sum = [p[0] + p[1], q[0] + q[1], r[0] + r[1], s[0] + s[1]];
+                for (o, v) in four.iter_mut().zip(sum) {
+                    *o += v;
+                }
+                (y1, y2) = (s, r);
+            }
+            for o in fours.into_remainder() {
+                (y1, y2) = (next(y1, y2), y1);
+                *o += y1[0] + y1[1];
+            }
+        }
+        (a.y1, b.y1) = (y1[0], y1[1]);
+        (a.y2, b.y2) = (y2[0], y2[1]);
+    }
+
     pub(super) fn clear(&mut self) {
         self.y1 = 0.0;
         self.y2 = 0.0;

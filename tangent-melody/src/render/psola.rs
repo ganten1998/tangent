@@ -24,7 +24,7 @@ use super::Segment;
 use crate::detmath;
 
 /// Half the taps of the fractional delay.
-const REACH: usize = 16;
+pub(crate) const REACH: usize = 16;
 /// The delay's corner, as a share of the band.
 const CUT: f64 = 0.96;
 
@@ -176,7 +176,7 @@ fn lay_grain(
 
 /// **The taps that read `part` of a sample after the `REACH - 1`-th** of
 /// their span: a windowed sinc, or the sample itself where nothing is asked.
-fn delay(part: f64) -> [f32; 2 * REACH] {
+pub(crate) fn delay(part: f64) -> [f32; 2 * REACH] {
     let mut taps = [0.0f32; 2 * REACH];
     if !(1e-6..=1.0 - 1e-6).contains(&part) {
         taps[REACH - 1 + usize::from(part > 0.5)] = 1.0;

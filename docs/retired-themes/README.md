@@ -1,11 +1,12 @@
 # Themes that used to ship
 
 On 2026-12-21 sixteen of Tangent's thirty-two themes gave their places to
-sixteen drawn from nature. The ones that left are here as theme files, each
-written by Tangent itself on its last day in the menu:
+sixteen drawn from nature. The next day one of them, Centennial, was put back
+in the menu, and Moorland, one of the new ones, left it. The sixteen that are
+out are here as theme files, each exactly what Tangent writes for that theme:
 
-Centennial, Chartres, Confetti, Ditto, Lamplight, Lapis, Malachite, Moss,
-Ochre, Overprint, Paperback, Phosphor, Prism, Sodium, Toffee, Zinc.
+Chartres, Confetti, Ditto, Lamplight, Lapis, Malachite, Moorland, Moss, Ochre,
+Overprint, Paperback, Phosphor, Prism, Sodium, Toffee, Zinc.
 
 ## Getting one back in the menu
 
@@ -41,8 +42,8 @@ it is written once, so delete an old one to get today's list.
 
 | File | Its number | The set it now names |
 |---|---|---|
-| Ochre | 5 | Moorland |
-| Centennial | 8 | Stillwater |
+| Ochre | 5 | Stillwater |
+| Moorland | 5 | Stillwater |
 | Zinc | 9 | Afterglow |
 | Moss | 11 | Fern |
 | Prism | 14 | Causeway |

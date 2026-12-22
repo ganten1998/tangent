@@ -77,6 +77,21 @@ the callback, the lanes, the racks and the transport are one machine.
 - **Decoding, stretching and warping happen off both threads**, on a small
   crew (`DecodePool`), into caches the engine reads by `Arc`. A file that is
   refused is remembered, and forgotten when the reason for it has gone.
+- **A helper thread says how much it matters** (`tangent_record::background`).
+  Work somebody waits for is user-initiated: all of Melody's listening and
+  rendering, the IR Wizard's deconvolution, a take's writers. Only work
+  nobody waits for is Utility: the drifts Melody works out ahead of a dial,
+  an encoder behind a take. **The decode crew has no class, and nor have the
+  converters it starts**: Utility gives way to everything else on the Mac, so
+  with the machine full a project of twenty files took 16.8 s to read instead
+  of 0.8 s. The audio callbacks, the lane pool, MIDI and the watches on the
+  device have none either and keep their own terms. Every thread and its
+  class is on a list that a test reads the source against, so a new one is a
+  decision. macOS only; elsewhere a class changes nothing.
+- **While an engine is open the process is held latency-critical** on macOS
+  (`macwin::hold_latency_critical`): no App Nap and no coalesced timers. The
+  hold does not keep the Mac awake by itself; the open device does that, as
+  it always has. A precaution; `TANGENT_ACTIVITY=0` turns it off.
 
 ## The instruments and effects
 

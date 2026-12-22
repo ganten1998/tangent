@@ -21,7 +21,7 @@ const SCREEN: Vec2 = Vec2::new(1300.0, 900.0);
 
 /// Three audio tracks, ids from 700; the first two have a Melody and a clip
 /// of four sung notes each, and the window is not open.
-fn song(tag: &str) -> (egui::Context, TangentApp) {
+pub(crate) fn song(tag: &str) -> (egui::Context, TangentApp) {
     let mut s = Settings { show_welcome: false, show_recorder: true, ..Settings::default() };
     s.plugins.clear();
     s.rows = (0..3)
@@ -59,7 +59,7 @@ fn song(tag: &str) -> (egui::Context, TangentApp) {
     (ctx, app)
 }
 
-fn bay(lane: usize) -> SeatBay {
+pub(crate) fn bay(lane: usize) -> SeatBay {
     SeatBay::new(Node::Track(TrackId(700 + lane as u32)), Rack::Chain(0), 0)
 }
 
@@ -658,4 +658,125 @@ fn a_window_left_open_rests() {
     }
     asks(&ctx, &mut app);
     assert_eq!(asks(&ctx, &mut app), 0, "an open window asks for frames: {:?}", ctx.repaint_causes());
+}
+
+/// **A note held down in the window is there for the host, and for as long as
+/// it is held**: the note, its track and its clip, with nothing written and no
+/// moment made. What the host says of it is news once.
+///
+/// Revert check, performed: with the hold not taken from the panel in
+/// `draw_melody` the host never sees one.
+#[test]
+fn a_held_note_is_the_hosts_to_sound() {
+    let (ctx, mut app) = song("melody-held");
+    app.open_bay_face(bay(0));
+    frame(&ctx, &mut app, vec![], Look::MAIN);
+    frame(&ctx, &mut app, vec![], Look::MAIN);
+    let (moments, words) = (app.hist_at, app.arrangement.to_json());
+    let (at, _) = note(&mut app, 1);
+    press(&ctx, &mut app, at, true, Look::MAIN);
+    assert_eq!(app.melody_hold(), None, "a click would be heard");
+    let first = app.melody_heard[&1].analysis.as_ref().expect("heard").notes[1];
+    for _ in 0..12 {
+        frame(&ctx, &mut app, vec![], Look::MAIN);
+    }
+    let held = app.melody_hold().cloned().expect("a note held down is not to be seen");
+    assert_eq!((held.track, held.clip, held.note), (TrackId(700), 1, [first.start, first.vowel, first.end]));
+    let sounds = melody::Sounding::Press(held.press);
+    assert!(app.set_melody_sounding(sounds.clone()) && !app.set_melody_sounding(sounds), "the window is told once");
+    press(&ctx, &mut app, at, false, Look::MAIN);
+    assert_eq!(app.melody_hold(), None, "let go of, it stands");
+    assert_eq!((app.hist_at, app.arrangement.to_json()), (moments, words), "listening is in the song");
+}
+
+/// **Whatever becomes of the window, the song or the track, the hold is gone
+/// with it in the next frame**, and does not come back while the button stays
+/// down.
+///
+/// Revert check, performed: with the hold kept from frame to frame and not
+/// said anew, a Melody that is bypassed leaves its note standing.
+#[test]
+fn nothing_that_happens_leaves_a_note_held() {
+    type Way = fn(&mut TangentApp);
+    let ways: [(&str, Way); 9] = [
+        ("the window closed", |a| a.close_melody()),
+        ("Melody bypassed", |a| {
+            a.toggle_bay_bypass(bay(0));
+        }),
+        ("Melody removed", |a| a.set_plugin(bay(0), None)),
+        ("the song playing", |a| a.recorder.playing = true),
+        ("a take", |a| a.recorder.arr_recording = true),
+        ("the clip deleted", |a| a.arrangement.clips.retain(|c| c.id != 1)),
+        ("the clip on another track", |a| a.arrangement.clips[0].lane = 2),
+        ("the sound gone", |a| a.set_melody_heard(HashMap::new())),
+        ("another song", |a| {
+            a.arrangement = crate::arrangement::Arrangement::default();
+            a.undo_reset();
+        }),
+    ];
+    for (what, go) in ways {
+        let (ctx, mut app) = song("melody-held-ends");
+        // Another clip on its track, so that the track is one to edit still.
+        let mut two = app.arrangement.clips[0].clone();
+        (two.id, two.start_s) = (9, two.len_s);
+        app.arrangement.clips.push(two);
+        app.open_bay_face(bay(0));
+        frame(&ctx, &mut app, vec![], Look::MAIN);
+        frame(&ctx, &mut app, vec![], Look::MAIN);
+        let (at, _) = note(&mut app, 1);
+        press(&ctx, &mut app, at, true, Look::MAIN);
+        for _ in 0..12 {
+            frame(&ctx, &mut app, vec![], Look::MAIN);
+        }
+        assert!(app.melody_hold().is_some(), "{what}: nothing was held");
+        go(&mut app);
+        for i in 0..12 {
+            frame(&ctx, &mut app, vec![], Look::MAIN);
+            assert_eq!(app.melody_hold(), None, "{what}: held {i} frames on");
+        }
+    }
+}
+
+/// **A release nobody heard is a release.** In fullscreen Melody is drawn on
+/// the canvas, and the cover of a save or a load keeps every button and key
+/// from it: a note held when it comes up is over, by the mouse and by L, and
+/// is not back when it goes. And where the host says no hand is on the button,
+/// the note is let go whatever egui believes.
+///
+/// Revert check, performed: with the cover left out of what makes the canvas
+/// live, both are still held two hundred frames after it is gone; with
+/// `no_button_is_down` not called, so is the last.
+#[test]
+fn a_release_nobody_heard_ends_the_hold() {
+    let l = |pressed| Event::Key { key: Key::L, physical_key: None, pressed, repeat: false, modifiers: Modifiers::NONE };
+    for (what, by_key, cover) in [("the mouse under the cover", false, true), ("L under the cover", true, true), ("the mouse, by the host", false, false)] {
+        let (ctx, mut app) = song("melody-held-unheard");
+        app.open_bay_face(bay(0));
+        frame(&ctx, &mut app, vec![], Look::FULL);
+        frame(&ctx, &mut app, vec![], Look::FULL);
+        assert!(app.melody_on_canvas(), "{what}: it is not on the canvas");
+        let (at, _) = note(&mut app, 1);
+        press(&ctx, &mut app, at, true, Look::FULL);
+        if by_key {
+            press(&ctx, &mut app, at, false, Look::FULL);
+            frame(&ctx, &mut app, vec![l(true)], Look::FULL);
+        }
+        for _ in 0..12 {
+            frame(&ctx, &mut app, vec![], Look::FULL);
+        }
+        assert!(app.melody_hold().is_some(), "{what}: nothing was held");
+        app.set_splash_up(cover);
+        if !cover {
+            app.set_host_gesture(crate::host::Gesture { mouse_known: true, mouse_down: false, ..Default::default() });
+        }
+        for i in 0..5 {
+            frame(&ctx, &mut app, vec![], Look::FULL);
+            assert_eq!(app.melody_hold(), None, "{what}: held {i} frames on");
+        }
+        app.set_splash_up(false);
+        for i in 0..200 {
+            frame(&ctx, &mut app, vec![Event::PointerMoved(at + egui::vec2((i % 7) as f32, 0.0))], Look::FULL);
+            assert_eq!(app.melody_hold(), None, "{what}: it came back, {i} frames after");
+        }
+    }
 }

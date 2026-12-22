@@ -4906,7 +4906,7 @@ pub fn snowflake(painter: &Painter, c: Pos2, r: f32, ink: Color32) {
 pub fn lane_field(strip: Color32, well: Color32, dark: bool) -> Color32 {
     // **Dark is the darker of the two, on every theme.** The two derivations
     // used to be pinned to the switch: dark lifted the well, light blended it
-    // toward the strip face. On a theme whose strip is dark (29 of the 32)
+    // toward the strip face. On a theme whose strip is dark (28 of the 32)
     // the blend is the DARKER one, so "light" was the darker field there and
     // D read backwards; and Sandstone's well is pale, so its dark field was
     // paler than its light one. Somebody who pressed D until the lanes went
@@ -11519,11 +11519,12 @@ ArrangeView {
 
     /// **No strip of the newest runs sinks into its own lanes.**
     ///
-    /// A clip is a filled shape on the lane, and the sixteen skins drawn from
-    /// nature take their lanes and their strips out of one scene. In fifteen
-    /// of them a strip came within 5 of a lane (Meltwater's fifth was 1.5
-    /// from it, Pinewood's eleventh 1.6), and the clip was a hairline with
-    /// notes floating in it. Every strip now stands 8 off the lane and
+    /// A clip is a filled shape on the lane, and the skins drawn from nature
+    /// take their lanes and their strips out of one scene. There were sixteen
+    /// (fifteen are in the menu since Centennial came back), and in all but
+    /// one a strip came within 5 of a lane (Meltwater's fifth was 1.5 from
+    /// it, Pinewood's eleventh 1.6), and the clip was a hairline with notes
+    /// floating in it. Every strip now stands 8 off the lane and
     /// off its stripe, in both modes: all four grounds, because a track can
     /// be dragged to any row and D is one key. `palgen.py`'s `stand_clear`
     /// does the walking and `desk_errors` holds the same floor.
@@ -11570,7 +11571,7 @@ ArrangeView {
                 }
             }
         }
-        assert_eq!(held, 16, "the sixteen nature runs are not the ones past {FIRST_HELD}");
+        assert_eq!(held, 15, "the fifteen nature runs are not the ones past {FIRST_HELD}");
         assert!(bad.is_empty(), "{} clips lost in their lanes:\n  {}", bad.len(), bad.join("\n  "));
     }
 

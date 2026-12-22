@@ -380,4 +380,59 @@ mod tests {
         });
         assert!(bad.is_empty(), "the presets:\n  {}", bad.join("\n  "));
     }
+
+    /// **The reed pianos' Reed knob is a knob, and its own.** On their
+    /// comping part each quarter turn is a step an ear tells, the travel is
+    /// worth several of any other tone knob's, the level does not follow it,
+    /// and no setting of the three knobs beside it comes near either of its
+    /// ends. Measured: 14.6 and 17.0 dB from end to end by the measure
+    /// the presets are held apart with, 3.2 to 8.5 a quarter turn, the
+    /// loudness within 0.5 dB, and the nearest of the others, Voicing at 1,
+    /// 7 % of the way to the top. Seen to fail on the knob as it was: 0.0 dB.
+    #[test]
+    fn the_reed_knob_is_heard_and_is_no_other_knob() {
+        let bad: Vec<String> = std::thread::scope(|scope| {
+            let hands: Vec<_> = [Patch::Wurli200, Patch::Wurli140]
+                .into_iter()
+                .map(|patch| {
+                    scope.spawn(move || {
+                        let slot = Patch::ALL.iter().position(|p| *p == patch).expect("a slot");
+                        let at = |knob: &str, v: f32| {
+                            let mut k = patch.defaults();
+                            k[patch.params().iter().position(|s| s.name == knob).expect("a knob")] = v;
+                            play(patch, &k, KEYS_COMMON[slot])
+                        };
+                        let mut bad = Vec::new();
+                        let travel: Vec<Vec<f32>> = [0.0, 0.25, 0.5, 0.75, 1.0].iter().map(|v| at("Reed", *v)).collect();
+                        let seen: Vec<_> = travel.iter().map(|x| picture(x)).collect();
+                        let steps: Vec<f32> = seen.windows(2).map(|w| apart_db(&w[0], &w[1])).collect();
+                        let loud: Vec<f32> = travel.iter().map(|x| loudness(x)).collect();
+                        let whole = apart_db(&seen[0], &seen[4]);
+                        println!("{patch:?}: {whole:.1} dB end to end, by quarters {steps:.1?}, loudness {loud:.1?}");
+                        if whole < 8.0 || steps.iter().any(|s| *s < 2.5) {
+                            bad.push(format!("{patch:?}: Reed moves {whole:.1} dB, {steps:.1?}"));
+                        }
+                        let spread = loud.iter().fold(f32::MIN, |m, v| m.max(*v)) - loud.iter().fold(f32::MAX, |m, v| m.min(*v));
+                        if spread > 1.5 {
+                            bad.push(format!("{patch:?}: {spread:.1} dB of loudness across Reed"));
+                        }
+                        for other in ["Voicing", "Growl", "Thump"] {
+                            for v in [0.0, 1.0] {
+                                let x = picture(&at(other, v));
+                                for (end, mine) in [(0, &seen[0]), (1, &seen[4])] {
+                                    let (near, home) = (apart_db(&x, mine), apart_db(&seen[2], mine));
+                                    if near < 0.85 * home {
+                                        bad.push(format!("{patch:?}: {other} at {v} is {near:.1} dB from Reed at {end}, the sound as it ships {home:.1}"));
+                                    }
+                                }
+                            }
+                        }
+                        bad
+                    })
+                })
+                .collect();
+            hands.into_iter().flat_map(|h| h.join().expect("a sound")).collect()
+        });
+        assert!(bad.is_empty(), "{}", bad.join("\n"));
+    }
 }

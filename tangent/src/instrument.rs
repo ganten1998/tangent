@@ -3819,6 +3819,17 @@ struct Shared {
     /// renders. Read live, a Play or a Stop landing mid-chunk gave every
     /// rack after it the other answer for that chunk.
     transport_rolling: AtomicBool,
+    /// **Which press of an editor's held note stands**, 0 for none: a LEVEL,
+    /// as `LaneShared::audition` is and for its reason. A press's number is
+    /// never used again, so a release is one store and a note made for a
+    /// press that is over can never sound. See `held_note`.
+    held: AtomicU32,
+    /// Moves every time the host says so, which it does once a frame: what
+    /// tells a hold that stands from one whose window has gone quiet.
+    held_said: AtomicU32,
+    /// The press that SOUNDS, as the callback found it, 0 for none: what the
+    /// editor's own sign says, rather than what was asked.
+    held_sounds: AtomicU32,
     /// **Where that frame is in the MUSIC, and how fast the music is going
     /// there** - the beat as the tempo map reckons it, and the map's
     /// instantaneous tempo, both as `f64` bits.
@@ -4500,6 +4511,10 @@ struct Shared {
     rt: RtLoadCells,
     /// The eligibility probe's counters. Untouched unless the probe is on.
     probe: ProbeCells,
+    /// **What held a late block up**: the slowest bay, the pool's waits and
+    /// the ring of late blocks, for the dropout report. See
+    /// [`crate::blockwatch`].
+    watch: crate::blockwatch::BlockWatch,
 }
 
 /// The real-time meter's cells, on a line of their own. See [`Shared::rt`].
@@ -4520,6 +4535,11 @@ struct RtLoadCells {
     /// first one's. The bench takes the clearing one; an on-screen meter
     /// takes this.
     high_ns: AtomicU64,
+    /// The largest since a dropout was last reported. The report clears it
+    /// ([`RtLoadCells::reported`]) and nothing else does, so what it prints
+    /// is about the dropout it is printing and not about the stream's first
+    /// second.
+    worst_since_report_ns: AtomicU64,
     /// Nanoseconds and blocks since the counters were last cleared, which
     /// is what the mean is made of.
     sum_ns: AtomicU64,
@@ -4527,7 +4547,9 @@ struct RtLoadCells {
     /// How long the block had, nanoseconds: the frames the device granted
     /// over the rate. Written with the rest so a reader needs neither.
     deadline_ns: AtomicU64,
-    /// Blocks whose render took longer than the block had. Counted against
+    /// Blocks whose render took longer than the system lets a callback have,
+    /// which is less than the block's whole length
+    /// ([`crate::blockwatch::GIVES_UP_PERCENT`]). Counted against
     /// each block's OWN deadline, as it is rendered, because the histogram
     /// cannot say it afterwards: its buckets are an eighth of an octave
     /// wide and the deadline moves when the device's buffer does. This is
@@ -4547,6 +4569,7 @@ impl Default for RtLoadCells {
             last_ns: AtomicU64::default(),
             peak_ns: AtomicU64::default(),
             high_ns: AtomicU64::default(),
+            worst_since_report_ns: AtomicU64::default(),
             sum_ns: AtomicU64::default(),
             blocks: AtomicU64::default(),
             deadline_ns: AtomicU64::default(),
@@ -4626,7 +4649,7 @@ pub struct RtLoad {
     pub blocks: u64,
     pub deadline_ns: u64,
     /// Blocks since the stream opened whose render took longer than the
-    /// block had. Nothing clears it.
+    /// system lets a callback have. Nothing clears it.
     pub over: u64,
 }
 
@@ -4645,22 +4668,29 @@ impl RtLoad {
 }
 
 impl RtLoadCells {
-    /// Record one block. Five relaxed atomics and a histogram bump, measured
+    /// Record one block. Six relaxed atomics and a histogram bump, measured
     /// at 38 ns all in on this machine: 0.0014% of a 128-frame deadline.
     fn note(&self, ns: u64, deadline_ns: u64) {
         self.last_ns.store(ns, Ordering::Relaxed);
         self.peak_ns.fetch_max(ns, Ordering::Relaxed);
         self.high_ns.fetch_max(ns, Ordering::Relaxed);
+        self.worst_since_report_ns.fetch_max(ns, Ordering::Relaxed);
         self.sum_ns.fetch_add(ns, Ordering::Relaxed);
         self.blocks.fetch_add(1, Ordering::Relaxed);
         self.deadline_ns.store(deadline_ns, Ordering::Relaxed);
         // A block with no deadline (no rate yet) cannot be over one.
-        if deadline_ns > 0 && ns > deadline_ns {
+        if deadline_ns > 0 && ns > crate::blockwatch::gives_up_at(deadline_ns) {
             self.over.fetch_add(1, Ordering::Relaxed);
         }
         if let Some(cell) = self.hist.get(rt_bucket(ns)) {
             cell.fetch_add(1, Ordering::Relaxed);
         }
+    }
+
+    /// The worst block since a dropout was last reported, for the report that
+    /// is being written now: reading it clears it.
+    fn reported(&self) -> u64 {
+        self.worst_since_report_ns.swap(0, Ordering::Relaxed)
     }
 
     /// Read the meter. Clears `peak_ns` and nothing else.
@@ -4963,6 +4993,9 @@ impl Shared {
             transport_pos: AtomicU64::new(0),
             transport_anchor: AtomicU64::new(0),
             transport_rolling: AtomicBool::new(false),
+            held: AtomicU32::new(0),
+            held_said: AtomicU32::new(0),
+            held_sounds: AtomicU32::new(0),
             transport_beat: AtomicU64::new(0.0f64.to_bits()),
             // The same seed `Arp::new` had, so a rack that runs before the
             // first `run_transport` is no worse off than it was.
@@ -5122,6 +5155,7 @@ impl Shared {
             stems_dry: AtomicBool::new(false),
             rt: RtLoadCells::default(),
             probe: ProbeCells::default(),
+            watch: crate::blockwatch::BlockWatch::default(),
         }
     }
 
@@ -5400,6 +5434,11 @@ struct CappedAsked {
     refused: AtomicUsize,
     longest: AtomicUsize,
     played: AtomicUsize,
+    /// Microseconds the next block it plays holds the thread for, asleep or
+    /// computing: a plugin that waits for something, and one that works. Each
+    /// is spent by one block.
+    sleeps: AtomicU64,
+    spins: AtomicU64,
 }
 
 #[cfg(test)]
@@ -5427,6 +5466,16 @@ impl CappedPlugin {
             return Err(format!("asked for {frames} frames but the plugin was set up for {}", self.max_block));
         }
         self.asked.played.fetch_add(1, Ordering::Relaxed);
+        let took = |us: &AtomicU64| Duration::from_micros(us.swap(0, Ordering::Relaxed));
+        let sleep = took(&self.asked.sleeps);
+        if !sleep.is_zero() {
+            std::thread::sleep(sleep);
+        }
+        let spin = took(&self.asked.spins);
+        let from = Instant::now();
+        while from.elapsed() < spin {
+            std::hint::spin_loop();
+        }
         Ok(())
     }
 
@@ -8098,28 +8147,42 @@ mod engine_parts {
         let again = e.rt_load();
         assert_eq!(again.peak_ns, 0, "a second read still saw the first one's peak");
         assert_eq!(again.high_ns, m.high_ns, "reading the meter moved the high-water mark");
-        // Sixty-four blocks of an empty desk are nowhere near 2.6 ms each.
-        assert_eq!(m.over, 0, "a block of an empty desk was counted past its deadline");
+        // Sixty-four blocks of an empty desk are nowhere near 2.6 ms each. The
+        // meter reads the clock on the wall, so a machine busy with something
+        // else can put one past it by taking this thread off its core: such
+        // blocks are rendered again. A meter that counts what it should not
+        // counts it every time.
+        let clean = (0..50).any(|_| {
+            let before = e.rt_load().over;
+            for _ in 0..64 {
+                e.render_offline(&mut out);
+            }
+            e.rt_load().over == before
+        });
+        assert!(clean, "blocks of an empty desk were counted past their deadline, in fifty tries of fifty");
     }
 
-    /// **A block that took longer than it had is counted, against its own
-    /// deadline, and a block inside it is not.** The count is what lets the
-    /// host say of a dropout whether the render made it (`audio dropouts:`
-    /// in the log). Each block is judged by the deadline it was handed, so a
-    /// buffer that changes size mid-stream does not re-judge the blocks
-    /// before it; a block with no deadline at all is never over one; and no
-    /// read clears the count. Revert check: with the comparison in `note`
-    /// taken out the first assertion reads 0.
+    /// **A block that took longer than the system lets it is counted, against
+    /// its own deadline, and a block inside that is not.** The count is what
+    /// lets the host say of a dropout whether the render made it (`audio
+    /// dropouts:` in the log), and the system gives up at about 94.5 percent
+    /// of a block's time, not at a hundred. Each block is judged by the
+    /// deadline it was handed, so a buffer that changes size mid-stream does
+    /// not re-judge the blocks before it; a block with no deadline at all is
+    /// never over one; no read clears the count; and the worst block since a
+    /// dropout was reported is cleared by the report and by nothing else.
+    /// Revert check: with `ns > deadline_ns` back in `note` the block of 95
+    /// percent goes uncounted and the first assertion reads 1.
     #[test]
     fn a_block_past_its_deadline_is_counted_and_one_inside_it_is_not() {
         let cells = RtLoadCells::default();
-        cells.note(900, 1_000);
-        cells.note(1_000, 1_000);
-        cells.note(1_001, 1_000);
-        cells.note(5_000, 1_000);
-        assert_eq!(cells.read().over, 2, "two of four blocks ran past a 1,000 ns deadline");
+        cells.note(90_000, 100_000);
+        cells.note(93_000, 100_000);
+        cells.note(95_000, 100_000);
+        cells.note(101_000, 100_000);
+        assert_eq!(cells.read().over, 2, "of 90, 93, 95 and 101 percent the last two are past what the system allows");
         // A longer buffer: what was over the old deadline is inside this one.
-        cells.note(1_500, 4_000);
+        cells.note(150_000, 400_000);
         assert_eq!(cells.read().over, 2, "a block inside a longer deadline was counted");
         // No rate yet, no deadline: nothing to be over.
         cells.note(9_000_000, 0);
@@ -8127,6 +8190,10 @@ mod engine_parts {
         assert_eq!(m.over, 2, "a block with no deadline was counted past one");
         assert_eq!(cells.read().over, 2, "reading the meter cleared the count");
         assert_eq!(m.blocks, 6);
+        assert_eq!(cells.reported(), 9_000_000, "reading the meter cleared the report's worst block");
+        cells.note(93_000, 100_000);
+        assert_eq!(cells.reported(), 93_000, "the worst block of one report was still there for the next");
+        assert_eq!(cells.read().high_ns, 9_000_000, "a report cleared the worst block since the stream opened");
     }
 
     /// **A zero-nanosecond block does not panic**, which it would if the
@@ -11229,6 +11296,9 @@ struct DeskRef<'a> {
     /// The LIVE control list, which the pedalboard takes when the lane is
     /// armed. The lane's own list is `LanePlan::controls`.
     controls: &'a [Control],
+    /// **The held note's sound this chunk, and the lane it is for**
+    /// (`held_note`).
+    held: Option<(usize, &'a [Vec<f32>; 2])>,
 }
 
 /// **One lane, from its source to the end of its delay line.**
@@ -11830,6 +11900,17 @@ fn render_lane(
                     let n = frames.min(dst.len());
                     dst[..n].fill(0.0);
                 }
+            }
+        }
+    }
+    // **The note a hand holds down in an editor joins where a clip does**
+    // (`held_note`), so the rack, the fader, the folder and the sends have it
+    // as they would have the clip. Not where the room has this lane's rack,
+    // for the clip's reason above: `mix_monitor` sums it there.
+    if let Some((_, sound)) = desk.held.filter(|(lane, _)| *lane == ch && !room_owns) {
+        for (dst, src) in io.fx_in.iter_mut().zip(sound) {
+            for (d, s) in dst.iter_mut().zip(src).take(frames) {
+                *d += s;
             }
         }
     }
@@ -13015,10 +13096,13 @@ fn run_rack(
                     b.resize(frames, 0.0);
                 }
             }
-            if p.backend
+            let began = crate::blockwatch::ticks();
+            let refused = p
+                .backend
                 .process_voice(notes, controls, bay_params, transport, host.as_ref(), sample, frames, &mut p.bufs)
-                .is_err()
-            {
+                .is_err();
+            shared.watch.bay(seat * INSERTS + bay, began);
+            if refused {
                 if let Some(a) = p.align.as_deref_mut() {
                     a.rest();
                 }
@@ -13037,7 +13121,9 @@ fn run_rack(
                     }
                 }
             }
+            let began = crate::blockwatch::ticks();
             let refused = p.backend.process_effect(planar, bay_params, host.as_ref(), frames, out, keyed).is_err();
+            shared.watch.bay(seat * INSERTS + bay, began);
             if moving {
                 for (keep, ch) in arrived.iter().zip(planar.iter_mut()) {
                     for (k, x) in keep.iter().zip(ch[..frames].iter_mut()) {
@@ -13440,8 +13526,37 @@ fn offline_width() -> u16 {
     }
 }
 
+/// **The speakers' half of the out loop as it was**, every channel of the
+/// device walked for every frame, for the test that holds the loop to it.
+#[cfg(test)]
+fn out_loop_as_it_was(
+    src: &[f32],
+    cue: [f32; 2],
+    frame: &mut [f32],
+    out: &mut [f32],
+    (peak_l, peak_r, sumsq_l, sumsq_r, clipped): (&mut f32, &mut f32, &mut f64, &mut f64, &mut bool),
+) {
+    map_frame(src, frame);
+    for c in 0..frame.len() {
+        out[c] = frame[c] + cue.get(c).copied().unwrap_or(0.0);
+        let mag = frame[c].abs();
+        if mag >= CLIP_LEVEL {
+            *clipped = true;
+        }
+        if c == 0 {
+            *peak_l = peak_l.max(mag);
+            *sumsq_l += f64::from(mag) * f64::from(mag);
+        } else if c == 1 {
+            *peak_r = peak_r.max(mag);
+            *sumsq_r += f64::from(mag) * f64::from(mag);
+        }
+    }
+}
+
 #[cfg(test)]
 thread_local! {
+    /// Render through [`out_loop_as_it_was`].
+    static OUT_LOOP_AS_IT_WAS: Cell<bool> = const { Cell::new(false) };
     /// See [`offline_width`]. Per thread, so a test that widens it widens
     /// only its own engines.
     pub(crate) static OFFLINE_WIDTH: Cell<u16> = const { Cell::new(2) };
@@ -13716,6 +13831,9 @@ struct Renderer {
     preview_retiring: Producer<Option<Arc<tangent_record::decode::Clip>>>,
     preview: Option<Arc<tangent_record::decode::Clip>>,
     preview_pos: usize,
+    /// **The note an editor's hand is holding down**, read into its own
+    /// track's lane ahead of the rack: see `held_note`.
+    held: crate::held_note::HeldVoice,
     dx7_incoming: Consumer<(usize, Option<Box<Seated<crate::dx7::Dx7>>>)>,
     dx7_retiring: Producer<(usize, Option<Box<Seated<crate::dx7::Dx7>>>)>,
     keys_incoming: Consumer<(usize, Option<Box<Seated<crate::keys::Keys>>>)>,
@@ -13931,6 +14049,10 @@ struct Renderer {
     /// engines to disagree about threading and agree about audio. A session
     /// leaves it false and the readiness gate decides.
     fanout_any: bool,
+    /// **What the lanes and nodes have been costing**, and so whether a live
+    /// chunk forks at all: a cheap desk is rendered on this thread and the
+    /// workers sleep. Not asked for a bounce. See `crate::fork_gate`.
+    fork_load: crate::fork_gate::ForkLoad,
     /// **Whether a post-fork level may fork** (design 7.8): its live nodes
     /// through the same pool, on the same readiness gate, as the lane
     /// render. On by default; `Engine::set_level_fork` turns it off, which
@@ -14689,6 +14811,68 @@ impl Renderer {
             if let (Some(a), Some(b)) = (ext.heard.get_mut(at), ext.heard_flat.get_mut(at)) {
                 *a = ext.heard_rank[r] && !leaving;
                 *b = crate::desk_plan::lane_heard_flat(&self.plan, r, mute) && !leaving;
+            }
+        }
+    }
+
+    /// **The held note's chunk** (`held_note`): the voice agrees with the
+    /// press that stands and writes what it plays, which its lane's render
+    /// reads. Only while the song stands still and nothing is being recorded:
+    /// a take is what was played and never what was tried.
+    fn run_held(&mut self, frames: usize, rolling: bool) {
+        let lanes = &self.spine.lanes;
+        let here = |slot: usize, gen: u32| lanes.get(slot).and_then(Option::as_deref).is_some_and(|l| l.gen == gen);
+        let busy = rolling || !self.spine.capturing.is_empty();
+        let said = self.shared.held_said.load(Ordering::Relaxed);
+        let sounds = self.held.run(frames, busy, &self.shared.held, said, here);
+        self.shared.held_sounds.store(sounds, Ordering::Relaxed);
+    }
+
+    /// **A held note is heard whatever the mutes and the solos say**: it was
+    /// asked for by hand. Its lane is opened for as long as it sounds, and so
+    /// is every folder and bus its own output passes through. Of what else
+    /// stands on those strips a stopped desk plays nothing but live
+    /// instruments, and no input is opened: a microphone asks `heard_flat`,
+    /// which this leaves alone.
+    ///
+    /// Not a lane on its way out, whose fader is being brought down.
+    fn open_for_held(&mut self) {
+        let Some(ch) = self.held.lane() else { return };
+        let ext = &mut self.spine.ext;
+        if self.plan.gen == 0 {
+            let mut at = ch as i32;
+            // As deep as the desk is wide and no deeper: a tree that loops
+            // is a table caught mid-edit.
+            for _ in 0..ext.folders.len() {
+                let Some(h) = usize::try_from(at).ok().and_then(|i| ext.heard.get_mut(i)) else { return };
+                *h = true;
+                at = ext.folders.get(at as usize).copied().unwrap_or(-1);
+            }
+            return;
+        }
+        use crate::desk_plan::LaneFlags as F;
+        let n = self.plan.lanes.len().min(ext.heard_rank.len());
+        let Some(rank) = self.plan.rank_of(Slot(ch as u32)).map(|r| r as usize).filter(|r| *r < n) else { return };
+        if self.plan.lanes[rank].flags.contains(F::RETIRING) {
+            return;
+        }
+        // `heard_rank` has been read out by `fill_heard`: here it holds what
+        // the note passes through. Every rank stands in `pdc_order` after
+        // the ones its output goes to, so one walk back over it finds them.
+        ext.heard_rank[..n].fill(false);
+        ext.heard_rank[rank] = true;
+        for r in self.plan.post.pdc_order.iter().rev() {
+            let r = *r as usize;
+            if ext.heard_rank.get(r) != Some(&true) {
+                continue;
+            }
+            if let Some(h) = self.plan.lanes.get(r).and_then(|l| ext.heard.get_mut(l.slot.0 as usize)) {
+                *h = true;
+            }
+            for to in self.plan.post.pdc_main.row(r) {
+                if let Some(on) = ext.heard_rank.get_mut(*to as usize) {
+                    *on = true;
+                }
             }
         }
     }
@@ -15659,8 +15843,12 @@ impl Renderer {
             self.read_folder_tree();
             self.publish_latency();
             let muted = self.muted_now(muted);
+            // **The note a hand holds down in an editor**, before anybody
+            // asks who is heard, because its lane is (`open_for_held`).
+            self.run_held(n, rolling);
             // **Who is heard, once, for every walk below.**
             self.fill_heard(muted, soloed);
+            self.open_for_held();
             if flush && self.live_sounding != 0 {
                 // **Not a lane reading its own part behind the song, while it
                 // listens** (`plan_live_lanes`): its live pitches end through
@@ -16530,6 +16718,15 @@ impl Renderer {
             // `click_taped` and `click_out` — for the same reason: what is
             // worth hearing and what is worth keeping are not always the same
             // signal.
+            //
+            // **The mix and the cue are written to the MAIN PAIR, and every
+            // other jack is silenced here, once.** They used to be walked too,
+            // frame by frame, to be given a zero each: on an interface of
+            // twenty outputs that was two thirds of this loop.
+            if let Some(seg) = out.get_mut(done * dev_ch..(done + n) * dev_ch) {
+                seg.fill(0.0);
+            }
+            let main = dev_ch.min(TAP_CHANNELS);
             for i in 0..n {
                 let frame_index = done + i;
                 let at2 = i * TAP_CHANNELS;
@@ -16609,19 +16806,23 @@ impl Renderer {
                 self.reastream_scratch[ra_at] = src[0] + cue_l;
                 self.reastream_scratch[ra_at + 1] = src.get(1).copied().unwrap_or(src[0]) + cue_r;
                 let at = frame_index * dev_ch;
-                map_frame(src, &mut self.frame[..dev_ch]);
-                for c in 0..dev_ch {
+                map_frame(src, &mut self.frame[..main]);
+                #[cfg(test)]
+                let main = if OUT_LOOP_AS_IT_WAS.with(Cell::get) {
+                    let sums = (&mut peak_l, &mut peak_r, &mut sumsq_l, &mut sumsq_r, &mut clipped);
+                    out_loop_as_it_was(src, [cue_l, cue_r], &mut self.frame[..dev_ch], &mut out[at..at + dev_ch], sums);
+                    0
+                } else {
+                    main
+                };
+                for c in 0..main {
                     // **The click and the preview live on the MAIN PAIR
                     // only** — the same two channels `map_frame` gives the
-                    // mix; everything past them is zero-filled. Adding them
+                    // mix; everything past them is silent. Adding them
                     // on every channel lit all twelve outputs of the
                     // tester's Babyface at once — phones, ADAT, the lot —
                     // which is where "deafeningly loud" auditions came from.
-                    let cue = match c {
-                        0 => cue_l,
-                        1 => cue_r,
-                        _ => 0.0,
-                    };
+                    let cue = if c == 0 { cue_l } else { cue_r };
                     let s = self.frame[c] + cue;
                     out[at + c] = s;
                     // **The meter and the clip lamp read the PROGRAM, not
@@ -16639,7 +16840,7 @@ impl Renderer {
                     if c == 0 {
                         peak_l = peak_l.max(mag);
                         sumsq_l += f64::from(mag) * f64::from(mag);
-                    } else if c == 1 {
+                    } else {
                         peak_r = peak_r.max(mag);
                         sumsq_r += f64::from(mag) * f64::from(mag);
                     }
@@ -17091,7 +17292,8 @@ impl Renderer {
             .preview
             .as_deref()
             .is_some_and(|c| self.preview_pos < c.frames());
-        let live = self.live_struck || preview || self.room_tracking;
+        // A held note is somebody playing (`held_note`).
+        let live = self.live_struck || preview || self.room_tracking || self.held.lane().is_some();
         let peak = if self.motor.holding() {
             out[..n].iter().fold(0.0f32, |m, s| m.max(s.abs()))
         } else {
@@ -18091,11 +18293,16 @@ impl Renderer {
                     &mut self.clip_room,
                 );
             }
+            // **And a note held on it from an editor**, where the clip would
+            // be: the lane pass has stood aside for this rack.
+            let held = self.held.lane().filter(|l| takes_rack && *l == lane).is_some();
             for i in 0..n {
                 self.monitor_fades[input][0] = glide(self.monitor_fades[input][0], target, self.gain_coeff);
                 for c in 0..TAP_CHANNELS {
                     let col = dev_col(c.min(width - 1));
-                    let clip = if merge_clip {
+                    let clip = if held {
+                        self.held.out().get(c.min(1)).and_then(|r| r.get(i)).copied().unwrap_or(0.0)
+                    } else if merge_clip {
                         self.clip_room
                             .get(c.min(1))
                             .and_then(|r| r.get(i))
@@ -18229,7 +18436,13 @@ impl Renderer {
                     // twice over different sums, and a stateful chain run
                     // twice is two INSTANCES of every plugin on the lane.
                     // That is the real price, and it is not worth paying here.
-                    if monitoring || !clip_on_lane {
+                    //
+                    // **Nor for a muted strip while a note is held on it from
+                    // an editor**: the room withholds everything it carries
+                    // with its mute, the note too, and nobody hears its input
+                    // meanwhile. The lane pass plays the note then.
+                    let held_past_the_mute = !audible && self.held.lane() == Some(lane);
+                    if (monitoring || !clip_on_lane) && !held_past_the_mute {
                         self.spine.ext.room_rack.insert(strip.index());
                     }
                     // **Still inside the `!is_folder` arm opened above**, and
@@ -22653,6 +22866,7 @@ impl Renderer {
                     })
                 }))
             || self.shared.lanes.get(ch).audition.load(Ordering::Relaxed) != u32::MAX
+            || self.held.lane() == Some(ch)
             // A window open on one of its bays: a hosted instrument there
             // runs (`hosted_live`), so the lane is visited to say so.
             || self.shared.lanes.get(ch).editors.load(Ordering::Relaxed) != 0
@@ -22981,7 +23195,10 @@ impl Renderer {
                     // reconciled against the playhead once a chunk - the key
                     // is held, not scheduled - and there is no such thing for
                     // a span the playhead has not reached yet.
-                    let held = self.shared.lanes.get(ch).audition.load(Ordering::Relaxed) != u32::MAX;
+                    let held = self.shared.lanes.get(ch).audition.load(Ordering::Relaxed) != u32::MAX
+                        // So does a note held from an editor, which is
+                        // written for this chunk alone.
+                        || self.held.lane() == Some(ch);
                     // A bus renders nothing in the lane walk, ahead or not.
                     if self.spine.ext.buses.contains(ch) {
                         continue;
@@ -23914,7 +24131,11 @@ impl Renderer {
                 // beneath: a lane with a clip on it and an EMPTY bay still has
                 // to walk the fold, or the timeline goes silent the moment the
                 // last plugin is pulled out of the strip.
-                let has_audio = self.spine.ext.clip_lanes.contains(ch);
+                //
+                // A note held on it from an editor is audio like the clip it
+                // was cut from.
+                let holding = self.held.lane() == Some(ch);
+                let has_audio = self.spine.ext.clip_lanes.contains(ch) || holding;
                 // **A HOSTED instrument runs while the song rolls, and while
                 // its window is open** (the owner's ruling, 2026-11-04). A
                 // third-party instrument can play on its own: Superior
@@ -24019,6 +24240,7 @@ impl Renderer {
                         || lane.loud
                         || self.spine.ext.receives.contains(ch)))
                     || auditioning
+                    || holding
                     || !lane_notes.is_empty()
                     || !lane_controls.is_empty()
                     // **A cue wakes it** as a note does: a pedal moved inside
@@ -24201,7 +24423,7 @@ impl Renderer {
                     // `audition_rang` and not the `Shared` cell: the cell is the
                     // key-DOWN level, and the lane keeps rendering through the
                     // release tail.
-                    if auditioning {
+                    if auditioning || holding {
                         self.spine.ext.probe_walk_pins.insert(ch);
                     }
                     // The built-in and Keys seats, kept apart because the fix is
@@ -24320,6 +24542,11 @@ impl Renderer {
         let probe_strict_ns = AtomicU64::new(0);
         let probe_loose_ns = AtomicU64::new(0);
         let probe_freed_ns = AtomicU64::new(0);
+        // **Fork this chunk, or not**: once, here, for the lanes below and
+        // for every level after them. What the lanes cost is the same sum
+        // the probe takes, so one pair of clock reads serves both.
+        self.judge_fork(frames, &wanted, wrap_from.is_some());
+        let judged = self.fork_is_judged();
         if !wanted.is_empty() {
             let desk = DeskRef {
                 clips: &self.clips,
@@ -24334,6 +24561,7 @@ impl Renderer {
                 key_prev_frames: self.spine.desk.key_prev_frames,
                 stride: self.spine.capacity() * 2,
                 controls: &self.controls,
+                held: self.held.lane().map(|ch| (ch, self.held.out())),
             };
             let stems_dry = self.stems_dry;
             let keys_live = self.keys_live;
@@ -24448,8 +24676,9 @@ impl Renderer {
                 };
                 // `Instant::now` on Apple silicon is a commpage read: no
                 // syscall, no lock, no allocation. It is still only paid
-                // when the probe is on.
-                let started = probe.then(Instant::now);
+                // when the probe is on, or when what the lanes cost decides
+                // whether the next chunk forks.
+                let started = (probe || judged).then(Instant::now);
                 *folds = render_lane(&mut seats, &mut io, &plan, &desk);
                 if let Some(started) = started {
                     let ns = started.elapsed().as_nanos() as u64;
@@ -24467,6 +24696,7 @@ impl Renderer {
             };
             // **The fan-out, only onto threads that are really real-time**
             // (`fork_pool`, the one gate the level runs ask too).
+            let walk_began = judged.then(Instant::now);
             match self.fork_pool() {
                 Some(pool) => pool.run_list(&wanted, &|lane, hand| render(lane, hand)),
                 None => {
@@ -24474,6 +24704,9 @@ impl Renderer {
                         render(ch as usize, 0);
                     }
                 }
+            }
+            if let Some(began) = walk_began {
+                self.fork_load.add(probe_all_ns.load(Ordering::Relaxed), began.elapsed().as_nanos() as u64);
             }
             // **Close the slot each lane's render opened.** Done here, after
             // the fork has joined, because `keep` finishes the ring's key and
@@ -26065,7 +26298,8 @@ impl Renderer {
     /// gate, one spelling for it and the level runs. Only onto threads that
     /// are really real-time: `ready` counts the workers that took the policy
     /// AND joined the device's workgroup; short of the full width, the
-    /// measurement says forking is slower than not, so the work walks.
+    /// measurement says forking is slower than not, so the work walks. And
+    /// on a live engine only when the work is worth it (`judge_fork`).
     fn fork_pool(&self) -> Option<&LanePool> {
         self.fanout.as_ref().filter(|p| {
             p.width() > 0
@@ -26075,10 +26309,79 @@ impl Renderer {
                     // is what a session runs on: fork only onto workers the
                     // kernel really scheduled. `fanout_any` is the null
                     // test's door, and nothing else sets it.
-                    Fanout::WhenReady => self.fanout_any || p.ready() >= p.width(),
+                    Fanout::WhenReady => {
+                        (self.fanout_any || p.ready() >= p.width())
+                            && (!self.fork_is_judged() || self.fork_load.forks())
+                    }
                     Fanout::Force => true,
                 }
         })
+    }
+
+    /// **Hands the block's watch what the pool did in this callback**, once,
+    /// after its last pass: five relaxed swaps. A desk with no pool forked
+    /// nothing, which is an answer and not "not measured".
+    fn tell_pool(&self) {
+        let t = self.fanout.as_ref().map(LanePool::take_tally).unwrap_or_default();
+        self.shared.watch.pool(t.forks.into(), t.parks.into(), t.timeouts.into(), t.wait_ns, t.longest_wait_ns);
+    }
+
+    /// **Whether what the lanes cost decides the fork.** Only on a live
+    /// engine running as it ships: a bounce and the null tests
+    /// (`fanout_any`) fork whatever a chunk costs, and `TANGENT_FANOUT`
+    /// says always or never.
+    fn fork_is_judged(&self) -> bool {
+        #[cfg(test)]
+        if self.fanout_any && self.fanout.is_some() && crate::fork_gate::judge_plain_pools() {
+            return fanout_mode() == Fanout::WhenReady;
+        }
+        !self.fanout_any && self.fanout.is_some() && fanout_mode() == Fanout::WhenReady
+    }
+
+    /// **Decide whether the chunk ahead forks**, from what the last one's
+    /// lanes and nodes cost and from what is new in this one. `wrapped` is
+    /// the chunk after a loop's end, where every lane's ring is empty. See
+    /// `crate::fork_gate`.
+    fn judge_fork(&mut self, frames: usize, wanted: &[u32], wrapped: bool) {
+        if !self.fork_is_judged() {
+            return;
+        }
+        // **Time as the device counts it.** Under the varispeed a chunk of
+        // program is played at the pass's ratio, so at double speed the same
+        // frames have half as long to be ready.
+        let ns = |frames: usize, speed: f64| {
+            let per_second = self.rate * speed;
+            if per_second > 0.0 { (frames as f64 / per_second * 1e9) as u64 } else { 0 }
+        };
+        // The decide walk has left each lane the notes its block holds.
+        let lanes = &self.spine.lanes;
+        let struck = |ch: u32| {
+            lanes.get(ch as usize).and_then(Option::as_deref).is_some_and(|l| l.peek().notes.iter().any(|n| n.on))
+        };
+        let rt = &self.shared.rt;
+        let ahead = crate::fork_gate::ChunkAhead {
+            lanes: wanted,
+            struck: &struck,
+            chunk_ns: ns(frames, self.vs_now.r0.max(self.vs_now.r1)),
+            callback_ns: ns(self.vs_now.dev, 1.0),
+            starts: self.roll_began || wrapped,
+            world: [
+                // A plan applied, a plugin swapped into a rack, and a locate.
+                self.plan.gen,
+                self.shared.swaps.load(Ordering::Relaxed),
+                self.seen_req,
+                // And how far ahead the lanes render: the setting, and the
+                // varispeed, under which none does. The chunk it lets go on
+                // fills every lane's ring at once, as a loop's wrap does.
+                u64::from(self.shared.grain.load(Ordering::Relaxed)) << 1 | u64::from(self.vs_now.engaged),
+            ],
+            last: crate::fork_gate::Callback {
+                count: rt.blocks.load(Ordering::Relaxed),
+                took_ns: rt.last_ns.load(Ordering::Relaxed),
+                had_ns: rt.deadline_ns.load(Ordering::Relaxed),
+            },
+        };
+        self.fork_load.judge(&ahead);
     }
 
     /// **The pool a level of `live` nodes forks onto**: the lane render's,
@@ -26754,6 +27057,9 @@ impl Renderer {
             };
             let lanes: &[Option<Box<Lane>>] = &self.spine.lanes;
             let hands = &self.hands;
+            // What the nodes cost, for the next chunk's `judge_fork`.
+            let judged = self.fork_is_judged();
+            let spent_ns = AtomicU64::new(0);
             let work = |slot: usize, hand: usize| {
                 let gen = lanes.get(slot).and_then(Option::as_deref).map_or(0, |l| l.gen);
                 let Some(lane) = crate::lane_bank::claim_lane(lanes, Slot(slot as u32), gen, round) else {
@@ -26768,9 +27074,14 @@ impl Renderer {
                 let Some(scratch) = (unsafe { hands.get(hand) }) else {
                     return;
                 };
+                let started = judged.then(Instant::now);
                 run_node(slot, frames, body, scratch, &desk);
+                if let Some(started) = started {
+                    spent_ns.fetch_add(started.elapsed().as_nanos() as u64, Ordering::Relaxed);
+                }
             };
             let pool = self.level_pool(list.len());
+            let level_began = judged.then(Instant::now);
             #[cfg(test)]
             let forked = pool.is_some();
             match pool {
@@ -26780,6 +27091,9 @@ impl Renderer {
                         work(s as usize, 0);
                     }
                 }
+            }
+            if let Some(began) = level_began {
+                self.fork_load.add(spent_ns.load(Ordering::Relaxed), began.elapsed().as_nanos() as u64);
             }
             #[cfg(test)]
             if forked {
@@ -28021,6 +28335,8 @@ pub struct Engine {
     inst_rate: f32,
     preview_to_audio: Producer<Option<Arc<tangent_record::decode::Clip>>>,
     preview_from_audio: Consumer<Option<Arc<tangent_record::decode::Clip>>>,
+    /// The held note's door (`hold_note`).
+    held_door: crate::held_note::HeldDoor,
     /// **Each pick's capture ring, as the host knows it**, by `PickId`: built
     /// when the pick's track is armed and sent on the op ring, taken home
     /// when it is not (design 7.12: capture rings are per ARMED pick, not
@@ -29880,6 +30196,7 @@ impl Engine {
             RingBuffer::<Option<Arc<tangent_record::decode::Clip>>>::new(2);
         let (preview_retiring, preview_from_audio) =
             RingBuffer::<Option<Arc<tangent_record::decode::Clip>>>::new(2);
+        let (held_door, held) = crate::held_note::pair(f64::from(rate), MAX_BLOCK as usize);
         // **No capture ring and no stem ring, until something is armed**
         // (design 7.12, memory sized by use). There were thirty-two capture
         // rings of four seconds each, one per input the engine might ever
@@ -30009,6 +30326,7 @@ impl Engine {
             preview_retiring,
             preview: None,
             preview_pos: 0,
+            held,
             dx7_incoming,
             dx7_retiring,
             keys_incoming,
@@ -30035,6 +30353,7 @@ impl Engine {
             fork_round: 0,
             fanout: pool,
             fanout_any: false,
+            fork_load: crate::fork_gate::ForkLoad::new(tangent_ui::desk_id::MAX_ROWS),
             level_fork: true,
             #[cfg(test)]
             level_forks: 0,
@@ -30250,6 +30569,7 @@ impl Engine {
             inst_rate: rate as f32,
             preview_to_audio,
             preview_from_audio,
+            held_door,
             captures: std::collections::BTreeMap::new(),
             pick_capacity: FIRST_PICKS,
             capturing: RefCell::new(std::collections::BTreeSet::new()),
@@ -31590,6 +31910,41 @@ impl Engine {
         }
     }
 
+    /// **Say which press of an editor's held note stands**, 0 for none
+    /// (`held_note`). A LEVEL, to be said again once a frame for as long as
+    /// it stands: one that goes unsaid ends by itself. A press's number is
+    /// its own and is never used again.
+    pub(crate) fn hold(&self, press: u32) {
+        self.shared.held.store(press, Ordering::Release);
+        self.shared.held_said.fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// The press this engine was last told of: 0 on one just built, which is
+    /// how a host learns that the engine it held a note on has gone.
+    pub(crate) fn held(&self) -> u32 {
+        self.shared.held.load(Ordering::Acquire)
+    }
+
+    /// The press that sounds, as the callback last found it.
+    pub(crate) fn held_sounds(&self) -> u32 {
+        self.shared.held_sounds.load(Ordering::Relaxed)
+    }
+
+    /// **Hand over the note a press holds**, after [`Engine::hold`] has named
+    /// the press; again, for the same press, whenever its sound changes. Back
+    /// with it when the callback has not caught up: offer it again.
+    pub(crate) fn hold_note(
+        &mut self,
+        note: Arc<crate::held_note::HeldNote>,
+    ) -> Result<(), Arc<crate::held_note::HeldNote>> {
+        self.held_door.send(note)
+    }
+
+    /// Free the held notes the callback has finished with.
+    pub(crate) fn sweep_held(&mut self) {
+        self.held_door.sweep();
+    }
+
     // ── the instruments' state ──────────────────────────────────────────────
 
     /// Which channels' rack voices ignore the note stream, as one mask.
@@ -32629,6 +32984,23 @@ impl Engine {
     /// still glitch, because what the room hears is the block that missed.
     pub fn rt_load(&self) -> RtLoad {
         self.shared.rt.read()
+    }
+
+    /// The late blocks the device's callback left, for the dropout report.
+    pub fn block_watch(&self) -> &crate::blockwatch::BlockWatch {
+        &self.shared.watch
+    }
+
+    /// The worst render since this was last asked, which clears it: the
+    /// dropout report's own figure. See [`RtLoadCells::reported`].
+    pub fn worst_render_since_report(&self) -> u64 {
+        self.shared.rt.reported()
+    }
+
+    /// The bay a late block names ([`crate::blockwatch::SlowBay::flat`]).
+    pub fn bay_of_flat(flat: u32) -> Option<(RackAddr, usize)> {
+        let flat = flat as usize;
+        Some((seat_addr(flat / INSERTS)?, flat % INSERTS))
     }
 
     /// The eligibility probe's counters. See [`ProbeCells`]. All zero unless
@@ -34795,69 +35167,106 @@ fn build_stream(
     }
 }
 
-/// The entire cpal-facing body of the monitor path.
+/// What one output stream's callback owns, moved into it whole.
+struct OutputCall {
+    renderer: Renderer,
+    /// Sized once, by whoever opens the stream. Everything after that is the
+    /// audio thread's and allocates nothing.
+    scratch: Vec<f32>,
+    watch: crate::blockwatch::CallbackWatch,
+    dev_ch: usize,
+    rate: f64,
+}
+
+impl OutputCall {
+    fn new(renderer: Renderer, dev_ch: usize, rate: f64) -> Self {
+        let watch = crate::blockwatch::CallbackWatch::new(&renderer.shared.watch);
+        Self { renderer, scratch: vec![0.0f32; MAX_CALLBACK_FRAMES * dev_ch], watch, dev_ch, rate }
+    }
+}
+
+/// **One call of the device's output callback**, whole: everything the stream
+/// does on the audio thread, in a function a test can call with no device.
 ///
 /// Deliberately a dozen lines: everything that could be wrong is in
-/// [`Renderer::render`], which is reachable from a test with no device.
+/// [`Renderer::render`], and what stands around it is the block's own watch
+/// ([`crate::blockwatch`]), which has to see all of it.
+fn output_callback<T>(call: &mut OutputCall, data: &mut [T], info: &cpal::OutputCallbackInfo)
+where
+    T: cpal::SizedSample + cpal::FromSample<f32>,
+{
+    // **Denormals flushed, every callback.** On x86 a reverb or
+    // limiter tail decaying into denormal floats runs orders of
+    // magnitude slower: fine on this Mac's ARM, breakup and
+    // static on the Windows tester's box at small buffers. Set
+    // per callback because WASAPI owns the thread and may move
+    // us; the two MXCSR ops cost nothing against one block.
+    flush_denormals();
+    let OutputCall { renderer, scratch, watch, dev_ch, rate } = call;
+    let (dev_ch, rate) = (*dev_ch, *rate);
+    // The device's stamp says when the block is due on macOS alone: elsewhere
+    // it is the time of the call, or counts from the stream's own start.
+    let due = if cfg!(target_os = "macos") {
+        tangent_record::audio::stream_instant_nanos(info.timestamp().callback)
+    } else {
+        None
+    };
+    watch.enter(&renderer.shared.watch, due, tangent_record::audio::INPUT_COST.take(), data.len() / dev_ch.max(1), rate);
+    let now = renderer.timebase.now();
+    let heard = now + output_delay_ns(info);
+    let mut done = 0usize;
+    // A callback larger than the mix scratch is rendered in several
+    // passes rather than reallocating it. Each pass is later in the
+    // timeline by exactly the frames already written, or every event
+    // in the second pass would be placed against the first pass's
+    // window.
+    while done + dev_ch <= data.len() {
+        // **Asked of the renderer rather than assumed**, because
+        // the answer halves while the varispeed is engaged: see
+        // `Renderer::max_callback_frames`.
+        let cap = renderer.max_callback_frames();
+        let frames = ((data.len() - done) / dev_ch).min(cap);
+        let samples = frames * dev_ch;
+        let ahead = ((done / dev_ch) as f64 / rate * 1e9) as Nanos;
+        let began = crate::blockwatch::ticks();
+        renderer.render(&mut scratch[..samples], now + ahead, heard + ahead);
+        watch.rendered(began);
+        for (d, s) in data[done..done + samples]
+            .iter_mut()
+            .zip(&scratch[..samples])
+        {
+            *d = T::from_sample(*s);
+        }
+        done += samples;
+    }
+    // A trailing partial frame is silenced rather than left as
+    // whatever the driver had there.
+    for d in data[done..].iter_mut() {
+        *d = T::from_sample(0.0f32);
+    }
+    renderer.tell_pool();
+    let rolling = renderer.shared.transport_rolling.load(Ordering::Relaxed);
+    watch.leave(&renderer.shared.watch, rolling);
+}
+
+/// The entire cpal-facing body of the monitor path: [`output_callback`] on
+/// the device's thread, and what its errors mean.
 fn build_for<T>(
     device: &cpal::Device,
     config: &cpal::StreamConfig,
-    mut renderer: Renderer,
+    renderer: Renderer,
     shared: Arc<Shared>,
     fault: Arc<Mutex<Option<String>>>,
 ) -> Result<cpal::Stream, String>
 where
     T: cpal::SizedSample + cpal::FromSample<f32> + Send + 'static,
 {
-    let dev_ch = config.channels as usize;
-    let timebase = renderer.timebase;
-    let rate = f64::from(config.sample_rate.0);
-    // Sized once, on this thread. Everything after this point is the audio
-    // thread's and allocates nothing.
-    let mut scratch = vec![0.0f32; MAX_CALLBACK_FRAMES * dev_ch];
+    let mut call = OutputCall::new(renderer, config.channels as usize, f64::from(config.sample_rate.0));
 
     device
         .build_output_stream::<T, _, _>(
             config,
-            move |data: &mut [T], info: &cpal::OutputCallbackInfo| {
-                // **Denormals flushed, every callback.** On x86 a reverb or
-                // limiter tail decaying into denormal floats runs orders of
-                // magnitude slower — fine on this Mac's ARM, breakup and
-                // static on the Windows tester's box at small buffers. Set
-                // per callback because WASAPI owns the thread and may move
-                // us; the two MXCSR ops cost nothing against one block.
-                flush_denormals();
-                let now = timebase.now();
-                let heard = now + output_delay_ns(info);
-                let mut done = 0usize;
-                // A callback larger than the mix scratch is rendered in several
-                // passes rather than reallocating it. Each pass is later in the
-                // timeline by exactly the frames already written, or every event
-                // in the second pass would be placed against the first pass's
-                // window.
-                while done + dev_ch <= data.len() {
-                    // **Asked of the renderer rather than assumed**, because
-                    // the answer halves while the varispeed is engaged — see
-                    // `Renderer::max_callback_frames`.
-                    let cap = renderer.max_callback_frames();
-                    let frames = ((data.len() - done) / dev_ch).min(cap);
-                    let samples = frames * dev_ch;
-                    let ahead = ((done / dev_ch) as f64 / rate * 1e9) as Nanos;
-                    renderer.render(&mut scratch[..samples], now + ahead, heard + ahead);
-                    for (d, s) in data[done..done + samples]
-                        .iter_mut()
-                        .zip(&scratch[..samples])
-                    {
-                        *d = T::from_sample(*s);
-                    }
-                    done += samples;
-                }
-                // A trailing partial frame is silenced rather than left as
-                // whatever the driver had there.
-                for d in data[done..].iter_mut() {
-                    *d = T::from_sample(0.0f32);
-                }
-            },
+            move |data: &mut [T], info: &cpal::OutputCallbackInfo| output_callback(&mut call, data, info),
             move |err| {
                 // Never panic here: on macOS this fires for a bus-powered
                 // interface browning out, which is a routine event. A contended
@@ -37667,6 +38076,7 @@ mod tests {
             fork_round: 0,
             fanout: None,
             fanout_any: false,
+            fork_load: crate::fork_gate::ForkLoad::new(tangent_ui::desk_id::MAX_ROWS),
             level_fork: true,
             #[cfg(test)]
             level_forks: 0,
@@ -37748,6 +38158,7 @@ mod tests {
             preview_retiring: RingBuffer::<Option<Arc<tangent_record::decode::Clip>>>::new(2).0,
             preview: None,
             preview_pos: 0,
+            held: crate::held_note::pair(RATE, MAX_BLOCK as usize).1,
             shared,
             timebase: Timebase::new(),
             rate: RATE,
@@ -38682,6 +39093,93 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// **What reaches the device, the meters and the clip lamp is what the
+    /// walk over every channel gave them**, to the bit: a mono device, a pair,
+    /// three outputs and the owner's twenty, with and without a channel on
+    /// jacks of its own, over blocks of 1 to 512 frames, a click and an
+    /// audition playing over a mix loud enough to clip now and then.
+    ///
+    /// The device's buffer is handed over full of an old block, as a driver
+    /// may do. The callback silences it on the way in and the loop its own
+    /// stretch; with both gone, a jack nobody uses still holds the old block.
+    #[test]
+    fn the_out_loop_gives_every_device_what_it_always_did() {
+        let mut seed = 0x51ED_2705_u32;
+        let mut noise = |amp: f32| {
+            seed ^= seed << 13;
+            seed ^= seed >> 17;
+            seed ^= seed << 5;
+            (seed as f32 / u32::MAX as f32 * 2.0 - 1.0) * amp
+        };
+        let clip = |samples: Vec<f32>| {
+            Arc::new(tangent_record::decode::Clip { samples, rate: RATE as u32, source: PathBuf::from("c.wav") })
+        };
+        const FRAMES: usize = 8_192;
+        let song = clip((0..FRAMES * 2).map(|_| noise(1.6)).collect());
+        let audition = clip((0..FRAMES * 2).map(|_| noise(0.3)).collect());
+        let blocks = [1, 2, 3, 7, 64, 100, 255, 256, 257, 511, 512];
+        let (mut lit, mut dark, mut jacks) = (0, 0, 0);
+        for dev_ch in [1_usize, 2, 3, 20] {
+            for routed in [false, true] {
+                let played = |as_it_was: bool| {
+                    let (mut r, _tx, shared) = renderer_with_midi(dev_ch);
+                    let (mut to_audio, _from) = r.hijack_track_rings();
+                    let placed = Placed {
+                        clip: Arc::clone(&song),
+                        strip: 1,
+                        start: 0,
+                        offset: 0,
+                        len: FRAMES as u64,
+                        fade_in: 0,
+                        fade_out: 0,
+                        gain: 1.0,
+                    };
+                    assert!(to_audio.push(vec![placed]).is_ok(), "no room for the clip");
+                    r.preview = Some(Arc::clone(&audition));
+                    r.preview_pos = 0;
+                    if routed {
+                        // Jacks 3/4 where there are four, the third alone
+                        // where there are three, else on top of the pair.
+                        let (first, stereo) = match dev_ch {
+                            20 => (2, true),
+                            3 => (2, false),
+                            _ => (0, dev_ch == 2),
+                        };
+                        shared.routes[0].store(pack_route(1, first, true, stereo), Ordering::Relaxed);
+                        shared.route_gain[0].store(0.5f32.to_bits(), Ordering::Relaxed);
+                        shared.route_count.store(1, Ordering::Release);
+                    }
+                    shared.metro_on.store(true, Ordering::Relaxed);
+                    shared.transport_at.store(0, Ordering::Relaxed);
+                    shared.transport_req.store(1, Ordering::Release);
+                    shared.rolling.store(true, Ordering::Relaxed);
+                    OUT_LOOP_AS_IT_WAS.with(|was| was.set(as_it_was));
+                    let mut got = Vec::new();
+                    for frames in blocks {
+                        let mut out = vec![9.0_f32; frames * dev_ch];
+                        r.render(&mut out, 0, 0);
+                        let meters = [&shared.peak_l, &shared.peak_r, &shared.rms_l, &shared.rms_r].map(|m| m.swap(0, Ordering::Relaxed));
+                        let lamp = shared.clipped.swap(false, Ordering::Relaxed);
+                        got.push((out.iter().map(|s| s.to_bits()).collect::<Vec<u32>>(), meters, lamp));
+                    }
+                    OUT_LOOP_AS_IT_WAS.with(|was| was.set(false));
+                    got
+                };
+                let (now, was) = (played(false), played(true));
+                for ((now, was), frames) in now.iter().zip(&was).zip(blocks) {
+                    let what = format!("{dev_ch} channels, routed {routed}, {frames} frames");
+                    assert!(now.0 == was.0, "{what}: the device got something else");
+                    assert_eq!(now.1, was.1, "{what}: the meters read something else");
+                    assert_eq!(now.2, was.2, "{what}: the clip lamp says something else");
+                    if now.2 { lit += 1 } else { dark += 1 }
+                    jacks += usize::from(dev_ch == 20 && now.0.chunks_exact(20).any(|f| f[2] != 0 && f[3] != 0));
+                    assert!(now.0.chunks_exact(dev_ch).all(|f| f.iter().skip(4).all(|s| *s == 0)), "{what}: a jack nobody uses is not silent");
+                }
+            }
+        }
+        assert!(lit > 0 && dark > 0 && jacks > 0, "lit {lit}, dark {dark}, on jacks {jacks}: not everything was heard");
     }
 
     /// **A fresh install makes a sound.**
@@ -70178,6 +70676,293 @@ mod grain_blocks {
                     assert_eq!(n, 0, "{what} at {buf} frames: {phase} allocated {n} times on the callback");
                 }
             }
+        }
+    }
+}
+
+/// **What a late callback leaves behind**, driven through the device's own
+/// callback ([`output_callback`]) with no device: the stand-in for a hosted
+/// plugin holds a block up, asleep or computing, and the record says which.
+#[cfg(test)]
+mod late_blocks {
+    use super::*;
+    use crate::blockwatch::{now_ns, LateBlock, Reporter};
+    #[cfg(unix)]
+    use crate::blockwatch::{verdict, Verdict};
+
+    const RATE: u32 = 48_000;
+    const LANE: usize = 3;
+    const BAY: usize = 1;
+
+    /// A desk rolling from the top with thirty seconds of a tone on each of
+    /// `lanes`, one clip between them.
+    fn playing(lanes: std::ops::Range<usize>) -> Engine {
+        let mut e = Engine::offline(RATE, Timebase::new()).expect("an offline engine");
+        let samples: Vec<f32> = (0..RATE as usize * 2 * 30).map(|i| (i as f32 * 0.01).sin() * 0.1).collect();
+        let len = samples.len() as u64 / 2;
+        let clip = Arc::new(tangent_record::decode::Clip { samples, rate: RATE, source: PathBuf::from("tone.wav") });
+        e.set_clips(
+            lanes
+                .map(|strip| Placed { clip: Arc::clone(&clip), strip, start: 0, offset: 0, len, fade_in: 0, fade_out: 0, gain: 0.5 })
+                .collect(),
+        );
+        e.set_transport(1, 0);
+        e.set_rolling(true);
+        e
+    }
+
+    /// A desk with the stand-in seated in `LANE`'s own chain and a clip
+    /// playing through it, its renderer moved into a callback as a stream's
+    /// is. The engine is handed back to be kept: its ends of the rings go
+    /// with it.
+    fn stream(frames: usize) -> (Engine, OutputCall, Arc<CappedAsked>) {
+        streamed(playing(LANE..LANE + 1), frames)
+    }
+
+    /// [`stream`] of a desk that is there already.
+    fn streamed(mut e: Engine, frames: usize) -> (Engine, OutputCall, Arc<CappedAsked>) {
+        let mut out = vec![0.0f32; frames * 2];
+        e.render_offline(&mut out);
+        let asked = Arc::new(CappedAsked::default());
+        let mut r = e.offline.take().expect("the renderer");
+        r.lane_body_mut(LANE).chains[CHAIN_OWN].slots[BAY] = PluginBox(Some(Box::new(Hosted {
+            backend: Backend::Capped(CappedPlugin::new(f64::from(RATE), asked.clone())),
+            bufs: vec![vec![0.0; MAX_BLOCK as usize]; TAP_CHANNELS],
+            channels: TAP_CHANNELS,
+            voice: false,
+            align: None,
+        })));
+        (e, OutputCall::new(*r, 2, f64::from(RATE)), asked)
+    }
+
+    /// One callback, stamped as due ten milliseconds from now.
+    fn call(c: &mut OutputCall, out: &mut [f32]) {
+        let due = now_ns() + 10_000_000;
+        let at = cpal::StreamInstant::new((due / 1_000_000_000) as i64, (due % 1_000_000_000) as u32);
+        let info = cpal::OutputCallbackInfo::new(cpal::OutputStreamTimestamp { callback: at, playback: at });
+        output_callback(c, out, &info);
+    }
+
+    /// The stand-in's own number, as a record names it.
+    #[cfg(unix)]
+    fn stand_in() -> u32 {
+        (lane_seat(LANE, CHAIN_OWN) * INSERTS + BAY) as u32
+    }
+
+    /// Every record waiting, taken as the dropout report takes them.
+    fn records(e: &Engine, reporter: &mut Reporter) -> Vec<LateBlock> {
+        reporter.report(e.block_watch(), 0, 0, None).blocks
+    }
+
+    /// Hold the stand-in's block for eight milliseconds of a 5.3 ms block by
+    /// `us`, one of [`CappedAsked`]'s two, until a late block is one `good`
+    /// says yes to. A machine busy with something else can take this thread
+    /// off its core in the middle, which is a wait and is recorded as one, so
+    /// it is asked again; the last late block comes back for the failure.
+    #[cfg(unix)]
+    fn held(us: fn(&CappedAsked) -> &AtomicU64, good: impl Fn(&LateBlock) -> bool) -> Result<LateBlock, String> {
+        const FRAMES: usize = 256;
+        let (e, mut c, asked) = stream(FRAMES);
+        let mut reporter = Reporter::default();
+        let mut out = vec![0.0f32; FRAMES * 2];
+        for _ in 0..8 {
+            call(&mut c, &mut out);
+        }
+        assert!(asked.played.load(Ordering::Relaxed) >= 8, "the stand-in is not being run");
+        assert!(out.iter().any(|x| *x != 0.0), "the desk is silent");
+        records(&e, &mut reporter);
+        let mut last = String::from("no late block was left");
+        for _ in 0..400 {
+            us(&asked).store(8_000, Ordering::Relaxed);
+            call(&mut c, &mut out);
+            call(&mut c, &mut out);
+            for b in records(&e, &mut reporter) {
+                if b.now.is_long() && b.now.output_ns >= 8_000_000 && good(&b) {
+                    return Ok(b);
+                }
+                last = format!("{:?} of {b:?}", verdict(&b));
+            }
+        }
+        Err(last)
+    }
+
+    /// **A plugin that waits is named.** Asleep for eight milliseconds of a
+    /// 5.3 ms block, it leaves a record that names its seat, on the
+    /// callback's own thread and with next to no processor time, and the
+    /// verdict is that the block waited inside it. Revert check: with the
+    /// timer out of `run_rack` no record names a bay. Only where the system
+    /// has a clock for the thread's processor time, without which nobody can
+    /// say what waited.
+    #[cfg(unix)]
+    #[test]
+    fn a_bay_that_waits_is_named() {
+        let b = held(|a| &a.sleeps, |b| verdict(b) == Verdict::InsideABay(stand_in())).expect("a bay that slept");
+        let bay = b.now.slowest.expect("the slowest bay");
+        assert_eq!((bay.flat, bay.on_hand), (stand_in(), false));
+        assert!(bay.ns >= 8_000_000 && b.now.render_ns >= bay.ns && b.now.output_ns >= b.now.render_ns, "{b:?}");
+        let on = b.now.processor.expect("a thread's processor time").total_ns;
+        assert!(on < 4_000_000, "a block that slept 8 ms was on a processor for {on} ns");
+        assert!(b.rolling, "the desk is playing");
+        let named = Engine::bay_of_flat(bay.flat).expect("a bay");
+        assert_eq!(named, (RackAddr { owner: RackOwner::Lane(Slot(LANE as u32)), rack: 0 }, BAY));
+    }
+
+    /// **A plugin that computes is our own work**, by the same eight
+    /// milliseconds in the same bay: only the processor time tells the two
+    /// apart. Revert check: with the second reading of the thread's counters
+    /// left out of `CallbackWatch::leave` the verdict is `CannotTell`, or that
+    /// the device was changing, since the stream is young. Only where there is
+    /// a clock for the thread's processor time, as above.
+    #[cfg(unix)]
+    #[test]
+    fn a_bay_that_computes_is_our_own_work() {
+        // On a processor for as long as it computed, but for a fifth: one that
+        // was taken off its core in the middle is asked again (`held`).
+        let on = |b: &LateBlock| b.now.processor.map_or(0, |p| p.total_ns);
+        held(|a| &a.spins, |b| verdict(b) == Verdict::OurOwnWork && on(b) >= 6_400_000).expect("a bay that computed, on a processor for all of it");
+    }
+
+    /// **A late block says what the lane pool did in it**: forks on a desk
+    /// whose lanes are shared out, none on one that walks them, and never
+    /// "not measured". Two plain workers beside the callback, four lanes, one
+    /// of them held for eight milliseconds. Revert check: with
+    /// `Renderer::tell_pool` out of the callback both records say `None`.
+    #[test]
+    fn a_late_block_says_what_the_pool_did() {
+        const FRAMES: usize = 256;
+        for peers in [2, 0] {
+            let mut e = playing(0..LANE + 1);
+            e.set_offline_fanout_width(peers);
+            let (e, mut c, asked) = streamed(e, FRAMES);
+            let mut reporter = Reporter::default();
+            let mut out = vec![0.0f32; FRAMES * 2];
+            for _ in 0..8 {
+                call(&mut c, &mut out);
+            }
+            records(&e, &mut reporter);
+            asked.sleeps.store(8_000, Ordering::Relaxed);
+            for _ in 0..2 {
+                call(&mut c, &mut out);
+            }
+            let late = records(&e, &mut reporter);
+            let b = late.iter().find(|b| b.now.output_ns >= 8_000_000).expect("the block that was held");
+            let p = b.now.pool.expect("what the pool did");
+            assert_eq!(p.forks > 0, peers > 0, "{peers} workers: {p:?}");
+            assert!(p.longest_wait_ns <= p.wait_ns && p.wait_ns <= b.now.output_ns, "{p:?} of {b:?}");
+        }
+    }
+
+    /// **The watch allocates nothing on the audio thread**, late blocks
+    /// included: a thousand callbacks of 64 frames, one in a hundred held for
+    /// twice its time. Revert check: with a `String` made for each late block
+    /// in `CallbackWatch::leave` this counts two for every one.
+    #[test]
+    fn a_thousand_callbacks_allocate_nothing_late_ones_included() {
+        const FRAMES: usize = 64;
+        let (e, mut c, asked) = stream(FRAMES);
+        let mut out = vec![0.0f32; FRAMES * 2];
+        for _ in 0..32 {
+            call(&mut c, &mut out);
+        }
+        let mut reporter = Reporter::default();
+        records(&e, &mut reporter);
+        let (_, counted) = crate::rt_alloc::least_of(3, || {
+            for i in 0..1_000 {
+                if i % 100 == 50 {
+                    asked.sleeps.store(2_700, Ordering::Relaxed);
+                }
+                call(&mut c, &mut out);
+            }
+        });
+        assert_eq!(counted, crate::rt_alloc::Counted::default(), "the callback went to the allocator");
+        let r = reporter.report(e.block_watch(), 0, 0, None);
+        assert!(r.blocks.len() as u64 + r.more >= 10, "{} records of the ten late blocks", r.blocks.len());
+    }
+
+    /// The output callback's body before it was watched, statement for
+    /// statement, for [`what_the_watch_costs`] to count against.
+    fn unwatched_callback<T>(renderer: &mut Renderer, scratch: &mut [f32], data: &mut [T], info: &cpal::OutputCallbackInfo)
+    where
+        T: cpal::SizedSample + cpal::FromSample<f32>,
+    {
+        flush_denormals();
+        let (dev_ch, rate) = (2usize, f64::from(RATE));
+        let now = renderer.timebase.now();
+        let heard = now + output_delay_ns(info);
+        let mut done = 0usize;
+        while done + dev_ch <= data.len() {
+            let cap = renderer.max_callback_frames();
+            let frames = ((data.len() - done) / dev_ch).min(cap);
+            let samples = frames * dev_ch;
+            let ahead = ((done / dev_ch) as f64 / rate * 1e9) as Nanos;
+            renderer.render(&mut scratch[..samples], now + ahead, heard + ahead);
+            for (d, s) in data[done..done + samples].iter_mut().zip(&scratch[..samples]) {
+                *d = T::from_sample(*s);
+            }
+            done += samples;
+        }
+        for d in data[done..].iter_mut() {
+            *d = T::from_sample(0.0f32);
+        }
+    }
+
+    /// **What the watch costs**, for `/usr/bin/time -l` and its count of
+    /// instructions: not a test, and run by hand. `TANGENT_WATCH_COST` names
+    /// the run: `call` is the callback on an empty desk, `render` the callback's
+    /// body as it stood before there was a watch, and `bays` a playing desk of 96
+    /// stand-ins, counted with the timer in `run_rack` and then with it taken
+    /// out. One thread, a fixed number of blocks of 64 frames.
+    #[test]
+    #[ignore = "a count of instructions, run by hand"]
+    fn what_the_watch_costs() {
+        const FRAMES: usize = 64;
+        let what = std::env::var("TANGENT_WATCH_COST").unwrap_or_default();
+        let blocks: usize = std::env::var("TANGENT_WATCH_BLOCKS").ok().and_then(|n| n.parse().ok()).unwrap_or(20_000);
+        let mut e = if what == "bays" {
+            playing(0..LEGACY_LANES)
+        } else {
+            Engine::offline(RATE, Timebase::new()).expect("an offline engine")
+        };
+        let mut out = vec![0.0f32; FRAMES * 2];
+        e.render_offline(&mut out);
+        let mut r = e.offline.take().expect("the renderer");
+        match what.as_str() {
+            "call" => {
+                let mut c = OutputCall::new(*r, 2, f64::from(RATE));
+                for _ in 0..blocks {
+                    call(&mut c, &mut out);
+                }
+            }
+            "render" => {
+                let mut scratch = vec![0.0f32; MAX_CALLBACK_FRAMES * 2];
+                for _ in 0..blocks {
+                    let due = now_ns() + 10_000_000;
+                    let at = cpal::StreamInstant::new((due / 1_000_000_000) as i64, (due % 1_000_000_000) as u32);
+                    let info = cpal::OutputCallbackInfo::new(cpal::OutputStreamTimestamp { callback: at, playback: at });
+                    unwatched_callback(&mut r, &mut scratch, &mut out, &info);
+                }
+            }
+            "bays" => {
+                for lane in 0..LEGACY_LANES {
+                    for slot in &mut r.lane_body_mut(lane).chains[CHAIN_OWN].slots {
+                        *slot = PluginBox(Some(Box::new(Hosted {
+                            backend: Backend::Stray(StrayPlugin { blocks_left: None, at: 0, bad: 0.0 }),
+                            bufs: Vec::new(),
+                            channels: TAP_CHANNELS,
+                            voice: false,
+                            align: None,
+                        })));
+                    }
+                }
+                let before = r.shared.rack_count.load(Ordering::Relaxed);
+                r.shared.rack_count_seat.store(lane_seat(LANE, CHAIN_OWN), Ordering::Relaxed);
+                for _ in 0..blocks {
+                    r.render(&mut out, 0, 0);
+                }
+                let ran = r.shared.rack_count.load(Ordering::Relaxed) - before;
+                println!("lane {LANE}'s rack ran {ran} times in {blocks} blocks, {INSERTS} bays each");
+            }
+            other => println!("TANGENT_WATCH_COST={other:?} is no run"),
         }
     }
 }

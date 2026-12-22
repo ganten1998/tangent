@@ -194,8 +194,8 @@ const QUIET_FLOOR: f32 = 3.0;
 /// it clears its floor there by construction and nowhere else. A raised
 /// button is a step back toward the ink — that step is what makes it read as
 /// raised — so every point of relief it gains costs the quiet ink contrast.
-/// On Ember a `faint` word on `raised` measures 2.95:1, which is under the
-/// floor, and Causeway, Moorland and Stillwater do the same thing.
+/// On Ember and on Mono a `faint` word on `raised` measures 2.95:1, which is
+/// under the floor, and Stillwater does the same thing.
 ///
 /// The dead-zone law says the SURFACE moves when the ink cannot clear it, and
 /// where the surface is free to move that is still the answer: the IR
@@ -2499,10 +2499,23 @@ pub(crate) mod fit {
         s: &Surface,
         body: &mut dyn FnMut(&mut egui::Ui),
     ) -> (usize, usize, Vec<u8>) {
-        ctx.set_pixels_per_point(SHOT_SCALE);
+        shoot_at(ctx, SHOT_SCALE, window, about, s, body)
+    }
+
+    /// [`shoot`] on a screen of `scale` device pixels to the point, for what is
+    /// drawn to the pixel and has to be looked at on both kinds of screen.
+    pub fn shoot_at(
+        ctx: &egui::Context,
+        scale: f32,
+        window: Vec2,
+        about: &str,
+        s: &Surface,
+        body: &mut dyn FnMut(&mut egui::Ui),
+    ) -> (usize, usize, Vec<u8>) {
+        ctx.set_pixels_per_point(scale);
         let room = Vec2::new(window.x, window.y - crate::shell::CHROME_BAR_H);
-        let w = (room.x * SHOT_SCALE).round() as usize;
-        let h = (room.y * SHOT_SCALE).round() as usize;
+        let w = (room.x * scale).round() as usize;
+        let h = (room.y * scale).round() as usize;
         let screen = Rect::from_min_size(egui::pos2(0.0, 0.0), room);
         let mut atlas: Option<(usize, usize, Vec<f32>)> = None;
         let soak = |d: &egui::TexturesDelta, atlas: &mut Option<(usize, usize, Vec<f32>)>| {
@@ -2562,7 +2575,7 @@ pub(crate) mod fit {
         // The ground first, so a shot of a panel that paints nothing is the
         // panel's own colour rather than black.
         let mut buf = vec![[s.bg.r(), s.bg.g(), s.bg.b()]; w * h];
-        for prim in &ctx.tessellate(out.shapes, SHOT_SCALE) {
+        for prim in &ctx.tessellate(out.shapes, scale) {
             let egui::epaint::Primitive::Mesh(m) = &prim.primitive else {
                 continue;
             };
@@ -2570,7 +2583,7 @@ pub(crate) mod fit {
             // is relied on not to reach the next one, and a picture that let it
             // showed faults the window does not have.
             let clip = prim.clip_rect;
-            let shows = |x: f32, y: f32| clip.contains(egui::pos2(x / SHOT_SCALE, y / SHOT_SCALE));
+            let shows = |x: f32, y: f32| clip.contains(egui::pos2(x / scale, y / scale));
             for tri in m.indices.chunks_exact(3) {
                 // **The tessellator's vertices are in POINTS, and this
                 // buffer is in device pixels.** `Context::tessellate` takes
@@ -2585,7 +2598,7 @@ pub(crate) mod fit {
                     .iter()
                     .map(|&i| {
                         let mut vert = m.vertices[i as usize];
-                        vert.pos = egui::pos2(vert.pos.x * SHOT_SCALE, vert.pos.y * SHOT_SCALE);
+                        vert.pos = egui::pos2(vert.pos.x * scale, vert.pos.y * scale);
                         vert
                     })
                     .collect();
@@ -2603,7 +2616,7 @@ pub(crate) mod fit {
                 // Cut to the shape's own clip, as the card cuts it: a note
                 // past the edge of its lane was drawn over the ruler here
                 // and nowhere else.
-                let clip = prim.clip_rect * SHOT_SCALE;
+                let clip = prim.clip_rect * scale;
                 let py0 = y0.floor().max(clip.top().round()).max(0.0) as usize;
                 let py1 = (y1.ceil().min(clip.bottom().round() - 1.0).min(h as f32 - 1.0) + 1.0).max(0.0) as usize;
                 let px0 = x0.floor().max(clip.left().round()).max(0.0) as usize;

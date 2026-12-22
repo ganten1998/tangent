@@ -46,6 +46,14 @@ mod outpath;
 /// measurement that makes the join mandatory rather than an optimisation.
 #[cfg(feature = "recorder")]
 mod rtwork;
+/// Where the pool's threads sleep: a wait with a limit that keeps an early
+/// wake, and never costs a real-time thread its priority.
+#[cfg(feature = "recorder")]
+mod parker;
+/// Whether a chunk's lanes are worth sharing with the pool, or cost less
+/// than the sharing does.
+#[cfg(feature = "recorder")]
+mod fork_gate;
 /// Six-operator FM, and real DX7 cartridges to feed it. The default patch is
 /// written in the source: no samples, no data, no licence questions.
 #[cfg(feature = "recorder")]
@@ -119,6 +127,14 @@ mod warp;
 /// reason `record` is (docs/RECORDER-PLAN.md §12a).
 #[cfg(feature = "recorder")]
 mod instrument;
+/// What held a late block up: the record the output callback leaves of one,
+/// and the words the log says about it.
+#[cfg(feature = "recorder")]
+mod blockwatch;
+/// The note an editor plays while a hand holds it down: the callback's one
+/// voice for it, heard through the note's own track.
+#[cfg(feature = "recorder")]
+mod held_note;
 /// A device-less bench of the engine's real-time path: what one callback
 /// block costs against its deadline, shape by shape. Tests only.
 #[cfg(all(test, feature = "recorder"))]
@@ -931,12 +947,6 @@ fn main() {
 
     // Everything the logger says from here on is on disk.
     attach_log_file();
-
-    // **After the log is on disk**, so the line it writes is kept, and before
-    // anything opens a device. Off unless `TANGENT_ACTIVITY=1`; see the
-    // function for what it declares and what it deliberately does not.
-    #[cfg(target_os = "macos")]
-    macwin::hold_latency_critical();
 
     if !acquire_single_instance() {
         // **The terminal first**, as the panic hook does. A message box on

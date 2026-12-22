@@ -1293,7 +1293,7 @@ fn pedal_asks(
 
 /// What this file's tests and its shot both dress the panel with.
 #[cfg(test)]
-mod tests_support {
+pub(crate) mod tests_support {
     use super::*;
 
     /// The style a real window wears for these settings: the face the app

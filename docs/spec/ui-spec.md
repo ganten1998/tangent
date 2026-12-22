@@ -346,10 +346,14 @@ Custom key colors replace the defaults everywhere they're referenced, including 
 The Rust app paints every role above, and more, from a named theme
 (`tangent-ui/src/theme.rs`, `factory()`). The list is an index: a saved desk
 persists the theme's position as `palette_choice`, so a theme is replaced in
-its slot and never removed or reordered. Thirty-two ship: rows 0 to 18,
+its slot and never removed or reordered. The number decides only for a set of
+track colours picked by hand: one that follows the theme (`palette_auto`) is
+read as that theme's own, wherever it stands today. Thirty-two ship: rows 0 to 18,
 and thirteen appended on 2026-10-08 as rows 19 to 31. On 2026-12-21 sixteen
 of them (rows 5, 8, 9, 11, 14, 17, 20, 21, 22, 24, 25, 26, 28, 29, 30, 31)
-were replaced in their slots by themes drawn from nature. The page is the
+were replaced in their slots by themes drawn from nature. The next day one of
+the sixteen, Centennial, took its own row 8 back: Stillwater moved from it to
+row 5, and Moorland, which had row 5 for that day, left. The page is the
 light-mode ground and the naturals; the band is the recorder; the desk is
 the insert strips. Every theme passes the sweeps in `every_theme_*` tests
 across tangent-ui, in both modes, before it ships; the designs and the
@@ -357,7 +361,8 @@ gates they answer to are `scripts/palgen.py --themes` and `--redo`. A word
 printed on a role takes its ink from that role and not from the surface
 round it: the mixer's input, folder, bus and click chips are measured on
 the chip. The sixteen track-colour runs of 2026-12-21 also stand 8 dE off
-every lane of their own theme, so an unpainted clip shows on any row.
+every lane of their own theme, so an unpainted clip shows on any row. The
+older runs are frozen and were never asked; Centennial's stand 20 dE off its.
 
 | # | Theme | Page (light) | Band | Desk | Sounds / held | Identity |
 |---|---|---|---|---|---|---|
@@ -366,10 +371,10 @@ every lane of their own theme, so an unpainted clip shows on any row.
 | 2 | Hydra | `#d6e8e4` | `#1d4a4e` | `#1c383c` | `#3fd9b8` / `#e8845c` | the owner's routing TUI, teal depths |
 | 3 | Navi | `#e0f0ff` | `#26426a` | `#192e48` | `#7f9bff` / `#40e8ff` | the owner's graph viewer, night blues |
 | 4 | Mono | `#d8d8d8` | `#3c3c3c` | `#262626` | `#888888` / `#525252` | greys, one red |
-| 5 | Moorland | `#dfe3da` | `#494e40` | `#3a463c` | `#c9b878` / `#9d7f9b` | hills behind hills in fog: grey-green in layers, dry grass, heather |
+| 5 | Stillwater | `#e9e6e2` | `#d4d6dc` | `#3a4b57` | `#35628a` / `#d0a189` | light desk, a snow-capped mountain over a flat grey lake; slate blue and autumn russet |
 | 6 | Reed | `#f3efdc` | `#424c22` | `#262b14` | `#ff8468` / `#cfe0a8` | the reed piano the app models, in avocado |
 | 7 | Sandstone | `#e0cfa8` | `#ded1b2` | `#c3ae82` | `#9a4925` / `#3a4a24` | light desk, sand (the page darkened 2026-09-18) |
-| 8 | Stillwater | `#e9e6e2` | `#d4d6dc` | `#3a4b57` | `#35628a` / `#d0a189` | light desk, a snow-capped mountain over a flat grey lake; slate blue and autumn russet |
+| 8 | Centennial | `#f2f1ee` | `#b6b6bc` | `#d5d5da` | `#6f5515` / `#3f4a55` | light desk, a synthesizer's anniversary edition in silver and gold |
 | 9 | Afterglow | `#ede0e6` | `#4b4867` | `#27304e` | `#f0949c` / `#589cd4` | the sea just after sunset: slate indigo and one coral horizon |
 | 10 | Celadon | `#e2ebe6` | `#c3d4c8` | `#d2dfd5` | `#7e3a6c` / `#1e3c2e` | light desk, the glaze; plum and pine |
 | 11 | Fern | `#dfe4d6` | `#1c3826` | `#27372c` | `#96a374` / `#d8b465` | fronds in deep shade: green leaf, dusty sage, one straw frond |
@@ -398,10 +403,10 @@ Retired by name, bytes kept in the strip table: Carbon (2026-09-02), and
 Studio, Aurora, Blueprint, Porcelain, Dusk, Iris, Nocturne (2026-09-18). A
 saved `theme_name` of any of them falls back to Default.
 
-Retired on 2026-12-21, bytes kept in the strip table: Ochre, Centennial,
-Zinc, Moss, Prism, Phosphor, Paperback, Malachite, Sodium, Lapis, Chartres,
-Overprint, Toffee, Confetti, Lamplight, Ditto. These are not in the menu or in
-the `T` cycle, but the app still knows them (`theme::retired`): a session or a
+Retired on 2026-12-21, bytes kept in the strip table: Ochre, Zinc, Moss,
+Prism, Phosphor, Paperback, Malachite, Sodium, Lapis, Chartres, Overprint,
+Toffee, Confetti, Lamplight, Ditto; and Moorland the day after. These are not
+in the menu or in the `T` cycle, but the app still knows them (`theme::retired`): a session or a
 settings file that names one opens in it. Each is also a theme file in
 `docs/retired-themes`, which puts it back in the menu when copied into the
 `user themes` folder.
@@ -441,6 +446,39 @@ after the tempo knob and TAP. `recorder_panel.rs`, `draw_row`.
 - Under 20 device pixels a side the folder is one shape with a tab, the
   cassette is two holes and no window, and the gear's teeth and the pause bars
   lose their outline.
+- **Under a hand** a button stands in a well, and what shows is the well's lip:
+  one line round the button's own outline, clear of it by 0.07 of the square and
+  0.055 of it wide, each a whole number of device pixels and one at the least.
+  Its lit side stands 2.6:1 off the band and its other side 1.9:1; it is lighter
+  than a dark band and darker than a pale one. The button itself is the resting
+  one, vertex for vertex, so what the row says does not change under a hand.
+- **Held down**, the lip stays, the well inside it falls into shade (1.7:1 under
+  a dark band, 1.42:1 under a pale one), and the button goes down into it by
+  0.05 of the square: its light turns over, it throws no shadow on the band, and
+  its face is 1.25:1 darker, or 1.12:1 where darker is the way to its other
+  state. Pressed and lit is still at least 1.3:1 from resting, and pressed and
+  resting from lit, in every theme; TAP's word keeps its 3.6:1.
+- A touched button's paint has a reach of its own, 0.165 of the square and two
+  and a half device pixels, and it never meets the next button's paint either.
+  Only a window at its narrowest that is then zoomed in lets the two share a
+  third of a pixel, where both are fading out.
+- **What lights is what would take a press.** `TangentApp::band_press` says what
+  a press at a point takes, for the press handler and for the light both, and
+  `band_refuses` which buttons turn a press down (TAP while the tempo is held).
+  So nothing lights under a dialog, a menu, the drum pads or one of the band's
+  own panels; nor while a mouse button is down from a press that began anywhere
+  else, nor with another window of ours over the band. What the host will make
+  of the press is not asked: Play lights while the song rolls and Pause while it
+  is stopped, though there is nothing left for either to do, because a button
+  that lay dead under the hand would look broken.
+- The buttons act on the press, and go down on that frame. A press is shown
+  until the button is let go, wherever the hand has slid to, and for 100 ms at
+  the least; one frame is asked for, at the end of that. It ends by itself when
+  the release goes to somebody else: when the focus is lost (a click that brings
+  the window forward may come before the focus does), with the window, under the
+  cover over a long job, or when the system says that no button is down. A
+  focused button pressed from the keyboard goes down for the same 100 ms.
+- A take's picture and a stream never show the hand.
 
 ### 16.2 The theory band
 

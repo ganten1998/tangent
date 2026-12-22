@@ -256,6 +256,15 @@ impl<const N: usize, const N2: usize> Fir<N, N2> {
         self.z[self.pos + N] = x;
         dot(taps, &self.z[self.pos..])
     }
+    /// **One sample in, and nothing out**: [`Fir::run`] without its sum, for
+    /// a decimator's samples that are thrown away. The line is left exactly
+    /// as `run` leaves it.
+    #[inline]
+    pub(crate) fn push(&mut self, x: f32) {
+        self.pos = if self.pos == 0 { N - 1 } else { self.pos - 1 };
+        self.z[self.pos] = x;
+        self.z[self.pos + N] = x;
+    }
     pub(crate) fn clear(&mut self) {
         self.z = [0.0; N2];
         self.pos = 0;
@@ -319,6 +328,10 @@ pub(crate) fn knee_integral(x: f64, pos: f64, neg: f64) -> f64 {
     ceil * ceil * ln_cosh(x / ceil)
 }
 
+/// The step between two inputs under which their difference quotient is not
+/// to be trusted, and the curve at the midpoint is taken instead.
+const ADAA_SHORT: f64 = 1.0e-6;
+
 /// The clipper, discretized by first-order ADAA (Parker et al., 2016):
 /// output the mean of the CONTINUOUS curve over the inter-sample segment,
 /// `(F(x) − F(x₁)) / (x − x₁)`, instead of the point sample.
@@ -332,12 +345,15 @@ pub(crate) fn knee_integral(x: f64, pos: f64, neg: f64) -> f64 {
 /// are born. In f64: the difference quotient is a subtraction of
 /// near-equal numbers, and the fallback (the curve at the midpoint) takes
 /// over when the segment is too short to divide safely.
+///
+/// [`Drive::process`] spells the same sum out, because it keeps the previous
+/// input's integral from the step before.
 #[inline]
 pub(crate) fn clip_adaa(x: f32, x1: f32, pos: f32, neg: f32) -> f32 {
     let (x, x1) = (f64::from(x), f64::from(x1));
     let (pos, neg) = (f64::from(pos), f64::from(neg));
     let dx = x - x1;
-    let y = if dx.abs() > 1.0e-6 {
+    let y = if dx.abs() > ADAA_SHORT {
         (knee_integral(x, pos, neg) - knee_integral(x1, pos, neg)) / dx
     } else {
         knee(0.5 * (x + x1), pos, neg)
@@ -359,6 +375,13 @@ struct DriveChannel {
     fb_lp: f32,
     /// The clipper's previous input, for the ADAA difference.
     adaa_x1: f32,
+    /// **[`knee_integral`] at `adaa_x1`**, kept from the step that worked it
+    /// out: it is half of what the clipper costs, and the step before has
+    /// just computed it.
+    adaa_f1: f64,
+    /// The ceilings `adaa_f1` was taken at, positive side then negative.
+    /// `None` when it stands for nothing yet: a new channel, a cleared one.
+    adaa_at: Option<(f32, f32)>,
     /// The post-clip DC blocker's low-pass state.
     dc_lp: f32,
     /// The tone control's one-pole state.
@@ -375,6 +398,8 @@ impl DriveChannel {
             hp_lp: 0.0,
             fb_lp: 0.0,
             adaa_x1: 0.0,
+            adaa_f1: 0.0,
+            adaa_at: None,
             dc_lp: 0.0,
             tone_lp: 0.0,
         }
@@ -387,6 +412,7 @@ impl DriveChannel {
         self.hp_lp = 0.0;
         self.fb_lp = 0.0;
         self.adaa_x1 = 0.0;
+        self.adaa_at = None;
         self.dc_lp = 0.0;
         self.tone_lp = 0.0;
     }
@@ -457,6 +483,15 @@ impl Drive {
         } else {
             DRIVE_CLIP_ONE
         };
+        // The kept integral belongs to the ceilings it was taken at, so the
+        // symmetry switch takes it afresh, as a cleared channel does.
+        let (pos, neg) = (f64::from(pos_clip), f64::from(neg_clip));
+        for st in &mut self.ch {
+            if st.adaa_at != Some((pos_clip, neg_clip)) {
+                st.adaa_f1 = knee_integral(f64::from(st.adaa_x1), pos, neg);
+                st.adaa_at = Some((pos_clip, neg_clip));
+            }
+        }
 
         for frame in buf.chunks_exact_mut(channels).take(frames) {
             for (ch, sample) in frame.iter_mut().take(2).enumerate() {
@@ -478,8 +513,24 @@ impl Drive {
                         let hp = s4 - st.hp_lp;
                         st.fb_lp = flush(st.fb_lp + a_fb * (gain * hp - st.fb_lp));
                         let d = st.fb_lp;
-                        let clipped = clip_adaa(d, st.adaa_x1, pos_clip, neg_clip);
+                        // [`clip_adaa`], with its second integral kept
+                        // rather than worked out again. A step too short to
+                        // use it works out the first for nothing: on digital
+                        // silence the pedal takes about 7 percent more than
+                        // it did. Looking first cost a signal that sounds
+                        // about 1 percent, and that is the dear case, so it
+                        // does not look.
+                        let (x, x1) = (f64::from(d), f64::from(st.adaa_x1));
+                        let f = knee_integral(x, pos, neg);
+                        let dx = x - x1;
+                        let mean = if dx.abs() > ADAA_SHORT {
+                            (f - st.adaa_f1) / dx
+                        } else {
+                            knee(0.5 * (x + x1), pos, neg)
+                        };
+                        let clipped = mean as f32;
                         st.adaa_x1 = d;
+                        st.adaa_f1 = f;
                         // The non-inverting "1 +": dry beside the dirt.
                         let mut y = s4 + clipped;
                         // DC out (asymmetric diodes rectify), then tone —
@@ -491,11 +542,18 @@ impl Drive {
 
                         // Decimate: filter at 4×, keep every second sample
                         // into the 2× filter, keep every second of those.
-                        let d4 = st.dn_b.run(&self.taps_b, y);
-                        if q == 1 {
-                            let d2 = st.dn_a.run(&self.taps_a, d4);
-                            if h == 1 {
-                                out = d2;
+                        // The ones not kept only go into the line. Spelled
+                        // with an `else` on purpose: with an early `continue`
+                        // the compiler unrolls the sums into this loop one
+                        // tap at a time, and the saving is gone.
+                        if q == 0 {
+                            st.dn_b.push(y);
+                        } else {
+                            let d4 = st.dn_b.run(&self.taps_b, y);
+                            if h == 0 {
+                                st.dn_a.push(d4);
+                            } else {
+                                out = st.dn_a.run(&self.taps_a, d4);
                             }
                         }
                     }
@@ -610,6 +668,120 @@ mod tests {
             harm += a * a;
         }
         harm.sqrt() / fund
+    }
+
+    /// [`Drive::process`] as it stood before it kept anything: both
+    /// integrals at every step, and every decimator sample worked out.
+    fn as_it_was(it: &mut Drive, buf: &mut [f32], frames: usize, channels: usize, params: &DriveParams) {
+        let level = dial(params.level, 0.71);
+        let sr4 = 4.0 * f64::from(it.sample_rate);
+        let drive = dial(params.drive, 0.35);
+        let rf = f64::from(DRIVE_RF_OHMS.0)
+            + f64::from(DRIVE_RF_OHMS.1 - DRIVE_RF_OHMS.0) * f64::from(drive * drive);
+        let gain = (rf / f64::from(DRIVE_RI_OHMS)) as f32;
+        let onepole = |hz: f64| (1.0 - (-std::f64::consts::TAU * hz / sr4).exp()) as f32;
+        let a_hp = onepole(f64::from(DRIVE_HPF_HZ));
+        let a_fb = onepole(1.0 / (std::f64::consts::TAU * rf * f64::from(DRIVE_CF_FARADS)));
+        let tone_hz = f64::from(DRIVE_TONE_HZ.0)
+            * f64::from(DRIVE_TONE_HZ.1 / DRIVE_TONE_HZ.0).powf(f64::from(dial(params.tone, 0.5)));
+        let a_tone = onepole(tone_hz);
+        let a_dc = onepole(f64::from(DRIVE_DC_HZ));
+        let out_gain = DRIVE_LEVEL_MAX * level * level;
+        let neg_clip = if dial(params.symmetry, 0.0) >= 0.5 { DRIVE_CLIP_TWO } else { DRIVE_CLIP_ONE };
+        for frame in buf.chunks_exact_mut(channels).take(frames) {
+            for (ch, sample) in frame.iter_mut().take(2).enumerate() {
+                let st = &mut it.ch[ch];
+                let x = *sample;
+                let mut out = 0.0_f32;
+                for h in 0..2 {
+                    let s2 = st.up_a.run(&it.taps_a, if h == 0 { 2.0 * x } else { 0.0 });
+                    for q in 0..2 {
+                        let s4 = st.up_b.run(&it.taps_b, if q == 0 { 2.0 * s2 } else { 0.0 });
+                        st.hp_lp = flush(st.hp_lp + a_hp * (s4 - st.hp_lp));
+                        let hp = s4 - st.hp_lp;
+                        st.fb_lp = flush(st.fb_lp + a_fb * (gain * hp - st.fb_lp));
+                        let d = st.fb_lp;
+                        let clipped = clip_adaa(d, st.adaa_x1, DRIVE_CLIP_ONE, neg_clip);
+                        st.adaa_x1 = d;
+                        let mut y = s4 + clipped;
+                        st.dc_lp = flush(st.dc_lp + a_dc * (y - st.dc_lp));
+                        y -= st.dc_lp;
+                        st.tone_lp = flush(st.tone_lp + a_tone * (y - st.tone_lp));
+                        y = st.tone_lp;
+                        let d4 = st.dn_b.run(&it.taps_b, y);
+                        if q == 1 {
+                            let d2 = st.dn_a.run(&it.taps_a, d4);
+                            if h == 1 {
+                                out = d2;
+                            }
+                        }
+                    }
+                }
+                *sample = out * out_gain;
+            }
+        }
+    }
+
+    /// **What the pedal keeps between steps changes nothing it plays**: ten
+    /// seconds against the loop as it was, to the bit, with loud and near
+    /// silent stretches, drive and tone moving, the symmetry switch thrown
+    /// mid-signal and the unit cleared in the middle of a loud one.
+    ///
+    /// Left at the old ceilings when the switch is thrown, the kept integral
+    /// is another curve's, and the first sample after it differs. Left alone
+    /// by `clear`, it is the integral of an input nobody remembers, which
+    /// only an absurdly loud first sample can tell: any other makes a step
+    /// too short to look at it. So the block after the clear is that loud.
+    #[test]
+    fn the_kept_integral_and_the_skipped_sums_change_no_bit() {
+        const FRAMES: usize = 480_000;
+        let mut seed = 0x1234_5678_u32;
+        let mut low = 0.0_f32;
+        let dry: Vec<f32> = (0..FRAMES * 2)
+            .map(|i| {
+                seed ^= seed << 13;
+                seed ^= seed >> 17;
+                seed ^= seed << 5;
+                let white = seed as f32 / u32::MAX as f32 * 2.0 - 1.0;
+                low += 0.3 * (white - low);
+                // A second loud, a second a room's own noise, a second of
+                // nothing at all: the last is where the short step rules.
+                let amp = [0.5, 0.0005, 0.0][i / 96_000 % 3];
+                if i % 2 == 0 { low * amp } else { white * amp }
+            })
+            .collect();
+        let (mut now, mut was) = (dry.clone(), dry);
+        let (mut a, mut b) = (Drive::new(SR), Drive::new(SR));
+        let mut at = 0;
+        for (n, frames) in [256, 64, 511, 1, 100].into_iter().cycle().enumerate() {
+            let frames = frames.min(FRAMES - at);
+            if frames == 0 {
+                break;
+            }
+            let t = at as f32 / FRAMES as f32;
+            let p = DriveParams {
+                drive: t,
+                tone: 1.0 - t,
+                level: 0.71,
+                symmetry: if n / 37 % 2 == 0 { 0.0 } else { 1.0 },
+            };
+            if n == 900 {
+                a.clear();
+                b.clear();
+            }
+            let part = at * 2..(at + frames) * 2;
+            if n == 900 {
+                for v in now[part.clone()].iter_mut().chain(&mut was[part.clone()]) {
+                    *v *= 1_000.0;
+                }
+            }
+            a.process(&mut now[part.clone()], frames, 2, &p);
+            as_it_was(&mut b, &mut was[part.clone()], frames, 2, &p);
+            let same = now[part.clone()].iter().zip(&was[part]).all(|(x, y)| x.to_bits() == y.to_bits());
+            assert!(same, "block {n}, from frame {at}, is not what the pedal played before");
+            at += frames;
+        }
+        assert!(now.iter().any(|v| v.abs() > 0.05), "the pedal played nothing, so nothing was compared");
     }
 
     /// **More drive is more distortion, every step of the dial** — the knee

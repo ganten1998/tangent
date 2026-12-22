@@ -218,6 +218,7 @@ HUES = {
     "Mono":       (0, 130),    # neutral theme keeps the canonical pair
     "Reed":       (10, 100),   # the script's coral, the sage
     "Sandstone":  (12, 104),   # brick and moss, for a warm paper roll
+    "Centennial": (355, 134),  # a flat red and a flat green, like the theme
     "Celadon":    (340, 158),  # plum-red and the glaze's own green
     "Rhodes":     (6, 156),    # red over warm brown, jade back
     "Copper":     (16, 164),   # copper-red against its teal
@@ -228,8 +229,8 @@ HUES = {
     "Urushi":     (8, 150),    # vermilion, and the pine of the scope
     "Kiln":       (16, 150),   # the ember and the ash glaze
     "Woodblock":  (12, 200),   # the seal and the wave
-    # The 2026-12-21 sixteen, in slot order: each skin's own warm and cool.
-    "Moorland":   (350, 140),  # heather pink against the wet green of the hill
+    # The 2026-12-21 skins, in the order they were drawn: each one's own warm
+    # and cool.
     "Stillwater": (14, 208),   # autumn russet and the mountain's blue
     "Afterglow":  (354, 212),  # the coral horizon and the blue under it
     "Fern":       (18, 134),   # a dry frond and a live one
@@ -246,7 +247,8 @@ HUES = {
     "Dune":       (16, 250),   # warm sand and the violet sky
     "Orchid":     (334, 262),  # the lit cloud's pink and its shade
     # A retired theme's pair goes with it, into the file it is kept as
-    # (docs/retired-themes, for the sixteen that left on 2026-12-21).
+    # (docs/retired-themes, for those that left on 2026-12-21 and the day
+    # after).
 }
 
 

@@ -6038,4 +6038,198 @@ mod tests {
         p.sync_input_rows(&rows, &mut e, &st);
         assert_eq!(e.capture_ring_bytes(), 0, "a disarmed pick kept its ring");
     }
+    // ── a note held down in an editor ───────────────────────────────────────
+
+    /// A second of a tone that comes round after a hundred frames, louder on
+    /// the left.
+    fn tone() -> Vec<f32> {
+        let at = |i: usize| (std::f32::consts::TAU * i as f32 / 100.0).sin();
+        (0..RATE as usize).flat_map(|i| [0.4 * at(i), 0.2 * at(i)]).collect()
+    }
+
+    /// **A desk to hold a note on**: row 1 is a voice in the folder on row 0,
+    /// which goes to the bus on row 3; row 4 is another track. Every fader and
+    /// pan on the way is somewhere of its own, and row 1 has a trim in its
+    /// rack, turned down.
+    struct HeldDesk {
+        e: Engine,
+        voice: LaneAt,
+        other: LaneAt,
+        press: u32,
+        /// How often the song has been put back to its start.
+        locates: u64,
+    }
+
+    impl HeldDesk {
+        fn new(edit: impl FnOnce(&mut Settings)) -> Self {
+            let mut s = blank();
+            kind(&mut s, &[0, 1, 4], ChannelKind::Audio);
+            kind(&mut s, &[3], ChannelKind::Bus);
+            s.rows[0].folder = true;
+            s.rows[1].in_folder = true;
+            s.routes.add(Route::new(row(&s, 0), Target::Node(row(&s, 3))));
+            (s.rows[0].gain, s.rows[1].gain, s.rows[3].gain, s.rows[1].pan) = (0.7, 0.8, 0.9, 0.3);
+            edit(&mut s);
+            let first = SeatBay::new(row(&s, 1), Rack::Chain(0), 0);
+            s.plugins.insert(first, TRIM_PATH.to_owned());
+            let app = app_with(s);
+            let mut e = Engine::offline(RATE, Timebase::new()).expect("an offline engine");
+            let mut b = Bridge::new();
+            b.sync(&app, &mut e);
+            let voice = b.lane(1).expect("the voice's lane");
+            let rack = b.engine_bay(first).expect("its first bay");
+            let down = dialled(TRIM_PATH, &[(0, 0.3)]);
+            e.load_insert_at(rack.0, rack.1, Some(Path::new(TRIM_PATH)), Some(&down)).expect("the trim").expect("its bay");
+            let mut desk = Self { e, voice, other: b.lane(4).expect("the other lane"), press: 0, locates: 0 };
+            desk.hear(0.2);
+            desk
+        }
+
+        fn note(&self, press: u32) -> Arc<crate::held_note::HeldNote> {
+            let sound = tangent_melody::sustain::Held { samples: tone(), wrap: RATE as usize / 2 };
+            Arc::new(crate::held_note::HeldNote { hold: press, slot: self.voice.slot.0 as usize, gen: self.voice.gen, sound })
+        }
+
+        fn press(&mut self, press: u32) {
+            self.press = press;
+            self.e.hold(press);
+            assert!(self.e.hold_note(self.note(press)).is_ok(), "no room for a note");
+        }
+
+        /// The loudest of either side over the second half of `s` seconds.
+        fn hear(&mut self, s: f64) -> [f32; 2] {
+            let mut out = vec![0.0f32; 512 * 2];
+            let blocks = (s * f64::from(RATE) / 512.0).ceil() as usize;
+            let mut most = [0.0f32; 2];
+            for i in 0..blocks {
+                self.e.hold(self.press);
+                out.fill(0.0);
+                self.e.render_offline(&mut out);
+                for f in out.chunks_exact(2).filter(|_| i * 2 >= blocks) {
+                    most = [most[0].max(f[0].abs()), most[1].max(f[1].abs())];
+                }
+            }
+            most
+        }
+
+        /// What the same sound comes to as a clip on the lane at `at`.
+        fn clip(&mut self, at: LaneAt) -> [f32; 2] {
+            let clip = Arc::new(tangent_record::decode::Clip { samples: tone(), rate: RATE, source: PathBuf::from("tone.wav") });
+            let placed = Placed { clip, strip: 0, start: 0, offset: 0, len: u64::from(RATE), fade_in: 0, fade_out: 0, gain: 1.0 };
+            self.e.set_clips_slotted(vec![SlotPlaced { slot: at.slot, gen: at.gen, placed }]);
+            self.locates += 1;
+            self.e.set_transport(self.locates, 0);
+            self.e.set_rolling(true);
+            let heard = self.hear(0.8);
+            self.e.set_rolling(false);
+            self.e.set_clips_slotted(Vec::new());
+            self.hear(0.5);
+            heard
+        }
+    }
+
+    /// Out: a mute is a ramp down, and what is left of it is not nothing.
+    fn silent(level: [f32; 2]) -> bool {
+        level.iter().all(|l| *l < 1.0e-9)
+    }
+
+    fn alike(a: [f32; 2], b: [f32; 2]) -> bool {
+        a.iter().zip(b).all(|(a, b)| (a - b).abs() < 0.01 * b.max(1.0e-3))
+    }
+
+    /// **A held note is heard as a clip on its track is**: through the rack,
+    /// the fader and the pan, the folder and the bus, to within a hundredth.
+    /// It lasts for as long as it is held, and when it is let go the desk is
+    /// silent.
+    ///
+    /// Revert check, performed: with the note not added in `render_lane` there
+    /// is silence where the clip is at 0.049.
+    #[test]
+    fn a_held_note_is_heard_as_a_clip_on_its_track_is() {
+        let mut d = HeldDesk::new(|_| {});
+        let clip = d.clip(d.voice);
+        assert!(clip[0] > 0.02 && clip[0] < 0.3 && clip[0] != clip[1], "the desk between does nothing: {clip:?}");
+        // Long enough for the whole desk to have gone to rest.
+        assert_eq!(d.hear(8.0), [0.0; 2]);
+        d.press(1);
+        let held = d.hear(0.6);
+        assert!(alike(held, clip), "held it is {held:?}, and as a clip {clip:?}");
+        assert_eq!(d.e.held_sounds(), 1);
+        let long = d.hear(10.0);
+        assert!(alike(long, clip), "ten seconds on it is {long:?}");
+        d.press = 0;
+        assert_eq!(d.hear(0.1), [0.0; 2], "it went on after it was let go");
+        assert_eq!(d.e.held_sounds(), 0);
+    }
+
+    /// **It is heard whatever the mutes and the solos say**, at the level it
+    /// has without them, and only for as long as it is held: the strip's own
+    /// clip is as silent after it as before.
+    ///
+    /// Revert check, performed: without `open_for_held` every case is silent;
+    /// with the lane opened and not what it goes through, the folder's and
+    /// the bus's are.
+    #[test]
+    fn a_held_note_is_heard_past_the_mutes_and_the_solos() {
+        let plain = {
+            let mut d = HeldDesk::new(|_| {});
+            d.press(1);
+            d.hear(0.6)
+        };
+        type Edit = fn(&mut Settings);
+        let cases: [(&str, Edit); 5] = [
+            ("muted", |s| s.rows[1].mute = true),
+            ("its folder muted", |s| s.rows[0].mute = true),
+            ("the bus muted", |s| s.rows[3].mute = true),
+            ("another track soloed", |s| s.rows[4].solo = true),
+            ("muted, and another soloed", |s| (s.rows[1].mute, s.rows[4].solo) = (true, true)),
+        ];
+        for (what, edit) in cases {
+            let mut d = HeldDesk::new(edit);
+            assert!(silent(d.clip(d.voice)), "{what}: the strip is not out, so nothing is proved");
+            d.press(1);
+            let held = d.hear(0.6);
+            assert!(alike(held, plain), "{what}: {held:?} and not {plain:?}");
+            d.press = 0;
+            d.hear(0.1);
+            assert!(silent(d.clip(d.voice)), "{what}: the strip stayed open");
+        }
+    }
+
+    /// **Nothing is heard of it while the song rolls or a take is written**,
+    /// and what a roll or a take has ended does not come back when they stop.
+    /// The other track plays on by itself.
+    ///
+    /// Revert check, performed: with `run_held` asked nothing but the press
+    /// the note is heard over the song, and in the take.
+    #[test]
+    fn a_held_note_is_not_heard_over_the_song_nor_in_a_take() {
+        let mut d = HeldDesk::new(|_| {});
+        let alone = d.clip(d.other);
+        assert!(alone[0] > 0.05);
+        d.press(1);
+        assert!(d.hear(0.3)[0] > 0.02);
+        assert!(alike(d.clip(d.other), alone), "the note is in the song");
+        assert_eq!(d.hear(0.3), [0.0; 2], "it came back when the song stopped");
+        d.press(2);
+        assert!(d.hear(0.3)[0] > 0.02, "and the next press is a new note");
+        d.e.set_capturing(&[PickId(0)]);
+        assert_eq!(d.hear(0.3), [0.0; 2], "it is heard in a take");
+        d.press(3);
+        assert_eq!(d.hear(0.3), [0.0; 2], "a press in a take is heard");
+        d.e.set_capturing(&[]);
+        assert_eq!(d.e.held_sounds(), 0);
+    }
+
+    /// **No offline build is handed a held note.** The export, the freeze and
+    /// the probe have engines of their own, made by this file and furnished by
+    /// it: none of its lines names either door.
+    #[test]
+    fn no_offline_build_is_handed_a_held_note() {
+        let src = include_str!("engine_bridge.rs");
+        let src = &src[..src.find("#[cfg(test)]\nmod tests {").expect("the tests module")];
+        // The lanes a take is written on are held too, by the picks' own word.
+        let src = src.replace("self.picks.hold(", "");
+        assert!(!src.contains("hold_note") && !src.contains(".hold("), "a builder holds a note");
+    }
 }

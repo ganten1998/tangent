@@ -510,17 +510,17 @@ impl Theme {
 /// **Thirty-two, and they are a spread rather than variations on one idea.**
 /// Three are the owner's own applications' palettes (Valentine, Hydra,
 /// Navi), kept faithful to what those apps look like rather than
-/// approximated; three are instrument panels the app has some claim to
-/// (Rhodes, Silverface, Reed); nine are materials, weather and light
-/// (sandstone, a glaze, copper, a storm, an amber screen, a lacquer box, a
-/// kiln, a woodblock print, plain grey); and **sixteen are places outdoors**
-/// (2026-12-21), the owner's "nature inspired tried and true palettes",
-/// "distinct, but homey and cozy": Moorland, Stillwater, Afterglow, Fern,
+/// approximated; four are instrument panels the app has some claim to
+/// (Centennial, Rhodes, Silverface, Reed); nine are materials, weather and
+/// light (sandstone, a glaze, copper, a storm, an amber screen, a lacquer
+/// box, a kiln, a woodblock print, plain grey); and **fifteen are places
+/// outdoors** (2026-12-21), the owner's "nature inspired tried and true
+/// palettes", "distinct, but homey and cozy": Stillwater, Afterglow, Fern,
 /// Causeway, Pinewood, Ember, Salvia, Nebula, Daybreak, Fittonia, Squall,
 /// Lichen, Meltwater, Dune and Orchid. Each of those names below what every
 /// main colour IS where it was found.
 ///
-/// Five desks are light (Sandstone, Stillwater, Celadon, Squall,
+/// Six desks are light (Stillwater, Sandstone, Centennial, Celadon, Squall,
 /// Meltwater); two carry their ground dark (Amber, Urushi), which is the
 /// set the piano lifts the sharps of; the others are a pale page over a
 /// dark desk. There is no mid-tone desk: one was tried on 2026-09-18 and
@@ -534,8 +534,10 @@ impl Theme {
 /// Blueprint, Porcelain, Dusk, Iris, Nocturne) and the 2026-12-21 one for
 /// sixteen; their names are gone from here, their palette bytes stay in
 /// `STRIP_COLORS`, and the slot's row in `PALETTES` points at the
-/// replacement's appended run. The sixteen are still themes, though: see
-/// [`retired`].
+/// replacement's appended run. One of the sixteen, Centennial, came back to
+/// its own row 8 the next day, for every song that means Centennial by that
+/// number: Stillwater moved from it to 5, and Moorland left 5. The sixteen
+/// that are out are still themes, though: see [`retired`].
 pub fn factory() -> Vec<Theme> {
     vec![
         Theme::factory_default(),
@@ -704,40 +706,42 @@ pub fn factory() -> Vec<Theme> {
             channel_palette: Some(4),
             dark: dark_of(&[("background", (0x14, 0x14, 0x14))]),
         },
-        // ── Moorland: hills behind hills in fog. Every surface is one layer of
-        // the same grey-green, and they darken as they come nearer: the band is
-        // the fog between the hills, the strips the middle hill, the wells the
-        // near one, and the dark page the ground underfoot. The knobs are the
-        // pale top of the fog and the readouts the first stars over it. The
-        // pressed key is the dry moor grass with the light on it. A held key
-        // and the pitch dial are heather, as grey as the fog and exactly across
-        // the wheel from it, because a moor wants one thing in flower.
+        // ── Stillwater: a snow-capped mountain over a flat grey lake. The band
+        // is the sky and the water, which are the same pale grey with the cold
+        // still in it, and the page is the snow. The pressed key is the
+        // mountain itself, a slate blue; the strips are its lower slopes in
+        // haze and the wells the dark hill in front. The knobs are the autumn
+        // hillside, lifted from almost black until the russet shows, and a held
+        // key is the peach-grey of the cloud bank. The pitch dial is the deep
+        // blue at the mountain's foot. A light desk, and the wintry one:
+        // Centennial is silver with gold on it, Celadon is green, Squall is warm
+        // and Meltwater is plainly blue.
         Theme {
-            name: "Moorland".to_owned(),
-            background: c(0xdf, 0xe3, 0xda),
-            white_key: c(0xdf, 0xe3, 0xda),
-            black_key: c(0x16, 0x1b, 0x18),
-            key_active: c(0xc9, 0xb8, 0x78),
-            sustain: c(0x9d, 0x7f, 0x9b),
-            key_separator: c(0x4a, 0x59, 0x4e),
-            text: c(0xe6, 0xe8, 0xdc),
-            theory_line: c(0x6b, 0x77, 0x6b),
-            interval_text: c(0xd0, 0xe2, 0xc7),
-            recorder_bg: c(0x49, 0x4e, 0x40),
-            fx_knob: c(0xb5, 0xbe, 0xb0),
-            master_knob: c(0xf2, 0xa0, 0x8c),
-            varispeed: c(0x8b, 0x6d, 0x8a),
-            meter_bg: c(0x18, 0x20, 0x1c),
-            scope_draw: c(0xd4, 0xc4, 0x8c),
-            fx_strip: c(0x3a, 0x46, 0x3c),
-            input_chip: c(0x8a, 0x7a, 0x90),
-            fretboard: c(0x17, 0x1c, 0x19),
-            string: c(0x98, 0xa2, 0x94),
+            name: "Stillwater".to_owned(),
+            background: c(0xe9, 0xe6, 0xe2),
+            white_key: c(0xe9, 0xe6, 0xe2),
+            black_key: c(0x13, 0x1b, 0x24),
+            key_active: c(0x35, 0x62, 0x8a),
+            sustain: c(0xd0, 0xa1, 0x89),
+            key_separator: c(0xa9, 0xaa, 0xaa),
+            text: c(0x1c, 0x25, 0x2d),
+            theory_line: c(0x8d, 0x94, 0x99),
+            interval_text: c(0x35, 0x62, 0x8a),
+            recorder_bg: c(0xd4, 0xd6, 0xdc),
+            fx_knob: c(0x78, 0x49, 0x36),
+            master_knob: c(0xa3, 0x3a, 0x34),
+            varispeed: c(0x27, 0x4d, 0x69),
+            meter_bg: c(0x1c, 0x28, 0x33),
+            scope_draw: c(0xa3, 0xc9, 0xde),
+            fx_strip: c(0x3a, 0x4b, 0x57),
+            input_chip: c(0x70, 0x95, 0xac),
+            fretboard: c(0x31, 0x41, 0x4e),
+            string: c(0xc6, 0xc4, 0xc4),
             // velgen.py's solver against this theme's own roll.
-            velocity_loud: c(0xff, 0x70, 0x88),
-            velocity_quiet: c(0x2b, 0xb5, 0x59),
+            velocity_loud: c(0xff, 0x91, 0x70),
+            velocity_quiet: c(0x57, 0xb0, 0xff),
             channel_palette: Some(5),
-            dark: dark_of(&[("background", (0x16, 0x1b, 0x18))]),
+            dark: dark_of(&[("background", (0x13, 0x1b, 0x24))]),
         },
         // ── Reed: the reed electric piano this app models (keys/reed.rs), in
         // the avocado the 200 wore. Aurora's slot (retired 2026-09-18). An
@@ -818,41 +822,47 @@ pub fn factory() -> Vec<Theme> {
             channel_palette: Some(7),
             dark: dark_of(&[("background", (0x2b, 0x24, 0x1d))]),
         },
-        // ── Stillwater: a snow-capped mountain over a flat grey lake. The band
-        // is the sky and the water, which are the same pale grey with the cold
-        // still in it, and the page is the snow. The pressed key is the
-        // mountain itself, a slate blue; the strips are its lower slopes in
-        // haze and the wells the dark hill in front. The knobs are the autumn
-        // hillside, lifted from almost black until the russet shows, and a held
-        // key is the peach-grey of the cloud bank. The pitch dial is the deep
-        // blue at the mountain's foot. A light desk, and the neutral one:
-        // Celadon is green, Squall is warm and Meltwater is plainly blue.
+        // ── Centennial: a synthesizer's anniversary edition of 1987, brushed
+        // silver with gold legends and black cheeks. The gold is an ACCENT and
+        // never the text: it is beautiful at 3:1 on silver and unreadable as a
+        // paragraph. Slate blue on the input chip is the one cool note, as it
+        // is on the instrument.
+        //
+        // **A darker band, at the owner's word (2026-09-18): "make the
+        // recorder colour slightly darker grey."** #c2c2c8 to #b6b6bc, about
+        // seven percent, and the gold marks deepened one step (#785c17 to
+        // #6f5515, #7d5f18 to #725716) so they keep 3:1 on it; the master
+        // clears as it was.
+        //
+        // **It left on 2026-12-21 and was back the next day, in its own row
+        // and to the byte.** The owner: "put the old centennial back in the
+        // selection - that was one of the best themes". Stillwater, which had
+        // taken the row, moved to 5.
         Theme {
-            name: "Stillwater".to_owned(),
-            background: c(0xe9, 0xe6, 0xe2),
-            white_key: c(0xe9, 0xe6, 0xe2),
-            black_key: c(0x13, 0x1b, 0x24),
-            key_active: c(0x35, 0x62, 0x8a),
-            sustain: c(0xd0, 0xa1, 0x89),
-            key_separator: c(0xa9, 0xaa, 0xaa),
-            text: c(0x1c, 0x25, 0x2d),
-            theory_line: c(0x8d, 0x94, 0x99),
-            interval_text: c(0x35, 0x62, 0x8a),
-            recorder_bg: c(0xd4, 0xd6, 0xdc),
-            fx_knob: c(0x78, 0x49, 0x36),
-            master_knob: c(0xa3, 0x3a, 0x34),
-            varispeed: c(0x27, 0x4d, 0x69),
-            meter_bg: c(0x1c, 0x28, 0x33),
-            scope_draw: c(0xa3, 0xc9, 0xde),
-            fx_strip: c(0x3a, 0x4b, 0x57),
-            input_chip: c(0x70, 0x95, 0xac),
-            fretboard: c(0x31, 0x41, 0x4e),
-            string: c(0xc6, 0xc4, 0xc4),
-            // velgen.py's solver against this theme's own roll.
-            velocity_loud: c(0xff, 0x91, 0x70),
-            velocity_quiet: c(0x57, 0xb0, 0xff),
+            name: "Centennial".to_owned(),
+            background: c(0xf2, 0xf1, 0xee),
+            white_key: c(0xf2, 0xf1, 0xee),
+            black_key: c(0x26, 0x26, 0x2a),
+            key_active: c(0x6f, 0x55, 0x15),
+            sustain: c(0x3f, 0x4a, 0x55),
+            key_separator: c(0x9a, 0x9a, 0xa0),
+            text: c(0x1f, 0x1f, 0x23),
+            theory_line: c(0x8e, 0x8e, 0x96),
+            interval_text: c(0x6f, 0x57, 0x14),
+            recorder_bg: c(0xb6, 0xb6, 0xbc),
+            fx_knob: c(0x72, 0x57, 0x16),
+            master_knob: c(0x9c, 0x32, 0x26),
+            varispeed: c(0x35, 0x50, 0x6e),
+            meter_bg: c(0x2a, 0x2a, 0x2e),
+            scope_draw: c(0xd8, 0xb4, 0x5a),
+            fx_strip: c(0xd5, 0xd5, 0xda),
+            input_chip: c(0x5d, 0x6b, 0x78),
+            fretboard: c(0x3a, 0x3a, 0x40),
+            string: c(0xc9, 0xc9, 0xcf),
+            velocity_loud: c(0xff, 0xa3, 0xab),
+            velocity_quiet: c(0x47, 0xd0, 0x67),
             channel_palette: Some(8),
-            dark: dark_of(&[("background", (0x13, 0x1b, 0x24))]),
+            dark: dark_of(&[("background", (0x26, 0x26, 0x2a))]),
         },
         // ── Afterglow: the sea a few minutes after sunset. The band is the sky
         // halfway up, a greyed slate indigo a step toward the rose so it stands
@@ -1775,13 +1785,14 @@ pub fn by_name(name: &str) -> Option<Theme> {
         .or_else(|| retired().into_iter().find(|t| t.name == name))
 }
 
-/// The files in `docs/retired-themes`, in the slot order the themes had.
+/// The files in `docs/retired-themes`, in the slot order the themes had
+/// (Ochre and Moorland both had row 5, one after the other).
 ///
 /// Each was written by [`Theme::to_json`] from the table in [`factory`] on
 /// the day before it left it.
 const RETIRED: [&str; 16] = [
     include_str!("../../docs/retired-themes/Ochre.json"),
-    include_str!("../../docs/retired-themes/Centennial.json"),
+    include_str!("../../docs/retired-themes/Moorland.json"),
     include_str!("../../docs/retired-themes/Zinc.json"),
     include_str!("../../docs/retired-themes/Moss.json"),
     include_str!("../../docs/retired-themes/Prism.json"),
@@ -1798,8 +1809,9 @@ const RETIRED: [&str; 16] = [
     include_str!("../../docs/retired-themes/Ditto.json"),
 ];
 
-/// The sixteen themes that left the menu on 2026-12-21, still worn by
-/// anybody who was wearing one.
+/// The sixteen themes that left the menu on 2026-12-21 and the day after
+/// (Moorland, when Centennial came back), still worn by anybody who was
+/// wearing one.
 ///
 /// **A session carries its theme's NAME and nothing else**
 /// (`arrangement::Look`), and the app opens a session every time it starts.
@@ -1895,8 +1907,8 @@ pub const EXAMPLE: &str = r##"{
   "_comment5": "channels, the click and the master wear. A number, not a colour,",
   "_comment6": "one palette per factory theme, in the menu's order:",
   "_comment7": "0 Default     1 Valentine   2 Hydra       3 Navi",
-  "_comment8": "4 Mono        5 Moorland    6 Reed        7 Sandstone",
-  "_comment9": "8 Stillwater  9 Afterglow   10 Celadon    11 Fern",
+  "_comment8": "4 Mono        5 Stillwater  6 Reed        7 Sandstone",
+  "_comment9": "8 Centennial  9 Afterglow   10 Celadon    11 Fern",
   "_comment10": "12 Rhodes     13 Copper     14 Causeway   15 Storm",
   "_comment10b": "16 Amber      17 Pinewood   18 Silverface 19 Urushi",
   "_comment10c": "20 Ember      21 Salvia     22 Nebula     23 Kiln",
@@ -1931,9 +1943,10 @@ mod tests {
         let f = factory();
         // Thirty-two since the 2026-10-08 batch appended thirteen after
         // Silverface; the 2026-12-21 sixteen each took a slot that was
-        // already there. A count that moves is a slot that moved or a theme
-        // that went missing, and `palette_choice` is saved by slot, so the
-        // number is pinned rather than read off the list.
+        // already there, and Centennial took its own back the next day. A
+        // count that moves is a slot that moved or a theme that went missing,
+        // and `palette_choice` is saved by slot, so the number is pinned
+        // rather than read off the list.
         assert_eq!(f.len(), 32, "a theme was added or lost, not replaced in its slot");
         assert_eq!(f[0].name, "Default");
         // **Default RESTORES rather than declining to speak.** A theme that
@@ -1961,17 +1974,17 @@ mod tests {
         assert_eq!(names.len(), before, "duplicate theme name");
     }
 
-    /// **The sixteen that left the menu on 2026-12-21, as they were.** The
-    /// slot, the dark ground, then every role in `ROLES` order, copied out of
-    /// `factory()`'s own source the day before they left it. The files are
-    /// what a person drops back in; this is what they are held to.
+    /// **The sixteen that left the menu on 2026-12-21 and the day after, as
+    /// they were.** The slot, the dark ground, then every role in `ROLES`
+    /// order, copied out of `factory()`'s own source before they left it. The
+    /// files are what a person drops back in; this is what they are held to.
     const RETIRED_AS_SHIPPED: [(&str, i64, &str, &str); 16] = [
         ("Ochre", 5, "1e1a12", "f1ede2 f1ede2 1e1a12 8ab0d8 2e3a7a 8a7030 f4ecd6 \
              a89460 f0d080 5a4111 ecdcb0 ff7a6a 8ab0d8 241c0e \
              f0b830 4a3510 8ab0d8 241c0e c8b070 fe7d3d 709ffe"),
-        ("Centennial", 8, "26262a", "f2f1ee f2f1ee 26262a 6f5515 3f4a55 9a9aa0 1f1f23 \
-             8e8e96 6f5714 b6b6bc 725716 9c3226 35506e 2a2a2e \
-             d8b45a d5d5da 5d6b78 3a3a40 c9c9cf ffa3ab 47d067"),
+        ("Moorland", 5, "161b18", "dfe3da dfe3da 161b18 c9b878 9d7f9b 4a594e e6e8dc \
+             6b776b d0e2c7 494e40 b5beb0 f2a08c 8b6d8a 18201c \
+             d4c48c 3a463c 8a7a90 171c19 98a294 ff7088 2bb559"),
         ("Zinc", 9, "1a1622", "e8e4ee e8e4ee 1a1622 b9a8e0 b08430 4a4060 e8e4ee \
              6a5f80 c9b8e8 332a45 bfb0e0 ff5a6a 78c8d8 1a1622 \
              cbb8f0 282036 8f7fb8 1a1622 a09ab0 ff7088 19b394"),
@@ -2015,6 +2028,41 @@ mod tests {
              b8b0bc 6a2a7a 451f59 e8d0f0 ff6a50 a8e0d8 1e0a26 \
              c0a8ff 36164a 9a7cff 1e0a26 b8a0c0 ff579d 1f9ede"),
     ];
+
+    /// **Centennial is the theme that left, to the byte, in the row it left.**
+    /// It was out of the menu for a day (2026-12-21) and the owner asked for
+    /// "the old centennial", so this holds the row to the roles its file had
+    /// and its tracks to the run every older song painted them with: row 8,
+    /// the blocks at 164, 308, 434 and 586. Stillwater, which had the row
+    /// that day, keeps its own run in row 5.
+    ///
+    /// Revert check: with the two rows as they were on 2026-12-21, row 8 is
+    /// Stillwater and the first assertion says so.
+    #[test]
+    fn centennial_is_back_in_its_own_row_as_it_was() {
+        const AS_IT_WAS: &str = "f2f1ee f2f1ee 26262a 6f5515 3f4a55 9a9aa0 1f1f23 \
+             8e8e96 6f5714 b6b6bc 725716 9c3226 35506e 2a2a2e \
+             d8b45a d5d5da 5d6b78 3a3a40 c9c9cf ffa3ab 47d067";
+        let all = factory();
+        let t = &all[8];
+        assert_eq!(t.name, "Centennial", "row 8 is somebody else");
+        assert_eq!(t.channel_palette, Some(8));
+        let want: Vec<&str> = AS_IT_WAS.split_whitespace().collect();
+        assert_eq!(want.len(), ROLES.len());
+        for (role, hex) in ROLES.iter().zip(want) {
+            assert_eq!(t.role(role).map(|c| c.to_hex()), Some(format!("#{hex}")), "another {role}");
+        }
+        assert_eq!(t.dark.len(), 1, "it names more for dark mode than its ground");
+        assert_eq!(t.dark["background"].to_hex(), "#26262a");
+        let blocks = |i: usize| {
+            let p = &crate::mixer_panel::PALETTES[i];
+            (p.name, p.base, p.master_at, p.ext, p.ext2)
+        };
+        assert_eq!(blocks(8), ("Centennial", 164, 308, 434, 586));
+        assert_eq!(all[5].name, "Stillwater");
+        assert_eq!(all[5].channel_palette, Some(5));
+        assert_eq!(blocks(5), ("Stillwater", 1422, 1439, 1440, 1448));
+    }
 
     /// **A retired theme's file is the theme, to the byte.** Each of the
     /// sixteen files in `docs/retired-themes` reads back as every role the

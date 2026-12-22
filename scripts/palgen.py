@@ -830,7 +830,7 @@ REDO = [
     # answer stands 7 dE off every live master, not only the 6 the gate asks.
     ("Moorland", 5, [("bracken", 31, 0.42), ("hill", 147, 0.36), ("heather", 307, 0.28), ("fog", 109, 0.17),
                      ("far", 167, 0.28), ("hill", 147, 0.36), ("heather", 307, 0.28), ("fog", 109, 0.17)], (215, 0.26), 26),
-    ("Stillwater", 8, [("mountain", 212, 0.62), ("lake", 190, 0.50), ("russet", 16, 0.51), ("cloud", 30, 0.24),
+    ("Stillwater", 5, [("mountain", 212, 0.62), ("lake", 190, 0.50), ("russet", 16, 0.51), ("cloud", 30, 0.24),
                        ("mountain", 212, 0.62), ("hill", 243, 0.36), ("russet", 16, 0.51), ("cloud", 30, 0.24)], (163, 0.26), 8),
     ("Afterglow", 9, [("coral", 352, 0.53), ("sea", 214, 0.57), ("lilac", 267, 0.37), ("dusk", 231, 0.42)], (230, 0.12), 340),
     ("Fern", 11, [("straw", 49, 0.58), ("sage", 95, 0.32), ("shade", 175, 0.40), ("frond", 143, 0.42),
@@ -1525,19 +1525,28 @@ ALL_RUNS = {**SHIPPED, **DARK_RUNS, **APPENDED_RUNS}
 # Silverface (see REDO below) and the slot's Palette row points there.
 #
 # The 2026-12-21 batch did the same for sixteen more. `RETIRED_ON` keeps the
-# two days apart, because a run's master was chosen against the masters that
+# days apart, because a run's master was chosen against the masters that
 # were live on ITS day: `redo_report` has to ask the old question to get the
 # old answer.
+#
+# A day after that one of the sixteen came back. The owner: "put the old
+# centennial back in the selection - that was one of the best themes".
+# Centennial has row 8 again, its own, and its run was never touched;
+# Stillwater, which had taken the row, moved to 5, and Moorland, which had 5,
+# left. So `RETIRED_ON` says who LEFT on a day and `RETURNED` who came back.
 RETIRED_ON = {
     "2026-09-18": {"Carbon", "Studio", "Aurora", "Blueprint", "Porcelain", "Dusk", "Iris", "Nocturne"},
     "2026-12-21": {
         "Ochre", "Centennial", "Zinc", "Moss", "Prism", "Phosphor", "Paperback", "Malachite",
         "Sodium", "Lapis", "Chartres", "Overprint", "Toffee", "Confetti", "Lamplight", "Ditto",
     },
+    "2026-12-22": {"Moorland"},
 }
-RETIRED = set().union(*RETIRED_ON.values())
-# The runs that arrived on the second of those days, by name: the menu's
-# sixteen newest, and the only ones designed against today's masters.
+RETURNED = {"Centennial"}
+RETIRED = set().union(*RETIRED_ON.values()) - RETURNED
+# The runs that arrived on the second of those days, by name and in the order
+# they were appended: the sixteen newest, fifteen of them in the menu, and the
+# only ones designed against their own lanes.
 NATURE = [
     "Moorland", "Stillwater", "Afterglow", "Fern", "Causeway", "Pinewood", "Ember", "Salvia",
     "Nebula", "Daybreak", "Fittonia", "Squall", "Lichen", "Meltwater", "Dune", "Orchid",
@@ -1569,8 +1578,8 @@ TABLE_LEN = TABLE_LEN_SILVERFACE + 34 * len(REDO)
 # more -- a replaced slot points past the runs that follow it -- so it is
 # written down once and `--check` holds the Rust to it.
 MENU = [
-    "Default", "Valentine", "Hydra", "Navi", "Mono", "Moorland", "Reed",
-    "Sandstone", "Stillwater", "Afterglow", "Celadon", "Fern", "Rhodes", "Copper",
+    "Default", "Valentine", "Hydra", "Navi", "Mono", "Stillwater", "Reed",
+    "Sandstone", "Centennial", "Afterglow", "Celadon", "Fern", "Rhodes", "Copper",
     "Causeway", "Storm", "Amber", "Pinewood", "Silverface",
     # The 2026-10-08 batch, appended in slot order (19..31).
     "Urushi", "Ember", "Salvia", "Nebula", "Kiln", "Daybreak", "Fittonia",
@@ -2252,9 +2261,15 @@ def redo_report():
         name = spec[0]
         # The menu as it stood on this run's day. An older run is asked its
         # own question (every master live before the 2026-12-21 sixteen,
-        # those it was retired beside included); a new one is asked today's.
+        # those it was retired beside included), and one of the sixteen that
+        # day's: neither Centennial, which was out of the menu, nor any
+        # nature run appended after it. What `check` asks is today's.
         if name in NATURE:
-            day = [(n, m) for n, m in live_master_items() if n not in NATURE or NATURE.index(n) < NATURE.index(name)]
+            gone = RETIRED_ON["2026-09-18"] | RETIRED_ON["2026-12-21"]
+            day = [
+                (n, p["master"]) for n, p in ALL_RUNS.items()
+                if n not in gone and (n not in NATURE or NATURE.index(n) < NATURE.index(name))
+            ]
         else:
             day = [
                 (n, p["master"]) for n, p in ALL_RUNS.items()
@@ -2264,7 +2279,7 @@ def redo_report():
         others += [m for n, m in day if n in REDO_PINS and n != name]
         # The older runs are frozen and were never asked about their lanes:
         # eleven of the sixteen staying ones have a strip nearer than this.
-        grounds = lane_grounds(NATURE_THEMES[name]) if name in NATURE else None
+        grounds = lane_grounds({**NATURE_THEMES, **LEFT_THEMES}[name]) if name in NATURE else None
         fresh = design_redo(spec, others, grounds)
         errs = desk_errors(fresh, others, grounds)
         pin = REDO_PINS.get(name)
@@ -2698,9 +2713,14 @@ DESIGNED_THEMES = {
 # mark that clears 3:1 on the old band was re-measured on the new one: the
 # fx knob deepened a step, the scope trace with it.
 #
-# The third retuned was Centennial, and four of the seven that replaced have
-# been replaced in their turn (Ochre, Zinc, Prism on 2026-12-21, Pewter the
-# day it was drawn); Reed, Celadon, Storm and Amber are the ones still here.
+# **Centennial, a darker band.** "Make the recorder colour slightly darker
+# grey." 0xc2 to 0xb6, about seven percent, and the gold marks deepened one
+# step so they keep 3:1 on it. It left on 2026-12-21 and came back the next
+# day at the owner's word, as it was.
+#
+# Four of the seven that replaced have been replaced in their turn (Ochre,
+# Zinc, Prism on 2026-12-21, Pewter the day it was drawn); Reed, Celadon,
+# Storm and Amber are the ones still here.
 REDO_THEMES = {
     "Valentine": T(
         background="#f3dce7", white_key="#f3dce7", black_key="#23131a",
@@ -2721,6 +2741,16 @@ REDO_THEMES = {
         meter_bg="#d3c49f", scope_draw="#4e6238", fx_strip="#c3ae82",
         input_chip="#7d8f5a", fretboard="#b9a37c", string="#5a4c3a",
         dark=dict(background="#2b241d"),
+    ),
+    "Centennial": T(
+        background="#f2f1ee", white_key="#f2f1ee", black_key="#26262a",
+        key_active="#6f5515", sustain="#3f4a55", key_separator="#9a9aa0",
+        text="#1f1f23", theory_line="#8e8e96", interval_text="#6f5714",
+        recorder_bg="#b6b6bc", fx_knob="#725716", master_knob="#9c3226",
+        varispeed="#35506e", velocity_loud="#ffa3ab", velocity_quiet="#47d067",
+        meter_bg="#2a2a2e", scope_draw="#d8b45a", fx_strip="#d5d5da",
+        input_chip="#5d6b78", fretboard="#3a3a40", string="#c9c9cf",
+        dark=dict(background="#26262a"),
     ),
     # Reed: the reed electric piano this app models (keys/reed.rs), in the
     # avocado the 200 wore: an olive band, the lid's black-olive strips,
@@ -2839,7 +2869,11 @@ NEW_THEMES = {
 # Stillwater, Meltwater and Squall are light bands (`heart_border` measures
 # that now, so there is no list to join), and none of the sixteen has a
 # near-black light page, so `LIFTED` is down to the two that stayed.
-NATURE_THEMES = {
+#
+# Moorland left again the next day, when Centennial came back. `--redo` still
+# derives its run, which took its strips off its own lanes, so its design is
+# kept here for that and held to no sweep.
+LEFT_THEMES = {
     "Moorland": T(
         background="#dfe3da", white_key="#dfe3da", black_key="#161b18",
         key_active="#c9b878", sustain="#9d7f9b", key_separator="#4a594e",
@@ -2850,6 +2884,8 @@ NATURE_THEMES = {
         input_chip="#8a7a90", fretboard="#171c19", string="#98a294",
         dark=dict(background="#161b18"),
     ),
+}
+NATURE_THEMES = {
     "Stillwater": T(
         background="#e9e6e2", white_key="#e9e6e2", black_key="#131b24",
         key_active="#35628a", sustain="#d0a189", key_separator="#a9aaaa",
@@ -3541,8 +3577,9 @@ def dark_report():
         errs = theme_gates(name, t)
         moves = playhead_moves(t)
         # The app's one red is the transport's, and a new theme does not get
-        # to move it: the four moves in the set belong to Default, Sandstone
-        # and Celadon, whose wells were pale before this was measured.
+        # to move it: the seven moves in the set belong to Default, Sandstone,
+        # Centennial and Celadon, whose wells were pale before this was
+        # measured.
         if moves and name in NATURE_THEMES:
             errs.append(f"the playhead has to change colour on {moves} of its 4 dressings")
         print(f"{name:10s} {'FAIL' if errs else 'ok':4s} playhead moves on {moves} of its 4 dressings")

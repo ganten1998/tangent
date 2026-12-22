@@ -1608,6 +1608,9 @@ pub struct TangentApp {
     /// readout. Sampled once at the top of `frame` so every view built in
     /// the frame agrees, and `None` whenever the hand is elsewhere.
     band_pointer: Option<Pos2>,
+    /// The hand on the band's transport row: the button it is over or holding
+    /// down, read beside `band_pointer`. See `app_touch.rs`.
+    row_hand: app_touch::RowHand,
     /// **Did this frame's primary click complete a PAIR?** See
     /// `decide_primary_pair`, which is the only writer, and which every
     /// double-click gesture in this app reads instead of egui's own flag.
@@ -4981,6 +4984,7 @@ impl TangentApp {
                 a
             },
             band_pointer: None,
+            row_hand: app_touch::RowHand::default(),
             primary_paired: false,
             click_anchor: None,
             click_pass: None,
@@ -8257,6 +8261,7 @@ impl TangentApp {
             scope: &self.scope,
             analyzer: &self.analyzer,
             pointer: self.band_pointer,
+            touch: self.row_hand.touch,
             prefer_flats: self.settings.prefer_flats,
             // **From the settings, not from a copy on `recorder`.** The dial
             // is a persisted preference like the eight beside it; a second
@@ -8749,19 +8754,21 @@ impl TangentApp {
     /// right-click now falls through to the band's menu as it does over any
     /// other part of the strip.
     fn heart_press(&mut self, pos: Pos2, recorder_rect: Option<Rect>) -> bool {
-        if !self.license.is_supporter() || !self.settings.show_heart {
+        let on = recorder_rect.is_some_and(|r| self.heart_at(r, &self.recorder_layout_view(), pos));
+        if on {
+            self.settings.heart_animate = !self.settings.heart_animate;
+            self.save_settings();
+        }
+        on
+    }
+
+    /// Whether `pos` is on the heart in the band at `band`.
+    fn heart_at(&self, band: Rect, view: &recorder::RecorderView<'_>, pos: Pos2) -> bool {
+        if !self.license.is_supporter() || !self.settings.show_heart || !band.contains(pos) {
             return false;
         }
-        let Some(r) = recorder_rect.filter(|r| r.contains(pos)) else {
-            return false;
-        };
-        let hr = recorder_panel::heart_rect(r, &self.recorder_layout_view());
-        if !hr.is_positive() || !hr.expand(3.0).contains(pos) {
-            return false;
-        }
-        self.settings.heart_animate = !self.settings.heart_animate;
-        self.save_settings();
-        true
+        let hr = recorder_panel::heart_rect(band, view);
+        hr.is_positive() && hr.expand(3.0).contains(pos)
     }
 
 
@@ -9207,6 +9214,11 @@ impl TangentApp {
                 // button has to work whether or not the user has turned on
                 // clicking the piano to place notes.
                 if let Some(r) = recorder_rect.filter(|r| r.contains(pos)) {
+                    // **What it takes is `band_press`'s to say**, which is also
+                    // asked what lights under the hand, so the two agree. Who
+                    // has the pointer instead of the band has been answered
+                    // above, each in its own way, and is answered there again.
+                    //
                     // The heart takes the press before the band's own hit
                     // test looks at it. It sits in a strip carved off the
                     // instrument column, so the two can never contend — but
@@ -9223,22 +9235,20 @@ impl TangentApp {
                     // is the wrong one: right-click means "the menu about
                     // this" everywhere else on this band, and a plain click
                     // is what anybody tries on a small toggle first.
-                    if self.heart_press(pos, recorder_rect) {
-                        return;
-                    }
-                    // The LCD's part cells: a press takes the number by
-                    // the unit under the hand, and the drag below turns it.
-                    if let Some((row, part)) =
-                        recorder_panel::lcd_part_at(r, &self.recorder_layout_view(), pos)
-                    {
-                        self.lcd_drag = Some((row, part, pos.y));
-                        return;
-                    }
-                    let hit = recorder_panel::hit_test(
-                        r,
-                        &self.recorder_layout_view(),
-                        pos,
-                    );
+                    let hit = match self.band_press(ctx, r, pos) {
+                        None => return,
+                        Some(app_touch::BandPress::Heart) => {
+                            self.heart_press(pos, recorder_rect);
+                            return;
+                        }
+                        // The LCD's part cells: a press takes the number by
+                        // the unit under the hand, and the drag above turns it.
+                        Some(app_touch::BandPress::Lcd(row, part)) => {
+                            self.lcd_drag = Some((row, part, pos.y));
+                            return;
+                        }
+                        Some(app_touch::BandPress::Control(hit)) => hit,
+                    };
                     // **Empty-LOOKING panels are the window's handle too,
                     // borderless.** Two targets cover large panels that are
                     // often showing nothing: the camera pane with no picture
@@ -33796,6 +33806,13 @@ fn matches_stock(d: &crate::arrangement::DeskSnap, shipped: &[(usize, &str)]) ->
         }
     }
 
+    /// **A question is up and holds every other window until it is answered**,
+    /// asked by the dialog slot or by the window stacked over it. The host
+    /// asks too, before it lets a plugin's window go for a drag.
+    pub fn question_up(&self) -> bool {
+        self.dialog.as_ref().is_some_and(Dialog::is_modal) || self.stacked_dialog().is_some_and(Dialog::is_modal)
+    }
+
     /// The window standing over the amp face, when one is.
     fn stacked_dialog(&self) -> Option<&Dialog> {
         self.pedal_stack.as_ref().and_then(|st| st.dialog.as_ref())
@@ -35661,8 +35678,7 @@ fn matches_stock(d: &crate::arrangement::DeskSnap, shipped: &[(usize, &str)]) ->
         if !self.face_windows_allowed {
             return;
         }
-        let held = self.dialog.as_ref().is_some_and(Dialog::is_modal)
-            || self.stacked_dialog().is_some_and(Dialog::is_modal);
+        let held = self.question_up();
         let face = self.panel_face();
         let placement = dialogs::Placement { raise: false, ..placement };
         // Every window of an embedded context reports the main window's
@@ -36002,8 +36018,17 @@ fn matches_stock(d: &crate::arrangement::DeskSnap, shipped: &[(usize, &str)]) ->
         // 33 ms as before. In the background the switch decides: on, a
         // stream's 33 ms behind another app or covered; off, a tenth of a
         // second behind another app and nothing covered. Hidden nothing.
-        if let Some(due) = self.meter_tick(Duration::from_millis(33)) {
-            ctx.request_repaint_after(due);
+        //
+        // **And nothing while a window is in the hand** (`Gesture::carried`).
+        // Each of these frames is a pass of the main window and of every
+        // window open, sixty a second under the drag, where Melody's window
+        // asks for none. Whatever really moves, the playhead or a level,
+        // asks for its own frames, and the face is drawn in those. The host
+        // paints once more when the window is let go, and this starts again.
+        if !self.host_gesture.carried {
+            if let Some(due) = self.meter_tick(Duration::from_millis(33)) {
+                ctx.request_repaint_after(due);
+            }
         }
         Some(Dialog::InsertFace { bay: sb, live })
     }
@@ -37018,6 +37043,7 @@ fn matches_stock(d: &crate::arrangement::DeskSnap, shipped: &[(usize, &str)]) ->
                 };
                 let view = self.recorder_layout_view();
                 if let Some(hit) = recorder_panel::hit_test(panel, &view, point) {
+                    self.show_key_press(ctx, hit);
                     self.apply_recorder_hit(hit);
                 }
             }
@@ -37211,10 +37237,9 @@ fn matches_stock(d: &crate::arrangement::DeskSnap, shipped: &[(usize, &str)]) ->
         // Export dialog's tempo arrives by its own road and is held there
         // (`hold_dialog_tempo`), and Reset Devices and Folders and a reset's
         // Undo, which put the tempo back, wait for it (`reset_settings`,
-        // `undo_the_reset`).
-        if self.recorder.tempo_held()
-            && matches!(hit, Hit::SetTempo(_) | Hit::TapTempo | Hit::Type(recorder::NumField::Tempo))
-        {
+        // `undo_the_reset`). `band_refuses` says which hits, because a button
+        // that refuses does not light under the hand either.
+        if self.band_refuses(hit) {
             return;
         }
         match hit {
@@ -43777,6 +43802,8 @@ impl TangentApp {
         self.band_pointer = ctx
             .input(|i| i.pointer.hover_pos())
             .filter(|p| self.last_band.contains(*p));
+        // And what that hand is doing to the transport row.
+        self.sense_row(ctx);
         self.tend_click_word();
         // The input chips' words, refreshed before anything borrows a view
         // — and only when the words can have changed. Thirty-two `format!`s
@@ -44188,6 +44215,7 @@ impl TangentApp {
                     scope: &self.scope,
                     analyzer: &self.analyzer,
                     pointer: None,
+                    touch: None,
                     prefer_flats: self.settings.prefer_flats,
                     // **The varispeed and the loudness, from the same two
                     // places the window reads them.**
@@ -75143,6 +75171,10 @@ mod tests {
     /// charcoal on a light one, over every factory theme, and that the edge
     /// can be seen on the band it lands on.
     ///
+    /// A band is light here from 0.3 up. The palest dark band is under 0.1
+    /// and the darkest light one, Centennial's grey, is 0.47, so nothing
+    /// stands near the line.
+    ///
     /// Revert check: put the list of names back in `heart_border` and
     /// Stillwater, the first light band that was never on it, fails here.
     #[test]
@@ -75161,7 +75193,7 @@ mod tests {
             for dark in [false, true] {
                 app.settings.dark_mode = dark;
                 let band = recorder_panel::palette(&app.settings).bg;
-                let is_light = recorder_panel::luminance(band) > 0.5;
+                let is_light = recorder_panel::luminance(band) > 0.3;
                 for fill in [dark_fill, egui::Color32::from_rgb(0xe0, 0x40, 0x40), egui::Color32::WHITE] {
                     let want = if is_light { charcoal } else { recorder_panel::heart_border(fill) };
                     assert_eq!(app.heart_border(fill), want, "{}: a {fill:?} heart", theme.name);
@@ -75180,7 +75212,7 @@ mod tests {
         }
         // Named, so a new light band says so here rather than arriving
         // unannounced.
-        assert_eq!(light, ["Sandstone", "Stillwater", "Celadon", "Squall", "Meltwater"]);
+        assert_eq!(light, ["Stillwater", "Sandstone", "Centennial", "Celadon", "Squall", "Meltwater"]);
     }
 
     /// Throwaway probe, the reconcile probe's shape (see desktop.rs): what
@@ -83746,6 +83778,7 @@ mod tests {").expect("the tests module")];
             mouse_down: false,
             resize_known: true,
             mouse_known: true,
+            carried: false,
         };
         let holding = crate::host::Gesture { mouse_down: true, ..gone };
 
@@ -87911,7 +87944,8 @@ mod folder_tests {
 
     /// **Somebody wearing a theme that left the menu is still wearing it.**
     ///
-    /// The 2026-12-21 batch took sixteen themes out of the factory list. The
+    /// The 2026-12-21 batch took sixteen themes out of the factory list, and
+    /// the day after put one back and took another out. The
     /// settings file holds every colour, so it cannot lose them, but a
     /// session holds the theme's NAME alone and the app opens a session every
     /// time it starts: a name nobody answers for was opened as Default, over
@@ -87971,6 +88005,125 @@ mod folder_tests {
             assert_eq!(worn(&app.settings), old, "{name}: undo did not wear it again");
         }
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// **A song means Centennial by the number 8, whenever it was saved.**
+    ///
+    /// Centennial was out of the menu for a day and Stillwater had its row.
+    /// A session holds the theme's name and the number of a set of track
+    /// colours, so four of them, each written by hand the way its day wrote
+    /// it: an old song in Centennial, an old song that only picked
+    /// Centennial's track colours, and from the day between one in
+    /// Stillwater (then 8) and one in Moorland (5, and now out of the menu).
+    /// The first two open as they were saved. The other two keep every colour
+    /// of the theme they name, and their unpainted tracks take the set of the
+    /// row the theme points at today.
+    ///
+    /// Revert check: with rows 5 and 8 of `factory` and `PALETTES` as they
+    /// were on 2026-12-21 nobody answers for Centennial, and the first of the
+    /// four fails.
+    #[test]
+    fn a_song_that_means_centennial_by_eight_still_gets_it() {
+        let root = tests::project_scratch("rowback");
+        for (theme, palette, auto, row, set) in [
+            ("Centennial", 8, true, 8, "Centennial"),
+            ("Default", 8, false, 8, "Centennial"),
+            ("Stillwater", 8, true, 5, "Stillwater"),
+            ("Moorland", 5, true, 5, "Stillwater"),
+        ] {
+            let doc = crate::arrangement::doc_in(&root.join(format!("{theme}-{palette}")));
+            std::fs::create_dir_all(doc.parent().expect("a folder")).expect("project dir");
+            let mut arr = crate::arrangement::Arrangement::default();
+            let mut desk = TangentApp::desk_snapshot_of(&Settings::default());
+            let look = desk.look.as_mut().expect("a desk has a look");
+            look.theme = theme.to_owned();
+            look.palette = palette;
+            look.palette_auto = auto;
+            arr.desk = Some(desk);
+            arr.save_to(&doc);
+
+            let (_ctx, mut app) = headless_with(Caps::DESKTOP, Settings::default());
+            app.open_project(&doc);
+            let want = crate::theme::by_name(theme).expect("nobody answers for it");
+            assert_eq!(app.settings.theme_name, theme);
+            assert_eq!(
+                crate::theme::Theme::capture(theme, &app.settings).recorder_bg,
+                want.recorder_bg,
+                "{theme} opened in another theme's colours"
+            );
+            let got = app.settings.palette_choice;
+            assert_eq!(got, row, "{theme}: the tracks took another row");
+            assert_eq!(crate::mixer_panel::PALETTES[got as usize].name, set, "{theme}: the tracks' colours");
+            assert!(!app.project_dirty_exact(), "{theme}: opening it left something to save");
+        }
+        // And the colours themselves: the first track of an old song.
+        let first = crate::mixer_panel::STRIP_COLORS[crate::mixer_panel::PALETTES[8].slot(0)];
+        assert_eq!(first, (0x58, 0x49, 0x19), "Centennial's first track is another colour");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// **The settings file means by its number what the song does.**
+    ///
+    /// The other half of the test above: the file the app starts from holds
+    /// every colour of the theme, its name and the same number, and nothing
+    /// puts the number right if no song with a theme is opened. Each file is
+    /// written the way its day wrote it. A set that follows the theme is that
+    /// theme's; one picked by hand, and one in a file from before the app
+    /// wrote down which of the two it was, stays the number it is; and every
+    /// theme there is or was comes back in its own colours and its own set.
+    ///
+    /// Revert check: read the number alone and the file from the day
+    /// Stillwater was 8 opens with Centennial's tracks.
+    #[test]
+    fn a_settings_file_means_by_its_track_colours_what_it_meant_when_it_was_saved() {
+        let written = |theme: &str, palette: i64, auto: Option<bool>| {
+            let mut s = Settings::default();
+            crate::theme::by_name(theme).expect("nobody answers for it").apply(&mut s);
+            let mut file = s.to_map_as(crate::desk_format::Format::V2);
+            file.insert("palette_choice".into(), palette.into());
+            file.shift_remove("palette_auto");
+            if let Some(auto) = auto {
+                file.insert("palette_auto".into(), auto.into());
+            }
+            Settings::from_json(&serde_json::Value::Object(file).to_string())
+        };
+        for (theme, palette, auto, row) in [
+            ("Centennial", 8, Some(true), 8),
+            ("Default", 8, Some(false), 8),
+            ("Stillwater", 8, Some(true), 5),
+            ("Stillwater", 8, Some(false), 8),
+            ("Moorland", 5, Some(true), 5),
+            ("Default", 8, None, 8),
+        ] {
+            let got = written(theme, palette, auto);
+            assert_eq!(got.palette_choice, row, "{theme}, {palette}, auto {auto:?}: the tracks took another row");
+        }
+        for t in crate::theme::factory().into_iter().chain(crate::theme::retired()) {
+            let own = t.channel_palette.expect("a theme names its set");
+            let got = written(&t.name, own, Some(true));
+            assert_eq!(crate::theme::Theme::capture(&t.name, &got), t, "{}: it opened in other colours", t.name);
+        }
+    }
+
+    /// **Centennial is where the menu and `T` go**: ninth in the list, the one
+    /// after Sandstone, in its own colours and with its own tracks, and the
+    /// theme that left for it is in neither.
+    ///
+    /// With row 8 as it was on 2026-12-21 the menu's ninth is Stillwater, and
+    /// so is where T goes.
+    #[test]
+    fn the_menu_and_t_both_reach_centennial() {
+        let (ctx, mut app) = headless_with(Caps::DESKTOP, Settings::default());
+        let view = app.menu_view();
+        assert_eq!(view.factory_themes[8], "Centennial");
+        assert_eq!(view.factory_themes[5], "Stillwater");
+        assert!(view.factory_themes.iter().all(|t| *t != "Moorland"));
+        crate::theme::by_name("Sandstone").expect("it ships").apply(&mut app.settings);
+        app.apply_key_action(&ctx, keys::KeyAction::CycleTheme);
+        assert_eq!(app.settings.theme_name, "Centennial", "T went elsewhere");
+        let want = crate::theme::by_name("Centennial").expect("it ships");
+        assert_eq!(crate::theme::Theme::capture("Centennial", &app.settings), want);
+        assert_eq!(app.palette().name, "Centennial");
     }
 
     /// **A project from before any of it leaves the live desk alone.**
@@ -96685,6 +96838,7 @@ mod lane_refs_tests {
         ("dbg_fret_last", Exempt("frets")),
         ("messages", Exempt("notifications")),
         ("pressed_on", Exempt("where a press landed")),
+        ("row_hand", Exempt("a transport button of the band, by what it does")),
         ("fx_open", Exempt("a band effect's panel")),
         ("fx_defaults", Exempt("effect defaults")),
         ("export_progress", Exempt("a render's progress")),
@@ -96926,6 +97080,11 @@ mod bus_tests;
 #[path = "app_melody.rs"]
 mod app_melody;
 
+/// The hand on the band's transport row: which button it is on and for how
+/// long a press is shown.
+#[path = "app_touch.rs"]
+mod app_touch;
+
 /// Two arrangement interactions through the app's own roads: a track routed
 /// into another by one road every gesture takes, and an audio clip allowed
 /// on any track that is not a bus
@@ -96944,3 +97103,9 @@ mod melody_gesture_tests;
 #[cfg(test)]
 #[path = "app_board_tests.rs"]
 mod board_tests;
+
+/// **What a window costs while the hand carries it** (`app_windrag_tests.rs`):
+/// every kind of window of ours driven as real child windows.
+#[cfg(test)]
+#[path = "app_windrag_tests.rs"]
+mod windrag_tests;

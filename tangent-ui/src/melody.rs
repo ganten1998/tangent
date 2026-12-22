@@ -61,6 +61,40 @@ pub fn set_edits(clip: &mut ArrClip, edits: Option<&ClipEdits>) {
     }
 }
 
+/// **A note somebody is holding down to hear it.**
+///
+/// What is being held and never that something happened: the window says it
+/// again every frame it stands, the host agrees with it, and there is no
+/// message whose loss would leave a note sounding.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Held {
+    /// Which press it is. Every press has a number of its own, so the same
+    /// note pressed again is a note that starts again.
+    pub press: u64,
+    /// The track it is heard through.
+    pub track: TrackId,
+    pub clip: u64,
+    /// Where the note is in the file: `[start, vowel, end]`, source frames at
+    /// `rate`.
+    pub note: [u64; 3],
+    pub rate: u32,
+    /// The clip's edits with the hand's among them, `None` for the document's
+    /// own.
+    pub edits: Option<Arc<ClipEdits>>,
+}
+
+/// **What came of a hold**, as the host found it: what the window says about
+/// itself, rather than what was asked for.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub enum Sounding {
+    #[default]
+    Silent,
+    /// This press is heard.
+    Press(u64),
+    /// This press is not heard, and why, in a sentence.
+    Refused(u64, String),
+}
+
 /// **What is worth writing of a clip's edits**, over the analysis they were
 /// made on: nothing at all once every note is as it was heard. A slice or a
 /// join changes no sound and is kept all the same, because it is where the
@@ -388,6 +422,55 @@ pub fn warp_with(clip: &ArrClip, plan: &Plan, rate: u32, frames: u64) -> Option<
     Some(out)
 }
 
+/// **Where each frame of the file is played**: a plan's own moves, then the
+/// clip's quantize, then its stretch. [`warp_with`] and [`ClipMap`] for a host
+/// that renders a piece of a take and not the whole of it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Way {
+    moved: Points,
+    quantized: Points,
+    stretch: f64,
+}
+
+impl Way {
+    /// The way of `clip` over a decode of `frames` frames at `rate`, which
+    /// `plan` is counted at too.
+    #[must_use]
+    pub fn new(clip: &ArrClip, plan: &Plan, rate: u32, frames: u64) -> Self {
+        let stretch = if clip.stretch.is_finite() { clip.stretch.clamp(STRETCH_RATIO.0, STRETCH_RATIO.1) } else { 1.0 };
+        Self { moved: moved(plan, frames), quantized: quantized(clip, rate, frames), stretch }
+    }
+
+    /// The clip's stretch, which is the same everywhere and comes last.
+    #[must_use]
+    pub fn stretch(&self) -> f64 {
+        self.stretch
+    }
+
+    /// Where a frame of the file stands in the warp's render.
+    #[must_use]
+    pub fn at(&self, frame: f64) -> f64 {
+        self.quantized.at(self.moved.at(frame))
+    }
+
+    /// **The same way for the frames `[from, to)` as a file of their own**:
+    /// the plan's moves and the quantize, each as pairs counted from the
+    /// piece's start, and empty where it moves nothing in the piece.
+    #[must_use]
+    pub fn between(&self, from: u64, to: u64) -> (Vec<(u64, u64)>, Vec<(u64, u64)>) {
+        // The last frame and not one past it: a point there is past the file.
+        let piece = |points: &Points, a: f64, b: f64| -> Vec<(u64, u64)> {
+            let zero = points.at(a);
+            let inside = points.0.iter().map(|p| p.0).filter(|x| *x > a && *x < b);
+            let at = std::iter::once(a).chain(inside).chain((b > a).then_some(b));
+            let pairs: Vec<_> = at.map(|x| ((x - a).round() as u64, (points.at(x) - zero).round().max(0.0) as u64)).collect();
+            if pairs.iter().all(|p| p.0 == p.1) { Vec::new() } else { pairs }
+        };
+        let (a, b) = (from as f64, to.saturating_sub(1).max(from) as f64);
+        (piece(&self.moved, a, b), piece(&self.quantized, self.moved.at(a), self.moved.at(b)))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -586,5 +669,40 @@ mod tests {
         let analysis = Analysis::empty(RATE, FRAMES, 0);
         let p = plan(&mut Drifts::default(), &c, &analysis, Some(&track), &TempoMap::default(), &MeterMap::default());
         assert!(p.is_identity());
+    }
+
+    /// **A piece of a take goes the way it goes in the take**: its own moves
+    /// and its own quantize, one after the other, put every frame of it as far
+    /// from its first as the whole clip's do, and [`warp_with`] says the same.
+    ///
+    /// Revert check, performed: with the quantize's points counted from the
+    /// piece's place in the file, not from where the moves put it, a frame
+    /// lands 31 frames off.
+    #[test]
+    fn a_piece_of_a_take_goes_the_way_it_goes_in_the_take() {
+        let take = ArrClip {
+            warp: vec![(0, 0), (24_000, 26_400), (60_000, 58_000), (96_000, 96_000)],
+            warp_rate: RATE,
+            stretch: 1.25,
+            ..clip()
+        };
+        let anchor = |src, dst| TimeAnchor { src, dst };
+        let plan = Plan { pitch: Vec::new(), anchors: vec![anchor(20_000, 20_000), anchor(30_000, 31_200), anchor(50_000, 51_200), anchor(70_000, 70_000)] };
+        let way = Way::new(&take, &plan, RATE, 96_000);
+        assert_eq!(way.stretch(), 1.25);
+        let whole = Points::new(warp_with(&take, &plan, RATE, 96_000).expect("it moves").into_iter().map(|p| (p.0 as f64, p.1 as f64)), 96_000.0);
+        let (from, to) = (27_000_u64, 66_000_u64);
+        let (moves, warp) = way.between(from, to);
+        assert!(!moves.is_empty() && !warp.is_empty());
+        let points = |pairs: &[(u64, u64)]| Points(pairs.iter().map(|p| (p.0 as f64, p.1 as f64)).collect());
+        let (moves, warp) = (points(&moves), points(&warp));
+        for f in (from..to).step_by(777) {
+            let here = warp.at(moves.at((f - from) as f64));
+            let there = way.at(f as f64) - way.at(from as f64);
+            assert!((here - there).abs() < 3.0, "frame {f}: {here} in the piece, {there} in the take");
+            assert!((way.at(f as f64) - whole.at(f as f64)).abs() < 3.0, "frame {f} is not where the warp puts it");
+        }
+        let still = Way::new(&clip(), &Plan::default(), RATE, 96_000);
+        assert_eq!(still.between(from, to), (Vec::new(), Vec::new()), "nothing moves, so there is nothing to render");
     }
 }

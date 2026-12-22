@@ -1,0 +1,28 @@
+{
+  "name": "Moorland",
+  "white_key": "#dfe3da",
+  "black_key": "#161b18",
+  "key_active": "#c9b878",
+  "sustain": "#9d7f9b",
+  "key_separator": "#4a594e",
+  "text": "#e6e8dc",
+  "theory_line": "#6b776b",
+  "interval_text": "#d0e2c7",
+  "recorder_bg": "#494e40",
+  "fx_knob": "#b5beb0",
+  "master_knob": "#f2a08c",
+  "varispeed": "#8b6d8a",
+  "velocity_loud": "#ff7088",
+  "velocity_quiet": "#2bb559",
+  "meter_bg": "#18201c",
+  "scope_draw": "#d4c48c",
+  "fx_strip": "#3a463c",
+  "background": "#dfe3da",
+  "input_chip": "#8a7a90",
+  "fretboard": "#171c19",
+  "string": "#98a294",
+  "channel_palette": 5,
+  "dark": {
+    "background": "#161b18"
+  }
+}
