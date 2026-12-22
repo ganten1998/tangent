@@ -38,12 +38,12 @@ fn write(path: &Path, rate: u32, samples: &[f32]) {
 /// **A desk's clips and the host that answers for them**, without the window:
 /// the reload's own questions in the reload's own order. That the real reload
 /// asks the same ones is `the_desk_asks_melody_on_every_road`'s to hold.
-struct Desk {
+pub(super) struct Desk {
     dir: PathBuf,
     settings: Settings,
     doc: Arrangement,
-    app: TangentApp,
-    host: MelodyHost,
+    pub(super) app: TangentApp,
+    pub(super) host: MelodyHost,
     renders: HashMap<StretchKey, Decoded>,
     decodes: HashMap<PathBuf, Decoded>,
     ctx: egui::Context,
@@ -61,7 +61,7 @@ impl Drop for Desk {
 
 impl Desk {
     /// One audio track with a Melody in its first bay, and `clips` on it.
-    fn new(tag: &str, clips: Vec<ArrClip>) -> Self {
+    pub(super) fn new(tag: &str, clips: Vec<ArrClip>) -> Self {
         let dir = std::env::temp_dir().join(format!("tangent-melody-{}-{tag}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(dir.join("media")).expect("a project");
@@ -119,7 +119,7 @@ impl Desk {
         self.reopen();
     }
 
-    fn bypass(&mut self, off: bool) {
+    pub(super) fn bypass(&mut self, off: bool) {
         let bay = self.bay();
         if off {
             self.settings.bypass.insert(bay);
@@ -129,7 +129,7 @@ impl Desk {
         self.reopen();
     }
 
-    fn turn(&mut self, macros: TrackMacros) {
+    pub(super) fn turn(&mut self, macros: TrackMacros) {
         let mut doc = melody::doc(&self.doc);
         doc.tracks.insert(self.settings.desk_ids()[0].to_string(), macros);
         melody::set_doc(&mut self.doc, &doc);
@@ -137,7 +137,7 @@ impl Desk {
     }
 
     /// Change a clip's notes, from its entry or from what was heard.
-    fn edit(&mut self, clip: u64, change: impl FnOnce(&mut ClipEdits)) {
+    pub(super) fn edit(&mut self, clip: u64, change: impl FnOnce(&mut ClipEdits)) {
         let heard = self.host.singers.get(&clip).and_then(|s| s.heard.clone()).expect("a clip that was listened to");
         let c = self.doc.clips.iter_mut().find(|c| c.id == clip).expect("the clip");
         let mut edits = melody::edits(c).unwrap_or_else(|| ClipEdits::snapshot_from(&heard.analysis));
@@ -146,7 +146,7 @@ impl Desk {
         self.reopen();
     }
 
-    fn source(&mut self, clip: &ArrClip) -> (PathBuf, Decoded) {
+    pub(super) fn source(&mut self, clip: &ArrClip) -> (PathBuf, Decoded) {
         let path = Arrangement::resolve(&self.app.clip_doc().expect("a document"), &clip.path);
         let decoded = self
             .decodes
@@ -183,7 +183,7 @@ impl Desk {
     }
 
     /// Frames until nothing is owed, and what the clips play then.
-    fn rest(&mut self) -> HashMap<u64, Played> {
+    pub(super) fn rest(&mut self) -> HashMap<u64, Played> {
         let began = Instant::now();
         loop {
             let played = self.frame();
@@ -199,7 +199,7 @@ impl Desk {
         }
     }
 
-    fn id(&self) -> u64 {
+    pub(super) fn id(&self) -> u64 {
         self.doc.clips[0].id
     }
 
@@ -207,7 +207,7 @@ impl Desk {
         self.host.told.get(&clip).map(|h| h.hearing.clone()).expect("a reached clip")
     }
 
-    fn made(&self) -> usize {
+    pub(super) fn made(&self) -> usize {
         self.host.patches.made.load(Ordering::Relaxed)
     }
 
@@ -258,11 +258,11 @@ impl Desk {
     }
 }
 
-fn on_take(at: f64) -> ArrClip {
+pub(super) fn on_take(at: f64) -> ArrClip {
     ArrClip { kind: ClipKind::Audio, path: "media/take.wav".to_owned(), start_s: at, ..ArrClip::default() }
 }
 
-fn centred(pct: f32) -> TrackMacros {
+pub(super) fn centred(pct: f32) -> TrackMacros {
     TrackMacros { center: pct, ..TrackMacros::default() }
 }
 

@@ -46,8 +46,11 @@ use crate::transient::Transient;
 use crate::warp::Anchor;
 
 mod disk;
+mod hold;
 #[cfg(test)]
 mod tests;
+
+pub(crate) use hold::{HoldDesk, Seam};
 
 /// Samples are interleaved stereo everywhere past the decoder.
 const STEREO: usize = 2;
