@@ -433,10 +433,10 @@ Versions 1.x are the original Python/Qt app; 2.x is the Rust rewrite.
   which it now does within a quarter of a second.
 - **The metronome running on its own and the IR Wizard follow the meters'
   pace** while the window is in the background.
-- **Tangent uses less processor.** The Drive pedal, the Denoiser's two
-  spectral engines and the last step to an interface with many outputs do
-  the same work with less, and every sample is the one it was. The network
-  stream rests while it is switched off.
+- **Tangent uses less processor.** The Drive pedal, the Denoiser on every
+  setting and the last step to an interface with many outputs do the same
+  work with less, and every sample is the one it was. The network stream
+  rests while it is switched off.
 - **While an audio device is open, Tangent asks macOS not to nap it.** This is
   a precaution: no case of it has been seen. It does not keep the Mac awake by
   itself; an open audio device does that, as it always has. It replaces

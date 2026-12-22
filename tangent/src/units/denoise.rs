@@ -1131,6 +1131,95 @@ impl Band {
     }
 }
 
+/// How many of the 32 detectors take a sample together: a register's worth.
+const ABREAST: usize = 4;
+
+/// One number for each of [`ABREAST`] neighbouring bands.
+type Lanes = [f32; ABREAST];
+
+/// The detectors of [`ABREAST`] neighbouring bands, side by side: the pole and
+/// gain of their [`BandDesign`]s and the detector's part of their [`Band`]s.
+#[derive(Clone, Copy, Default)]
+struct Abreast {
+    pr: Lanes,
+    pi: Lanes,
+    g: Lanes,
+    re: Lanes,
+    im: Lanes,
+    re2: Lanes,
+    im2: Lanes,
+    eacc: Lanes,
+}
+
+/// **The 32 detectors, four to a register**, for the length of one block.
+///
+/// No detector reads another's state, so four of them take a sample in the
+/// time of one, and every band's own sums are the ones it always did, in the
+/// order it always did them: no bit moves. Between blocks the state lives in
+/// the [`Band`]s, where everything else reads and clears it, and it is
+/// carried over and back here once a block.
+///
+/// Sample by sample with the bells, as before, and not the detector over a
+/// whole block first and the bells after it. That was tried: it ran fewer
+/// instructions and, on a quiet microphone, took more time, because the
+/// bells' loop then came out differently.
+struct Ear([Abreast; DENOISE_BANDS / ABREAST]);
+
+impl Ear {
+    #[inline]
+    fn of(band: &[Band; DENOISE_BANDS], design: &[BandDesign; DENOISE_BANDS]) -> Self {
+        let mut ear = [Abreast::default(); DENOISE_BANDS / ABREAST];
+        for (k, (b, dz)) in band.iter().zip(design).enumerate() {
+            let (four, j) = (&mut ear[k / ABREAST], k % ABREAST);
+            // An inert band's pole and gain are zero, so it hears nothing.
+            (four.pr[j], four.pi[j], four.g[j]) = (dz.pr, dz.pi, dz.g);
+            (four.re[j], four.im[j], four.re2[j], four.im2[j]) = (b.re, b.im, b.re2, b.im2);
+            four.eacc[j] = b.eacc;
+        }
+        Ear(ear)
+    }
+
+    /// One sample of the sidechain, heard by every band.
+    ///
+    /// The pair of cascaded complex resonators, rectangular: eight
+    /// multiplies, |y|² is band energy with no rectifier ripple and no phase
+    /// anywhere near the audio, and the squared skirts keep a loud tone two
+    /// octaves away out of this band's decisions entirely.
+    #[inline(always)]
+    fn hear(&mut self, d: f32) {
+        for f in &mut self.0 {
+            let re: Lanes = std::array::from_fn(|j| f.pr[j] * f.re[j] - f.pi[j] * f.im[j] + f.g[j] * d);
+            let im: Lanes = std::array::from_fn(|j| f.pi[j] * f.re[j] + f.pr[j] * f.im[j]);
+            let re2: Lanes = std::array::from_fn(|j| f.pr[j] * f.re2[j] - f.pi[j] * f.im2[j] + f.g[j] * re[j]);
+            let im2: Lanes = std::array::from_fn(|j| f.pi[j] * f.re2[j] + f.pr[j] * f.im2[j] + f.g[j] * im[j]);
+            f.eacc = std::array::from_fn(|j| f.eacc[j] + (re2[j] * re2[j] + im2[j] * im2[j]));
+            f.re = re.map(flush);
+            f.im = im.map(flush);
+            f.re2 = re2.map(flush);
+            f.im2 = im2.map(flush);
+        }
+    }
+
+    /// The energy of the tick that has just ended, handed to the bands for
+    /// [`Denoise::control`] to read, and counted from nothing again.
+    #[inline]
+    fn tell(&mut self, band: &mut [Band; DENOISE_BANDS]) {
+        for (k, b) in band.iter_mut().enumerate() {
+            b.eacc = std::mem::take(&mut self.0[k / ABREAST].eacc[k % ABREAST]);
+        }
+    }
+
+    /// The end of the block: everything back where it is kept.
+    #[inline]
+    fn leave(&self, band: &mut [Band; DENOISE_BANDS]) {
+        for (k, b) in band.iter_mut().enumerate() {
+            let (four, j) = (&self.0[k / ABREAST], k % ABREAST);
+            (b.re, b.im, b.re2, b.im2) = (four.re[j], four.im[j], four.re2[j], four.im2[j]);
+            b.eacc = four.eacc[j];
+        }
+    }
+}
+
 /// The per-block numbers the control tick works from, derived from the
 /// dials once per `process` call.
 struct TickPlan {
@@ -2787,6 +2876,7 @@ impl Denoise {
             0.0
         };
 
+        let mut ear = Ear::of(&self.band, &self.design);
         for frame in buf.chunks_exact_mut(channels).take(frames) {
             // **Non-finite input is scrubbed where each kernel READS it,
             // never at the top of `process`.** Tangent hosts third-party
@@ -2818,28 +2908,11 @@ impl Denoise {
                 // removed yet" rather than from a stale average.
                 self.hp_lp = d;
             }
-            for (b, dz) in self.band.iter_mut().zip(self.design.iter()) {
-                if dz.inert {
-                    continue;
-                }
-                // The pair of cascaded complex resonators, rectangular:
-                // eight multiplies, |y|² is band energy with no rectifier
-                // ripple and no phase anywhere near the audio, and the
-                // squared skirts keep a loud tone two octaves away out of
-                // this band's decisions entirely.
-                let re = dz.pr * b.re - dz.pi * b.im + dz.g * d;
-                let im = dz.pi * b.re + dz.pr * b.im;
-                b.re = flush(re);
-                b.im = flush(im);
-                let re2 = dz.pr * b.re2 - dz.pi * b.im2 + dz.g * re;
-                let im2 = dz.pi * b.re2 + dz.pr * b.im2 + dz.g * im;
-                b.re2 = flush(re2);
-                b.im2 = flush(im2);
-                b.eacc += re2 * re2 + im2 * im2;
-            }
+            ear.hear(d);
 
             self.phase += 1;
             if self.phase >= self.tick_len {
+                ear.tell(&mut self.band);
                 self.control(&plan);
                 self.phase = 0;
             }
@@ -2868,6 +2941,7 @@ impl Denoise {
             frame[0] = xl;
             frame[1] = xr;
         }
+        ear.leave(&mut self.band);
     }
 
     /// What one spectral frame needs out of the dials, worked out once per
@@ -5291,6 +5365,171 @@ mod tests {
     // the gain law is ever judged by is measured through this machinery, so
     // if the machinery is wrong every one of those numbers is a lie told
     // confidently. Prove the frame arithmetic first.
+
+    /// The bank as it was when each band listened by itself, one after
+    /// another at every sample. The edges a block begins with, and every road
+    /// that has no detector, are the shipped ones.
+    fn bank_as_it_was(it: &mut Denoise, buf: &mut [f32], frames: usize, channels: usize, params: &DenoiseParams) {
+        it.process(buf, 0, channels, params);
+        let deaf = it.kernel != DenoiseKernel::Bank || channels < 2;
+        if deaf || (!it.learning && it.live == 0 && !it.la_on) {
+            it.process(buf, frames, channels, params);
+            return;
+        }
+        let dial = |v: f32, rest: f32| if v.is_finite() { v.clamp(0.0, 1.0) } else { rest };
+        let sr = f64::from(it.sample_rate);
+        let tick_s = f64::from(it.tick_len) / sr;
+        let geo = |range: (f32, f32), t: f32| f64::from(range.0) * f64::from(range.1 / range.0).powf(f64::from(t));
+        let rel_ms = geo(DENOISE_RELEASE_MS, dial(params.release, 0.5));
+        let a_rel = |ms: f64| (1.0 - (-tick_s * 1_000.0 / ms).exp()) as f32;
+        let plan = TickPlan {
+            learning: it.learning,
+            cap_db: dial(params.reduce, 0.5) * DENOISE_REDUCE_DB,
+            slope: (geo(DENOISE_RATIO, dial(params.smooth, 0.5)) - 1.0) as f32,
+            a_rel_slow: a_rel(rel_ms),
+            a_rel_fast: a_rel(rel_ms * f64::from(RELEASE_FAST_SCALE)),
+        };
+        let hpf = dial(params.sc_hpf, 0.0);
+        let hpf_on = hpf >= DENOISE_OFF;
+        let a_hp = if hpf_on {
+            (1.0 - (-std::f64::consts::TAU * geo(DENOISE_SC_HPF_HZ, hpf) / sr).exp()) as f32
+        } else {
+            0.0
+        };
+        for frame in buf.chunks_exact_mut(channels).take(frames) {
+            let (l, r) = (flush_bad(frame[0]), flush_bad(frame[1]));
+            let mut d = 0.5 * (l + r);
+            if hpf_on {
+                it.hp_lp = flush(it.hp_lp + a_hp * (d - it.hp_lp));
+                d -= it.hp_lp;
+            } else {
+                it.hp_lp = d;
+            }
+            for (b, dz) in it.band.iter_mut().zip(it.design.iter()) {
+                if dz.inert {
+                    continue;
+                }
+                let re = dz.pr * b.re - dz.pi * b.im + dz.g * d;
+                let im = dz.pi * b.re + dz.pr * b.im;
+                b.re = flush(re);
+                b.im = flush(im);
+                let re2 = dz.pr * b.re2 - dz.pi * b.im2 + dz.g * re;
+                let im2 = dz.pi * b.re2 + dz.pr * b.im2 + dz.g * im;
+                b.re2 = flush(re2);
+                b.im2 = flush(im2);
+                b.eacc += re2 * re2 + im2 * im2;
+            }
+            it.phase += 1;
+            if it.phase >= it.tick_len {
+                it.control(&plan);
+                it.phase = 0;
+            }
+            let (mut xl, mut xr) = if it.la_on {
+                let at = it.rpos * 2;
+                let out = (it.ring[at], it.ring[at + 1]);
+                it.ring[at] = l;
+                it.ring[at + 1] = r;
+                it.rpos += 1;
+                if it.rpos >= it.la_len {
+                    it.rpos = 0;
+                }
+                out
+            } else {
+                (l, r)
+            };
+            for b in it.band.iter_mut() {
+                if b.active {
+                    xl = b.bq[0].run(&b.coef, xl);
+                    xr = b.bq[1].run(&b.coef, xr);
+                }
+            }
+            frame[0] = xl;
+            frame[1] = xr;
+        }
+    }
+
+    /// **Four detectors at a time change no bit of the bank**: against the
+    /// loop as it was, at every rate, in blocks of 1 to 512, through silence,
+    /// denormals, full scale, bursts and a quiet room, with every dial moving,
+    /// a learn pass, a stretch on a spectral kernel, and the unit cleared in
+    /// the middle. The bands' own state is compared as well as the sound,
+    /// because a detector that heard something else shows in a depth only
+    /// when a threshold is crossed. The last block is loud past what a
+    /// detector can hold, which leaves it nothing to compare but the sound.
+    ///
+    /// Undone, one at a time: with the energy not handed over at a tick, with
+    /// the state not carried back after a block, with the flush left out and
+    /// with the energy summed in another order, it fails at 8 kHz each time.
+    #[test]
+    fn four_detectors_at_a_time_change_no_bit() {
+        const BLOCKS: usize = 420;
+        for (n, sr) in [8_000.0_f32, 22_050.0, 44_100.0, 48_000.0, 88_200.0, 96_000.0, 176_400.0, 192_000.0]
+            .into_iter()
+            .enumerate()
+        {
+            let mut x = 0x0BAD_5EED_u32 ^ n as u32;
+            let mut next = move || {
+                x ^= x << 13;
+                x ^= x >> 17;
+                x ^= x << 5;
+                x
+            };
+            let (mut now, mut was) = (Denoise::new(sr), Denoise::new(sr));
+            for it in [&mut now, &mut was] {
+                it.set_thresholds(&[0.5; DENOISE_BANDS]);
+            }
+            let mut p = on(DenoiseKernel::Bank);
+            let (mut cut, mut opened) = (0.0_f32, false);
+            for block in 0..BLOCKS {
+                let frames = match block {
+                    0 => 1,
+                    1 => 512,
+                    _ => 1 + next() as usize % 512,
+                };
+                let unit = |v: u32| v as f32 / u32::MAX as f32;
+                let (kind, last) = (block / 20 % 5, block + 1 == BLOCKS);
+                let mut a: Vec<f32> = (0..frames * 2)
+                    .map(|i| {
+                        let white = unit(next()) * 2.0 - 1.0;
+                        match kind {
+                            _ if last => 3.0e38,
+                            0 => white * 0.0005,
+                            1 => white * 1.0e-39,
+                            2 => white.signum(),
+                            3 => white * if i / 128 % 4 == 0 { 0.5 } else { 0.001 },
+                            _ => 0.0,
+                        }
+                    })
+                    .collect();
+                let turn = next();
+                match block % 12 {
+                    1 => p.reduce = unit(turn),
+                    3 => p.smooth = unit(turn),
+                    5 => p.release = unit(turn),
+                    7 => p.sc_hpf = if turn % 2 == 0 { 0.0 } else { unit(turn) },
+                    9 => p.lookahead = (turn % 2) as f32,
+                    _ => {}
+                }
+                p.learn = if (200..240).contains(&block) { 1.0 } else { 0.0 };
+                p.kernel = if (300..304).contains(&block) { DenoiseKernel::SpectralLive.dial() } else { DenoiseKernel::Bank.dial() };
+                if block == 250 {
+                    now.clear();
+                    was.clear();
+                }
+                let mut b = a.clone();
+                now.process(&mut a, frames, 2, &p);
+                bank_as_it_was(&mut was, &mut b, frames, 2, &p);
+                let same = |a: &[f32], b: &[f32]| a.iter().zip(b).all(|(a, b)| a.to_bits() == b.to_bits());
+                assert!(same(&a, &b), "{sr} Hz, block {block} of {frames}: the sound moved");
+                assert!(same(&now.depth_db(), &was.depth_db()), "{sr} Hz, block {block} of {frames}: a cut moved");
+                let heard = |it: &Denoise| it.band.map(|b| [b.re, b.im, b.re2, b.im2, b.eacc, b.env_db, b.level_db].map(f32::to_bits));
+                assert!(last || heard(&now) == heard(&was), "{sr} Hz, block {block} of {frames}: a detector moved");
+                cut = now.depth_db().into_iter().fold(cut, f32::max);
+                opened |= now.band.iter().any(|b| b.open);
+            }
+            assert!(cut > 3.0 && opened, "{sr} Hz: cut {cut} dB, opened {opened}: the bank never did its work");
+        }
+    }
 
     /// [`fft`] as it was when it stepped its own rotations.
     fn fft_as_it_was(re: &mut [f32], im: &mut [f32], inverse: bool) {
