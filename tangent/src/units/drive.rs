@@ -514,7 +514,12 @@ impl Drive {
                         st.fb_lp = flush(st.fb_lp + a_fb * (gain * hp - st.fb_lp));
                         let d = st.fb_lp;
                         // [`clip_adaa`], with its second integral kept
-                        // rather than worked out again.
+                        // rather than worked out again. A step too short to
+                        // use it works out the first for nothing: on digital
+                        // silence the pedal takes about 7 percent more than
+                        // it did. Looking first cost a signal that sounds
+                        // about 1 percent, and that is the dear case, so it
+                        // does not look.
                         let (x, x1) = (f64::from(d), f64::from(st.adaa_x1));
                         let f = knee_integral(x, pos, neg);
                         let dx = x - x1;
