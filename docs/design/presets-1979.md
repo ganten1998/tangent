@@ -97,9 +97,10 @@ amp does (Front Door), and nothing in this is the amp's own:
   the menu. It arrives once in a folder that has the others, and not again if
   it is renamed or deleted.
 
-## The amp's (built: eighteen)
+## The amp's (built: thirty-four)
 
-Clean first, because the amp is. `tangent/src/units/amp_presets.rs`:
+Clean first, because the amp is. `tangent/src/units/amp_presets.rs`, the
+first eighteen:
 
 | Preset | The board | What it is for |
 |---|---|---|
@@ -122,6 +123,37 @@ Clean first, because the amp is. `tangent/src/units/amp_presets.rs`:
 | Long Shadows | comp, drive, plate | the smooth late solo, middle and sustain |
 | Standing Room | comp as a clean push | the amp full up, whole chords |
 
+And sixteen more, asked for on 2026-12-22 with the six groups of the menu:
+Clean 6, Driven 6, Warm/Classic 6, Ambient 6, Modulated 5, Experimental 5.
+Each does something none of the eighteen did:
+
+| Group | Preset | The board | What it is for |
+|---|---|---|---|
+| Clean | Rooftop Laundry | comp, plate | open chords, wide and all air, beside an acoustic |
+| Driven | Storm Shutters | comp, drive | a lead as heavy as this amp goes |
+| Driven | Machine Shed | drive, clipping unevenly | a riff on the low strings |
+| Warm/Classic | Grange Hall | echo | one short echo and the spring, a bass string and a brush |
+| Warm/Classic | Back Booth | comp | a slow blues, all middle, close |
+| Warm/Classic | Noon Ferry | comp | chords on the offbeat, no bottom, a splash of spring |
+| Ambient | Frozen Canal | comp, chorus, plate | the plate at its longest, a chord every other bar |
+| Ambient | Far Platform | comp, echo | an echo of three quarters of a second that goes on for twelve |
+| Ambient | Next Valley Over | comp, drive, echo, plate | a lead heard across distance |
+| Modulated | Rope Bridge | nothing on | the amp's vibrato between two speakers |
+| Modulated | Vacancy Sign | tremolo | one chord, flickering |
+| Modulated | Spiral Ramp | chorus, tremolo | pitch and side going round together, for an organ's part |
+| Experimental | Lobby Intercom | comp, wah | the wah held open by the compressor, so it is a filter that stands |
+| Experimental | Culvert After Rain | comp, echo | an echo so short that it is a pipe |
+| Experimental | Moving Walkway | tremolo, echo | cuts in eighths and an echo between them, at 100 beats a minute |
+| Experimental | Lost Property Office | all seven | two notes, held, and whatever comes back |
+
+**How heavy the heaviest is.** A held chord comes back from Storm Shutters
+with other notes at 48 % of its own level, against 42 for Long Shadows and
+18 for the amp alone with its volume all the way up. That is a combo with a
+pedal in front turned up as far as it is any use: thick and sustained, and
+not a modern high gain, which this amp has no stage for. With the top left on
+it goes to 68 %, and then no Output sits it among the rest: a wave that
+square is as loud on a verse as on the low strings.
+
 They were voiced by measurement on a guitar the bench plays
 (`audition::guitar`: a plucked string with a pickup near the neck or the
 bridge, at the level a part is recorded at), each on its own part, all of them
@@ -137,12 +169,12 @@ was voiced again. Held by the tests in the same file:
 
 - on their own parts, on the verse and on the low guitar they lie within
   2.9 dB of each other, and no two are nearer than 2.6 dB in tone, ring and
-  motion (Front Door and Saturday Market; of the others, Morning Downbeat and
-  Ticket Gate at 3.2);
-- the highest true peak is -5.3 dBFS, and -1.4 on the low guitar, which is
+  motion (Front Door and Saturday Market; of the later sixteen, Noon Ferry is
+  the nearest to another, 3.1 from Dry Lake);
+- the highest true peak is -3.5 dBFS, and -1.4 on the low guitar, which is
   hotter than a part should be;
-- a hard chord comes back with 0.4 to 2.4 % of other notes in it from the
-  clean ones, 4 % from Gravel Turnout, and 18 to 42 % from the three that
+- a hard chord comes back with 0.4 to 2.9 % of other notes in it from the
+  clean ones, 4 % from Gravel Turnout, and 18 to 48 % from the seven that
   are pushed;
 - Arcade Floor's filter follows the pick: 345 to 1301 Hz over its own part,
   and no further than 381 when the part is picked 9 dB softer. The wah's
@@ -152,19 +184,44 @@ was voiced again. Held by the tests in the same file:
   second against four) and 7 dB deep, and Cabin Lights goes 7 dB from side to
   side. The tremolo's slowest is two and a half times a second, so nothing on
   the board crosses the speakers slowly;
+- on a steady noise Rope Bridge goes 14 dB from one speaker to the other,
+  Vacancy Sign 12 dB down and up in both at once nearly seven times a second,
+  Spiral Ramp 11 dB across at the 3.2 turns a second its chorus makes, and
+  Moving Walkway 7 dB across in eighths at 100 beats a minute;
+- Lobby Intercom's filter stands at 1 kHz, within a semitone and a half,
+  however hard the guitar in front of it is played;
+- **an echo near its limit always ends.** The echo hands on 1.25 times its
+  Feedback, so it runs away from 0.8 of the dial; Far Platform stands at 0.6.
+  A chord struck once is 40 dB down after 12.5 seconds and 55 after nineteen.
+  No other preset hangs for longer than 6;
 - every knob of the amp and of every pedal is in the file, so none of them is
   read as an amp from before the spring and the cabinet.
 
 Output is what levels them; Volume is tone. The echoes are in seconds, not
 beats: Outer Loop's dotted eighth is one at 112 beats a minute, and its Time
 is there to be turned. On the real guitar the first seventeen lay 2.7 dB apart
-and under -1.5 dBFS; Front Door has not been played on it.
+and under -1.5 dBFS; Front Door and the
+later sixteen have not been played on it.
 
 What still differs is the pickup. The same verse from the one by the bridge
 lies 9.5 dB apart and a solo high on the neck 15, with Afternoon Shade
 quietest and Dry Lake loudest on both: a preset with its top taken off has
 little to say about a guitar that is all top. That is tone, and no Output
 settles it.
+
+**Voicing one** costs a render and not a build. `tools/amprig` plays the real
+amp and pedals off line; it reads candidates from a JSON file when it runs,
+prints for each what the tests ask (loudness and true peak on the three parts,
+how much of a chord breaks up, how it moves and rings, its nearest
+neighbours), says which Output would sit it best among the rest, and keeps
+what it has rendered, so a change to one preset is a second's work:
+
+    amprig measure candidates.json
+    amprig presets <dir> candidates.json
+
+The second writes every preset as sound, a folder a group. A new preset goes at the
+end of the table: the menu sorts them, and the test that goes down the table
+under a held chord loads each at a moment that must not move.
 
 ## The keyboards'
 

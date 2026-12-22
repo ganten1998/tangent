@@ -677,7 +677,7 @@ pub const ANALOG_PARTS: [(&str, Phrase); 37] = [
 ];
 
 /// See [`KEYS_PARTS`]: the amp's, each with the pickup it is played on.
-pub const AMP_PARTS: [(&str, Phrase, Pickup); 18] = [
+pub const AMP_PARTS: [(&str, Phrase, Pickup); 34] = [
     ("Front Door", Phrase::Solo, Pickup::Neck),
     ("Room Twelve", Phrase::Verse, Pickup::Neck),
     ("Morning Downbeat", Phrase::Rolling, Pickup::Bridge),
@@ -696,6 +696,22 @@ pub const AMP_PARTS: [(&str, Phrase, Pickup); 18] = [
     ("Hillside Drive", Phrase::Solo, Pickup::Neck),
     ("Long Shadows", Phrase::Solo, Pickup::Bridge),
     ("Standing Room", Phrase::Stand, Pickup::Bridge),
+    ("Rooftop Laundry", Phrase::Brush, Pickup::Neck),
+    ("Storm Shutters", Phrase::Solo, Pickup::Bridge),
+    ("Machine Shed", Phrase::Funk, Pickup::Bridge),
+    ("Grange Hall", Phrase::Brush, Pickup::Neck),
+    ("Back Booth", Phrase::Solo, Pickup::Neck),
+    ("Noon Ferry", Phrase::Chop, Pickup::Neck),
+    ("Frozen Canal", Phrase::Hold, Pickup::Neck),
+    ("Far Platform", Phrase::Pairs, Pickup::Neck),
+    ("Next Valley Over", Phrase::Solo, Pickup::Neck),
+    ("Rope Bridge", Phrase::Rolling, Pickup::Neck),
+    ("Vacancy Sign", Phrase::Stand, Pickup::Neck),
+    ("Spiral Ramp", Phrase::Under, Pickup::Bridge),
+    ("Lobby Intercom", Phrase::Double, Pickup::Neck),
+    ("Culvert After Rain", Phrase::Double, Pickup::Bridge),
+    ("Moving Walkway", Phrase::Hold, Pickup::Bridge),
+    ("Lost Property Office", Phrase::Pairs, Pickup::Bridge),
 ];
 
 /// **The part every preset of one Keys sound is compared on**, by the

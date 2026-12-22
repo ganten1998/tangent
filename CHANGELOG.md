@@ -120,6 +120,19 @@ Versions 1.x are the original Python/Qt app; 2.x is the Rust rewrite.
   long as you are on it: turn a knob and the name goes, put it back or undo
   and it returns. On the amp, Init takes you back to Front Door, pedals and
   all, and one undo takes that back.
+- **Sixteen more presets for the amp, thirty-four in all**, five or six in
+  each of six groups: Clean, Driven, Warm/Classic, Ambient, Modulated and
+  Experimental. New among them are a lead as heavy as this amp honestly goes,
+  a riff with the drive pedal clipping unevenly, one short echo in a wooden
+  room, offbeat chords with the spring splashing behind them, a chord on the
+  longest plate, an echo that goes on answering for ten seconds and always
+  stops, the amp's vibrato thrown between two speakers, a tremolo that
+  flickers, a chorus and a tremolo turning together like a horn in a box, the
+  wah parked as a filter, an echo as short as a pipe, a tremolo and an echo
+  that trade eighths, and one with all seven pedals on. They sit within 3 dB
+  of each other, so going down the menu changes the tone and not the level.
+  The eighteen there were sound exactly as they did, and the new ones arrive
+  once in a preset folder you already have.
 
 - **Several plugins open at once.** Tangent's own plugins each open in a
   window of their own, and opening a second no longer closes the first, so
