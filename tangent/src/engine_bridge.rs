@@ -3911,7 +3911,9 @@ mod tests {
         bays: &[SeatBay],
     ) {
         let relabels = app.take_bay_relabels();
-        let rebuild = land(carry_relabels(app, p, Some(e), displaced, &relabels, shelf), displaced);
+        let mut rebuild = land(carry_relabels(app, p, Some(e), displaced, &relabels, shelf), displaced);
+        let settings = app.take_bay_settings();
+        rebuild.extend(crate::board::land_settings(app, p, Some(e), displaced, settings));
         reconcile(e, p, app, displaced, shelf, bays, &rebuild);
     }
 
@@ -4102,6 +4104,96 @@ mod tests {
         host_frame(&mut app, &p, &mut e, &mut displaced, &shelf, &[a, b]);
         assert_eq!(e.save_insert_state_at(at_b.0, at_b.1), Some(dial), "the redo lost the comp's dial");
         assert_eq!(e.save_insert_state_at(at_a.0, at_a.1), Some(eq_live), "the redo lost the EQ's settings");
+        let _ = std::fs::remove_dir_all(shelf.parent().expect("the scratch"));
+    }
+
+    /// **An amp preset puts its settings on every pedal that is playing, and
+    /// one Cmd+Z puts all of them back**, through the app and the engine.
+    ///
+    /// The board goes comp, chorus, comp across two presets and back, with a
+    /// knob turned by hand at each stop, because the displaced shelf keeps
+    /// one state per bay and plugin: the comp that comes back for the second
+    /// undo is not the one that left last. With `land_settings` shelving
+    /// nothing, the first preset's chorus came up at its defaults.
+    #[test]
+    fn an_amp_presets_undo_puts_back_the_settings_of_the_amp_and_every_pedal() {
+        use crate::builtin_fx::AMP_PATH;
+        use tangent_ui::ports::{PresetLoaded, SeatLoaded};
+        let shelf = scratch("board").join("state");
+        let mut s = blank();
+        kind(&mut s, &[0], ChannelKind::Audio);
+        let track = row(&s, 0);
+        let amp = SeatBay::new(track, Rack::Chain(0), 0);
+        let pedal = |n: u8| SeatBay::new(track, Rack::Pedal(n), 0);
+        let bays = [amp, pedal(0), pedal(1)];
+        s.plugins.insert(amp, AMP_PATH.to_owned());
+        s.plugins.insert(pedal(0), COMP_PATH.to_owned());
+        s.plugins.insert(pedal(1), COMP_PATH.to_owned());
+        let mut app = app_with(s);
+        let mut e = Engine::offline(RATE, Timebase::new()).expect("an offline engine");
+        let mut p = Bridge::new();
+        p.sync(&app, &mut e);
+        let at = |sb: SeatBay| p.engine_bay(sb).expect("a bay with a lane");
+        let mut displaced = crate::shelf::DisplacedShelf::new();
+        for (sb, path, knobs) in
+            [(amp, AMP_PATH, [(1, 0.8), (2, 0.3)]), (pedal(0), COMP_PATH, [(0, 0.2), (1, 0.9)]), (pedal(1), COMP_PATH, [(0, 0.6), (1, 0.1)])]
+        {
+            let (rack, bay) = at(sb);
+            e.load_insert_at(rack, bay, Some(Path::new(path)), Some(dialled(path, &knobs).as_slice())).expect("it loads");
+            crate::desktop::push_builtin_faces(&mut app, &e, (sb.seat, rack));
+        }
+        take_handoffs(&mut e);
+        let playing = |e: &Engine| {
+            bays.map(|sb| e.save_insert_state_at(at(sb).0, at(sb).1).and_then(|s| String::from_utf8(s).ok()).unwrap_or_default())
+        };
+        let turn = |app: &mut TangentApp, e: &mut Engine, sb: SeatBay, v: f32| {
+            assert!(e.set_insert_param_at(at(sb).0, at(sb).1, 0, v), "a knob");
+            crate::desktop::push_builtin_faces(app, e, (sb.seat, at(sb).0));
+        };
+        key(&mut app, egui::Key::F24, egui::Modifiers::NONE);
+        key(&mut app, egui::Key::Escape, egui::Modifiers::NONE);
+        app.commit_undo_moment();
+        let _ = (app.take_bay_relabels(), app.take_bay_settings());
+
+        let preset = |volume: f64, second: &str, knob: (&str, f64)| {
+            let whole = |path: &str, set: (&str, f64)| {
+                crate::builtin_fx::preset_values(path, &[(set.0.to_owned(), set.1)]).expect("a built-in")
+            };
+            let seat = |path: &str, set: (&str, f64)| SeatLoaded { path: path.to_owned(), on: true, values: whole(path, set), extra: Vec::new() };
+            let mut board = vec![SeatLoaded::default(); tangent_ui::recorder::AMP_PEDALS];
+            board[0] = seat(COMP_PATH, ("threshold", 0.5));
+            board[1] = seat(second, knob);
+            PresetLoaded { unit: AMP_PATH.to_owned(), values: whole(AMP_PATH, ("volume", volume)), board: Some(board), ..Default::default() }
+        };
+        app.open_bay_face(amp);
+        let mut stops = vec![playing(&e)];
+        let seats = [(0.4, CHORUS_PATH, ("rate", 0.9)), (0.6, COMP_PATH, ("ratio", 0.75))];
+        for (volume, second, knob) in seats {
+            app.set_preset_loaded(preset(volume, second, knob));
+            key(&mut app, egui::Key::F24, egui::Modifiers::NONE);
+            host_frame(&mut app, &p, &mut e, &mut displaced, &shelf, &bays);
+            assert_eq!(app.plugin(pedal(1)), Some(second), "fixture: the preset did not stand its pedal");
+            let (spec, now) = e.builtin_insert_at(at(amp).0, at(amp).1).expect("the amp");
+            assert_eq!(now[spec.params.iter().position(|q| q.symbol == "volume").expect("volume")], volume as f32);
+            let (spec, now) = e.builtin_insert_at(at(pedal(1)).0, at(pedal(1)).1).expect("the pedal");
+            assert_eq!(now[spec.params.iter().position(|q| q.symbol == knob.0).expect("a knob")], knob.1 as f32);
+            // A hand on it afterwards.
+            turn(&mut app, &mut e, pedal(1), 0.35);
+            turn(&mut app, &mut e, amp, 1.0);
+            stops.push(playing(&e));
+        }
+        // The harness pushes no face for a plugin it seats, as the host has
+        // pushed none yet when a second Cmd+Z follows the first at once.
+        for back in [1, 0] {
+            key(&mut app, egui::Key::Z, egui::Modifiers::COMMAND);
+            host_frame(&mut app, &p, &mut e, &mut displaced, &shelf, &bays);
+            assert_eq!(playing(&e), stops[back], "the undo did not come back to stop {back}");
+        }
+        for on in [1, 2] {
+            key(&mut app, egui::Key::Z, egui::Modifiers::COMMAND | egui::Modifiers::SHIFT);
+            host_frame(&mut app, &p, &mut e, &mut displaced, &shelf, &bays);
+            assert_eq!(playing(&e), stops[on], "the redo did not come forward to stop {on}");
+        }
         let _ = std::fs::remove_dir_all(shelf.parent().expect("the scratch"));
     }
 

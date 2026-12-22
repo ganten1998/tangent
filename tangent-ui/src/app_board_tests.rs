@@ -1,0 +1,214 @@
+//! **The amp's preset and its board** (`app_board.rs`): what a save writes,
+//! what a load lands, and what one Cmd+Z takes back. The host's half, where
+//! the settings reach the plugins, is `engine_bridge`'s.
+
+use super::tests::{headless, headless_with};
+use super::*;
+use crate::desk_id::SeatBay;
+use crate::faces_amp::AMP_PATH;
+use crate::ports::{BaySettings, BuiltinFace, BuiltinFaceParam, PresetLoaded, SeatLoaded};
+use crate::preset::{board_key, board_of};
+
+const COMP: &str = "@tangent-comp";
+const DRIVE: &str = "@tangent-drive";
+const ECHO: &str = "@tangent-echo";
+const HOSTED: &str = "/Library/Audio/Plug-Ins/VST3/Room.vst3";
+
+/// A face with two knobs, standing where it is told to.
+fn face(path: &str, a: f32, b: f32) -> BuiltinFace {
+    let knob = |id: u32, symbol: &str, value: f32| BuiltinFaceParam {
+        id,
+        symbol: symbol.to_owned(),
+        name: symbol.to_owned(),
+        units: String::new(),
+        default: 0.5,
+        reading: String::new(),
+        choices: Vec::new(),
+        steps: 0,
+        value,
+    };
+    BuiltinFace { path: path.to_owned(), params: vec![knob(0, "a", a), knob(1, "b", b)], ..Default::default() }
+}
+
+fn settings(bay: SeatBay, path: &str, a: f32, b: f32) -> BaySettings {
+    BaySettings { bay, path: path.to_owned(), values: vec![("a".to_owned(), a), ("b".to_owned(), b)], extra: Vec::new() }
+}
+
+fn seat(path: &str, on: bool, a: f64, b: f64) -> SeatLoaded {
+    SeatLoaded { path: path.to_owned(), on, values: vec![("a".to_owned(), a), ("b".to_owned(), b)], extra: Vec::new() }
+}
+
+/// An amp in track 0's first bay with its window open: a comp in circuit on
+/// its first pedal, an echo out of circuit on its second, a hosted plugin in
+/// circuit on its third, nothing on the rest. The amp's bay, then the seven.
+fn an_amp_with_a_board() -> (egui::Context, TangentApp, SeatBay, Vec<SeatBay>) {
+    let (ctx, mut app) = headless(Caps::DESKTOP);
+    let amp = app.strip_slot_bay(recorder::StripRef::Row(0), 0).expect("track 0's first bay");
+    let owner = pedal_board_of(amp).expect("a track has a board");
+    let pedals: Vec<SeatBay> = (0..recorder::AMP_PEDALS).filter_map(|n| pedal_bay(owner, n)).collect();
+    app.set_plugin(amp, Some(AMP_PATH));
+    for (n, path) in [Some(COMP), Some(ECHO), Some(HOSTED), None, None, None, None].into_iter().enumerate() {
+        app.set_plugin(pedals[n], path);
+        app.set_bay_bypass(pedals[n], n == 1);
+    }
+    app.set_bay_face(amp, face(AMP_PATH, 0.7, 0.2));
+    app.set_bay_face(pedals[0], face(COMP, 0.6, 0.4));
+    app.set_bay_face(pedals[1], face(ECHO, 0.3, 0.9));
+    app.dialog = Some(Dialog::InsertFace { bay: amp, live: Box::default() });
+    app.commit_undo_moment();
+    let _ = app.take_bay_settings();
+    (ctx, app, amp, pedals)
+}
+
+fn frame(ctx: &egui::Context, app: &mut TangentApp) {
+    let _ = ctx.run(egui::RawInput::default(), |ctx| app.frame(ctx));
+}
+
+/// What a host does with what it is handed: the bays it lands play it, and
+/// say so.
+fn host(app: &mut TangentApp) -> Vec<BaySettings> {
+    let taken = app.take_bay_settings();
+    for s in &taken {
+        let at = |n: usize| s.values[n].1;
+        app.set_bay_face(s.bay, face(&s.path, at(0), at(1)));
+    }
+    taken
+}
+
+/// **An amp's preset is saved with the board as it stands**: each pedal by
+/// its path with its switch and its knobs, a hosted plugin by its path, and
+/// an empty place as empty. With the board left out of `FaceSavePreset` the
+/// request carried nothing but the amp's own knobs. Another unit's preset
+/// carries none, and neither does an amp no board stands in front of.
+#[test]
+fn an_amps_preset_is_saved_with_the_board_as_it_stands() {
+    let (_ctx, mut app, amp, _) = an_amp_with_a_board();
+    let save = |app: &mut TangentApp, bay: SeatBay| {
+        while app.take_recorder_request().is_some() {}
+        app.apply_dialog_action(DialogAction::FaceSavePreset { bay, name: "Mine".to_owned() });
+        match app.take_recorder_request() {
+            Some(recorder::RecorderRequest::SavePreset { unit, extra, .. }) => (unit, extra),
+            other => panic!("{other:?}"),
+        }
+    };
+    let (unit, state) = save(&mut app, amp);
+    assert_eq!(unit, AMP_PATH);
+    let text = |n: usize| state.iter().find(|(k, _)| *k == board_key(n)).map(|(_, t)| t.as_str());
+    assert_eq!(text(0), Some("@tangent-comp\non\na=0.6\nb=0.4\n"));
+    assert_eq!(text(1), Some("@tangent-echo\noff\na=0.3\nb=0.9\n"));
+    assert_eq!(text(2), Some("/Library/Audio/Plug-Ins/VST3/Room.vst3\non\n"));
+    assert!((3..7).all(|n| text(n) == Some("")), "an empty place was not written as one: {state:?}");
+
+    let master = app.strip_slot_bay(recorder::StripRef::Master, 0).expect("the master's first bay");
+    app.set_plugin(master, Some(AMP_PATH));
+    app.set_bay_face(master, face(AMP_PATH, 0.5, 0.5));
+    assert_eq!(board_of(&save(&mut app, master).1), None, "the master's amp was saved with somebody's board");
+    app.set_plugin(master, Some(COMP));
+    app.set_bay_face(master, face(COMP, 0.5, 0.5));
+    assert_eq!(board_of(&save(&mut app, master).1), None, "a comp was saved with a board");
+}
+
+/// **An amp preset lands on the amp and its pedals as one moment, and one
+/// Cmd+Z puts back every one of them**: the pedal that stayed turned where
+/// it is, the pedal that was replaced, the one switched, the place emptied.
+/// The settings go to the host both ways (the moment's words name the pedals
+/// and nothing of their knobs: without `Moment::settings` the undo sent
+/// none, and the board came home at the preset's settings), and the redo
+/// brings back what the hand had turned since.
+#[test]
+fn an_amp_preset_is_one_moment_and_undo_puts_back_the_amp_and_every_pedal() {
+    let (ctx, mut app, amp, pedals) = an_amp_with_a_board();
+    let standing = |app: &TangentApp| -> Vec<(Option<String>, bool)> {
+        pedals.iter().map(|p| (app.plugin(*p).map(str::to_owned), app.bay_bypassed(*p))).collect()
+    };
+    let before = standing(&app);
+    let moments = app.history.len();
+    let mut board = vec![SeatLoaded::default(); recorder::AMP_PEDALS];
+    board[0] = seat(COMP, false, 0.1, 0.4);
+    board[1] = seat(DRIVE, true, 0.8, 0.5);
+    app.set_preset_loaded(PresetLoaded {
+        unit: AMP_PATH.to_owned(),
+        name: "Tone".to_owned(),
+        values: vec![("a".to_owned(), 0.25), ("b".to_owned(), 0.2)],
+        board: Some(board),
+        ..Default::default()
+    });
+    frame(&ctx, &mut app);
+    let after = standing(&app);
+    assert_eq!(after[0], (Some(COMP.to_owned()), true));
+    assert_eq!(after[1], (Some(DRIVE.to_owned()), false), "the pedal that came in is out of circuit");
+    assert!(after[2..].iter().all(|s| *s == (None, false)), "a place the preset leaves empty is not");
+    assert_eq!(app.history.len(), moments + 1, "one preset is not one moment");
+    let landed = host(&mut app);
+    assert_eq!(
+        landed,
+        [settings(amp, AMP_PATH, 0.25, 0.2), settings(pedals[0], COMP, 0.1, 0.4), settings(pedals[1], DRIVE, 0.8, 0.5)]
+    );
+
+    // A hand on the drive, and then everything back.
+    app.set_bay_param(pedals[1], 0, 0.95);
+    app.undo();
+    assert_eq!(standing(&app), before, "the undo did not put the pedals back");
+    let back = host(&mut app);
+    assert_eq!(
+        back,
+        [settings(amp, AMP_PATH, 0.7, 0.2), settings(pedals[0], COMP, 0.6, 0.4), settings(pedals[1], ECHO, 0.3, 0.9)],
+        "the undo did not put the settings back"
+    );
+    app.redo();
+    assert_eq!(standing(&app), after, "the redo did not stand the preset's pedals again");
+    assert_eq!(
+        host(&mut app),
+        [settings(amp, AMP_PATH, 0.25, 0.2), settings(pedals[0], COMP, 0.1, 0.4), settings(pedals[1], DRIVE, 0.95, 0.5)],
+        "the redo lost the knob turned after the preset"
+    );
+}
+
+/// **A preset that says nothing about the board leaves the pedals alone**,
+/// which is every one saved before today, and it is a moment all the same: a
+/// moment with the words of the one before it, which was dropped, so Cmd+Z
+/// after it took away the edit before the preset instead of the preset.
+/// The same preset again turns nothing, and is no moment.
+#[test]
+fn a_preset_with_no_board_turns_the_amp_and_leaves_the_pedals() {
+    let (ctx, mut app, amp, pedals) = an_amp_with_a_board();
+    let load = |app: &mut TangentApp| {
+        app.set_preset_loaded(PresetLoaded {
+            unit: AMP_PATH.to_owned(),
+            values: vec![("a".to_owned(), 0.25), ("b".to_owned(), 0.2)],
+            ..Default::default()
+        });
+        frame(&ctx, app);
+        host(app)
+    };
+    let (moments, bays) = (app.history.len(), app.settings.plugins.clone());
+    assert_eq!(load(&mut app), [settings(amp, AMP_PATH, 0.25, 0.2)]);
+    assert_eq!(app.settings.plugins, bays, "a preset with no board moved a pedal");
+    assert!(app.bay_bypassed(pedals[1]) && !app.bay_bypassed(pedals[0]));
+    assert_eq!(app.history.len(), moments + 1, "a preset that only turns knobs is not a moment");
+    let _ = load(&mut app);
+    assert_eq!(app.history.len(), moments + 1, "a preset that turned nothing is a moment");
+    app.undo();
+    assert_eq!(host(&mut app), [settings(amp, AMP_PATH, 0.7, 0.2)]);
+}
+
+/// An amp with no board in front of it (the master's) takes a preset's knobs
+/// and stands nothing anywhere.
+#[test]
+fn an_amp_with_no_board_takes_the_knobs_alone() {
+    let (ctx, mut app) = headless_with(Caps::DESKTOP, Settings::default());
+    let master = app.strip_slot_bay(recorder::StripRef::Master, 0).expect("the master's first bay");
+    app.set_plugin(master, Some(AMP_PATH));
+    app.set_bay_face(master, face(AMP_PATH, 0.7, 0.2));
+    app.dialog = Some(Dialog::InsertFace { bay: master, live: Box::default() });
+    let bays = app.settings.plugins.clone();
+    app.set_preset_loaded(PresetLoaded {
+        unit: AMP_PATH.to_owned(),
+        values: vec![("a".to_owned(), 0.25)],
+        board: Some(vec![seat(COMP, true, 0.5, 0.5); recorder::AMP_PEDALS]),
+        ..Default::default()
+    });
+    frame(&ctx, &mut app);
+    assert_eq!(app.settings.plugins, bays);
+    assert_eq!(app.take_bay_settings().len(), 1);
+}

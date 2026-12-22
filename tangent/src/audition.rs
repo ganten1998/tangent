@@ -8,10 +8,15 @@
 //! it seems, where its weight sits, how fast it speaks, how long it rings,
 //! how far a throb swings it, and how far apart two renders are.
 //!
-//! **One copy for three readers**: the preset tests in `keys` and `analog`,
-//! and the two benches (`tools/keysrig`, `tools/analogrig`), which reach this
-//! file by `#[path]` as they reach the instruments. The app itself never
-//! plays a phrase, so the module is only in the app's tests.
+//! **One copy for every reader**: the preset tests in `keys`, `analog` and
+//! `units::amp_presets`, and the two benches (`tools/keysrig`,
+//! `tools/analogrig`), which reach this file by `#[path]` as they reach the
+//! instruments. The app itself never plays a phrase, so the module is only in
+//! the app's tests.
+//!
+//! **An amp has to be handed a guitar**, and no instrument here is one, so
+//! there is a plain one at the foot ([`guitar`]): a plucked string with a
+//! pickup over it, in two places.
 //!
 //! Pure `std`, and [`crate::loudness`] for the loudness, the meter beside the
 //! master: what these presets are balanced by is what the desk shows.
@@ -98,6 +103,18 @@ impl Page {
         self.ev.push((at * self.beat + 0.06, Ev::Pedal(true)));
     }
 
+    /// A plectrum across the strings, 13 ms from one to the next and a
+    /// little less as the hand speeds up through them: down from the low
+    /// string, or up from the high one, lighter and over the top four.
+    fn strum(&mut self, at: f32, len: f32, keys: &[u8], vel: u8, down: bool) {
+        let n = if down { keys.len() } else { keys.len().min(4) };
+        for i in 0..n {
+            let (key, v) = if down { (keys[i], vel - i as u8 * 2) } else { (keys[keys.len() - 1 - i], vel - 14) };
+            let late = (i as f32 * 0.013 - (i * i) as f32 * 0.0008) / self.beat;
+            self.note(at + late, len, key, v);
+        }
+    }
+
     fn lift(&mut self, at: f32) {
         self.ev.push((at * self.beat, Ev::Pedal(false)));
     }
@@ -150,6 +167,22 @@ pub enum Phrase {
     Slap,
     /// A single-note line in muted sixteenths, where a guitar plays.
     Double,
+    /// A guitar's verse: two strummed ninths, a run between them, a double
+    /// stop held. What every amp preset is compared on.
+    Verse,
+    /// Three notes high on the neck in sixteenths, the left hand killing
+    /// every other stroke.
+    Chop,
+    /// Ninths picked a string at a time and left to ring into one another.
+    Rolling,
+    /// Shells low on the neck with a melody over them, no pick.
+    Box,
+    /// A bass string and a brush of the three above it, eighths, uphill.
+    Brush,
+    /// Two strings at a time, each pair held as long as it will ring.
+    Pairs,
+    /// Whole chords across six strings, struck and left standing.
+    Stand,
 }
 
 /// F9 with a major seventh, G13, E minor 9, A minor 9: four, five, three,
@@ -434,6 +467,115 @@ impl Phrase {
                 p.note(8.0, 0.5, 69, 100);
                 p.score(1.2)
             }
+            Phrase::Verse => {
+                let mut p = Page::at(92.0);
+                p.strum(0.0, 1.4, &[41, 48, 57, 60, 64, 67], 88, true);
+                p.strum(1.5, 0.45, &[41, 48, 57, 60, 64, 67], 82, false);
+                p.strum(2.0, 1.4, &[43, 53, 59, 64, 69], 92, true);
+                for (i, key) in [67u8, 69, 72, 74].iter().enumerate() {
+                    p.note(3.5 + i as f32 * 0.25, 0.3, *key, 84 + i as u8 * 4);
+                }
+                p.note(4.5, 1.4, 71, 96);
+                p.note(4.51, 1.4, 76, 90);
+                p.strum(6.0, 2.6, &[40, 47, 55, 59, 62, 66], 86, true);
+                p.score(1.2)
+            }
+            Phrase::Chop => {
+                let mut p = Page::at(104.0);
+                // One bar of sixteenths: struck, killed or missed.
+                let bar = [2u8, 1, 1, 2, 0, 1, 2, 1, 0, 2, 1, 2, 1, 1, 2, 0];
+                let hands: [&[u8]; 2] = [&[60, 64, 67, 74], &[59, 65, 69, 74]];
+                for (b, hand) in hands.iter().chain(&hands[..1]).enumerate() {
+                    for (i, how) in bar.iter().enumerate().filter(|(i, how)| **how > 0 && (b < 2 || *i < 7)) {
+                        let at = b as f32 * 4.0 + i as f32 * 0.25;
+                        if *how == 2 {
+                            p.strum(at, 0.19, hand, if i % 4 == 0 { 108 } else { 100 }, i % 2 == 0);
+                        } else {
+                            p.strum(at, 0.03, hand, 60, i % 2 == 0);
+                        }
+                    }
+                }
+                p.score(1.2)
+            }
+            Phrase::Rolling => {
+                let mut p = Page::at(84.0);
+                for (bar, chord) in [[45u8, 52, 59, 64, 71], [41, 48, 57, 64, 67]].iter().enumerate() {
+                    let b = bar as f32 * 4.0;
+                    for (i, s) in [0usize, 1, 2, 3, 4, 3, 2, 3, 1, 2, 3, 4, 3, 2, 4, 3].iter().enumerate() {
+                        let at = i as f32 * 0.25;
+                        // Each string rings until it is picked again.
+                        let next = (i + 1..16).find(|j| {
+                            [0usize, 1, 2, 3, 4, 3, 2, 3, 1, 2, 3, 4, 3, 2, 4, 3][*j] == *s
+                        });
+                        let len = next.map_or(4.0 - at, |j| (j - i) as f32 * 0.25);
+                        p.note(b + at, len, chord[*s], if i % 4 == 0 { 92 } else { 78 });
+                    }
+                }
+                p.strum(8.0, 2.4, &[43, 50, 57, 62, 66], 84, true);
+                p.score(1.2)
+            }
+            Phrase::Box => {
+                let mut p = Page::at(96.0);
+                let bars: [(&[u8], [(f32, f32, u8); 4]); 3] = [
+                    (&[50, 53, 60], [(0.0, 0.9, 65), (1.0, 0.45, 67), (1.5, 0.45, 69), (2.0, 1.8, 72)]),
+                    (&[43, 53, 59], [(0.0, 0.9, 71), (1.0, 0.45, 69), (1.5, 0.45, 67), (2.0, 1.8, 64)]),
+                    (&[48, 52, 59], [(0.0, 1.4, 67), (1.5, 0.45, 64), (2.0, 0.0, 0), (2.0, 0.0, 0)]),
+                ];
+                for (bar, (shell, line)) in bars.iter().enumerate() {
+                    let b = bar as f32 * 4.0;
+                    p.chord(b, 1.6, shell, 76);
+                    p.chord(b + 2.5, 0.8, shell, 66);
+                    for (at, len, key) in line.iter().filter(|n| n.2 > 0) {
+                        p.note(b + at + 0.03, *len, *key, 88);
+                    }
+                }
+                p.score(1.4)
+            }
+            Phrase::Brush => {
+                let mut p = Page::at(112.0);
+                for (bar, (low, fifth, hand)) in
+                    [(43u8, 50u8, [55u8, 59, 62, 67]), (48, 43, [55, 60, 64, 67]), (50, 45, [57, 62, 66, 69])]
+                        .iter()
+                        .enumerate()
+                {
+                    let b = bar as f32 * 4.0;
+                    p.note(b, 1.1, *low, 106);
+                    p.strum(b + 1.0, 0.7, hand, 96, true);
+                    p.strum(b + 1.5, 0.45, hand, 92, false);
+                    p.note(b + 2.0, 1.1, *fifth, 102);
+                    p.strum(b + 2.5, 0.45, hand, 90, false);
+                    p.strum(b + 3.0, 0.7, hand, 98, true);
+                    p.strum(b + 3.5, 0.45, hand, 92, false);
+                }
+                p.strum(12.0, 2.4, &[43, 50, 55, 59, 62, 67], 104, true);
+                p.score(1.0)
+            }
+            Phrase::Pairs => {
+                let mut p = Page::at(70.0);
+                for (at, len, a, b) in
+                    [(0.0, 1.9, 62u8, 67u8), (2.0, 0.9, 64, 69), (3.0, 1.9, 67, 71), (5.0, 0.9, 64, 67), (6.0, 3.0, 62, 66)]
+                {
+                    p.note(at, len, a, 94);
+                    p.note(at + 0.02, len, b, 98);
+                }
+                p.score(1.6)
+            }
+            Phrase::Stand => {
+                let mut p = Page::at(100.0);
+                for (at, len, keys, down) in [
+                    (0.0, 1.9, [45u8, 52, 57, 61, 64], true),
+                    (2.0, 0.9, [45, 52, 57, 61, 64], true),
+                    (3.0, 0.45, [43, 50, 55, 59, 62], true),
+                    (3.5, 0.45, [43, 50, 55, 59, 62], false),
+                    (4.0, 1.9, [50, 57, 62, 66, 69], true),
+                    (6.0, 0.9, [50, 57, 62, 66, 69], false),
+                    (7.0, 0.9, [40, 47, 52, 56, 59], true),
+                    (8.0, 2.8, [45, 52, 57, 61, 64], true),
+                ] {
+                    p.strum(at, len, &keys, 104, down);
+                }
+                p.score(1.2)
+            }
         }
     }
 
@@ -532,6 +674,27 @@ pub const ANALOG_PARTS: [(&str, Phrase); 37] = [
     ("Poolside Bell", Phrase::Bells),
     ("Soft Mallet", Phrase::Double),
     ("Muted Double", Phrase::Double),
+];
+
+/// See [`KEYS_PARTS`]: the amp's, each with the pickup it is played on.
+pub const AMP_PARTS: [(&str, Phrase, Pickup); 17] = [
+    ("Room Twelve", Phrase::Verse, Pickup::Neck),
+    ("Morning Downbeat", Phrase::Rolling, Pickup::Bridge),
+    ("Seventeenth Floor", Phrase::Rolling, Pickup::Neck),
+    ("Ticket Gate", Phrase::Chop, Pickup::Bridge),
+    ("Parking Level Two", Phrase::Double, Pickup::Bridge),
+    ("Saturday Market", Phrase::Thumb, Pickup::Bridge),
+    ("Afternoon Shade", Phrase::Thumb, Pickup::Neck),
+    ("Downstairs Bar", Phrase::Box, Pickup::Neck),
+    ("Ceiling Fan", Phrase::Hold, Pickup::Neck),
+    ("Cabin Lights", Phrase::Hold, Pickup::Bridge),
+    ("Outer Loop", Phrase::Double, Pickup::Neck),
+    ("Arcade Floor", Phrase::Funk, Pickup::Bridge),
+    ("Dry Lake", Phrase::Pairs, Pickup::Neck),
+    ("Gravel Turnout", Phrase::Brush, Pickup::Bridge),
+    ("Hillside Drive", Phrase::Solo, Pickup::Neck),
+    ("Long Shadows", Phrase::Solo, Pickup::Bridge),
+    ("Standing Room", Phrase::Stand, Pickup::Bridge),
 ];
 
 /// **The part every preset of one Keys sound is compared on**, by the
@@ -775,4 +938,251 @@ pub fn apart_db(a: &Picture, b: &Picture) -> f32 {
         }
     }
     (sum / n.max(1) as f64).sqrt() as f32
+}
+
+// ── a guitar to put through an amp ──────────────────────────────────────────
+
+/// Where the pickup is. The one by the neck hears the string where it swings
+/// widest and is round; the one by the bridge hears it where only the upper
+/// partials move and is thin and bright.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Pickup {
+    Neck,
+    Bridge,
+}
+
+/// One string sounding: a loop a period long, a little of its top lost and a
+/// little of its level each time round, and the pickup reading it in two
+/// places a fixed distance apart, which is what a place along a string is.
+struct Plucked {
+    key: u8,
+    line: Vec<f32>,
+    at: usize,
+    /// The part of a sample the loop's length leaves over, as an allpass.
+    tune: f32,
+    tuned: [f32; 2],
+    last: f32,
+    keep: f32,
+    /// How far back the second place is, samples.
+    back: f32,
+    lifted: bool,
+}
+
+/// How much of each sample is the one before it, going round: how fast the
+/// top goes. A second for 3 kHz on a high string, five on a low one.
+const STRING_LOSS: f32 = 0.2;
+
+impl Plucked {
+    fn new(key: u8, vel: u8, pickup: Pickup) -> Self {
+        let hz = 440.0 * 2.0_f32.powf((f32::from(key) - 69.0) / 12.0);
+        let period = RATE / hz;
+        // The loop's own filter holds a sample back by its loss.
+        let n = (period - STRING_LOSS - 0.3).floor();
+        let over = period - STRING_LOSS - n;
+        let len = n as usize;
+        // Pulled aside a seventh of the way along and let go: the string's
+        // speed is a pulse that wide. A soft touch rounds its corners off.
+        let (pick, hard) = (0.14_f32, f32::from(vel) / 127.0);
+        let mut line: Vec<f32> =
+            (0..len).map(|i| if (i as f32) < pick * n { 1.0 - pick } else { -pick }).collect();
+        let round = 0.25 + 0.6 * hard;
+        let mut y = 0.0;
+        for _ in 0..2 {
+            for v in &mut line {
+                y += round * (*v - y);
+                *v = y;
+            }
+        }
+        let loud = hard.powf(1.5);
+        line.iter_mut().for_each(|v| *v *= loud);
+        // The string it is on and the fret, which is how much of the open
+        // string is left for the pickup to stand under.
+        let open = [40u8, 45, 50, 55, 59, 64].iter().rev().find(|o| **o <= key).copied().unwrap_or(key);
+        let along = match pickup {
+            Pickup::Neck => 0.23,
+            Pickup::Bridge => 0.07,
+        } * 2.0_f32.powf(f32::from(key - open) / 12.0);
+        // Seven seconds to silence on the lowest string, three on a high one.
+        let ring = 7.0 * (82.4 / hz).powf(0.4);
+        Plucked {
+            key,
+            line,
+            at: 0,
+            tune: (1.0 - over) / (1.0 + over),
+            tuned: [0.0; 2],
+            last: 0.0,
+            keep: 10.0_f32.powf(-3.0 / (ring * hz)),
+            back: along.min(0.45) * period,
+            lifted: false,
+        }
+    }
+
+    /// A finger laid on it: gone in a tenth of a second.
+    fn lift(&mut self) {
+        if !self.lifted {
+            self.lifted = true;
+            self.keep *= 10.0_f32.powf(-3.0 * self.line.len() as f32 / (0.1 * RATE));
+        }
+    }
+
+    fn next(&mut self) -> f32 {
+        let n = self.line.len();
+        let x = self.line[self.at];
+        // The other place, between two samples of the loop.
+        let far = self.at as f32 + n as f32 - self.back;
+        let (i, part) = (far as usize, far.fract());
+        let late = self.line[i % n] * (1.0 - part) + self.line[(i + 1) % n] * part;
+        let lost = (x * (1.0 - STRING_LOSS) + self.last * STRING_LOSS) * self.keep;
+        self.last = x;
+        let y = self.tune * (lost - self.tuned[1]) + self.tuned[0];
+        self.tuned = [lost, y];
+        self.line[self.at] = y;
+        self.at = (self.at + 1) % n;
+        x - late
+    }
+}
+
+/// How loud every phrase on the guitar is, LUFS: a guitar straight into an
+/// interface with its gain set by the part, firm strums peaking near -4 dBFS,
+/// which is what the amp's own levels are written for (`units::amp`, "Levels,
+/// on purpose").
+const GUITAR_LUFS: f32 = -18.0;
+
+/// **A phrase on a plain electric guitar, straight in**: the same signal on
+/// both sides, as a mono track hands an insert.
+pub fn guitar(phrase: Phrase, pickup: Pickup) -> Vec<f32> {
+    plucked(&phrase.score(), pickup, GUITAR_LUFS)
+}
+
+/// **A guitar tuned down a fourth and played hard on its low strings**,
+/// straight in: the same player on [`Phrase::Bass`], and 3.7 dB louder than
+/// the rest.
+///
+/// It stands in for a real take, which has most of its power under 200 Hz and
+/// is not kept here. Amp presets that were level on [`guitar`]'s parts lay
+/// 9 dB apart on that take, and of a hundred and ten plain parts tried this
+/// one says so best: each of the seventeen stands against the others as it
+/// does on the take, to 0.6 dB RMS.
+pub fn low_guitar() -> Vec<f32> {
+    let mut score = Phrase::Bass.score();
+    for (_, ev) in &mut score.events {
+        if let Ev::On(key, _) | Ev::Off(key) = ev {
+            *key -= 5;
+        }
+    }
+    plucked(&score, Pickup::Neck, GUITAR_LUFS + 3.7)
+}
+
+/// A score on the plucked strings, through one pickup, brought to `lufs`.
+fn plucked(score: &Score, pickup: Pickup, lufs: f32) -> Vec<f32> {
+    let mut strings: Vec<Plucked> = Vec::new();
+    // The coil and its cable: a resonance, and nothing over it.
+    let (hz, q) = match pickup {
+        Pickup::Neck => (3_000.0, 0.9),
+        Pickup::Bridge => (4_200.0, 1.3),
+    };
+    let g = (std::f32::consts::PI * hz / RATE).tan();
+    let k = 1.0 / q;
+    let a = 1.0 / (1.0 + g * (g + k));
+    let (mut s1, mut s2) = (0.0_f32, 0.0_f32);
+    let mut out = score.render(|events, block| {
+        let mut due = events.iter().peekable();
+        for (f, out) in block.chunks_exact_mut(2).enumerate() {
+            while let Some((_, ev)) = due.next_if(|(at, _)| *at == f) {
+                match *ev {
+                    Ev::On(key, vel) => {
+                        strings.retain(|s| s.key != key);
+                        strings.push(Plucked::new(key, vel, pickup));
+                    }
+                    Ev::Off(key) => strings.iter_mut().filter(|s| s.key == key).for_each(Plucked::lift),
+                    // A guitar has none.
+                    Ev::Pedal(_) => {}
+                }
+            }
+            let x = strings.iter_mut().map(Plucked::next).sum::<f32>() * 0.2;
+            let v1 = a * (s1 + g * (x - s2));
+            let v2 = s2 + g * v1;
+            (s1, s2) = (2.0 * v1 - s1, 2.0 * v2 - s2);
+            out.fill(v2);
+        }
+    });
+    let gain = 10.0_f32.powf((lufs - loudness(&out)) / 20.0);
+    out.iter_mut().for_each(|v| *v *= gain);
+    out
+}
+
+/// The highest a render reaches between its samples as well as on them, four
+/// times as finely: what a converter would have to make.
+pub fn true_peak(stereo: &[f32]) -> f32 {
+    const REACH: isize = 12;
+    let mut top = peak(stereo);
+    let near = top * 0.7;
+    // The three places between two samples, through a windowed sinc.
+    let taps: Vec<Vec<f32>> = (1..4)
+        .map(|k| {
+            let part = k as f32 / 4.0;
+            (1 - REACH..=REACH)
+                .map(|j| {
+                    let t = part - j as f32;
+                    let win = 0.5 + 0.5 * (std::f32::consts::PI * t / REACH as f32).cos();
+                    (std::f32::consts::PI * t).sin() / (std::f32::consts::PI * t) * win
+                })
+                .collect()
+        })
+        .collect();
+    for ch in 0..2 {
+        let x: Vec<f32> = stereo.chunks_exact(2).map(|f| f[ch]).collect();
+        for at in REACH as usize..x.len().saturating_sub(REACH as usize + 1) {
+            // Nothing between two small samples is a peak.
+            if x[at].abs().max(x[at + 1].abs()) < near {
+                continue;
+            }
+            let from = at + 1 - REACH as usize;
+            for t in &taps {
+                let y: f32 = t.iter().zip(&x[from..]).map(|(a, b)| a * b).sum();
+                top = top.max(y.abs());
+            }
+        }
+    }
+    top
+}
+
+/// Four notes of a chord as steady tones, an A with its fifth, third and
+/// octave, half a second to settle and a second to read. As strong together
+/// as a firm strum of [`guitar`] is in its first quarter second.
+const CHORD_HZ: [f32; 4] = [110.0, 165.0, 277.0, 440.0];
+
+pub fn still_chord() -> Vec<f32> {
+    let level = 0.115;
+    (0..(1.5 * RATE) as usize)
+        .flat_map(|i| {
+            let t = i as f32 / RATE;
+            let v: f32 = CHORD_HZ.iter().map(|hz| level * (std::f32::consts::TAU * hz * t).sin()).sum();
+            [v, v]
+        })
+        .collect()
+}
+
+/// **How much of a chord comes back as notes nobody played**, a share of the
+/// chord's own: everything in the last second of a render of
+/// [`still_chord`] that is not one of its four notes. A clean amp adds a
+/// few in a hundred, and one that is breaking up adds a fifth and more.
+pub fn stray(stereo: &[f32]) -> f32 {
+    let x = mono(stereo);
+    let x = &x[x.len() - RATE as usize..];
+    let mean = x.iter().sum::<f32>() / RATE;
+    let all: f64 = x.iter().map(|v| f64::from(v - mean).powi(2)).sum();
+    let played: f64 = CHORD_HZ
+        .iter()
+        .map(|hz| {
+            let (mut re, mut im) = (0.0_f64, 0.0_f64);
+            for (i, v) in x.iter().enumerate() {
+                let (s, c) = (std::f64::consts::TAU * f64::from(*hz) * i as f64 / f64::from(RATE)).sin_cos();
+                re += f64::from(v - mean) * c;
+                im += f64::from(v - mean) * s;
+            }
+            2.0 * (re * re + im * im) / f64::from(RATE)
+        })
+        .sum();
+    ((all - played).max(0.0) / played.max(1e-30)).sqrt() as f32
 }

@@ -21,44 +21,116 @@ a song, a label or an instrument's maker.
 - The menu lists factory presets and the user's own in one list, as now. If
   the row can say what a preset is (its `about` line, on hover), it should.
 
-## An amp preset carries its pedals
+## An amp preset carries its pedals (built, lane amp-presets)
 
 A tone from these records is a compressor and a chorus as much as an amp. So
-an amp preset remembers the board: for each of the seven seats, what stands
+an amp preset remembers the board: for each of the seven places, what stands
 there, whether it is on, and its knobs. In the file that is `state`, one
-entry per seat (`board:0` to `board:6`), append-only like everything there.
+entry a place, `board:0` to `board:6` from the guitar's end:
 
-- Loading one sets the amp and the board as one undo moment, and the knobs
-  land as knobs do (on what is ringing, without a click).
-- A preset with no board (saved before this, or by hand) leaves the pedals
-  alone.
-- **A hosted plugin on the board is never thrown away by a factory preset
-  without a way back**: undo restores it with its settings, as removing it by
-  hand does.
-- Saving an amp preset writes the board as it stands. A seat holding a hosted
-  plugin is written by its path only, and says so nowhere it would confuse.
+    @tangent-comp
+    on
+    threshold=0.62
+    ratio=0.463
 
-## The amp's (12 to 16)
+The path, the switch, then a line per knob by its symbol. An empty text is an
+empty place. A knob this build does not know is skipped, one the file does
+not name stands at its default, so files go both ways between builds
+(`tangent_ui::preset::BoardSeat`).
 
-Clean first, because the amp is. By purpose, to be named by whoever voices
-them:
+- **Loading one is one undo moment**, the amp and every pedal
+  (`tangent-ui/src/app_board.rs`). A pedal that is standing in its place is
+  turned where it is and keeps its tail; one that is not is seated on the
+  preset's settings. Undo and redo carry every setting the load moved, as it
+  stood when the key was pressed, so a knob turned after the load is still
+  turned after an undo and a redo.
+- **Nothing clicks.** The amp's own knobs always travelled; the seven pedals'
+  now do too, over 480 frames. The switch of any of our units that answers
+  its input at once takes 960: the unit is fed first and heard second, so an
+  echo does not begin to record in the middle of a wave. A pedal that is
+  swapped for another changes over as it does by hand.
+- **A pedal comes back empty.** One that is switched out is faded and then
+  emptied, so an echo does not keep the last chord on its tape and play it
+  when a later preset, or a foot, switches it in again.
+- **A preset with no board** (saved before this) turns the amp and leaves the
+  pedals alone.
+- **A pedal this machine does not have** leaves its place empty and the load
+  says which, once. A preset file can come from anybody, so a hosted plugin
+  is only ever loaded from the list of plugins this machine has scanned.
+- **A hosted plugin on the board is never thrown away without a way back**:
+  undo brings it back with its settings, as after removing it by hand.
+- **Saving writes the board as it stands.** A built-in with its knobs; a
+  convolver with its impulse and a denoiser with what it learned; a hosted
+  plugin by its path and its switch only, its settings staying its own. A
+  sampler's file and an insert's jacks belong to a session and are not read
+  back from a preset.
 
-1. the plain amp, a touch of spring
-2. direct-to-desk session clean: compressor on, close and dry, no cabinet
-   colour beyond the 1x12
-3. wide chorus arpeggios
-4. tight sixteenth-note rhythm: bright, short, compressed
-5. lead that sings: drive low into a full amp, a little echo
-6. the smooth overdriven solo of a late-70s session date: mid-forward, long
-   sustain, plate
-7. jazz box through a small combo: dark, no bright, mic at the edge
-8. nylon-warm chord melody for bossa and samba
-9. tremolo ballad
-10. auto-wah funk
-11. rolling country-rock rhythm at the edge of breaking up
-12. night drive: clean, echo in dotted time, wide
-13. slide or sustain with the spring up
-14. pushed: the amp at full, no pedals
+## The amp's (built: seventeen)
+
+Clean first, because the amp is. `tangent/src/units/amp_presets.rs`:
+
+| Preset | The board | What it is for |
+|---|---|---|
+| Room Twelve | nothing on | the plain amp, a touch of spring |
+| Morning Downbeat | comp | direct session clean, close and dry, one twelve |
+| Seventeenth Floor | comp, chorus, plate | wide arpeggios |
+| Ticket Gate | comp | tight sixteenths: bright, short, one twelve |
+| Parking Level Two | comp, echo | a muted line with one hard repeat |
+| Saturday Market | nothing on | samba with the thumb: dry, middle up |
+| Afternoon Shade | comp, plate | bossa chord melody, round and soft |
+| Downstairs Bar | nothing on | a jazz box in a small combo, microphone at the edge |
+| Ceiling Fan | nothing on | a ballad on the amp's own vibrato |
+| Cabin Lights | chorus, tremolo, plate | chords that sway between the speakers and hang |
+| Outer Loop | comp, chorus, echo | night drive: clean and wide, a dotted eighth |
+| Arcade Floor | comp, wah | auto-wah funk: the filter opens as hard as you pick |
+| Dry Lake | comp | slide and held pairs, the spring well up |
+| Gravel Turnout | comp | rolling country rock, at the edge |
+| Hillside Drive | drive, echo | a lead that sings: little drive, full amp |
+| Long Shadows | comp, drive, plate | the smooth late solo, middle and sustain |
+| Standing Room | comp as a clean push | the amp full up, whole chords |
+
+They were voiced by measurement on a guitar the bench plays
+(`audition::guitar`: a plucked string with a pickup near the neck or the
+bridge, at the level a part is recorded at), each on its own part, all of them
+on one verse, and all of them on `audition::low_guitar`: the same player tuned
+down a fourth, on the low strings, 3.7 dB louder. That third one is there
+because of a real guitar played straight in, with most of its power under
+200 Hz. The first voicing was level on the other two and lay 9 dB apart on
+that, the clean amps loudest: a clean amp hands on every decibel it is given
+and more bass is more level, where a full amp or a compressor holds it down.
+Output cannot settle that, since it moves all three alike, so the clean ones
+gave up some bass, the pushed ones some treble and squeeze, and Arcade Floor
+was voiced again. Held by the tests in the same file:
+
+- on their own parts, on the verse and on the low guitar they lie within
+  2.8 dB of each other, and no two are nearer than 3.2 dB in tone, ring and
+  motion (Morning Downbeat and Ticket Gate);
+- the highest true peak is -5.3 dBFS, and -1.4 on the low guitar, which is
+  hotter than a part should be;
+- a hard chord comes back with 0.4 to 2.4 % of other notes in it from the
+  clean ones, 4 % from Gravel Turnout, and 18 to 42 % from the three that
+  are pushed;
+- Arcade Floor's filter follows the pick: 345 to 1301 Hz over its own part,
+  and no further than 381 when the part is picked 9 dB softer. The wah's
+  follower is full at about -15 dBFS, so the compressor in front of it holds
+  the level down and the amp makes it up;
+- Ceiling Fan's vibrato is slower than the amp's own speed (three times a
+  second against four) and 7 dB deep, and Cabin Lights goes 7 dB from side to
+  side. The tremolo's slowest is two and a half times a second, so nothing on
+  the board crosses the speakers slowly;
+- every knob of the amp and of every pedal is in the file, so none of them is
+  read as an amp from before the spring and the cabinet.
+
+Output is what levels them; Volume is tone. The echoes are in seconds, not
+beats: Outer Loop's dotted eighth is one at 112 beats a minute, and its Time
+is there to be turned. On the real guitar the seventeen now lie 2.7 dB apart
+and stay under -1.5 dBFS.
+
+What still differs is the pickup. The same verse from the one by the bridge
+lies 9.5 dB apart and a solo high on the neck 15, with Afternoon Shade
+quietest and Dry Lake loudest on both: a preset with its top taken off has
+little to say about a guitar that is all top. That is tone, and no Output
+settles it.
 
 ## The keyboards'
 

@@ -6433,6 +6433,30 @@ pub(crate) struct Rack {
     /// knows the room has already run the lane's chain this chunk, and
     /// stands past it rather than clock it twice (`mix_pad_lane`).
     told: (u64, u64),
+    /// **How far into circuit each bay's unit is**, 1 in and 0 bypassed, on
+    /// its way from one to the other over [`SWITCH_FRAMES`] when its switch
+    /// is thrown (`run_rack`). `None` until its first block: a unit that
+    /// arrives starts where its switch stands and fades from nothing.
+    wet: [Option<f32>; INSERTS],
+}
+
+/// **How long a unit takes to go into or out of circuit**, in frames: twenty
+/// milliseconds at 48 kHz. A bypass was a cut between two different signals
+/// in the middle of a wave, which clicks under anything that is ringing, and
+/// an amp's preset throws up to seven of them at once.
+///
+/// **In two halves.** Going in, the unit is first fed, its input coming up
+/// while nobody hears it, and then crossed to; going out is the same
+/// backwards. An echo that was crossed to at once began to record in the
+/// middle of a wave, and played that edge back as a click one repeat later.
+const SWITCH_FRAMES: f32 = 960.0;
+
+/// How much of its input a unit is fed, and how much of what it answers is
+/// heard, `wet` of the way into circuit ([`SWITCH_FRAMES`]).
+fn switch_gains(wet: f32) -> (f32, f32) {
+    // Eased at both ends, so the crossing has no corner of its own.
+    let ease = |t: f32| t * t * (3.0 - 2.0 * t);
+    (ease((wet * 2.0).min(1.0)), ease((wet * 2.0 - 1.0).max(0.0)))
 }
 
 impl Rack {
@@ -6505,6 +6529,7 @@ impl Rack {
                 continue;
             };
             let old = std::mem::replace(&mut self.slots[i], next);
+            self.wet[i] = None;
             // Cannot fail: the room was checked one line above and this is the
             // only producer. Still not `unwrap` — a panic here is a panic on
             // the audio thread.
@@ -12829,10 +12854,30 @@ fn run_rack(
         //
         // One relaxed load per FILLED bay, after the empty-bay early-out
         // above: an empty bay has nothing to bypass and pays nothing.
-        if shared
+        //
+        // **And its switch does not click.** One of our own units that
+        // answers its input at once goes on running for [`SWITCH_FRAMES`]
+        // after it is taken out, faded into what it was handed, and comes in
+        // the same way; at rest either way it is the wire, or the unit, to
+        // the bit. A unit that keeps its delay has its own dry line and its
+        // own arm below, and a hosted plugin's block is not run past the
+        // moment it was switched out.
+        let to = if shared
             .seat_cell(SeatKind::Bypass, seat * INSERTS + bay)
             .is_some_and(|c| c.load(Ordering::Relaxed) != 0)
         {
+            0.0
+        } else {
+            1.0
+        };
+        let fades = !p.voice && matches!(&p.backend, Backend::Builtin(u) if !u.keeps_its_delay_when_bypassed());
+        let from = if fades { rack.wet[bay].unwrap_or(to) } else { to };
+        let wet_at = |f: usize| {
+            let gone = f as f32 / SWITCH_FRAMES;
+            if to > from { (from + gone).min(to) } else { (from - gone).max(to) }
+        };
+        rack.wet[bay] = Some(wet_at(frames));
+        if to == 0.0 && from == 0.0 {
             // **A bypassed bay that keeps its delay keeps it here**
             // (`BuiltinUnit::keeps_its_delay_when_bypassed`): the dry signal,
             // as late as the latency the bay reports, so an A/B against
@@ -12845,6 +12890,7 @@ fn run_rack(
             // delay opts in with one arm in that function, or its lane plays
             // early while it is out, because its figure stays in the graph.
             if let Backend::Builtin(u) = &mut p.backend {
+                u.apply_unheard(params.get(bay).copied().unwrap_or(&[]));
                 if u.keeps_its_delay_when_bypassed() {
                     u.bypassed(planar, frames, out);
                     // And its figure, which only this path works out while
@@ -12978,11 +13024,29 @@ fn run_rack(
                 }
                 continue;
             }
-        } else if p
-            .backend
-            .process_effect(planar, bay_params, host.as_ref(), frames, out, keyed)
-            .is_err()
-        {
+        } else if {
+            // While its switch is moving the unit is fed less than arrived,
+            // and what arrived is kept for the crossing below.
+            let mut arrived = [[0.0f32; MAX_BLOCK as usize]; TAP_CHANNELS];
+            let moving = from != to;
+            if moving {
+                for (keep, ch) in arrived.iter_mut().zip(planar.iter_mut()) {
+                    for (f, (k, x)) in keep.iter_mut().zip(ch[..frames].iter_mut()).enumerate() {
+                        *k = *x;
+                        *x *= switch_gains(wet_at(f + 1)).0;
+                    }
+                }
+            }
+            let refused = p.backend.process_effect(planar, bay_params, host.as_ref(), frames, out, keyed).is_err();
+            if moving {
+                for (keep, ch) in arrived.iter().zip(planar.iter_mut()) {
+                    for (k, x) in keep.iter().zip(ch[..frames].iter_mut()) {
+                        *x = *k;
+                    }
+                }
+            }
+            refused
+        } {
             // A refused block leaves the audio ALONE rather than replacing it
             // with whatever was in the output buffers: a faulted insert is a
             // channel that stops being processed, not one that starts making
@@ -13101,7 +13165,26 @@ fn run_rack(
             let Some(dst) = planar.get_mut(c) else {
                 continue;
             };
-            dst[..frames].copy_from_slice(&src[..frames]);
+            if from == to {
+                dst[..frames].copy_from_slice(&src[..frames]);
+            } else {
+                // Its switch was just thrown: `dst` holds what arrived.
+                for (f, (d, s)) in dst[..frames].iter_mut().zip(&src[..frames]).enumerate() {
+                    *d += switch_gains(wet_at(f + 1)).1 * (s - *d);
+                }
+            }
+        }
+        // **Out of circuit, it lets go of what was in it.** Its block is not
+        // run again until its switch is, so an echo with a chord on its tape
+        // would keep the chord for as long as it stood there and play it the
+        // moment it came back, over silence. The fade is the last anybody
+        // hears of it, so this is where it is emptied, once, its knobs left
+        // where they are. The longest line there is to fill is the echo's
+        // tape: seven microseconds at 48 kHz, twenty-five at 192.
+        if to < from && wet_at(frames) == to {
+            if let Backend::Builtin(u) = &mut p.backend {
+                u.clear();
+            }
         }
         // **And the dry stem, for a voice only**, taken from `planar` for the
         // reason the line below takes its tap there: it is the one buffer
@@ -27998,6 +28081,7 @@ fn new_rack() -> (Rack, [Handoff; INSERTS]) {
         incoming: std::array::from_fn(|_| inc.next().expect("one per insert")),
         retiring: std::array::from_fn(|_| ret.next().expect("one per insert")),
         told: (u64::MAX, 0),
+        wet: [None; INSERTS],
     };
     (rack, std::array::from_fn(|_| ends.next().expect("one per insert")))
 }
@@ -29723,6 +29807,7 @@ impl Engine {
                 incoming: std::array::from_fn(|_| inc.next().expect("one per insert")),
                 retiring: std::array::from_fn(|_| ret.next().expect("one per insert")),
                 told: (u64::MAX, 0),
+                wet: [None; INSERTS],
             }
         }).collect();
         let mut rack_ends = rack_ends.into_iter();
@@ -37464,6 +37549,7 @@ mod tests {
             incoming: std::array::from_fn(|_| inc.next().expect("one per insert")),
             retiring: std::array::from_fn(|_| ret.next().expect("one per insert")),
             told: (u64::MAX, 0),
+            wet: [None; INSERTS],
         }
     }
 
@@ -37496,6 +37582,7 @@ mod tests {
                 incoming: std::array::from_fn(|_| inc.next().expect("one per insert")),
                 retiring: std::array::from_fn(|_| ret.next().expect("one per insert")),
                 told: (u64::MAX, 0),
+                wet: [None; INSERTS],
             }
         }).collect();
         let (racks, spine) = spine_from_bank(racks, LEGACY_GEN);
@@ -38342,6 +38429,7 @@ mod tests {
             incoming: std::array::from_fn(|_| inc.next().expect("one per insert")),
             retiring: std::array::from_fn(|_| ret.next().expect("one per insert")),
             told: (u64::MAX, 0),
+            wet: [None; INSERTS],
         };
 
         // Bay 0's retiring ring is full — the UI thread timed out and never
@@ -38405,6 +38493,7 @@ mod tests {
             incoming: std::array::from_fn(|_| inc.next().expect("one per insert")),
             retiring: std::array::from_fn(|_| ret.next().expect("one per insert")),
             told: (u64::MAX, 0),
+            wet: [None; INSERTS],
         };
         rack.retiring[0]
             .push(PluginBox(None))
@@ -42009,6 +42098,218 @@ mod tests {
             bypassed, bare,
             "a bypassed bay altered the audio it was supposed to walk past"
         );
+    }
+
+    /// **Throwing a unit's switch under a sound that is standing does not
+    /// step it**, in or out: the level crosses over [`SWITCH_FRAMES`], and
+    /// once it has, a bypassed bay is the empty bay's audio to the bit
+    /// again. A constant 0.9 through a deep compressor, so the only thing
+    /// that can move the output is the switch. With the switch a cut, as it
+    /// was, the frame after it jumped the whole way, 0.87, in one step.
+    #[test]
+    fn a_bypass_thrown_under_a_standing_sound_does_not_step_it() {
+        let seat = MASTER_SEAT;
+        let run = |load: bool| {
+            let mut e = Engine::offline(48_000, Timebase::new()).expect("offline");
+            if load {
+                e.load_insert(seat, 0, Some(Path::new(crate::builtin_fx::COMP_PATH)), Some(&fast_deep_comp_state()))
+                    .expect("the comp loads")
+                    .expect("the bay reports it");
+            }
+            let play = |e: &mut Engine, blocks: usize| {
+                let mut got = Vec::new();
+                for _ in 0..blocks {
+                    let mut out = vec![0.0f32; 256 * 2];
+                    e.render_offline(&mut out);
+                    got.extend(out.chunks_exact(2).map(|f| f[0]));
+                }
+                got
+            };
+            play(&mut e, 8);
+            e.set_clips(vec![flat_clip(2, 0.9)]);
+            e.set_transport(1, 0);
+            e.set_rolling(true);
+            play(&mut e, 40);
+            let standing = play(&mut e, 1);
+            e.set_insert_bypass(&[(seat, 0)]);
+            let out = play(&mut e, 6);
+            e.set_insert_bypass(&[]);
+            let back = play(&mut e, 6);
+            (standing, out, back)
+        };
+        let ((_, dry, _), (standing, out, back)) = (run(false), run(true));
+        let moved = (standing[255] - out[out.len() - 1]).abs();
+        assert!(moved > 0.1, "the switch changed nothing, so nothing here means anything: {moved}");
+        let all: Vec<f32> = [standing, out.clone(), back].concat();
+        let step = all.windows(2).map(|w| (w[1] - w[0]).abs()).fold(0.0f32, f32::max);
+        assert!(step < moved / 200.0, "the switch stepped the sound by {step} of the {moved} it moved it");
+        assert_eq!(out[1024..], dry[1024..], "a bypassed bay is not a wire once its switch has settled");
+    }
+
+    /// **A knob turned on a bypassed unit is where it was left when the unit
+    /// comes back.** The edit rides a ring once, and a bypassed bay dropped
+    /// it: the panel showed the new setting and the old one played, which an
+    /// amp's preset would meet on every pedal it switches in. With the edit
+    /// dropped, the comp came back at 0.03, the level it left with.
+    #[test]
+    fn a_knob_turned_on_a_bypassed_unit_is_there_when_it_comes_back() {
+        let seat = MASTER_SEAT;
+        let mut e = Engine::offline(48_000, Timebase::new()).expect("offline");
+        e.load_insert(seat, 0, Some(Path::new(crate::builtin_fx::COMP_PATH)), Some(&fast_deep_comp_state()))
+            .expect("the comp loads")
+            .expect("the bay reports it");
+        let play = |e: &mut Engine, blocks: usize| {
+            let mut out = vec![0.0f32; 256 * 2];
+            for _ in 0..blocks {
+                e.render_offline(&mut out);
+            }
+            out[510]
+        };
+        play(&mut e, 8);
+        e.set_clips(vec![flat_clip(2, 0.9)]);
+        e.set_transport(1, 0);
+        e.set_rolling(true);
+        let squashed = play(&mut e, 40);
+        e.set_insert_bypass(&[(seat, 0)]);
+        let dry = play(&mut e, 20);
+        assert!(dry - squashed > 0.1, "the comp did nothing, so nothing here means anything");
+        // Threshold all the way up: the comp has nothing left to do.
+        assert!(e.set_insert_param(seat, 0, 0, 1.0));
+        play(&mut e, 4);
+        e.set_insert_bypass(&[]);
+        let back = play(&mut e, 25);
+        assert!((back - squashed).abs() > 0.1, "the comp came back at the setting it left with: {back}");
+    }
+
+    /// The amp on the first track with its seven pedals in their places, and
+    /// `sound` (stereo, interleaved) playing through them from the first
+    /// frame: the engine, and the eight seats from the amp on.
+    fn amp_and_pedals_playing(sound: Vec<f32>) -> (Engine, Vec<usize>) {
+        use crate::builtin_fx as fx;
+        let mut e = Engine::offline(48_000, Timebase::new()).expect("offline");
+        let seats: Vec<usize> =
+            std::iter::once(0).chain((0..7).map(|p| tangent_ui::desk_legacy::amp_pedal_seat(0, p))).collect();
+        let paths = [
+            fx::AMP_PATH, fx::COMP_PATH, fx::WAH_PATH, fx::DRIVE_PATH, fx::CHORUS_PATH, fx::TREM_PATH, fx::ECHO_PATH, fx::PLATE_PATH,
+        ];
+        for (seat, path) in seats.iter().zip(paths) {
+            e.load_insert(*seat, 0, Some(Path::new(path)), None).expect("it loads").expect("the bay reports it");
+        }
+        let mut clip = flat_clip(0, 0.0);
+        clip.len = sound.len() as u64 / 2;
+        clip.clip = Arc::new(tangent_record::decode::Clip { samples: sound, rate: 48_000, source: PathBuf::from("chord.wav") });
+        e.set_clips(vec![clip]);
+        e.set_transport(1, 0);
+        e.set_rolling(true);
+        (e, seats)
+    }
+
+    /// One of the amp's presets onto [`amp_and_pedals_playing`]'s seats, as
+    /// the desk sends it: every knob, then every footswitch at once.
+    fn load_amp_preset(e: &mut Engine, seats: &[usize], s: &crate::factory::Sound) {
+        let board = crate::board::preset_board(&s.state, |_| false).expect("a board").0;
+        let spelled = std::iter::once(&s.values).chain(board.iter().map(|p| &p.values));
+        for (seat, values) in seats.iter().zip(spelled) {
+            let spec = e.builtin_insert(*seat, 0).expect("a unit").0;
+            for (symbol, v) in values {
+                let id = spec.params.iter().find(|p| p.symbol == symbol).expect("its knob").id;
+                assert!(e.set_insert_param(*seat, 0, id, *v as f32));
+            }
+        }
+        let off: Vec<(usize, usize)> =
+            seats[1..].iter().zip(&board).filter(|(_, p)| !p.on).map(|(seat, _)| (*seat, 0)).collect();
+        e.set_insert_bypass(&off);
+    }
+
+    /// **Going down the amp's presets under a held chord does not tick**:
+    /// every knob of the amp and its seven pedals and every footswitch, all
+    /// at once, on what is sounding, seventeen times. Around each change the
+    /// sharpest corner in the wave is of the size of the ones the two tones
+    /// make anyway.
+    ///
+    /// Measured: six times at the most. Seen to fail with the pedals' knobs
+    /// and the switches stepping, as they did (86 times, loading Ticket Gate),
+    /// and with a unit crossed to without being fed first (42 times: Parking
+    /// Level Two's echo playing back where it began to record).
+    #[test]
+    fn going_down_the_amps_presets_under_a_held_chord_does_not_tick() {
+        const HOLD: usize = 24_000;
+        let sounds = crate::factory::amp_sounds();
+        let chord = (0..2 * HOLD * (sounds.len() + 2))
+            .map(|i| {
+                // Both sides of a frame alike.
+                let t = (i / 2) as f64 / 48_000.0;
+                [110.0, 165.0, 277.0].iter().map(|hz| 0.07 * (std::f64::consts::TAU * hz * t).sin() as f32).sum::<f32>()
+            })
+            .collect::<Vec<f32>>();
+        let (mut e, seats) = amp_and_pedals_playing(chord);
+        let mut got: Vec<f32> = Vec::new();
+        let mut hops = Vec::new();
+        for s in &sounds {
+            load_amp_preset(&mut e, &seats, s);
+            hops.push(got.len());
+            let end = got.len() + HOLD;
+            while got.len() < end {
+                let mut out = vec![0.0f32; 160 * 2];
+                e.render_offline(&mut out);
+                got.extend(out.chunks_exact(2).map(|f| f[0]));
+            }
+        }
+        let corner = |r: std::ops::Range<usize>| {
+            got[r].windows(3).map(|w| (w[0] - 2.0 * w[1] + w[2]).abs()).fold(0.0f32, f32::max)
+        };
+        let mut worst = (0.0f32, "");
+        for (at, s) in hops.iter().zip(&sounds).skip(1) {
+            let rest = corner(at - 6_000..at - 8).max(corner(at + HOLD - 6_000..at + HOLD - 8));
+            assert!(rest > 1.0e-5, "nothing was sounding before {}", s.name);
+            let there = corner(at - 8..at + HOLD - 6_000) / rest;
+            println!("to {:<20} {there:.2}", s.name);
+            if there > worst.0 {
+                worst = (there, s.name);
+            }
+        }
+        assert!(worst.0 < 8.0, "loading {} ticked: {:.1} times the chord's own corner", worst.1, worst.0);
+    }
+
+    /// **A preset comes back empty.** A chord on it, a dry preset, silence,
+    /// and the first one again with nothing played: nothing is heard but the
+    /// echo's own hiss. Its pedals stood switched out in between, and an echo
+    /// that is not run keeps what is on its tape.
+    ///
+    /// Measured: Outer Loop -102 dBFS and Hillside Drive -110, the others
+    /// nothing. Seen to fail with the unit left as its switch found it: Outer
+    /// Loop came back at -22 dBFS with nothing playing.
+    #[test]
+    fn an_amps_preset_comes_back_without_the_last_chord_played_on_it() {
+        const RATE: usize = 48_000;
+        let sounds = crate::factory::amp_sounds();
+        let named = |name: &str| sounds.iter().find(|s| s.name == name).expect("a preset");
+        for name in ["Outer Loop", "Hillside Drive", "Cabin Lights", "Seventeenth Floor"] {
+            let chord = (0..2 * 9 * RATE)
+                .map(|i| {
+                    let t = (i / 2) as f64 / RATE as f64;
+                    let level = if t < 1.0 { 0.1 } else { 0.0 };
+                    [196.0, 247.0, 294.0].iter().map(|hz| level * (std::f64::consts::TAU * hz * t).sin() as f32).sum::<f32>()
+                })
+                .collect();
+            let (mut e, seats) = amp_and_pedals_playing(chord);
+            let mut top = |s: &crate::factory::Sound, secs: usize| {
+                load_amp_preset(&mut e, &seats, s);
+                let mut got: Vec<f32> = Vec::new();
+                while got.len() < 2 * secs * RATE {
+                    let mut out = vec![0.0f32; 256 * 2];
+                    e.render_offline(&mut out);
+                    got.extend(out);
+                }
+                20.0 * got.iter().fold(1.0e-9f32, |m, v| m.max(v.abs())).log10()
+            };
+            let played = top(named(name), 1);
+            assert!(played > -30.0, "{name} was not heard at all: {played:.1} dBFS");
+            top(named("Room Twelve"), 5);
+            let back = top(named(name), 2);
+            println!("{name:<20} played {played:.1} dBFS, back with nothing playing {back:.1}");
+            assert!(back < -90.0, "{name} came back with the last chord in it: {back:.1} dBFS");
+        }
     }
 
     // ── the clip and its lane's rack ───────────────────────────────────────
@@ -60600,6 +60901,7 @@ mod sampler_road {
             incoming: std::array::from_fn(|_| inc.next().expect("one per insert")),
             retiring: std::array::from_fn(|_| ret.next().expect("one per insert")),
             told: (u64::MAX, 0),
+            wet: [None; INSERTS],
         }
     }
 

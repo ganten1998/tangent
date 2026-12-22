@@ -78,6 +78,9 @@ mod analog;
 /// effect sentinels the engine seats in a rack rather than rendering by mask.
 #[cfg(feature = "recorder")]
 mod builtin_fx;
+/// An amp preset's pedals: which this machine has, and where their knobs go.
+#[cfg(feature = "recorder")]
+mod board;
 /// The hand-rolled WAV reader the IR unit loads its impulse responses with.
 #[cfg(feature = "recorder")]
 mod wavread;

@@ -1226,6 +1226,39 @@ pub struct PresetLoaded {
     /// asks rather than a file (`desktop::preset_impulse`). The app binds it
     /// on the bay that asked, after the knobs.
     pub impulse: String,
+    /// **The pedals an amp preset stands in front of the amp**, place by
+    /// place, or `None` for a preset that says nothing about them (one saved
+    /// before the board was, and every other unit's), which leaves them
+    /// alone. Resolved by the host (`desktop::preset_board`): a built-in has
+    /// every one of its knobs, and a place whose pedal this machine does not
+    /// have is empty, which the host has said.
+    pub board: Option<Vec<SeatLoaded>>,
+}
+
+/// One place of the board a preset carries: see [`PresetLoaded::board`].
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct SeatLoaded {
+    /// What stands there; empty for an empty place.
+    pub path: String,
+    /// In circuit.
+    pub on: bool,
+    /// Every knob, by symbol; none for a hosted plugin, which keeps its own.
+    pub values: Vec<(String, f64)>,
+    /// What it keeps that is no knob, as [`BuiltinFace::extra`].
+    pub extra: Vec<(String, String)>,
+}
+
+/// **Where one built-in's settings stand, or are to stand**, by the bay it is
+/// in: what an amp preset lands, and what its undo puts back. The app names
+/// them and the host lands them on what is playing, or hands them to the
+/// plugin on its way in (`TangentApp::take_bay_settings`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct BaySettings {
+    pub bay: crate::desk_id::SeatBay,
+    pub path: String,
+    /// Where each knob stands, by symbol.
+    pub values: Vec<(String, f32)>,
+    pub extra: Vec<(String, String)>,
 }
 
 /// A source of MIDI the app picks for itself.

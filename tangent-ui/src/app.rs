@@ -41,6 +41,9 @@ use std::collections::{HashMap, HashSet};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
+#[path = "app_board.rs"]
+mod board;
+
 /// **The velocity a note is written at**, and the one a double-click on a
 /// velocity head puts it back to.
 ///
@@ -1329,6 +1332,16 @@ pub struct TangentApp {
     /// like `relabels_since_moment`, for the commit that keeps them in
     /// `Moment::rows_closed`. Filled by `close_auto_rows`.
     rows_closed_since_moment: ClosedRows,
+    /// **Settings waiting for the HOST** (`take_bay_settings`): what an amp
+    /// preset, its undo or its redo turns, by the bay.
+    bay_settings: Vec<crate::ports::BaySettings>,
+    /// The same since the standing moment, before and after, for the commit
+    /// that keeps them in `Moment::settings`.
+    settings_since_moment: Option<board::SettingsMove>,
+    /// The settings of a plugin on its way into a bay, until the host's push
+    /// of its face says where it stands: a second undo pressed before then
+    /// reads them here (`settings_now`).
+    settings_coming: HashMap<crate::desk_id::SeatBay, crate::ports::BaySettings>,
     /// The marquee'd SET of clips, beside the single selection — the
     /// right-drag band fills it, Delete empties it with the clips.
     arr_multi: Vec<u64>,
@@ -2888,6 +2901,11 @@ struct Moment {
     /// gesture takes (`ClosedRows::takes`), one opened since the undo
     /// included, and keeps what it shut here, for the next undo to open.
     rows_closed: Option<std::sync::Arc<ClosedRows>>,
+    /// **The settings an amp preset turned to make this moment**, before and
+    /// after. The words name a pedal and whether it is in circuit, never
+    /// where its knobs are, so a preset that only turns knobs is a moment
+    /// with the same words as the one before it: kept for these.
+    settings: Option<std::sync::Arc<board::SettingsMove>>,
 }
 
 impl Moment {
@@ -4895,6 +4913,9 @@ impl TangentApp {
             relabels_since_moment: Vec::new(),
             click_moment: None,
             rows_closed_since_moment: ClosedRows::default(),
+            bay_settings: Vec::new(),
+            settings_since_moment: None,
+            settings_coming: HashMap::new(),
             arr_multi: Vec::new(),
             arr_sel_seen: (None, Vec::new()),
             arr_band: None,
@@ -19057,6 +19078,7 @@ fn matches_stock(d: &crate::arrangement::DeskSnap, shipped: &[(usize, &str)]) ->
             // Attached where a moment is KEPT - see `undo_commit_moment`.
             relabels: None,
             rows_closed: None,
+            settings: None,
         }
     }
 
@@ -19195,10 +19217,12 @@ fn matches_stock(d: &crate::arrangement::DeskSnap, shipped: &[(usize, &str)]) ->
     fn undo_commit_moment(&mut self, mut state: Moment) {
         #[cfg(test)]
         self.cap_sentinel(&state);
-        if self
-            .history
-            .get(self.hist_at)
-            .is_some_and(|top| top.same_text(&state))
+        let settings = self.settings_since_moment.take();
+        if settings.is_none()
+            && self
+                .history
+                .get(self.hist_at)
+                .is_some_and(|top| top.same_text(&state))
         {
             // Nothing kept, so nothing to carry: a relabel that changed no
             // word must not ride into the NEXT gesture's moment and be undone
@@ -19214,6 +19238,7 @@ fn matches_stock(d: &crate::arrangement::DeskSnap, shipped: &[(usize, &str)]) ->
         state.relabels = (!relabels.is_empty()).then(|| std::sync::Arc::new(relabels));
         let closed = std::mem::take(&mut self.rows_closed_since_moment);
         state.rows_closed = (!closed.is_empty()).then(|| std::sync::Arc::new(closed));
+        state.settings = settings.map(std::sync::Arc::new);
         self.history.truncate(self.hist_at.saturating_add(1));
         self.history.push(state);
         // New work since "Don't Save": nobody has been asked about THIS.
@@ -19318,6 +19343,7 @@ fn matches_stock(d: &crate::arrangement::DeskSnap, shipped: &[(usize, &str)]) ->
                     std::sync::Arc::ptr_eq(&m.words, &words)
                         && m.relabels.is_none()
                         && m.rows_closed.is_none()
+                        && m.settings.is_none()
                 });
             if first_click_on_top {
                 self.history.truncate(self.hist_at);
@@ -19343,6 +19369,7 @@ fn matches_stock(d: &crate::arrangement::DeskSnap, shipped: &[(usize, &str)]) ->
         // Moment zero has no moment before it to have been carried from.
         self.relabels_since_moment.clear();
         self.rows_closed_since_moment = ClosedRows::default();
+        self.settings_since_moment = None;
         self.undo_commit_moment(state);
     }
 
@@ -19393,6 +19420,7 @@ fn matches_stock(d: &crate::arrangement::DeskSnap, shipped: &[(usize, &str)]) ->
             (from + 1..=at).collect()
         };
         for k in crossed {
+            self.cross_settings(k, at < from);
             let Some(rows) = self.history.get(k).and_then(|m| m.rows_closed.clone()) else {
                 continue;
             };
@@ -33133,6 +33161,7 @@ fn matches_stock(d: &crate::arrangement::DeskSnap, shipped: &[(usize, &str)]) ->
     /// `(seat, bay)`, which no track past the frozen map's rows has, so a
     /// face there never drew).
     pub fn set_bay_face(&mut self, key: crate::desk_id::SeatBay, mut face: crate::ports::BuiltinFace) {
+        self.settings_coming.retain(|sb, s| *sb != key || s.path != face.path);
         if face.path.is_empty() && face.params.is_empty() {
             self.builtin_faces.remove(&key);
             self.insert_gr.remove(&key);
@@ -41384,7 +41413,11 @@ fn matches_stock(d: &crate::arrangement::DeskSnap, shipped: &[(usize, &str)]) ->
                     // in `BuiltinFace::extra` — the IR face reads its own
                     // impulse path out of it — and it has never been saved,
                     // because this road only ever carried numbers.
-                    let extra = face.extra.clone();
+                    let mut extra = face.extra.clone();
+                    // An amp's tone is the pedals too (`app_board.rs`).
+                    if unit == crate::faces_amp::AMP_PATH {
+                        extra.extend(self.board_state(bay));
+                    }
                     self.request_recorder(recorder::RecorderRequest::SavePreset {
                         unit,
                         name,
@@ -47458,7 +47491,13 @@ impl TangentApp {
                         .or(slot)
                         .map(|(sb, _)| sb)
                 });
-            if let Some(sb) = asked {
+            // **An amp's preset lands with its pedals**, as one moment.
+            let amp = asked.filter(|sb| self.bay_face(*sb).is_some_and(|f| f.path == crate::faces_amp::AMP_PATH));
+            if let Some(sb) = amp {
+                if loaded.unit == crate::faces_amp::AMP_PATH {
+                    self.land_amp_preset(sb, loaded);
+                }
+            } else if let Some(sb) = asked {
                 // **Every knob the face has, not only those the file names.**
                 // The host hands a built-in's preset over whole, the knobs an
                 // older file does not name at their defaults
@@ -51247,6 +51286,7 @@ mod tests {
             values: crate::preset::keys_values(knobs),
             sample: String::new(),
             impulse: String::new(),
+            board: None,
         }
     }
 
@@ -59731,6 +59771,7 @@ mod tests {
             values: vec![("bell".to_owned(), 0.9)],
             sample: String::new(),
             impulse: String::new(),
+            board: None,
         };
         app.set_preset_loaded(loaded.clone());
         assert_eq!(app.take_preset_loaded(), Some(loaded));
@@ -59792,6 +59833,7 @@ mod tests {
             values: vec![("vol".to_owned(), 0.25)],
             sample: saved_in.to_string_lossy().into_owned(),
             impulse: String::new(),
+            board: None,
         });
         let drain = |app: &mut TangentApp, first: Option<recorder::RecorderRequest>| {
             let mut asked: Vec<recorder::RecorderRequest> = first.into_iter().collect();
@@ -59866,6 +59908,7 @@ mod tests {
             values: Vec::new(),
             sample: secret.to_string_lossy().into_owned(),
             impulse: String::new(),
+            board: None,
         });
         let _ = run_frame(&ctx, &mut app);
         let _ = run_frame(&ctx, &mut app);
@@ -59929,6 +59972,7 @@ mod tests {
                 values: vec![("mix".to_owned(), 0.3)],
                 sample: String::new(),
                 impulse: impulse.to_owned(),
+                board: None,
             });
             let mut asked: Vec<recorder::RecorderRequest> = run_frame(&ctx, app).into_iter().collect();
             while let Some(r) = app.take_recorder_request() {
@@ -96515,6 +96559,9 @@ mod lane_refs_tests {
         ("patch_audition", Identity),
         ("bay_relabels", Identity),
         ("relabels_since_moment", Identity),
+        ("bay_settings", Identity),
+        ("settings_since_moment", Identity),
+        ("settings_coming", Identity),
         // ── (c) not a lane, or not one that can outlive its moment ───────
         ("settings", Exempt("the desk model itself, rewritten in step by every structural edit")),
         (
@@ -96664,8 +96711,12 @@ mod lane_refs_tests {
 
     /// **The identities a key can be.** A field of class (a) names one of
     /// these in its type, or is a struct of this file whose body does. A
-    /// `BayRelabel` is a pair of `SeatBay`s, kept in desk_id.rs.
-    const IDENTITIES: [&str; 7] = ["TrackId", "Node", "SeatBay", "SeatKey", "AutoRow", "TrackKits", "BayRelabel"];
+    /// `BayRelabel` is a pair of `SeatBay`s, kept in desk_id.rs; a
+    /// `BaySettings` (ports.rs) says whose they are by `SeatBay`, and a
+    /// `SettingsMove` (app_board.rs) is two lists of them.
+    const IDENTITIES: [&str; 9] = [
+        "TrackId", "Node", "SeatBay", "SeatKey", "AutoRow", "TrackKits", "BayRelabel", "BaySettings", "SettingsMove",
+    ];
 
     /// **Type names that cannot carry a lane or a seat**: plain values and
     /// the containers and paths around them. Integers are NOT here: an
@@ -96888,3 +96939,8 @@ mod arrange_tests;
 #[cfg(test)]
 #[path = "app_melody_gesture_tests.rs"]
 mod melody_gesture_tests;
+
+/// **The amp's preset and its board** (`app_board.rs`).
+#[cfg(test)]
+#[path = "app_board_tests.rs"]
+mod board_tests;

@@ -86,6 +86,24 @@ Versions 1.x are the original Python/Qt app; 2.x is the Rust rewrite.
   you delete does not come back, and a preset of your own with the same
   name is left alone. From now on presets added in an update arrive in a
   folder you already have, which the Analog's could not do before.
+- **Factory presets for the amp, and an amp's preset brings its pedals.**
+  Tangent Amp comes with seventeen, after the guitars on the same records:
+  a plain amp in a room, a compressed one straight into the desk, wide
+  chorus arpeggios, tight sixteenths, a bossa chord melody, a small dark
+  combo for jazz, a filter that opens as you pick, a spring for slide. Most
+  are clean; three are pushed, for a solo or for whole chords. A preset of
+  the amp now holds the seven pedals in front of it as well: what stands in
+  each place, whether it is on and how it is set. Loading one puts the whole
+  board there, and one undo takes it back, a plugin of your own and its
+  settings included. Saving one writes the board as it stands, though of a
+  plugin that is not Tangent's only which one it is and whether it is on. An
+  amp preset you saved before leaves your pedals alone, and if a preset asks
+  for a pedal you do not have, its place is left empty and Tangent says so.
+  Loading one while you play does not click: the pedals' knobs and
+  footswitches now ease over instead of jumping, by hand too, and a knob you
+  turn on a pedal that is off is where you left it when you switch it on. An
+  echo you switch off and on again comes back empty, not with the last chord
+  still in it.
 
 - **Several plugins open at once.** Tangent's own plugins each open in a
   window of their own, and opening a second no longer closes the first, so

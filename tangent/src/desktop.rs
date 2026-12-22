@@ -7466,6 +7466,18 @@ impl DesktopApp {
                 }
             }
         }
+        // **An amp preset's settings, or its undo's**, before the reconcile
+        // too: what is playing is turned here, and what the reconcile is
+        // about to seat finds them on the shelf (`board::land_settings`).
+        let settings = self.app.take_bay_settings();
+        if !settings.is_empty() {
+            let engine = self.recorder.engine.as_mut();
+            let again =
+                crate::board::land_settings(&mut self.app, &self.bridge, engine, &mut self.displaced_states, settings);
+            for at in again.into_iter().filter_map(|sb| self.bridge.engine_bay(sb)) {
+                self.recorder.inserts_loaded.insert(at, RELOAD.to_owned());
+            }
+        }
         if let Some((from, to)) = self.app.take_insert_state_copy_ids() {
             use tangent_ui::desk_id::{slot_key, Node};
             // **All SIX slots, through the display-slot resolver.** A
@@ -9152,12 +9164,23 @@ impl DesktopApp {
             }
         };
         let values = crate::builtin_fx::preset_values(unit, &p.values).unwrap_or(p.values);
+        // An amp's preset stands its pedals too (`crate::board`).
+        let board = (unit == crate::builtin_fx::AMP_PATH)
+            .then(|| crate::board::preset_board(&p.state, |b| self.app.has_plugin(b) && std::path::Path::new(b).exists()))
+            .flatten()
+            .map(|(board, missing)| {
+                if let Some(line) = crate::board::missing_line(&preset_shown_name(path, &p.name), &missing) {
+                    self.app.notify(Kind::Error, line);
+                }
+                board
+            });
         self.app.set_preset_loaded(tangent_ui::ports::PresetLoaded {
             unit: unit.to_owned(),
             name: preset_shown_name(path, &p.name),
             values,
             sample: preset_sample(unit, &p.state),
             impulse: preset_impulse(unit, &p.state),
+            board,
         });
     }
 
@@ -18997,7 +19020,7 @@ fn preset_sample(unit: &str, state: &[(String, String)]) -> String {
 /// first is kept to state the rule as a rule, as `ir_bindable` keeps it.
 /// Empty for any other unit.
 #[cfg(feature = "recorder")]
-fn preset_impulse(unit: &str, state: &[(String, String)]) -> String {
+pub(crate) fn preset_impulse(unit: &str, state: &[(String, String)]) -> String {
     if unit != crate::builtin_fx::IR_PATH {
         return String::new();
     }
