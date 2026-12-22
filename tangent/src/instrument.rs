@@ -314,6 +314,8 @@ const CLIP_BEND_CUES: usize = 1 + 2 * MAX_CONTROLS_PER_BLOCK;
 /// **A lane's wheel as told is not known** (`LaneBody::bend_sent`): outside
 /// the wheel's travel, so the next value is always stated.
 const BEND_UNKNOWN: i16 = i16::MIN;
+/// The same for a pedal (`LaneBody::pedal_sent`): no controller's level.
+const PEDAL_UNKNOWN: u8 = u8::MAX;
 
 /// **What one lane's rack may be told in one span** (`LaneBody::controls`):
 /// the chunk's live controls whole, and its pedals where they stand at the
@@ -715,6 +717,11 @@ fn control_from_midi(status: u8, data1: u8, data2: u8) -> Option<Control> {
         0xE0 => Some(Control::pitch_bend(0, channel, data1, data2)),
         _ => None,
     }
+}
+
+/// A pitch-bend control as its travel from centre, -8192..=8191.
+fn wheel_travel(c: &Control) -> i16 {
+    (i32::from(c.value.min(16_383)) - 8_192) as i16
 }
 
 /// Sustain, sostenuto or soft: the three pedals, which a lane keeps a LEVEL
@@ -8968,19 +8975,26 @@ pub(crate) struct LaneBody {
     pedal_sent: [u8; 3],
     /// **Where the LIVE wheel stands on this lane**, its travel from centre,
     /// and the MIDI channel it last came on: `live_pedal`'s twin, kept by
-    /// the decide walk from the lane's own routed controls while it listens
-    /// (`Renderer::cue_bend`), so a clip's wheel can be added to it.
+    /// `collect_notes` from every wheel message the lane's route admits,
+    /// whether or not the lane listens. A wheel is a physical position
+    /// (`units::wheel`), so a track armed under a wheel already held up opens
+    /// bent, and one armed after the hand let go does not.
     live_bend: i16,
     bend_chan: i16,
+    /// **Where the live wheel stood before this chunk's messages moved it**,
+    /// its channel, and the chunk that took them: `live_head`'s twin.
+    bend_head: (i16, i16),
+    bend_head_chunk: u64,
     /// **What this lane last told its instruments the wheel stood at**, live
     /// and clip together (`pedal_sent`'s twin), and the CLIPS' part of it.
-    /// While the clips' part is centre and no clip on the lane holds a wheel
-    /// the live messages go through as they always did; the moment either
-    /// is not, every value the instruments hear is the sum, stated where it
-    /// moves. The clips' part falling to centre at a stop, a locate or a
-    /// clip's end is a move like any other, which is what recentres it.
-    /// [`BEND_UNKNOWN`] after something reset an instrument's wheel behind
-    /// the walk's back (`all_notes_off`), so the next value is stated.
+    /// While the clips' part is centre and the live wheel is where it was
+    /// last told, the live messages go through as they always did; the
+    /// moment either is not, every value the instruments hear is the sum,
+    /// stated where it moves. The clips' part falling to centre at a stop, a
+    /// locate or a clip's end is a move like any other, which is what
+    /// recentres it, and so is the live part falling to centre where the
+    /// lane stops listening. [`BEND_UNKNOWN`] after an instrument arrived
+    /// that was never told (`LaneBody::state_again`).
     bend_sent: i16,
     bend_clip: i16,
     /// Where the fader has slewed to, advanced per frame toward its target.
@@ -9005,6 +9019,11 @@ pub(crate) struct LaneBody {
     /// block**, pre-fader: the `sounding` the park rule reads. Written by
     /// the fold, one block behind the decision that reads it.
     loud: bool,
+    /// **Frames its rack still runs for after its last clip went** while it
+    /// was not listening: what its instruments were let go of rings out
+    /// (`mix_channels`), and no longer than an effect's tail is given
+    /// (`RACK_PARK_S`). Zero for every other lane.
+    letting_go: u64,
     /// **What its audition has actually been TOLD**, reconciled against
     /// `Shared::audition` once a block. `None` where nothing was told.
     audition_on: Option<u8>,
@@ -9236,6 +9255,8 @@ impl Lane {
                 pedal_sent: [0; 3],
                 live_bend: 0,
                 bend_chan: 0,
+                bend_head: (0, 0),
+                bend_head_chunk: u64::MAX,
                 bend_sent: 0,
                 bend_clip: 0,
                 channel_gain: 1.0,
@@ -9243,6 +9264,7 @@ impl Lane {
                 maps_told: 0,
                 rest_from: u64::MAX,
                 loud: false,
+                letting_go: 0,
                 audition_on: None,
                 audition_rang: false,
                 pads: None,
@@ -9539,6 +9561,25 @@ fn lane_kit_live(lanes: &[Option<Box<Lane>>], ch: usize) -> bool {
 impl Default for PadBank {
     fn default() -> Self {
         Self::new()
+    }
+}
+
+impl LaneBody {
+    /// **An instrument arrived on this lane that was told nothing**: a DX7,
+    /// or whatever a rack was handed. The ledgers of what the lane's
+    /// instruments were last told are then not true of all of them, so a
+    /// wheel or a pedal standing off its rest is stated again at the next
+    /// block's head. One at rest is where every new instrument starts, and
+    /// is not stated: an arrival on a desk nobody is touching costs nothing.
+    fn state_again(&mut self) {
+        if self.bend_sent != 0 {
+            self.bend_sent = BEND_UNKNOWN;
+        }
+        for sent in &mut self.pedal_sent {
+            if *sent != 0 {
+                *sent = PEDAL_UNKNOWN;
+            }
+        }
     }
 }
 
@@ -14794,9 +14835,14 @@ impl Renderer {
                 continue;
             }
             let b = lane.body_mut();
+            let mut arrived = 0;
             for rack in b.chains.iter_mut().chain(b.board.iter_mut()) {
-                swapped += rack.swap();
+                arrived += rack.swap();
             }
+            if arrived > 0 {
+                b.state_again();
+            }
+            swapped += arrived;
             // **And the pad racks it has been given past the frozen map**
             // (`PadRack`, W7-slot-gaps): its own, in its bank.
             if let Some(bank) = b.pads.as_deref_mut() {
@@ -15100,6 +15146,27 @@ impl Renderer {
                                 }
                                 body.live_pedal[slot] = event.data2 & 0x7F;
                             }
+                        }
+                    }
+                }
+                // **And where the wheel stands**, by the same rule and for the
+                // same reason: a lane's instruments are told the sum of this
+                // and its clips' (`cue_bend`), and a lane that is not
+                // listening now has to know it when it is.
+                if control.controller == Control::PITCH_BEND {
+                    let chunk = self.chunks;
+                    for (ch, lane) in self.spine.lanes.iter_mut().enumerate() {
+                        let Some(lane) = lane.as_deref_mut() else {
+                            continue;
+                        };
+                        if self.spine.ext.midi_routes.get(ch).is_some_and(|r| reach.reaches(*r)) {
+                            let body = lane.body_mut();
+                            if body.bend_head_chunk != chunk {
+                                body.bend_head = (body.live_bend, body.bend_chan);
+                                body.bend_head_chunk = chunk;
+                            }
+                            body.live_bend = wheel_travel(&control);
+                            body.bend_chan = control.channel;
                         }
                     }
                 }
@@ -15499,9 +15566,6 @@ impl Renderer {
                     let b = lane.body_mut();
                     if let Some(d) = b.dx7.as_mut() {
                         d.all_notes_off();
-                        // The DX7's wheel went home with its notes, behind
-                        // the wheel walk's back: the next value is stated.
-                        b.bend_sent = BEND_UNKNOWN;
                     }
                     if let Some(k) = b.keys.as_mut() {
                         k.all_notes_off();
@@ -20973,15 +21037,21 @@ impl Renderer {
     ///
     /// **The live wheel and the clips' add**, each an offset from centre,
     /// clamped to the wheel's travel. While the clips' part is centre all
-    /// through the span and was centre as last told, the live messages go
-    /// through untouched, exactly as they did before a clip could hold a
-    /// wheel: that is what keeps a lane with no wheel in its clips the bits
-    /// it was. Otherwise the live messages are taken out and the sum is
-    /// stated in their place, at the span's head where it is not what the
-    /// lane last told, and on every frame a live message, a clip's
-    /// movement, or a clip's start or end moves it; a live message keeps its
-    /// own channel, and a clip's move takes the channel the live wheel last
-    /// came on.
+    /// through the span and was centre as last told, and the live wheel
+    /// starts the span where it was last told, the live messages go through
+    /// untouched, exactly as they did before a clip could hold a wheel: that
+    /// is what keeps a lane with no wheel in its clips the bits it was.
+    /// Otherwise the live messages are taken out and the sum is stated in
+    /// their place, at the span's head where it is not what the lane last
+    /// told, and on every frame a live message, a clip's movement, or a
+    /// clip's start or end moves it; a live message keeps its own channel,
+    /// and a clip's move takes the channel the live wheel last came on.
+    ///
+    /// **A lane that does not listen has no live part**, so one disarmed
+    /// under a wheel held up is told centre there and does not play its next
+    /// clip bent, and one armed under it is told where it stands. No
+    /// instrument sends its own wheel home (`units::wheel`): this walk is the
+    /// one hand on it.
     #[allow(clippy::too_many_arguments)]
     fn cue_bend(
         &mut self,
@@ -20996,7 +21066,6 @@ impl Renderer {
         if frames == 0 {
             return;
         }
-        let wheel_of = |c: &Control| (i32::from(c.value.min(16_383)) - 8_192) as i16;
         let first = self.spine.ext.midi_first.table();
         let wheel = Self::lane_holds_wheel(&self.midi_clips, &self.midi_gens, first, gen, ch);
         let clip_at = |t: u32| -> i16 {
@@ -21030,22 +21099,28 @@ impl Renderer {
                 }
             }
         }
-        // **Today's road**, while the clips' part is centre throughout and
-        // was centre as last told: the live messages untouched, and only
-        // the ledgers kept.
-        let rests = lane.bend_clip == 0 && clip_at(0) == 0 && moves.iter().all(|&t| clip_at(t) == 0);
+        // Where the live wheel stood before this chunk's messages, and the
+        // channel it had come on: centre for a lane that does not listen.
+        let (stood, mut chan) =
+            if lane.bend_head_chunk == self.chunks { lane.bend_head } else { (lane.live_bend, lane.bend_chan) };
+        let head_live = if armed { stood } else { 0 };
+        // **The live wheel's own road**, while the clips' part is centre
+        // throughout and was centre as last told, and the live part is what
+        // was last told: the live messages untouched, and only the ledger
+        // kept.
+        let rests = lane.bend_clip == 0
+            && lane.bend_sent == head_live
+            && clip_at(0) == 0
+            && moves.iter().all(|&t| clip_at(t) == 0);
         if rests {
             if armed {
-                for c in controls.iter().filter(|c| c.controller == Control::PITCH_BEND) {
-                    lane.live_bend = wheel_of(c);
-                    lane.bend_chan = c.channel;
-                    lane.bend_sent = lane.live_bend;
+                if let Some(c) = controls.iter().rev().find(|c| c.controller == Control::PITCH_BEND) {
+                    lane.bend_sent = wheel_travel(c);
                 }
             }
             self.pedal_moves = moves;
             return;
         }
-        let head_live = if armed { lane.live_bend } else { 0 };
         if armed {
             for c in controls.iter().filter(|c| c.controller == Control::PITCH_BEND) {
                 if moves.len() < moves.capacity() {
@@ -21058,7 +21133,6 @@ impl Renderer {
         let mut out = std::mem::take(&mut self.bend_out);
         out.clear();
         let mut now = lane.bend_sent;
-        let mut chan = lane.bend_chan;
         let mut clip = clip_at(0);
         let mut say = |at: u32, live: i16, clip: i16, chan: i16, out: &mut Vec<Control>| {
             let sum = (i32::from(live) + i32::from(clip)).clamp(
@@ -21084,7 +21158,7 @@ impl Renderer {
             if armed {
                 for c in controls.iter().filter(|c| c.controller == Control::PITCH_BEND) {
                     if (c.offset.max(0) as u32).min(frames.saturating_sub(1) as u32) == t {
-                        live = wheel_of(c);
+                        live = wheel_travel(c);
                         chan = c.channel;
                     }
                 }
@@ -21094,10 +21168,6 @@ impl Renderer {
         }
         lane.bend_sent = now;
         lane.bend_clip = clip;
-        if armed {
-            lane.live_bend = live;
-            lane.bend_chan = chan;
-        }
         // The live wheel's messages out, the sum in: `retain` keeps the
         // other controls in their order and allocates nothing.
         controls.retain(|c| c.controller != Control::PITCH_BEND);
@@ -22620,7 +22690,9 @@ impl Renderer {
             // holds no lane: never dropped here.
             match self.spine.lanes.get_mut(lane).and_then(Option::as_deref_mut) {
                 Some(l) => {
-                    let old = std::mem::replace(&mut l.body_mut().dx7, next);
+                    let b = l.body_mut();
+                    let old = std::mem::replace(&mut b.dx7, next);
+                    b.state_again();
                     let _ = self.dx7_retiring.push((lane, old));
                 }
                 None => {
@@ -23380,6 +23452,38 @@ impl Renderer {
                     }
                 }
 
+                // **A lane whose last clip went lets its instruments go
+                // before it stops running them.** With no clip on it and
+                // nobody listening nothing feeds its rack, so an instrument
+                // seated there (the Analog, the sampler, a plugin) never
+                // heard what the clip still owed it: the end of its held
+                // notes, its pedal coming up, its wheel going home. It was
+                // stood down holding all three, and the next thing played on
+                // the lane found them there. So it is told now, as a stop
+                // tells it: every note it was told ends here (and every live
+                // key, whose own release a lane that does not listen will
+                // never hear), the pedal and the wheel are in its controls
+                // already (`cue_pedals`, `cue_bend`), and its rack goes on
+                // running until it has rung out. The DX7 and the keyboard
+                // are told in the decide walk itself and need none of this.
+                let rack_voice = lane.chains[CHAIN_OWN].holds_a_voice() || lane.chains[CHAIN_EXTRA].holds_a_voice();
+                if rack_voice && !armed && !lane_has_clips && (lane.told != 0 || !lane_controls.is_empty()) {
+                    let mut held = lane.told | self.live_sounding;
+                    while held != 0 && lane_notes.len() < lane_notes.capacity() {
+                        let pitch = held.trailing_zeros();
+                        held &= held - 1;
+                        lane_notes.push(Note { offset: 0, pitch: pitch as i16, velocity: 0.0, on: false });
+                        lane.told &= !(1u128 << pitch);
+                    }
+                    lane.letting_go = (RACK_PARK_S * self.rate).round() as u64;
+                } else if lane.letting_go > 0 {
+                    lane.letting_go = if lane.loud && !armed && !lane_has_clips {
+                        lane.letting_go.saturating_sub(frames as u64)
+                    } else {
+                        0
+                    };
+                }
+
                 // ── the AUDITION, reconciled ────────────────────────────────
                 //
                 // `Shared::audition` is a LEVEL — it says what this lane is being
@@ -23626,8 +23730,6 @@ impl Renderer {
                             && d.active()
                         {
                             d.all_notes_off();
-                            // Its wheel went home too (`LaneBody::bend_sent`).
-                            lane.bend_sent = BEND_UNKNOWN;
                         }
                     }
                 }
@@ -23699,7 +23801,9 @@ impl Renderer {
                     || has_audio
                     || !lane_notes.is_empty()
                     || auditioning
-                    || hosted_live;
+                    || hosted_live
+                    // Its last clip went, and what it held is ringing out.
+                    || lane.letting_go > 0;
                 // ── **the PARK**: a stopped desk stops running its effects ────
                 //
                 // Racks run for any lane that has a rack at all, every block,
@@ -68273,6 +68377,300 @@ mod clip_wheel {
         }
     }
 
+    /// One of the three built-in instruments, on its own.
+    enum Kernel {
+        Dx7(Box<crate::dx7::Dx7>),
+        Analog(Box<crate::analog::Analog>),
+        Sampler(Box<crate::units::sampler::Sampler>, Vec<f32>),
+    }
+
+    /// What a hand does to a [`Kernel`].
+    #[derive(Clone, Copy, Debug)]
+    enum Hand {
+        On,
+        Off,
+        Wheel(f32),
+        AllOff,
+    }
+
+    impl Kernel {
+        /// Each with a release of a few milliseconds, and the Analog on one
+        /// oscillator with no drift, so its pitch is the key's.
+        fn all() -> Vec<(Inst, Self)> {
+            use crate::analog as an;
+            use crate::units::sampler as sm;
+            let mut a = an::Analog::new(48_000.0);
+            for (id, v) in [(an::P_A_RELEASE, 0.0), (an::P_DRIFT, 0.0), (an::P_OSC_DRIFT, 0.0), (an::P_MIX_O2, 0.0), (an::P_MIX_O3, 0.0)] {
+                a.set_param(id as u32, v);
+            }
+            a.clear();
+            let mut s = sm::Sampler::new(48_000.0);
+            s.set_param(sm::P_RELEASE, 0.0);
+            vec![
+                (Inst::Dx7, Kernel::Dx7(Box::new(crate::dx7::Dx7::new(48_000.0)))),
+                (Inst::Analog, Kernel::Analog(Box::new(a))),
+                (Inst::Sampler, Kernel::Sampler(Box::new(s), steady().samples.clone())),
+            ]
+        }
+
+        /// `frames` of the left channel, with each of `script` done on its
+        /// frame (in order), the calls cut there.
+        fn play(&mut self, script: &[(usize, Hand)], frames: usize) -> Vec<f32> {
+            use crate::analog::Event as An;
+            use crate::units::sampler::Event as Sm;
+            let mut out = vec![0.0f32; frames * 2];
+            let mut at = 0usize;
+            let mut next = 0usize;
+            while at < frames {
+                let (mut an, mut sm) = (Vec::new(), Vec::new());
+                while let Some(&(f, hand)) = script.get(next).filter(|e| e.0 <= at) {
+                    debug_assert_eq!(f, at);
+                    next += 1;
+                    if let Kernel::Dx7(d) = self {
+                        match hand {
+                            Hand::On => d.note_on(60, 0.9),
+                            Hand::Off => d.note_off(60),
+                            Hand::Wheel(w) => d.set_bend(w),
+                            Hand::AllOff => d.all_notes_off(),
+                        }
+                    }
+                    an.push(match hand {
+                        Hand::On => An::NoteOn { at: 0, key: 60, vel: 0.9 },
+                        Hand::Off => An::NoteOff { at: 0, key: 60 },
+                        Hand::Wheel(amount) => An::Bend { at: 0, amount },
+                        Hand::AllOff => An::AllNotesOff { at: 0 },
+                    });
+                    sm.push(match hand {
+                        Hand::On => Sm::NoteOn { at: 0, key: SAMPLER_ROOT_KEY, vel: 0.9 },
+                        Hand::Off => Sm::NoteOff { at: 0, key: SAMPLER_ROOT_KEY },
+                        Hand::Wheel(amount) => Sm::Bend { at: 0, amount },
+                        Hand::AllOff => Sm::AllNotesOff { at: 0 },
+                    });
+                }
+                let end = script.get(next).map_or(frames, |e| e.0).min(frames);
+                let buf = &mut out[at * 2..end * 2];
+                match self {
+                    Kernel::Dx7(d) => d.render(buf, end - at, 2),
+                    Kernel::Analog(a) => a.render(buf, end - at, 2, &an, Default::default()),
+                    Kernel::Sampler(s, tone) => {
+                        let file = crate::units::sampler::SampleRef { data: tone, channels: 2, rate: 48_000.0, root_key: SAMPLER_ROOT_KEY };
+                        s.render(buf, end - at, 2, &sm, Some(file));
+                    }
+                }
+                at = end;
+            }
+            out.chunks_exact(2).map(|f| f[0]).collect()
+        }
+    }
+
+    /// **The three built-in wheels agree at the edges** (`units::wheel`): a
+    /// wheel stands where it was put until something moves it. On the DX7,
+    /// the Analog and the sampler alike, a key struck at 24,000 frames is two
+    /// semitones up over its first 1,024:
+    ///
+    /// * after a wheel put full up 200 frames into the release of the note
+    ///   before, so the silence cut the glide short: the next key does not
+    ///   play the rest of it;
+    /// * after a wheel put up under a silence, and one told on the key's own
+    ///   frame, after it;
+    /// * after a wheel put up under a held note and all notes off: the hand
+    ///   still has it;
+    ///
+    /// and at its own pitch once the wheel has been told centre under that
+    /// same silence. Each against the same key with the wheel never touched.
+    ///
+    /// Revert checks, run: the DX7's glide stepped whether or not anything
+    /// sounded, which froze it through a silence, failed "Dx7, a glide the
+    /// silence cut short: +188.259 cents, not +200"; its wheel sent home on
+    /// all notes off failed "Dx7, all notes off under a held wheel: +0.000
+    /// cents, not +200".
+    #[test]
+    fn the_three_wheels_agree_at_the_edges() {
+        const KEY: usize = 24_000;
+        // The DX7 ends a run on a line of 512 frames from the key that woke
+        // it: this release ends just short of one, so little of the glide is
+        // carried on.
+        const OFF: usize = 19 * 512 - 300;
+        let up = Hand::Wheel(1.0);
+        let cases: [(&str, f64, Vec<(usize, Hand)>); 5] = [
+            ("a glide the silence cut short", 200.0, vec![(0, Hand::On), (OFF, Hand::Off), (OFF + 200, up), (KEY, Hand::On)]),
+            ("a wheel put up under a silence", 200.0, vec![(0, Hand::On), (OFF, Hand::Off), (20_000, up), (KEY, Hand::On)]),
+            ("a wheel told after the key on its frame", 200.0, vec![(0, Hand::On), (OFF, Hand::Off), (KEY, Hand::On), (KEY, up)]),
+            ("all notes off under a held wheel", 200.0, vec![(0, Hand::On), (4_000, up), (OFF, Hand::AllOff), (KEY, Hand::On)]),
+            (
+                "a wheel let go under the silence",
+                0.0,
+                vec![(0, Hand::On), (4_000, up), (OFF, Hand::AllOff), (20_000, Hand::Wheel(0.0)), (KEY, Hand::On)],
+            ),
+        ];
+        let mut wrong = Vec::new();
+        for (i, (what, want, script)) in cases.iter().enumerate() {
+            for (inst, mut kernel) in Kernel::all() {
+                let base = if inst == Inst::Sampler { 220.0 } else { c4(0.0) };
+                let struck = |k: &mut Kernel, script: &[(usize, Hand)]| -> f64 {
+                    let heard = k.play(script, KEY + 1_024);
+                    let quiet = heard[KEY - 2_000..KEY].iter().fold(0.0f32, |m, x| m.max(x.abs()));
+                    assert!(quiet < 1.0e-4, "{inst:?}, {what}: {quiet:.2e} still sounding before the key, so nothing was silent");
+                    pitch(&heard[KEY..], base * (want / 1_200.0).exp2())
+                };
+                let (_, mut plain) = Kernel::all().swap_remove(match inst {
+                    Inst::Dx7 => 0,
+                    Inst::Analog => 1,
+                    _ => 2,
+                });
+                let at_rest: Vec<(usize, Hand)> = script.iter().copied().filter(|e| !matches!(e.1, Hand::Wheel(_))).collect();
+                let rest = plain.play(&at_rest, KEY + 1_024);
+                let got = cents(pitch(&rest[KEY..], base), struck(&mut kernel, script));
+                eprintln!("{i} {inst:?}, {what}: {got:+.3} cents");
+                // Not `> 3.0`: a silent stretch has no pitch, and is wrong.
+                if !((got - want).abs() <= 3.0) {
+                    wrong.push(format!("{inst:?}, {what}: {got:+.3} cents, not {want:+.0}"));
+                }
+            }
+        }
+        assert!(wrong.is_empty(), "the wheels do not agree:\n{}", wrong.join("\n"));
+    }
+
+    /// **A held wheel stands through a stop, and goes home where the track
+    /// stops listening**, on the DX7, the Analog and the sampler alike: the
+    /// engine's half of the rule the kernels keep (`units::wheel`). Full up
+    /// from the fifth call under a live key and a clip's note, the transport
+    /// stopped at the seventeenth: a key struck live at the 61st is still
+    /// two semitones up. And with the track disarmed under the held wheel,
+    /// its clip's note at 30,000 plays as written; armed again under it, the
+    /// note at 48,000 is two semitones up; and after a hand that let go while
+    /// the track was not listening, the note at 72,000 plays as written.
+    ///
+    /// Revert checks, run: the live part never compared with what was last
+    /// told (`bend_sent == head_live` dropped from `rests`) failed "a clip's
+    /// note on a track disarmed under the wheel" on all three, +200.288,
+    /// +199.997 and +200.199 cents where it is written at 0.
+    /// And `collect_notes` keeping the wheel for a listening lane only
+    /// failed "one after the hand let go of it unheard" on all three, by the
+    /// same 200.
+    #[test]
+    fn a_held_wheel_stands_through_a_stop_and_goes_home_where_a_track_stops_listening() {
+        const ALL: u64 = u64::MAX;
+        let mut wrong = Vec::new();
+        for inst in [Inst::Dx7, Inst::Analog, Inst::Sampler] {
+            let key = key_of(inst);
+            let base = if inst == Inst::Sampler { 220.0 } else { c4(0.0) };
+            let mut check = |what: &str, want: f64, bent: &[f32], plain: &[f32], from: usize| {
+                let of = |v: &[f32], guess: f64| {
+                    let x: Vec<f32> = v.chunks_exact(2).skip(from).take(4_096).map(|f| f[0]).collect();
+                    pitch(&x, guess)
+                };
+                let got = cents(of(plain, base), of(bent, base * (want / 1_200.0).exp2()));
+                eprintln!("{inst:?}, {what}: {got:+.3} cents");
+                // Not `> 3.0`: a silent stretch has no pitch, and is wrong.
+                if !((got - want).abs() <= 3.0) {
+                    wrong.push(format!("{inst:?}, {what}: {got:+.3} cents, not {want:+.0}"));
+                }
+            };
+            let stop = |wheel: bool| {
+                move |e: &mut Engine, call: usize| match call {
+                    4 => {
+                        if wheel {
+                            e.send_midi(0, &[0xE0, 0x7F, 0x7F]);
+                        }
+                        e.send_midi(0, &[0x90, key, 100]);
+                    }
+                    16 => e.set_rolling(false),
+                    20 => e.send_midi(0, &[0x80, key, 0]),
+                    60 => e.send_midi(0, &[0x90, key, 100]),
+                    _ => {}
+                }
+            };
+            let part = || vec![clip(0, 120_000, &[(1_000, 100_000, key)], &[], 1)];
+            let (bent, _) = listened(inst, part(), 90, &stop(true));
+            let (plain, _) = listened(inst, part(), 90, &stop(false));
+            check("a live key after a stop", 200.0, &bent, &plain, 60 * 256 + 1_024);
+            let arms = |wheel: bool| {
+                move |e: &mut Engine, call: usize| match call {
+                    4 if wheel => e.send_midi(0, &[0xE0, 0x7F, 0x7F]),
+                    8 | 180 => e.set_midi_off(ALL),
+                    100 => e.set_midi_off(ALL & !(1u64 << L)),
+                    190 if wheel => e.send_midi(0, &[0xE0, 0x00, 0x40]),
+                    200 => e.set_midi_off(ALL & !(1u64 << L)),
+                    _ => {}
+                }
+            };
+            let part = || vec![clip(0, 120_000, &[(30_000, 7_000, key), (48_000, 7_000, key), (72_000, 7_000, key)], &[], 1)];
+            let (bent, _) = listened(inst, part(), 250, &arms(true));
+            let (plain, _) = listened(inst, part(), 250, &arms(false));
+            for (what, want, at) in [
+                ("a clip's note on a track disarmed under the wheel", 0.0, 30_000),
+                ("one on a track armed under it", 200.0, 48_000),
+                ("one after the hand let go of it unheard", 0.0, 72_000),
+            ] {
+                check(what, want, &bent, &plain, at - PLAY as usize + 1_024);
+            }
+        }
+        assert!(wrong.is_empty(), "the engine's wheel is not where the hand has it:\n{}", wrong.join("\n"));
+    }
+
+    /// **A lane whose last clip is deleted lets its instruments go before it
+    /// stands down.** A clip holding a key, its damper down and its wheel
+    /// full up is taken off lane `L` at its fortieth call, on the DX7, the
+    /// Analog, the sampler and a hosted instrument's stand-in, with the
+    /// look-ahead off and on AUTO and the lane not listening. What it held
+    /// rings out within three seconds, and a second clip placed once the lane
+    /// has stood down plays its note as written and lets it go where it
+    /// ends: not bent by the clip that is gone, nor held by its pedal.
+    ///
+    /// Revert check, run: the letting go taken out of the decide walk failed
+    /// on every instrument in a rack: the Analog "0.057 still sounding three
+    /// seconds after its clip went", "the next clip's note is +200.1 cents
+    /// off" and still sounding a second and a half after it ended, the
+    /// sampler the same at 0.217 and +200.0, the stand-in still sounding at
+    /// 0.087. (The DX7 is told in the decide walk itself, and passed.)
+    #[test]
+    fn a_lane_whose_last_clip_is_deleted_lets_its_instruments_go() {
+        const BUF: usize = 512;
+        // The second clip starts on this frame, eleven seconds on: past the
+        // three it rings for and the eight a rack is kept running after.
+        const AGAIN: u64 = 1_100 * 512;
+        let mut wrong = Vec::new();
+        for inst in [Inst::Dx7, Inst::Analog, Inst::Sampler, Inst::Hosted] {
+            let key = key_of(inst);
+            let base = if inst == Inst::Sampler { 220.0 } else { c4(0.0) };
+            for grain_ms in [0.0, -1.0] {
+                let mut held = clip(0, 400_000, &[(1_000, 390_000, key)], &[(8_000, UP)], 1);
+                held.pedal = Arc::new(vec![ClipPedal { at: 2_000, cc: 64, value: 127 }]);
+                let mut e = engine(inst, vec![held]);
+                prepare(&mut e, How { buf: BUF, grain_ms, start: 0, listen: false });
+                let mut out = vec![0.0f32; BUF * 2];
+                let mut heard = Vec::new();
+                for call in 0..(AGAIN as usize + 96_000) / BUF {
+                    if call == 40 {
+                        e.set_midi_clips(Vec::new());
+                    }
+                    if call == 1_000 {
+                        e.set_midi_clips(vec![clip(AGAIN, 90_000, &[(0, 12_000, key)], &[], 2)]);
+                    }
+                    out.fill(0.0);
+                    e.render_offline(&mut out);
+                    heard.extend_from_slice(&out);
+                }
+                let loudest = |from: u64, to: u64| left(&heard, 0, from, to).iter().fold(0.0f32, |m, x| m.max(x.abs()));
+                assert!(loudest(16_000, 20_000) > 1.0e-3, "{inst:?}: the first clip is not heard, so nothing was held");
+                let rest = loudest(20_480 + 3 * 48_000, AGAIN);
+                if rest > 1.0e-3 {
+                    wrong.push(format!("{inst:?}, look-ahead {grain_ms}: {rest:.3} still sounding three seconds after its clip went"));
+                }
+                let off = cents(base, pitch(&left(&heard, 0, AGAIN + 2_000, AGAIN + 10_000), base));
+                if !(off.abs() <= 12.0) {
+                    wrong.push(format!("{inst:?}, look-ahead {grain_ms}: the next clip's note is {off:+.1} cents off"));
+                }
+                let tail = loudest(AGAIN + 84_000, AGAIN + 90_000);
+                if tail > 1.0e-3 {
+                    wrong.push(format!("{inst:?}, look-ahead {grain_ms}: {tail:.3} still sounding a second and a half after the next clip's note ended"));
+                }
+            }
+        }
+        assert!(wrong.is_empty(), "a deleted clip left its instrument holding on:\n{}", wrong.join("\n"));
+    }
+
     /// **Overlapping clips play as glue joins them**: two clips on lane `L`
     /// whose wheels overlap render, to the bit, what one clip renders that
     /// holds both their notes and the wheel `lane_bend_in_song_time` joins
@@ -68477,7 +68875,7 @@ mod clip_wheel_pin {
     ///
     /// **The Analog's listening take is pinned a commit later than the
     /// rest.** The Analog's wheel began to glide on main while this was
-    /// being built (`analog::BEND_GLIDE_SECS`), and a swept live wheel under
+    /// being built (`units::wheel`), and a swept live wheel under
     /// a live key is the one take here that hears it: e0c7dddc739eb8c5 on
     /// the commit this branch began on, e6c30c50e85eb871 with the glide.
     /// The second is the pin, computed from these lines (less the empty

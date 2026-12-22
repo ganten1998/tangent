@@ -138,6 +138,16 @@ Versions 1.x are the original Python/Qt app; 2.x is the Rust rewrite.
   auditions on every track; they now sound through that track's
   instrument. Plugin instruments and drum kits on an audio track already
   played their clips, and still do.
+- **Deleting a track's last MIDI clip while it plays leaves nothing
+  hanging.** If the clip was holding a bend or the sustain pedal at that
+  moment, the Analog, the sampler or a plugin instrument on the track kept
+  it, and the next thing played there came out bent or never let go. What
+  the clip held is now let go when the clip is, and rings out.
+- **A held pitch wheel is where your hand has it.** After Stop, the
+  built-in DX7 forgot a wheel you were still holding up while the Analog
+  and the sampler kept it, so a layered track came apart. All three now
+  keep it. A track disarmed under a held wheel goes back to centre, and one
+  armed under it starts bent.
 
 ### Changed
 

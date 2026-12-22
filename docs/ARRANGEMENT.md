@@ -702,6 +702,12 @@ whatever its kind, and plays it through that track's instrument.
   wheel in its clips the bits it was. And a movement on a loop's very first
   instant plays at the start of every pass. The editor draws no wheel; the
   clip menu's Clear Pitch Bend takes it off, one undo moment.
+- **A track whose last clip is deleted lets its instruments go before it
+  rests.** Its held notes end, its pedal comes up and its wheel goes home as
+  a stop would have them, and its rack runs on until it has rung out
+  (`LaneBody::letting_go`), eight seconds at the most. It used to be stood
+  down at once with whatever the clip was holding, and the next thing played
+  there found it.
 - **Post-phase-4 batch SHIPPED (4.47.0)**, all owner-directed:
   - **Snap holds the playhead too**: clicking a lane or the ruler with the
     magnet on lands the locate exactly on the grid line.
