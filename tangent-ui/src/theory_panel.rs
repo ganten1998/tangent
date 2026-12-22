@@ -1983,8 +1983,9 @@ mod tests {
     /// same page, and each step is darker than the one before. The keys do not
     /// move, and in dark mode nothing does.
     ///
-    /// Proof it bites: offer 50 and the ink is lost on every page; leave the
-    /// staff on the keyboard's page and every step but 100 names it.
+    /// Proof it bites: offer 70 and the ink is lost on seven pages; leave the
+    /// staff on the keyboard's page and the first step names it; stop a page at
+    /// its own hue's brightest and Kiln has no step from 105 to 110.
     #[test]
     fn every_brightness_of_the_band_reads_and_leaves_the_keys_alone() {
         let mut bad = Vec::new();

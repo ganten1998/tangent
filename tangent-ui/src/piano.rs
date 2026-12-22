@@ -944,7 +944,7 @@ mod tests {
     /// to the byte; dark mode has the colours the theme names; and a key
     /// colour somebody picked is painted as picked, white included.
     ///
-    /// Proof it bites: hand the naturals back without `at_rest` and 45 of the
+    /// Proof it bites: hand the naturals back without `at_rest` and 37 of the
     /// 48 are named; ease every colour rather than ours and the white is grey.
     #[test]
     fn a_light_page_of_ours_is_at_rest_and_a_picked_one_is_as_picked() {
