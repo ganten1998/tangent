@@ -20,6 +20,7 @@
 //!   macros into a [`Plan`](plan::Plan) of pitch deltas and time anchors;
 //! - [`render`]: the pitch renderers (epoch TD-PSOLA and a phase vocoder
 //!   with true-envelope formant preservation);
+//! - [`sustain`]: a note made to last, for the hand that holds it down;
 //! - [`fft`]: the one FFT both of the heavy halves use;
 //! - `synth` (tests, or the `synth` feature): a synthetic singer with an
 //!   answer key, so every claim above can be tested against ground truth.
@@ -59,6 +60,7 @@ pub mod plan;
 pub mod render;
 pub mod scale;
 pub mod shape;
+pub mod sustain;
 #[cfg(any(test, feature = "synth"))]
 pub mod synth;
 

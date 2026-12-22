@@ -2165,6 +2165,9 @@ pub struct DesktopApp {
     /// See `melody_host`.
     #[cfg(feature = "recorder")]
     melody: crate::melody_host::MelodyHost,
+    /// The note held down in the Melody window, on its way to its track.
+    #[cfg(feature = "recorder")]
+    melody_hold: crate::melody_host::HoldDesk,
     /// The scope drain's reusable buffer.
     scope_buf: Vec<f32>,
     /// The INSERT tap drain's reusable buffer, and where the tap is aimed —
@@ -7925,6 +7928,7 @@ impl DesktopApp {
         if let Some(after) = self.melody.looks_again() {
             ctx.request_repaint_after(after);
         }
+        self.sound_the_held_note(ctx);
 
         // **The click's sound, on the same bargain.** Decoded here, off the
         // audio thread, and handed over on the engine's own ring.
@@ -8049,6 +8053,11 @@ impl DesktopApp {
             self.recorder.session.dismiss_audio_error();
         }
         while let Some(request) = self.app.take_recorder_request() {
+            // **What rolls or records ends a note held in the Melody window
+            // before it begins**, so the note is in nothing that is written.
+            if matches!(request, R::Play | R::Toggle | R::Capture) {
+                self.melody_hold.let_go(self.recorder.engine.as_mut());
+            }
             match request {
                 // The transport's own two. Handled here rather than queued
                 // deeper: `Transport` is plain state, and its once-a-frame
@@ -15205,6 +15214,37 @@ impl DesktopApp {
         self.app.set_clip_infos(clip_infos);
         self.app.note_waves_drawn(wave_view);
         true
+    }
+
+    /// **The note held down in the Melody window sounds through its track**:
+    /// see `melody_host::hold`. Never over anything that is being written or
+    /// played.
+    #[cfg(feature = "recorder")]
+    fn sound_the_held_note(&mut self, ctx: &egui::Context) {
+        let r = &self.recorder;
+        let busy = if r.arr_rec_wait || r.take_count_pending || r.play_on_go {
+            Some("The song is being counted in.")
+        } else if r.arr_rec.is_some() || r.session.is_recording() {
+            Some("A take is being recorded.")
+        } else if r.bounce.is_some() || r.offline_bounce.is_some() {
+            Some("The song is being exported.")
+        } else {
+            r.transport.playing().then_some("Stop the song to hear one note.")
+        };
+        let doc = self.app.clip_doc();
+        let (cache, bridge) = (&self.track_cache, &self.bridge);
+        let seam = crate::melody_host::Seam {
+            engine: self.recorder.engine.as_mut(),
+            lane: &|strip| bridge.lane(strip),
+            source: &|clip| {
+                let doc = doc.as_ref()?;
+                let path = tangent_ui::arrangement::Arrangement::resolve(doc, &clip.path);
+                let decoded = Arc::clone(&cache.get(&path)?.clip);
+                Some((path, decoded))
+            },
+            busy,
+        };
+        self.melody_hold.tick(&mut self.app, &self.melody, seam, ctx, std::time::Instant::now());
     }
 
     /// The drumpad's samples: decode every slot at the engine's rate, push
@@ -22710,6 +22750,8 @@ impl DesktopApp {
             stretch_seen: std::collections::HashMap::new(),
             #[cfg(feature = "recorder")]
             melody: crate::melody_host::MelodyHost::default(),
+            #[cfg(feature = "recorder")]
+            melody_hold: crate::melody_host::HoldDesk::default(),
             scope_buf: Vec::new(),
             tap_buf: Vec::new(),
             #[cfg(feature = "recorder")]

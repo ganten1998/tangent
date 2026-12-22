@@ -39,7 +39,12 @@ Versions 1.x are the original Python/Qt app; 2.x is the Rust rewrite.
   was sung". Along the bottom PITCH, DRIFT and TIME are the whole track's,
   or, with notes picked, those notes' alone, beside the track's key and
   scale. SUGGEST offers the two keys the singing fits best and changes
-  nothing until you press one. Every track with a Melody is in the one
+  nothing until you press one. **Hold a note down and you hear it**, with the
+  song stopped: as it is tuned and timed, through its own track's effects and
+  fader, for as long as you hold it. Drag it up or down and the pitch you
+  hear goes with it. A click is still only a click. It sounds on a muted
+  track too, and is never in a recording or an export. Held down, L does the
+  same for the picked note. Every track with a Melody is in the one
   window, in its own colour, over each other or stacked with STACK; click a
   note and its track comes to the front. The window goes anywhere, is any
   size, and remembers both, and Space, T, undo, redo and save work from it.

@@ -131,6 +131,10 @@ mod instrument;
 /// and the words the log says about it.
 #[cfg(feature = "recorder")]
 mod blockwatch;
+/// The note an editor plays while a hand holds it down: the callback's one
+/// voice for it, heard through the note's own track.
+#[cfg(feature = "recorder")]
+mod held_note;
 /// A device-less bench of the engine's real-time path: what one callback
 /// block costs against its deadline, shape by shape. Tests only.
 #[cfg(all(test, feature = "recorder"))]

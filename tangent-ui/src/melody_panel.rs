@@ -41,7 +41,7 @@ use tangent_melody::scale::{self, KeyScale, Mode};
 use crate::arrangement::{ArrClip, Arrangement, ClipKind};
 use crate::desk_id::TrackId;
 use crate::face::{self, Dial, FaceStyle, SliderAsk};
-use crate::melody::{self, ClipMap, Heard, Hearing};
+use crate::melody::{self, ClipMap, Heard, Hearing, Held, Sounding};
 use crate::midi_editor::{key_plate, panel_ink, plate_ink, roll_face, velocity_hue};
 use crate::ports::ClipInfo;
 use crate::quantize::Grid;
@@ -1059,6 +1059,10 @@ pub struct Song<'a> {
     pub tempo: &'a TempoMap,
     pub meter: &'a MeterMap,
     pub at_s: f64,
+    /// The transport is not standing: it plays, records or counts in.
+    pub rolls: bool,
+    /// What came of the note that is held.
+    pub sounding: &'a Sounding,
     pub flats: bool,
     pub dress: Dress,
 }
@@ -1320,6 +1324,8 @@ struct Brush<'a> {
     /// notes have targets, names and a selection.
     front: bool,
     picked: &'a Selection,
+    /// The note of this clip that is being heard now.
+    heard: Option<usize>,
     flats: bool,
 }
 
@@ -1344,7 +1350,11 @@ fn paint_notes(p: &Painter, st: &Stage, clip: u64, s: &Scene, span: (f64, f64, f
                 continue;
             }
         }
+        let heard = hand.heard == Some(i);
         if b.ghost {
+            if heard {
+                p.rect_filled(r, 2.0, hand.ink.gamma_multiply(0.45));
+            }
             p.rect_stroke(r, 2.0, Stroke::new(1.0_f32, hand.ink.gamma_multiply(0.28 * quiet)), StrokeKind::Inside);
             if picked {
                 p.rect_stroke(r.expand(2.0), 3.0, Stroke::new(1.5_f32, hand.ink), StrokeKind::Inside);
@@ -1361,7 +1371,12 @@ fn paint_notes(p: &Painter, st: &Stage, clip: u64, s: &Scene, span: (f64, f64, f
         // Not a `clamp`: far out a note is a point wide, and a rounding puts
         // the two ends the wrong way round.
         let vowel = st.x_of(b.to[1] + by).min(r.right() - 1.0).max(r.left());
-        let fill = hand.color.gamma_multiply(if hand.front { 0.44 } else { 0.26 });
+        // The one that sounds stands solid in its colour.
+        let fill = hand.color.gamma_multiply(match (heard, hand.front) {
+            (true, _) => 0.95,
+            (false, true) => 0.44,
+            (false, false) => 0.26,
+        });
         if vowel - r.left() > 1.0 {
             let thin = Rect::from_center_size(r.center(), Vec2::new(0.0, (r.height() * 0.36).max(2.0)));
             p.rect_filled(Rect::from_min_max(Pos2::new(r.left(), thin.top()), Pos2::new(vowel, thin.bottom())), 0.0, fill);
@@ -1515,6 +1530,37 @@ enum Grab {
     Page { from: Pos2, view: View, axis: Axis, track: TrackId },
 }
 
+/// How long a button is down on a note before the note sounds, seconds: a
+/// click that picks one, and either click of the pair that cuts one, is over
+/// before that and makes no blip.
+const HELD_S: f64 = 0.1;
+/// The key that is held to hear the picked note.
+const HEAR: Key = Key::L;
+
+/// What is holding a note down.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum By {
+    Button,
+    Key,
+}
+
+/// **A press on a note, for as long as it stands.** Beside the gesture and not
+/// part of it: a press on another track's note, or with Shift, moves nothing
+/// and is heard all the same.
+#[derive(Debug, Clone)]
+struct Press {
+    by: By,
+    /// When it went down, by the window's clock.
+    since: f64,
+    clip: u64,
+    note: usize,
+    /// The count of the draft its edits were taken from.
+    turn: u64,
+    held: Held,
+    /// It has been held long enough, and sounds until it ends.
+    sounds: bool,
+}
+
 /// The pointer as one frame finds it.
 #[derive(Debug, Clone, Copy)]
 struct Hand {
@@ -1610,6 +1656,8 @@ pub enum Act {
     In,
     Fit,
     All,
+    /// Held: the picked note is heard.
+    Hear,
     LetGo,
 }
 
@@ -1645,6 +1693,7 @@ pub fn act_of(key: Key, m: Modifiers) -> Option<Act> {
         Key::Minus => S::Out,
         Key::Equals => S::In,
         Key::W => S::Fit,
+        Key::L => S::Hear,
         Key::Escape => S::LetGo,
         _ => return None,
     })
@@ -1694,6 +1743,13 @@ pub struct Panel {
     /// The gesture in the hand was ended from outside, and the button is
     /// still down: what it is on answers nothing until it is let go.
     spent: bool,
+    /// The note a button or a key is down on.
+    press: Option<Press>,
+    /// How many there have been: [`Held::press`].
+    presses: u64,
+    /// What is held this frame. Said anew by every frame and taken by the
+    /// app, so a frame in which the window was not drawn holds nothing.
+    held: Option<Held>,
     /// How many frames it has drawn: [`Maps::frame`].
     frames: u64,
     /// Where the hand was last, for the readout.
@@ -1730,6 +1786,9 @@ impl Panel {
             unfitted: true,
             first: 0,
             spent: false,
+            press: None,
+            presses: 0,
+            held: None,
             frames: 0,
             hand: Pos2::ZERO,
             typing: false,
@@ -2319,6 +2378,9 @@ impl Panel {
         // A press is the end of whatever the keys were doing.
         asks.extend(self.let_go(song, doc));
         self.offers.clear();
+        if let Some((track, clip, note, _)) = hit.filter(|_| hand.first) {
+            self.press_on(ctx, By::Button, track, clip, note);
+        }
         match hit {
             Some((track, clip, note, _)) if track != self.track => {
                 self.track = track;
@@ -2350,6 +2412,82 @@ impl Panel {
             }
             None => {}
         }
+    }
+
+    /// A button or the key has gone down on a note.
+    fn press_on(&mut self, ctx: &egui::Context, by: By, track: TrackId, clip: u64, note: usize) {
+        let Some(edits) = self.scenes.get(&clip).map(|s| &s.edits) else { return };
+        let Some(r) = edits.notes.get(note) else { return };
+        self.presses += 1;
+        let held = Held { press: self.presses, track, clip, note: [r.start, r.vowel, r.end], rate: edits.rate, edits: None };
+        self.press = Some(Press { by, since: ctx.input(|i| i.time), clip, note, turn: 0, held, sounds: false });
+    }
+
+    /// **A note held down is heard**: which one, and as what, this frame.
+    ///
+    /// Asked anew every frame of everything a hold depends on, so there is no
+    /// way out of one that has to be remembered: the button up here or
+    /// outside the window, the focus gone, a question raised over it, the
+    /// clip, its Melody or the note itself gone, the song set rolling. What
+    /// has ended has ended until the next press.
+    fn listen(&mut self, ctx: &egui::Context, song: &Song<'_>, frame: Frame) {
+        let Some(mut press) = self.press.take() else { return };
+        let (down, focused, now) = ctx.input(|i| {
+            let down = match press.by {
+                By::Button => i.pointer.primary_down(),
+                By::Key => i.key_down(HEAR),
+            };
+            (down, i.focused, i.time)
+        });
+        let here = song.track(press.held.track).is_some_and(|t| song.clips_of(t.lane).any(|c| c.id == press.clip));
+        let stands = down
+            && here
+            && frame.live
+            && self.menu.is_none()
+            && !self.spent
+            && !song.rolls
+            && Self::refusal_of(song, press.held.track).is_none();
+        if !stands || (press.sounds && !focused) {
+            return;
+        }
+        // **The note is the one with its place in the file, and not the one
+        // with its number**: an undo under the hand joins two notes again, or
+        // cuts one before it, and what stands at the number then is another.
+        let Some(edits) = self.scenes.get(&press.clip).map(|s| &s.edits) else { return };
+        let its = |r: &NoteRow| [r.start, r.vowel, r.end] == press.held.note;
+        if !edits.notes.get(press.note).is_some_and(its) {
+            let Some(at) = edits.notes.iter().position(its) else { return };
+            press.note = at;
+        }
+        let wait = if press.by == By::Key { 0.0 } else { press.since + HELD_S - now };
+        if wait > 0.0 {
+            ctx.request_repaint_after(std::time::Duration::from_secs_f64(wait));
+        } else if focused {
+            press.sounds = true;
+            // A drag up or down is heard as it goes. One in time, or of an
+            // end, changes nothing anybody hears in the one note: it goes on
+            // as what it was.
+            let in_time = matches!(self.grab, Some(Grab::Notes { way: Some(Way::Time), .. }));
+            let draft = self.draft.as_ref().and_then(|d| Some((d.began.get(&press.clip)?, d.now.get(&press.clip)?, d.turn)));
+            match draft {
+                _ if in_time => {}
+                Some((began, now, turn)) if turn != press.turn => {
+                    press.turn = turn;
+                    if press.held.edits.as_deref() != Some(now) {
+                        press.held.edits = (began != now).then(|| Arc::new(now.clone()));
+                    }
+                }
+                Some(_) => {}
+                None => (press.held.edits, press.turn) = (None, 0),
+            }
+            self.held = Some(press.held.clone());
+        }
+        self.press = Some(press);
+    }
+
+    /// The note held this frame, taken: see [`Panel::held`].
+    pub fn take_held(&mut self) -> Option<Held> {
+        self.held.take()
     }
 
     /// The line a press on the ruler means.
@@ -2467,9 +2605,12 @@ impl Panel {
         let mut out = Vec::new();
         ctx.input_mut(|i| {
             i.events.retain(|e| {
-                let egui::Event::Key { key, pressed: true, modifiers, .. } = e else { return true };
+                let egui::Event::Key { key, pressed: true, repeat, modifiers, .. } = e else { return true };
                 match act_of(*key, *modifiers) {
                     Some(Act::Pitch(..) | Act::Time(_)) if turning => true,
+                    // One press, however long it is down: a hold that has
+                    // been ended does not begin again under the same finger.
+                    Some(Act::Hear) if *repeat => false,
                     Some(s) => {
                         out.push(s);
                         false
@@ -2482,8 +2623,9 @@ impl Panel {
     }
 
     /// **What the keys do.** Escape lets go of one thing at a time: a drag, a
-    /// menu, the notes, and then the window.
-    pub fn act(&mut self, song: &Song<'_>, acts: &[Act]) -> Vec<Ask> {
+    /// menu, the notes, and then the window. A note that is held is let go
+    /// with the drag it is in, and before anything else where it is in none.
+    pub fn act(&mut self, ctx: &egui::Context, song: &Song<'_>, acts: &[Act]) -> Vec<Ask> {
         let doc = melody::doc(song.arrangement);
         let mut asks = Vec::new();
         for s in acts {
@@ -2492,7 +2634,8 @@ impl Panel {
             }
             match *s {
                 Act::LetGo => {
-                    if self.grab.take().is_some() || self.draft.is_some() {
+                    let heard = self.press.take().is_some();
+                    if self.grab.take().is_some() || self.draft.is_some() || heard {
                         self.draft = None;
                         self.turns += 1;
                     } else if self.menu.take().is_some() || !self.offers.is_empty() {
@@ -2516,6 +2659,16 @@ impl Panel {
                         let step = grid.step_at(at.heard(e, vowel_at(r) as f64));
                         move_by(e, notes, None, if on { step } else { -step }, at);
                     });
+                }
+                Act::Hear => {
+                    // The first of the notes picked: where a run of them begins.
+                    let first = self.selected.clips().filter_map(|c| Some((c, *self.selected.of(c).first()?))).min_by(|a, b| {
+                        let at = |(c, n): &(u64, usize)| self.scenes.get(c).and_then(|s| s.bars.get(*n)).map_or(f64::MAX, |b| b.to[0]);
+                        at(a).total_cmp(&at(b))
+                    });
+                    if let Some((clip, note)) = first {
+                        self.press_on(ctx, By::Key, self.track, clip, note);
+                    }
                 }
                 Act::Join => asks.extend(self.join(song, &doc)),
                 Act::NotANote => asks.extend(self.at_once(song, &doc, |_, e, _, notes| {
@@ -2593,6 +2746,7 @@ impl Panel {
         let (ctx, prefs) = (ui.ctx().clone(), self.prefs);
         let doc = melody::doc(song.arrangement);
         self.frames += 1;
+        self.held = None;
         let down = ctx.input(|i| i.pointer.any_down());
         self.spent &= down;
         if song.track(self.track).is_none() {
@@ -2607,11 +2761,12 @@ impl Panel {
         self.refresh(&ctx, song, &doc);
         if frame.keys {
             let acts = self.take_acts(&ctx);
-            asks.extend(self.act(song, &acts));
+            asks.extend(self.act(&ctx, song, &acts));
         }
         let sight = self.sight(song, rect);
         self.pointer(&ctx, song, &doc, &sight, frame, &mut asks);
         self.refresh(&ctx, song, &doc);
+        self.listen(&ctx, song, frame);
         // The hand may have picked another track's lane.
         let sight = self.sight(song, rect);
         self.first = if sight.stacked { sight.lanes.start } else { self.first };
@@ -2646,6 +2801,7 @@ impl Panel {
     pub fn close(&mut self, song: &Song<'_>) -> Option<Ask> {
         self.grab = None;
         self.menu = None;
+        (self.press, self.held) = (None, None);
         self.let_go(song, &melody::doc(song.arrangement))
     }
 
@@ -2681,7 +2837,12 @@ impl Panel {
                 }
             }
             if of.id == self.track {
-                if let Some(words) = self.refusal(song) {
+                // And why a note that is held is not heard.
+                let mute = match (song.sounding, &self.held) {
+                    (Sounding::Refused(press, why), Some(h)) if h.press == *press => Some(why.as_str()),
+                    _ => None,
+                };
+                if let Some(words) = self.refusal(song).or(mute) {
                     paint_line(&p, at.roll, words, song.clips_of(of.lane).next().is_some(), &dress);
                 }
             }
@@ -2731,7 +2892,9 @@ impl Panel {
                 }
             }
             if let Some(s) = self.scenes.get(&clip.id).filter(|_| t.live) {
-                let hand = Brush { color, ink, front: front || stacked, picked: &self.selected, flats: song.flats };
+                let sounds = |p: &&Press| p.clip == clip.id && *song.sounding == Sounding::Press(p.held.press);
+                let heard = self.press.as_ref().filter(|p| self.held.is_some() && sounds(p)).map(|p| p.note);
+                let hand = Brush { color, ink, front: front || stacked, picked: &self.selected, heard, flats: song.flats };
                 for span in passes(clip, st.view.start_s, st.view.end_s()) {
                     let cut = Rect::from_x_y_ranges(st.x_of(span.1)..=st.x_of(span.2), roll.y_range());
                     let p = p.with_clip_rect(cut.expand2(Vec2::new(1.0, 0.0)).intersect(p.clip_rect()));
