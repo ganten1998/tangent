@@ -3909,7 +3909,7 @@ mod tests {
     /// **Reed is heard on every register and at every touch.** At C2, C4 and
     /// C6, softly, evenly and hard, the share of a note's power over its
     /// third harmonic grows all the way up the knob, and by 8 dB or more
-    /// from one end to the other (measured: 20.7 dB at the least, a hard C2
+    /// from one end to the other (measured: 22.9 dB at the least, a hard C2
     /// on the Amp patch), while its level stays within 3.5 dB, 3 of which are
     /// the lift a bare C2 is given. Seen to fail on the knob as it was, a
     /// scale on the overtone after the plate: 0.0 dB at a hard C2.
@@ -3952,7 +3952,10 @@ mod tests {
     /// **The knob's middle is the voice it was, to the bit**: both patches
     /// through `Keys` over soft and hard strikes on five keys, two of them
     /// landing on a reed still ringing, and the dampers. Pinned on the voice
-    /// before Reed had anything to do (2026-12-22).
+    /// before Reed had anything to do (2026-12-22), once for each profile:
+    /// the reed pianos round a last bit differently in a test build and an
+    /// optimised one, and did before (`sine_apart` has the measurement), so
+    /// each build is held to what the old voice gave in that build.
     #[test]
     fn reed_at_its_middle_is_the_voice_it_was() {
         let ev = [
@@ -3972,7 +3975,12 @@ mod tests {
             let bytes = out.iter().flat_map(|(l, r)| [l, r]).flat_map(|v| v.to_bits().to_le_bytes());
             bytes.fold(0xcbf2_9ce4_8422_2325_u64, |h, b| (h ^ u64::from(b)).wrapping_mul(0x0000_0100_0000_01b3))
         });
-        assert_eq!(got, [5_455_567_900_764_861_441, 10_540_765_006_211_189_019], "a reed piano moved with Reed at its middle");
+        let want = if cfg!(debug_assertions) {
+            [2_900_891_807_979_050_157, 1_545_609_666_232_107_723]
+        } else {
+            [5_455_567_900_764_861_441, 10_540_765_006_211_189_019]
+        };
+        assert_eq!(got, want, "a reed piano moved with Reed at its middle");
     }
 
     /// **Turned up it is still a reed** (the tine's side of this is

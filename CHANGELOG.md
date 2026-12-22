@@ -165,10 +165,11 @@ Versions 1.x are the original Python/Qt app; 2.x is the Rust rewrite.
   could be turned from end to end and hardly be heard. Turned down, the note
   is now round and hollow, close to a bare fundamental; turned up, you hear
   the metal of the reed itself, a rasp and a clang on the front of every note
-  that the harder strikes bring out. It works from the lowest key to the top
-  octave, and the loudness stays where it was, so nothing needs a fader. In
-  the middle, where it ships, both sounds are exactly what they were, and so
-  is every song and preset that never touched it.
+  that the harder strikes bring out. The loudness stays close to where it was,
+  so nothing needs a fader. A soft note high up is as plain as it gets
+  already, so turning the knob down leaves that one alone. In the middle,
+  where it ships, both sounds are exactly what they were, and so is every
+  song and preset that never touched it.
 - **The MIDI editor's piano column has white keys on the light skins.** They
   were drawn in the panel's ink, which on a pale panel is near black, so they
   could hardly be told from the black ones; and a drum's name on a sounding

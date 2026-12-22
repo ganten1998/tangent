@@ -143,8 +143,8 @@ on Reed 200 and 14.7 on Reed Amp, each quarter turn a step of its own (8.5,
 
 The energy over the third harmonic grows all the way up the knob: by 21 to 25
 dB at C2, 25 to 37 at C4 and 44 to 54 at C6, softly, evenly and hard. It is no
-other knob's: no setting of Voicing, Growl or Thump comes more than a tenth of
-the way to either end. At the middle both sounds are what they were to the
+other knob's: neither Voicing, Growl nor Thump, turned alone, comes more than a
+tenth of the way to either end. At the middle both sounds are what they were to the
 bit, and no preset names it. What it cannot do is take away what is not there:
 a soft note from C5 up is a bare fundamental as it ships, and the lower half of
 the knob leaves it alone. The bar's modes cost nothing up to the middle, and
