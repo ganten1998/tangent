@@ -156,8 +156,9 @@ two or three anchors a note stand in the middle of a vowel. Five real takes
 at TIME 100 %, six minutes with 1,085 anchors, had 570 clicks in them that the
 takes had not: 264 on an anchor, 301 at 8 to 10 ms after one, where the stretch
 of the next piece begins with silence, and 5 elsewhere. The dial at 25 % had
-471. This stage has 2 and none, and the 2 are sharp sounds of the singers' own
-that come out half as sharp again.
+471. This stage has 2 and 1, and all three are sharp sounds of the singers' own,
+played once, at their own level and far from any crossing: the ear for clicks
+tells them otherwise when they are read between two samples.
 
 - **Nothing is cut at an anchor.** The render plays the take, sample for
   sample, and where it has to gain or lose time it crosses over, within a
@@ -167,22 +168,41 @@ that come out half as sharp again.
   into the copies beside it.
 - **Where the time goes**: into the vowels, three times as freely into a
   silence, a third as freely into a breath or a consonant.
-- **What is left over**, half a period at most, goes where it is heard least: a
-  crossing in the quietest place of the move, or the take read a few cents off
-  its speed, in the glides first, and by no more than a fifth where anything
-  sounds. Whichever costs less.
+- **What is left over**, half a period at most, goes into a silence where there
+  is one, and a move that ends with a note takes up to 30 ms of the rest behind
+  it for that: the note ends a few ms early or late, and the next begins where
+  it did. Between notes sung without a gap it goes where it is heard least: more
+  crossings by whole periods, or the take read a little off its speed. Each
+  5 ms of it takes what it can hide: a held note as little as there can be, a
+  glide, noise and the last of a dying note more, an attack nothing. The bounds
+  are a semitone for a loud voice and a fifth of the speed for anything that
+  sounds, half in the quiet; a move too short to keep the first keeps the
+  second. A loud voice is not crossed between places less than 0.6 alike while
+  the rest can be hidden otherwise.
 - **Nothing outside the take is read.** One that was cut off in the middle of a
   note stops as sharply as any click.
 - **Every channel is read at the same places**, so the image stands still.
-- **A sound inside a note is heard once.** A crossing repeats or leaves out
-  what it jumps over, so it waits for a place where that holds no burst.
+- **An attack is heard once**, inside a note, at its beginning and in a rest. A
+  crossing repeats or leaves out what it jumps over, so it waits for a place
+  where that holds no burst and nothing that sets in: a millisecond with 12 dB
+  more energy than any of the 12 before it. Where a move ends on the beginning
+  of a note that the voice does not run on into, nothing behind that end is
+  read. The first build read past it and went back, and 23 of 699 attacks in
+  sixteen real takes at TIME 100 % were heard twice, 5 to 25 ms apart, where now
+  4 are, each a rise of 12 to 15 dB. The same takes had 77 loud crossings between
+  places that are not alike and 1.9 seconds read more than a semitone off, in 18
+  minutes, and have 7 and 0.8.
 - **What it costs**, three minutes and 300 notes in stereo, in millions of
   instructions for the whole chain: a turn of the dial 1,100 to 2,000 where the
   warp took 24,000 to 64,000, one note moved under the dial 180 to 280 where it
-  took the same again. Drawing the result is 100 either way.
+  took the same again. Drawing the result is 100 either way. Since then the
+  paths, which are nearly all of a turn, look for attacks and try more than one
+  way through a short move, and cost 15 % more: 1,620 where they were 1,410.
 - **The laws**, `tests/m4_time.rs`, each at 44.1, 48 and 96 kHz: T1 no click
   the take does not have, at any stop of the dial and with the vowels at half to
-  twice their length, and no level more than 1.5 dB off; T2 the pitch within 5
+  twice their length, no level more than 1.5 dB off, every attack behind a rest
+  or in one heard once, and no loud voice crossed between places less than 0.6
+  alike; T2 the pitch within 5
   cents at the median; T3 F1 and F2 within 3 %; T4 every onset within 2 ms of
   the plan; T5 a note nobody moved keeps its bits; T6 the same bits from any
   order; T7 the stereo image. The clicks are heard by `clicks`, which knows a
@@ -193,7 +213,10 @@ that come out half as sharp again.
 plays puts another render of the clip under the playhead. The engine changed
 lists at a block's edge, which was a step in the middle of whatever was being
 sung, once a turn. It now plays the old render 22 ms longer (a lane may be that
-far ahead of the song) and crosses into the new one over 10 (`Takeover`).
+far ahead of the song) and crosses into the new one over 10 (`Takeover`). Lists
+that arrive during a takeover do not queue behind it: the newest one takes the
+place of any that waits, so the last render of several is heard within two
+takeovers of being sent.
 
 **The host as built (2026-12-21)**, where the words above left a choice. All
 of it is `tangent/src/melody_host.rs`; the desktop asks it per clip.
@@ -222,7 +245,10 @@ of it is `tangent/src/melody_host.rs`; the desktop asks it per clip.
   and they go with it.
 - **Keys.** A moved voice adds `|melody:...` to the end of the warp's and the
   stretch's keys, and the pitch stage alone is `(file, -1, that)`. A plan with
-  no pitch in it adds nothing; a plan with no move in time leaves the clip's
+  no pitch in it adds nothing there: its clip's warp names the voice's own time
+  stage as its fit, with `ALGO`, the content, the range and the rate of the
+  listening behind the word, since the crossings are read off the melody; a
+  plan with no move in time leaves the clip's
   own map alone; a plan with neither is no `Sung` at all, and the clip plays
   the decoded `Arc`.
 - **A clip whose notes moved in time never meets the warp**: its map, the
