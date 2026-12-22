@@ -244,7 +244,7 @@ fn differ(a: &[f32], b: &[f32]) -> Option<(usize, usize)> {
 
 /// **A clip nobody edited plays the decode itself**, under a live Melody that
 /// has listened to it: the very `Arc`, on the desk and in an export's chain.
-/// Undone (a `Sung` made for an identity plan), the desk places a copy.
+/// Undone (an identity plan given a render of its own), the desk plays a copy.
 #[test]
 fn an_unedited_clip_under_a_live_melody_plays_the_decode_itself() {
     let mut desk = Desk::new("untouched", vec![on_take(0.0)]);
@@ -269,6 +269,7 @@ fn an_unedited_clip_under_a_live_melody_plays_the_decode_itself() {
 
 /// **The keys of a clip Melody leaves alone are today's, byte for byte**, and
 /// every key a moved voice goes through names what moved it.
+/// Undone (the signature left out of the tag), two pitches share a render.
 #[test]
 fn a_plan_with_nothing_in_it_keeps_every_key_as_it_was() {
     let mut desk = Desk::new("keys", vec![on_take(0.0)]);
@@ -347,6 +348,7 @@ fn moving_one_note_renders_its_region_and_no_other() {
 
 /// What the assembler lays down is the renderer's own whole-file answer, to
 /// the bit, from cold and from kept regions.
+/// Undone (the patches not laid), the notes are where they were sung.
 #[test]
 fn regions_assembled_are_the_whole_render() {
     let mut desk = Desk::new("whole", vec![on_take(0.0)]);
@@ -401,7 +403,7 @@ fn the_kept_regions_stay_inside_their_bytes() {
 
 /// **Nothing is rendered for a place the hand is passing through**: a note
 /// dragged through twenty pitches starts no render until it stands still, and
-/// then one. Undone (`settled` answering `true`), each of the twenty does.
+/// then one. Undone (`settled` answering `true`), the first of them starts one.
 #[test]
 fn a_place_a_hand_passes_through_is_never_rendered() {
     let mut desk = Desk::new("drag", vec![on_take(0.0)]);
@@ -565,6 +567,8 @@ fn an_export_at_the_desks_rate_is_the_desk_to_the_bit() {
 
 /// **An export at another rate moves the notes that were heard**: it takes the
 /// desk's analysis there and never makes one of its own.
+/// Undone (the plan's frames read as they stand), the notes are moved where
+/// nobody sang them.
 #[test]
 fn an_export_at_another_rate_takes_the_desks_notes_with_it() {
     let mut desk = Desk::new("rate", vec![on_take(0.0)]);
@@ -631,6 +635,7 @@ fn an_engine_built_without_a_songbook_makes_its_own() {
 
 /// **A weld of tuned clips is marked**, so the track's Melody leaves the new
 /// clip alone, and a weld of clips nothing was done to is not.
+/// Undone (`baked` answering `None`), the track would tune the weld again.
 #[test]
 fn a_weld_is_baked_when_its_file_holds_an_edit() {
     let mut desk = Desk::new("weld", vec![on_take(0.0), on_take(4.0)]);
@@ -666,6 +671,8 @@ fn a_weld_is_baked_when_its_file_holds_an_edit() {
 /// places a source frame where `warp::project_frame` renders it, within a
 /// frame, over random quantizes, trims, stretches and rates. The two live in
 /// two crates, and a drag and a render would part company without a word.
+/// Undone (`ClipMap` reading a quantize at the rate it was made at), a map
+/// from another rate is out by thousands of frames.
 #[test]
 fn the_windows_time_map_is_the_warps() {
     use tangent_melody::plan::TimeMap;
@@ -705,6 +712,7 @@ fn the_windows_time_map_is_the_warps() {
 }
 
 /// **A quantize after Melody lines up the hits where Melody left them.**
+/// Undone (the attacks handed back as found), they are where they were sung.
 #[test]
 fn a_quantize_reads_the_attacks_where_the_plan_put_them() {
     let mut desk = Desk::new("attacks", vec![on_take(0.0)]);
@@ -722,6 +730,7 @@ fn a_quantize_reads_the_attacks_where_the_plan_put_them() {
 
 /// **A tempo that changes under a quantized voice moves the voice**, with no
 /// edit made and nothing touched on the clip.
+/// Undone (the tick not comparing the maps), nobody asks for the clips.
 #[test]
 fn a_new_tempo_is_a_new_plan() {
     let mut desk = Desk::new("tempo", vec![on_take(0.0)]);
@@ -781,6 +790,7 @@ fn bypass_and_remove_play_as_recorded_and_put_back_does_not_listen_again() {
 
 /// **The window is told when something changed and never when nothing did**: a
 /// desk at rest asks for no frame.
+/// Undone (`close` answering every time), it is told twenty times over.
 #[test]
 fn the_window_is_told_only_what_is_new() {
     let mut desk = Desk::new("told", vec![on_take(0.0)]);
@@ -801,6 +811,7 @@ fn the_window_is_told_only_what_is_new() {
 
 /// **Another range is another listening, and the notes stay on the page while
 /// it is made**; going back to the first costs nothing.
+/// Undone (the last listening not acting meanwhile), the page goes blank.
 #[test]
 fn a_new_range_listens_again_with_the_old_notes_on_the_page() {
     let mut desk = Desk::new("range", vec![on_take(0.0)]);
@@ -836,6 +847,7 @@ fn a_refused_file_says_why() {
 
 /// **A voice the renderer cannot move plays as it was recorded, says so, and
 /// is not tried again on every frame.**
+/// Undone (the failure not remembered), the clip says it is still rendering.
 #[test]
 fn a_render_that_fails_plays_the_take_and_says_so() {
     let mut desk = Desk::new("failed", vec![on_take(0.0)]);
@@ -869,6 +881,8 @@ fn a_render_that_fails_plays_the_take_and_says_so() {
 /// **A decode heard once is not heard again**: not when the file is decoded
 /// again with the same sound in it, and not by the next session, which reads
 /// what the last one kept. Other sound under the same path is.
+/// Undone (`listen` not asking what is known), the second decode is analysed
+/// again.
 #[test]
 fn the_same_sound_is_listened_to_once() {
     let mut desk = Desk::new("again", vec![on_take(0.0)]);
@@ -911,6 +925,7 @@ fn the_same_sound_is_listened_to_once() {
 }
 
 /// A sine is a note, and a project without a folder is not given one.
+/// Undone (`write` not asking for the folder), it is made.
 #[test]
 fn a_project_without_a_folder_is_not_given_one() {
     let samples: Vec<f32> = (0..RATE as usize)
@@ -926,6 +941,7 @@ fn a_project_without_a_folder_is_not_given_one() {
 
 /// **A note let go does not wait behind a listening**, and comes before the
 /// renders a project opening asked for.
+/// Undone (a listening handed out first), the render waits.
 #[test]
 fn a_render_never_waits_for_a_listening() {
     let board = Board::default();
@@ -973,6 +989,32 @@ fn a_render_never_waits_for_a_listening() {
             None => assert!(!listens),
         }
     }
+}
+
+/// **A render nobody wants any more is dropped where it stands**: no region of
+/// it is made and nothing is stretched, so the one that replaced it is not
+/// behind it in the line.
+/// Undone (the stop not asked between the stages), it answers with a take
+/// that has notes missing.
+#[test]
+fn a_render_called_off_makes_nothing() {
+    let mut desk = Desk::new("called-off", vec![ArrClip { stretch: 1.3, ..on_take(0.0) }]);
+    let id = desk.id();
+    desk.rest();
+    desk.edit(id, |e| assert!(e.shift(&[1], 100)));
+    desk.rest();
+    let made = desk.made();
+    let sung = desk.host.singers[&id].sung.clone().expect("an edit").job();
+    let (path, decoded) = desk.source(&on_take(0.0));
+    sung.stop.store(true, Ordering::Relaxed);
+    let clip = desk.app.arrangement().clips[0].clone();
+    let source = Arc::clone(decoded.audio());
+    let mut renders = HashMap::new();
+    let left = stretched_clip_audio(&clip, Arc::clone(&source), &path, &mut renders, Some(&sung));
+    assert_eq!(left.frames(), source.frames(), "it was stretched for nobody");
+    let job = Job::Render { key: (path.clone(), 0, String::new()), clip, path, source, sung };
+    assert!(matches!(work(job), Done::Rendered { audio: None, failed: None, .. }));
+    assert_eq!(desk.made(), made);
 }
 
 /// **Two clips of one edit share one render**: a take cut in twenty under one
@@ -1045,16 +1087,18 @@ fn three_minutes_of_voice() {
         .map(|e| e.metadata().map_or(0, |m| m.len()))
         .sum();
     println!("kept on disk: {} KB", kept / 1_000);
+    // From the frame that sees the edit to the render in the desk's hands:
+    // what the ear adds to it is a frame before and a frame after.
     let app = |desk: &mut Desk, what: &str, change: &dyn Fn(&mut ClipEdits)| {
         desk.edit(id, |e| change(e));
-        desk.frame();
         let t = Instant::now();
+        desk.frame();
         while !desk.host.pending.is_empty() {
             std::thread::sleep(Duration::from_micros(200));
             desk.host.tick(&desk.app, &mut desk.renders, desk.now);
         }
         println!("{what}: {:.0} ms", t.elapsed().as_secs_f64() * 1_000.0);
-        desk.rest();
+        assert!(desk.rest()[&id].settled);
     };
     for _ in 0..3 {
         app(&mut desk, "one note moved in pitch", &|e| assert!(e.shift(&[40], 30)));
@@ -1066,8 +1110,14 @@ fn three_minutes_of_voice() {
     let t = Instant::now();
     desk.rest();
     println!("every note centred: {:.2} s", t.elapsed().as_secs_f64());
-    app(&mut desk, "one note moved after that", &|e| assert!(e.shift(&[40], 30)));
+    for _ in 0..3 {
+        app(&mut desk, "one note moved after that", &|e| assert!(e.shift(&[40], 100)));
+    }
     let regions = locked(&desk.host.patches.kept).bytes;
     let render = desk.renders.values().map(|d| d.audio().samples.len() * 4).sum::<usize>();
     println!("held for it: the render {} MB, the regions {} MB", render / 1_000_000, regions / 1_000_000);
+    desk.doc.clips[0].stretch = 1.1;
+    desk.reopen();
+    desk.rest();
+    app(&mut desk, "one note moved in a take stretched by a tenth", &|e| assert!(e.shift(&[40], 100)));
 }

@@ -249,3 +249,85 @@ fn unpack(bytes: &[u8]) -> Option<Analysis> {
     let analysed_to_s = if rate == 0 { 0.0 } else { frames as f64 / f64::from(rate) };
     Some(Analysis { rate, frames, content, hop_s, f0_cents, voiced, energy_db, alt_cents, notes, analysed_to_s, done: true })
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn heard(content: u64) -> Analysis {
+        let f0 = |h: usize| if h % 7 < 4 { 6_000.25 + h as f32 / 3.0 } else { f32::NAN };
+        Analysis {
+            rate: 48_000,
+            frames: 48_000,
+            content,
+            hop_s: tangent_melody::HOP_S,
+            f0_cents: (0..201).map(f0).collect(),
+            voiced: (0..201).map(|h| h as u8).collect(),
+            energy_db: (0..201).map(|h| (h as i32 - 128).clamp(-128, 0) as i8).collect(),
+            alt_cents: Some((0..201).map(|h| f0(h + 3)).collect()),
+            notes: Arc::from([Detected { start: 5, vowel: 70, end: 9_000, centre_c: 6_000.1, confidence: 0.7 }]),
+            analysed_to_s: 1.0,
+            done: true,
+        }
+    }
+
+    fn bits(a: &Analysis) -> (Vec<u32>, Vec<u32>, Vec<u8>, Vec<i8>) {
+        let of = |c: &[f32]| c.iter().map(|v| v.to_bits()).collect();
+        (of(&a.f0_cents), of(a.alt_cents.as_ref().expect("the second curve")), a.voiced.to_vec(), a.energy_db.to_vec())
+    }
+
+    /// **What was kept is what was heard, to the bit, or it is nothing**: a
+    /// file cut anywhere, and one with any one byte changed, does not read.
+    /// Undone (the sum not compared), a changed pitch reads as a pitch.
+    #[test]
+    fn a_kept_answer_reads_whole_or_not_at_all() {
+        let a = heard(9);
+        let kept = pack(&a, Range::Bass, "media/a take.wav");
+        let b = unpack(&kept).expect("what was just written");
+        assert_eq!((b.rate, b.frames, b.content, b.hop_s.to_bits()), (a.rate, a.frames, a.content, a.hop_s.to_bits()));
+        assert_eq!(bits(&a), bits(&b));
+        assert_eq!((&a.notes, a.analysed_to_s, b.done), (&b.notes, b.analysed_to_s, true));
+        assert!((0..kept.len()).all(|n| unpack(&kept[..n]).is_none()), "half a file read as a whole one");
+        for n in 0..kept.len() {
+            let mut hurt = kept.clone();
+            hurt[n] ^= 0x10;
+            assert!(unpack(&hurt).is_none(), "byte {n} may be anything");
+        }
+    }
+
+    /// **The folder keeps what the project's files hold now**: one answer a
+    /// file, rate and range, none for a file that is gone, and nobody else's
+    /// files touched.
+    /// Undone (no sweep), five answers stand where two belong.
+    #[test]
+    fn an_answer_goes_with_the_sound_it_is_about() {
+        let project = std::env::temp_dir().join(format!("tangent-melody-{}-sweep", std::process::id()));
+        let _ = std::fs::remove_dir_all(&project);
+        std::fs::create_dir_all(project.join("media")).expect("a project");
+        for f in ["a.wav", "b.wav", "gone.wav"] {
+            std::fs::write(project.join("media").join(f), b"x").expect("a file");
+        }
+        let shelf = |file: &str| Shelf { project: project.clone(), file: format!("media/{file}") };
+        let name = |content: u64, range: Range| Name { content, rate: 48_000, range };
+        let foreign = project.join("state/pstate-keep.bin");
+        std::fs::create_dir_all(project.join("state")).expect("its state");
+        std::fs::write(&foreign, b"not ours").expect("a foreign file");
+        std::fs::write(project.join("state/melody-torn.bin"), b"TM").expect("a torn one");
+
+        assert!(shelf("gone.wav").write(name(1, Range::Voice), &heard(1)));
+        std::fs::remove_file(project.join("media/gone.wav")).expect("the file goes");
+        assert!(shelf("a.wav").write(name(2, Range::Voice), &heard(2)));
+        assert!(shelf("a.wav").write(name(2, Range::Bass), &heard(2)));
+        assert!(shelf("b.wav").write(name(3, Range::Voice), &heard(3)));
+        // `b.wav` is recorded over.
+        assert!(shelf("b.wav").write(name(4, Range::Voice), &heard(4)));
+        let left = std::fs::read_dir(project.join("state")).expect("the folder").count();
+        assert_eq!(left, 4, "two ranges of one file, one of another, and somebody else's");
+        assert!(foreign.exists());
+        assert!(shelf("a.wav").read(name(2, Range::Bass), 48_000).is_some());
+        assert!(shelf("b.wav").read(name(3, Range::Voice), 48_000).is_none());
+        // A decode of another length is not this one, whatever its name says.
+        assert!(shelf("b.wav").read(name(4, Range::Voice), 47_999).is_none());
+        let _ = std::fs::remove_dir_all(&project);
+    }
+}

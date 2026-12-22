@@ -121,6 +121,12 @@ impl Sung {
         Self { stop: Arc::default(), failed: Arc::default(), ..self.clone() }
     }
 
+    /// Whether nobody wants this render any more: what it answers is then a
+    /// voice with notes missing, and is thrown away.
+    pub(crate) fn called_off(&self) -> bool {
+        self.stop.load(Ordering::Relaxed)
+    }
+
     fn plan_at(&self, rate: u32) -> Cow<'_, Plan> {
         let from = self.heard.analysis.rate;
         if from == rate {
@@ -243,7 +249,7 @@ impl Sung {
         let work = || {
             let mut renderer = render::Renderer::new(rate);
             while let Some((key, region)) = owed.get(next.fetch_add(1, Ordering::Relaxed)) {
-                if self.stop.load(Ordering::Relaxed) || self.failed.get().is_some() {
+                if self.called_off() || self.failed.get().is_some() {
                     return;
                 }
                 let made = catch_unwind(AssertUnwindSafe(|| {
@@ -533,7 +539,7 @@ fn work(job: Job) -> Done {
                 let audio = stretched_clip_audio(&clip, source, &path, &mut HashMap::new(), Some(&sung));
                 // Asked after the chain and never before: a stop raised while
                 // it ran has left notes out of it.
-                (!sung.stop.load(Ordering::Relaxed)).then(|| Decoded::around(audio))
+                (!sung.called_off()).then(|| Decoded::around(audio))
             }));
             let failed = sung.failed.get().cloned();
             match made {

@@ -4664,6 +4664,11 @@ pub(crate) fn stretched_clip_audio(
         Some(s) => s.pitched(decoded, path, cache),
         None => decoded,
     };
+    // Only the crew calls a render off, and it throws this answer away: the
+    // stages below are seconds of a long take that nobody is waiting for.
+    if sung.is_some_and(crate::melody_host::Sung::called_off) {
+        return decoded;
+    }
     // **The WARP comes first, and it is a separate cache entry.**
     //
     // A warp is a set of per-segment ratios and a stretch is one ratio over
