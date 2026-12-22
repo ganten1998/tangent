@@ -1148,9 +1148,10 @@ struct TickPlan {
 
 // ── the transform ───────────────────────────────────────────────────────────
 
-/// In-place radix-2 complex FFT, f32 — lifted verbatim from
-/// `units::convolver.rs`, which is the house's audio-path transform, because
-/// a unit stands alone and the alternative was worse. The one in
+/// In-place radix-2 complex FFT, f32, lifted from `units::convolver.rs`,
+/// which is the house's audio-path transform, because a unit stands alone
+/// and the alternative was worse. The arithmetic is that one's, to the bit;
+/// only its rotations are read from a table here. The one in
 /// `tangent-ui/src/faces.rs` looks closer to hand and must NOT be used here:
 /// it is forward-only, it advances its twiddles by recurrence with no
 /// re-seed across the whole transform, and it lives on the far side of the
@@ -1161,48 +1162,35 @@ struct TickPlan {
 /// f32 is enough. At 4096 points, the longest frame any supported rate asks
 /// for, the forward-inverse roundtrip error sits near −130 dB, which is
 /// under the dither of the file this unit is cleaning.
-fn fft(re: &mut [f32], im: &mut [f32], inverse: bool) {
+///
+/// `turns` is every rotation it needs, worked out beforehand: see [`Turns`].
+fn fft(re: &mut [f32], im: &mut [f32], inverse: bool, turns: &Turns) {
     let n = re.len();
-    if n < 2 || n & (n - 1) != 0 || im.len() != n {
+    if n < 2 || !n.is_power_of_two() || im.len() != n || n > LONGEST_FRAME {
         return;
     }
-    let mut j = 0usize;
+    let shift = usize::BITS - n.trailing_zeros();
     for i in 1..n {
-        let mut bit = n >> 1;
-        while j & bit != 0 {
-            j ^= bit;
-            bit >>= 1;
-        }
-        j |= bit;
+        let j = i.reverse_bits() >> shift;
         if i < j {
             re.swap(i, j);
             im.swap(i, j);
         }
     }
-    let mut len = 2usize;
-    while len <= n {
-        let ang = std::f32::consts::TAU / len as f32 * if inverse { 1.0 } else { -1.0 };
-        let (wr, wi) = (ang.cos(), ang.sin());
-        let mut i = 0;
-        while i < n {
-            let (mut cr, mut ci) = (1.0f32, 0.0f32);
-            for k in 0..len / 2 {
-                let (ur, ui) = (re[i + k], im[i + k]);
-                let (vr, vi) = (
-                    re[i + k + len / 2] * cr - im[i + k + len / 2] * ci,
-                    re[i + k + len / 2] * ci + im[i + k + len / 2] * cr,
-                );
-                re[i + k] = ur + vr;
-                im[i + k] = ui + vi;
-                re[i + k + len / 2] = ur - vr;
-                im[i + k + len / 2] = ui - vi;
-                let nr = cr * wr - ci * wi;
-                ci = cr * wi + ci * wr;
-                cr = nr;
-            }
-            i += len;
+    let (cos, sin) = if inverse { &turns.back } else { &turns.ahead };
+    let mut half = 1usize;
+    while half < n {
+        let at = half - 1..2 * half - 1;
+        let (cos, sin) = (&cos[at.clone()], &sin[at]);
+        // The short stages by name, so each is compiled at its own length: a
+        // loop of one or two turns costs more to set up than to run.
+        match half {
+            1 => stage(re, im, cos, sin, 1),
+            2 => stage(re, im, cos, sin, 2),
+            4 => stage(re, im, cos, sin, 4),
+            _ => stage(re, im, cos, sin, half),
         }
-        len <<= 1;
+        half *= 2;
     }
     if inverse {
         let s = 1.0 / n as f32;
@@ -1212,6 +1200,76 @@ fn fft(re: &mut [f32], im: &mut [f32], inverse: bool) {
         for v in im.iter_mut() {
             *v *= s;
         }
+    }
+}
+
+/// One stage of [`fft`]: every pair of runs of `half` points, folded.
+#[inline(always)]
+fn stage(re: &mut [f32], im: &mut [f32], cos: &[f32], sin: &[f32], half: usize) {
+    let (cos, sin) = (&cos[..half], &sin[..half]);
+    for (re, im) in re.chunks_exact_mut(2 * half).zip(im.chunks_exact_mut(2 * half)) {
+        let (ra, rb) = re.split_at_mut(half);
+        let (ia, ib) = im.split_at_mut(half);
+        let (rb, ib) = (&mut rb[..half], &mut ib[..half]);
+        for k in 0..half {
+            let (ur, ui) = (ra[k], ia[k]);
+            let (vr, vi) = (rb[k] * cos[k] - ib[k] * sin[k], rb[k] * sin[k] + ib[k] * cos[k]);
+            ra[k] = ur + vr;
+            ia[k] = ui + vi;
+            rb[k] = ur - vr;
+            ib[k] = ui - vi;
+        }
+    }
+}
+
+/// The longest frame any supported rate asks for, and so the longest
+/// transform [`Turns`] can serve.
+const LONGEST_FRAME: usize = 4_096;
+
+/// **The transform's rotation factors, worked out once.**
+///
+/// They used to be stepped afresh inside every transform, one turn waiting
+/// for the one before, which also kept each butterfly waiting. They are
+/// built from that SAME recurrence, in `f32`, and not from a sine per entry:
+/// a truer table would be a different transform, and what a denoised take
+/// sounds like is pinned to the bit.
+///
+/// A stage's turns depend on its own length and on nothing else, so the
+/// longest frame's table holds every shorter frame's at its front: the stage
+/// that folds runs of `half` starts at `half - 1`. One table serves every
+/// unit, and the first [`Denoise::new`] builds it, off the audio thread.
+struct Turns {
+    /// Cosines, then sines, turning forward.
+    ahead: (Vec<f32>, Vec<f32>),
+    /// The same for the inverse. Kept rather than negated on the way: the
+    /// first entry's sine is a plain zero in both.
+    back: (Vec<f32>, Vec<f32>),
+}
+
+impl Turns {
+    fn shared() -> &'static Turns {
+        static TURNS: std::sync::OnceLock<Turns> = std::sync::OnceLock::new();
+        TURNS.get_or_init(|| Turns { ahead: Self::every_stage(-1.0), back: Self::every_stage(1.0) })
+    }
+
+    fn every_stage(way: f32) -> (Vec<f32>, Vec<f32>) {
+        let mut cos = Vec::with_capacity(LONGEST_FRAME - 1);
+        let mut sin = Vec::with_capacity(LONGEST_FRAME - 1);
+        let mut len = 2usize;
+        while len <= LONGEST_FRAME {
+            let ang = std::f32::consts::TAU / len as f32 * way;
+            let (wr, wi) = (ang.cos(), ang.sin());
+            let (mut cr, mut ci) = (1.0f32, 0.0f32);
+            for _ in 0..len / 2 {
+                cos.push(cr);
+                sin.push(ci);
+                let nr = cr * wr - ci * wi;
+                ci = cr * wi + ci * wr;
+                cr = nr;
+            }
+            len <<= 1;
+        }
+        (cos, sin)
     }
 }
 
@@ -1292,6 +1350,8 @@ struct Spectral {
     /// and on the way back out.
     re: Vec<f32>,
     im: Vec<f32>,
+    /// The transform's rotation factors: see [`Turns`].
+    turns: &'static Turns,
     /// The gain applied to each bin, full length and conjugate-symmetric.
     /// Left at one by the scaffolding; the suppression writes it.
     gain: Vec<f32>,
@@ -1386,6 +1446,7 @@ impl Spectral {
             out_len: 0,
             re: vec![0.0; max_n],
             im: vec![0.0; max_n],
+            turns: Turns::shared(),
             gain: vec![1.0; max_n],
             map_lo: vec![0; max_n / 2 + 1],
             map_frac: vec![0.0; max_n / 2 + 1],
@@ -1705,7 +1766,7 @@ impl Spectral {
                 idx = 0;
             }
         }
-        fft(&mut self.re[..n], &mut self.im[..n], false);
+        fft(&mut self.re[..n], &mut self.im[..n], false, self.turns);
     }
 
     /// Apply `gain`, transform back, window, overlap-add, and hand the hop
@@ -1724,7 +1785,7 @@ impl Spectral {
             self.re[k] *= g;
             self.im[k] *= g;
         }
-        fft(&mut self.re[..n], &mut self.im[..n], true);
+        fft(&mut self.re[..n], &mut self.im[..n], true, self.turns);
 
         let mut a = self.ap;
         for i in 0..n {
@@ -1985,7 +2046,7 @@ impl Denoise {
         } else if sample_rate <= 128_000.0 {
             2_048
         } else {
-            4_096
+            LONGEST_FRAME
         };
         let mut sp = Spectral::new(studio_n);
         sp.retune(studio_n, sample_rate);
@@ -5230,6 +5291,86 @@ mod tests {
     // the gain law is ever judged by is measured through this machinery, so
     // if the machinery is wrong every one of those numbers is a lie told
     // confidently. Prove the frame arithmetic first.
+
+    /// [`fft`] as it was when it stepped its own rotations.
+    fn fft_as_it_was(re: &mut [f32], im: &mut [f32], inverse: bool) {
+        let n = re.len();
+        if n < 2 || n & (n - 1) != 0 || im.len() != n {
+            return;
+        }
+        let mut j = 0usize;
+        for i in 1..n {
+            let mut bit = n >> 1;
+            while j & bit != 0 {
+                j ^= bit;
+                bit >>= 1;
+            }
+            j |= bit;
+            if i < j {
+                re.swap(i, j);
+                im.swap(i, j);
+            }
+        }
+        let mut len = 2usize;
+        while len <= n {
+            let ang = std::f32::consts::TAU / len as f32 * if inverse { 1.0 } else { -1.0 };
+            let (wr, wi) = (ang.cos(), ang.sin());
+            let mut i = 0;
+            while i < n {
+                let (mut cr, mut ci) = (1.0f32, 0.0f32);
+                for k in 0..len / 2 {
+                    let (ur, ui) = (re[i + k], im[i + k]);
+                    let (vr, vi) = (
+                        re[i + k + len / 2] * cr - im[i + k + len / 2] * ci,
+                        re[i + k + len / 2] * ci + im[i + k + len / 2] * cr,
+                    );
+                    re[i + k] = ur + vr;
+                    im[i + k] = ui + vi;
+                    re[i + k + len / 2] = ur - vr;
+                    im[i + k + len / 2] = ui - vi;
+                    let nr = cr * wr - ci * wi;
+                    ci = cr * wi + ci * wr;
+                    cr = nr;
+                }
+                i += len;
+            }
+            len <<= 1;
+        }
+        if inverse {
+            let s = 1.0 / n as f32;
+            for v in re.iter_mut() {
+                *v *= s;
+            }
+            for v in im.iter_mut() {
+                *v *= s;
+            }
+        }
+    }
+
+    /// **The table changes no bit of the transform**, at every length a
+    /// frame can have and both ways round. Built from a sine per entry
+    /// instead of the old recurrence, the shortest already differs.
+    #[test]
+    fn the_kept_rotations_are_the_old_transform_to_the_bit() {
+        let mut noise = Noise::new(0x7AB1E, 0.5, SR);
+        for n in [512_usize, 1_024, 2_048, 4_096] {
+            for inverse in [false, true] {
+                let mut re: Vec<f32> = (0..n).map(|_| noise.next()).collect();
+                let mut im: Vec<f32> = (0..n).map(|_| noise.next()).collect();
+                // Zeros of both signs, which a turn's own zero can tell apart.
+                (re[3], im[5], re[n / 2], im[n - 1]) = (0.0, -0.0, -0.0, 0.0);
+                let (mut was_re, mut was_im) = (re.clone(), im.clone());
+                fft(&mut re, &mut im, inverse, Turns::shared());
+                fft_as_it_was(&mut was_re, &mut was_im, inverse);
+                let same = |a: &[f32], b: &[f32]| a.iter().zip(b).all(|(a, b)| a.to_bits() == b.to_bits());
+                assert!(
+                    same(&re, &was_re) && same(&im, &was_im),
+                    "{n} points, inverse {inverse}: the transform moved"
+                );
+                assert!(re.iter().any(|v| *v != 0.0), "nothing was transformed");
+            }
+        }
+    }
 
     /// **Σw² = 2.000000, and the whole synthesis rests on it.** Root-Hann in
     /// its periodic form, `sin(π(i+½)/n)`, squares to a periodic Hann; a
