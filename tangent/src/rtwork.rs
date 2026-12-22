@@ -739,7 +739,6 @@ impl Gate {
 /// **What the caller's waits came to since they were last asked for**, for
 /// the log: [`LanePool::take_tally`].
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-#[allow(dead_code, reason = "read by the overload log, which arrives on its own branch")]
 pub struct PoolTally {
     /// Rounds that went to the workers.
     pub forks: u32,
@@ -884,7 +883,6 @@ impl LanePool {
     /// **What the caller's waits came to since the last call**, which clears
     /// it. For the thread that calls [`Self::run_list`], between rounds: a
     /// few relaxed swaps, no lock and no allocation.
-    #[cfg_attr(not(test), allow(dead_code, reason = "read by the overload log, which arrives on its own branch"))]
     pub fn take_tally(&self) -> PoolTally {
         PoolTally {
             forks: self.tally.forks.swap(0, Ordering::Relaxed),

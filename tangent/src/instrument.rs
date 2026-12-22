@@ -26265,6 +26265,14 @@ impl Renderer {
         })
     }
 
+    /// **Hands the block's watch what the pool did in this callback**, once,
+    /// after its last pass: five relaxed swaps. A desk with no pool forked
+    /// nothing, which is an answer and not "not measured".
+    fn tell_pool(&self) {
+        let t = self.fanout.as_ref().map(LanePool::take_tally).unwrap_or_default();
+        self.shared.watch.pool(t.forks.into(), t.parks.into(), t.timeouts.into(), t.wait_ns, t.longest_wait_ns);
+    }
+
     /// **Whether what the lanes cost decides the fork.** Only on a live
     /// engine running as it ships: a bounce and the null tests
     /// (`fanout_any`) fork whatever a chunk costs, and `TANGENT_FANOUT`
@@ -35183,6 +35191,7 @@ where
     for d in data[done..].iter_mut() {
         *d = T::from_sample(0.0f32);
     }
+    renderer.tell_pool();
     let rolling = renderer.shared.transport_rolling.load(Ordering::Relaxed);
     watch.leave(&renderer.shared.watch, rolling);
 }
@@ -70567,7 +70576,11 @@ mod late_blocks {
     /// is. The engine is handed back to be kept: its ends of the rings go
     /// with it.
     fn stream(frames: usize) -> (Engine, OutputCall, Arc<CappedAsked>) {
-        let mut e = playing(LANE..LANE + 1);
+        streamed(playing(LANE..LANE + 1), frames)
+    }
+
+    /// [`stream`] of a desk that is there already.
+    fn streamed(mut e: Engine, frames: usize) -> (Engine, OutputCall, Arc<CappedAsked>) {
         let mut out = vec![0.0f32; frames * 2];
         e.render_offline(&mut out);
         let asked = Arc::new(CappedAsked::default());
@@ -70666,6 +70679,36 @@ mod late_blocks {
         let b = held(|a| &a.spins, |b| verdict(b) == Verdict::OurOwnWork).expect("a bay that computed");
         let on = b.now.processor.expect("a thread's processor time").total_ns;
         assert!(on >= 6_400_000, "our own work, and {on} ns of it on a processor");
+    }
+
+    /// **A late block says what the lane pool did in it**: forks on a desk
+    /// whose lanes are shared out, none on one that walks them, and never
+    /// "not measured". Two plain workers beside the callback, four lanes, one
+    /// of them held for eight milliseconds. Revert check: with
+    /// `Renderer::tell_pool` out of the callback both records say `None`.
+    #[test]
+    fn a_late_block_says_what_the_pool_did() {
+        const FRAMES: usize = 256;
+        for peers in [2, 0] {
+            let mut e = playing(0..LANE + 1);
+            e.set_offline_fanout_width(peers);
+            let (e, mut c, asked) = streamed(e, FRAMES);
+            let mut reporter = Reporter::default();
+            let mut out = vec![0.0f32; FRAMES * 2];
+            for _ in 0..8 {
+                call(&mut c, &mut out);
+            }
+            records(&e, &mut reporter);
+            asked.sleeps.store(8_000, Ordering::Relaxed);
+            for _ in 0..2 {
+                call(&mut c, &mut out);
+            }
+            let late = records(&e, &mut reporter);
+            let b = late.iter().find(|b| b.now.output_ns >= 8_000_000).expect("the block that was held");
+            let p = b.now.pool.expect("what the pool did");
+            assert_eq!(p.forks > 0, peers > 0, "{peers} workers: {p:?}");
+            assert!(p.longest_wait_ns <= p.wait_ns && p.wait_ns <= b.now.output_ns, "{p:?} of {b:?}");
+        }
     }
 
     /// **The watch allocates nothing on the audio thread**, late blocks

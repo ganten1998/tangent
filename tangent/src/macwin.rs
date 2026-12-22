@@ -1797,33 +1797,50 @@ mod move_hook_tests {
         };
         let turn = |seconds: f64| unsafe { CFRunLoopRunInMode(kCFRunLoopDefaultMode, seconds, 0) };
         let button = |down| BUTTON.with(|b| b.set(Some(down)));
+        // A machine busy with something else can hold this thread between two
+        // steps for longer than a rest is, and the word it then gets is true.
+        // Such a drag says nothing either way and is made again.
+        let drag = || {
+            let mut longest = 0.0f64;
+            for _ in 0..60 {
+                let at = std::time::Instant::now();
+                step();
+                turn(0.001);
+                longest = longest.max(at.elapsed().as_secs_f64());
+            }
+            longest < MOVE_SETTLES
+        };
         button(true);
-        for _ in 0..60 {
-            step();
-            turn(0.001);
-        }
-        assert_eq!(TOLD.load(Ordering::Relaxed), 0, "told while the window was still moving");
+        let mut before = 0;
+        let steady = (0..20).any(|_| {
+            turn(MOVE_SETTLES * 3.0);
+            before = TOLD.load(Ordering::Relaxed);
+            drag()
+        });
+        assert!(steady, "twenty drags, and this thread was held up in every one");
+        let told = || TOLD.load(Ordering::Relaxed) - before;
+        assert_eq!(told(), 0, "told while the window was still moving");
         // And a pass made for another reason knows it is under a drag, so that
         // a plugin's window asks for no frames of its own.
         assert!(MOVING.with(std::cell::Cell::get), "a drag nobody was told of");
         turn(MOVE_SETTLES * 3.0);
-        assert_eq!(TOLD.load(Ordering::Relaxed), 1, "the desk has to hear once where the window came to rest");
+        assert_eq!(told(), 1, "the desk has to hear once where the window came to rest");
         assert!(!MOVING.with(std::cell::Cell::get), "at rest, and the meters breathe again");
         step();
         turn(MOVE_SETTLES * 3.0);
-        assert_eq!(TOLD.load(Ordering::Relaxed), 2, "and again after the next drag");
+        assert_eq!(told(), 2, "and again after the next drag");
         // The last step can come after the release, and says it at once; the
         // wait the drag had started says nothing more.
         step();
         button(false);
         step();
-        assert_eq!(TOLD.load(Ordering::Relaxed), 3, "let go");
+        assert_eq!(told(), 3, "let go");
         // A window manager's moves, one after another with no hand on anything.
         step();
         step();
-        assert_eq!(TOLD.load(Ordering::Relaxed), 5, "each of a window manager's moves is told, as before");
+        assert_eq!(told(), 5, "each of a window manager's moves is told, as before");
         turn(MOVE_SETTLES * 3.0);
-        assert_eq!(TOLD.load(Ordering::Relaxed), 5, "and nothing is told twice");
+        assert_eq!(told(), 5, "and nothing is told twice");
         // SAFETY: made above, and nothing waits on it any more.
         unsafe {
             let () = msg_send![&*window, release];
