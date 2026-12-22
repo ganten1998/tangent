@@ -1738,7 +1738,7 @@ const IR_STACKED_CONTROLS: f32 = 48.0;
 /// `faint` is a ratio of ink to ground, held at 4.5:1 against the panel it
 /// was derived from — and a highlighted row is not that ground. `raised` and
 /// `hover` are steps AWAY from the panel in the direction the ink came from,
-/// so every step costs `faint` contrast: on Mono, Aurora and Moss it lands
+/// so every step costs `faint` contrast: on Ember and Causeway it lands
 /// at 2.95:1, under the floor a caption has to clear, and the duration at
 /// the right of the loaded impulse's own row — the one row a person is most
 /// likely to be reading — is the thing that goes blind.
@@ -2216,7 +2216,7 @@ fn draw_ir_browser(
     //
     // The dead chip loses its raised ground rather than dimming its word,
     // and that is the theme law rather than a preference: `faint` on
-    // `raised` measures 2.95:1 on Mono, Aurora and Moss, which is under the
+    // `raised` measures 2.95:1 on Ember and Causeway, which is under the
     // floor a caption has to clear. When the ink cannot clear the surface
     // the SURFACE moves — so it does, onto the well, where the same word
     // reads. It is also the drumpad's own idiom for the same idea: an empty
@@ -2603,7 +2603,7 @@ fn draw_ir_browser(
 /// `hover`, and a DEAD row's word takes [`row_faint`] against whichever of
 /// the two it is actually on — the same walk the browser's own durations
 /// take, and for the same reason: `faint` measures 2.95:1 on `raised` on
-/// Mono, Aurora and Moss, which is under the floor a caption has to clear.
+/// Ember and Causeway, which is under the floor a caption has to clear.
 fn draw_ir_menu(
     ui: &mut egui::Ui,
     st: &FaceStyle,

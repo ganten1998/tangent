@@ -1,0 +1,28 @@
+{
+  "name": "Prism",
+  "white_key": "#eeeef2",
+  "black_key": "#18181c",
+  "key_active": "#38b8f0",
+  "sustain": "#f050b0",
+  "key_separator": "#35353c",
+  "text": "#ecece8",
+  "theory_line": "#8a8a92",
+  "interval_text": "#f0c020",
+  "recorder_bg": "#35353c",
+  "fx_knob": "#f0c020",
+  "master_knob": "#ff4040",
+  "varispeed": "#e6e6ec",
+  "velocity_loud": "#ff7070",
+  "velocity_quiet": "#21a7eb",
+  "meter_bg": "#1c1c20",
+  "scope_draw": "#50e070",
+  "fx_strip": "#28282e",
+  "background": "#eeeef2",
+  "input_chip": "#f08a30",
+  "fretboard": "#1c1c20",
+  "string": "#a0a0a8",
+  "channel_palette": 14,
+  "dark": {
+    "background": "#18181c"
+  }
+}

@@ -3816,8 +3816,8 @@ fn draw_camera(
     // **No camera chosen: the pane is the spectrum analyzer.** The owner's
     // condition for it — "this is a TOOL and has to be useful to be
     // justified" — is what `analyzer.rs` answers; this is only where it
-    // stands. It wears the cluster's LCD pair, so on Centennial it is the
-    // scope's gold on black, and it takes the WHOLE pane.
+    // stands. It wears the cluster's LCD pair, so on Amber it is the
+    // scope's amber on black, and it takes the WHOLE pane.
     if preview.is_none() && matches!(camera, DeviceLabel::None) {
         // **And nothing else on it.** The first cut printed a CAMERA tag in
         // the corner so the picker had a word; the owner's answer was that
@@ -3989,8 +3989,8 @@ const TAPE_AMBER: Color32 = Color32::from_rgb(0xC9, 0x8B, 0x3D);
 
 /// **How far the LIT amber must stand off the band.** TAPE_AMBER measures
 /// 3.4:1 on the stock wine band and more on every dark factory band, so it is
-/// used unchanged there; on the light bands (Sandstone, Celadon, Centennial)
-/// it sits near the band's own lightness, and "lit" is carried by depth
+/// used unchanged there; on the light bands (Sandstone, Stillwater, Celadon,
+/// Squall, Meltwater) it sits near the band's own lightness, and "lit" is carried by depth
 /// instead - `distinct_surface_at`, the palette's own way of deriving a
 /// surface that has to read.
 const CASSETTE_LIT_FLOOR: f32 = 2.5;

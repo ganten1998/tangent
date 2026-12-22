@@ -6572,11 +6572,11 @@ fn paint_export_wave(
 ) {
     let wave = painter.with_clip_rect(well);
     wave.rect_filled(well, 2.0, t.field_bg);
-    // **A hairline round the well**, because on three of the seventy-six
-    // dressings the well and the window's ground are within 1.1:1 of
-    // each other (Porcelain light, Phosphor dark and Silverface dark,
-    // each on the strip face) and the waveform was floating in a
-    // rectangle with no findable edge. Another twelve sit under 1.15:1,
+    // **A hairline round the well**, because on ten of the hundred and
+    // twenty-eight dressings the well and the window's ground are within
+    // 1.1:1 of each other (Urushi, Kiln and Amber on the strip face in both
+    // modes are the closest, 1.05:1) and the waveform was floating in a
+    // rectangle with no findable edge. Another twenty-six sit under 1.15:1,
     // so this is not one theme being awkward. The
     // surface cannot move (it is the ground the wave is measured
     // against), so the box gets a line instead, in the theme's own edge
@@ -6685,10 +6685,9 @@ fn show_export_rows(
 /// where neither ink wins. The sweep dresses thirty-two factory themes in
 /// two modes against the two faces this window can read, which is a
 /// hundred and twenty-eight dressings, and the shipped red comes out under
-/// 3:1 on SEVEN of them: as
-/// low as 2.43:1 on Sandstone dark's pale well, and short on Default,
-/// Centennial and Porcelain too. A red line on a cream ground that the eye
-/// has to hunt for. That was survivable while the wave was 96 points tall in
+/// 3:1 on FOUR of them: both of Sandstone's strip wells (2.06:1 on the dark
+/// one, the lowest) and the dark strip wells of Default and Celadon. A red
+/// line on a cream ground that the eye has to hunt for. That was survivable while the wave was 96 points tall in
 /// the corner of a small window. It is not now that the wave IS the window.
 ///
 /// So the red is moved off the well by the house helper every other surface
@@ -6699,11 +6698,12 @@ fn show_export_rows(
 /// measured on the surface rather than guessed from a role, and it is what
 /// keeps this line honest when the palette moves under it.
 ///
-/// In practice it leaves a hundred and twenty-one of the hundred and
-/// twenty-eight dressings on the shipped red untouched (the thirteen themes
-/// of 2026-10-08 were designed to move it nowhere: `palgen.py --themes`
-/// counts the moves per theme, and every one of theirs is zero), and at its furthest lands on `#C43142`, so the
-/// playhead is plainly red everywhere and findable everywhere.
+/// In practice it leaves a hundred and twenty-four of the hundred and
+/// twenty-eight dressings on the shipped red untouched (every theme added
+/// since was designed to move it nowhere, and `palgen.py --themes` refuses
+/// one of the 2026-12-21 sixteen that does), and at its furthest lands on
+/// `#B42D3D`, so the playhead is plainly red everywhere and findable
+/// everywhere.
 fn playhead_ink(well: Color32) -> Color32 {
     const RED: Color32 = Color32::from_rgb(0xE8, 0x3A, 0x4E);
     /// The non-text floor: a marker, not a word.
@@ -20627,10 +20627,10 @@ at: None,
                     );
                     // The wave's box has to be FINDABLE, or the waveform
                     // floats in an unbounded rectangle. The well alone is
-                    // not enough — on Porcelain light, Phosphor dark and
-                    // Silverface dark it lands within 1.1:1 of the window's
-                    // own ground — so the box is drawn with a hairline and
-                    // it is the hairline that is measured, from both sides.
+                    // not enough: on Urushi, Kiln and Amber it lands within
+                    // 1.1:1 of the window's own ground in both modes, so
+                    // the box is drawn with a hairline and it is the hairline
+                    // that is measured, from both sides.
                     check(
                         "the wave's edge against the ground",
                         contrast_ratio(t.button_border, t.bg),
@@ -20672,7 +20672,7 @@ at: None,
         // would leave the marker as the body ink, and nobody would ever see
         // a playhead again — so every answer has to read as red, and the
         // shipped red itself has to survive untouched on the dressings that
-        // can carry it (it does on 121 of the 128).
+        // can carry it (it does on 124 of the 128).
         assert!(
             reds.contains(&(0xE8, 0x3A, 0x4E)),
             "the walk moved the playhead on every theme; it is no longer the \
@@ -20684,15 +20684,16 @@ at: None,
                 "the playhead came out #{r:02X}{g:02X}{b:02X}, which is not red"
             );
         }
-        // **The exact count, because the doc quotes it.** Seven of the
-        // 128 need the move and 121 do not; the thirteen themes added on
-        // 2026-10-08 added none, by design, so the seven are the same seven. A palette change
-        // that moves this number is not a bug — it is a fact the prose above
-        // `playhead_ink` is claiming, and this is what makes the two argue.
+        // **The exact count, because the doc quotes it.** Four of the 128
+        // need the move and 124 do not. It was seven while Centennial was in
+        // the set, which needed three, and no theme designed since adds any.
+        // A palette change that moves this number is not a bug, it is a fact
+        // the prose above `playhead_ink` is claiming, and this is what makes
+        // the two argue.
         assert_eq!(
-            moved, 7,
+            moved, 4,
             "the shipped red now needs moving on {moved} of {swept} dressings, \
-             not the seven `playhead_ink` says"
+             not the four `playhead_ink` says"
         );
         // And it IS the house helper, not a walk of its own. `distinct_
         // surface_at` is the rule every other surface here is measured with;

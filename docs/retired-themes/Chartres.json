@@ -1,0 +1,28 @@
+{
+  "name": "Chartres",
+  "white_key": "#0c0c0d",
+  "black_key": "#050505",
+  "key_active": "#e8577e",
+  "sustain": "#48d890",
+  "key_separator": "#2a2c3a",
+  "text": "#e8ecf0",
+  "theory_line": "#404458",
+  "interval_text": "#f0b83a",
+  "recorder_bg": "#242838",
+  "fx_knob": "#4070ff",
+  "master_knob": "#ff7a50",
+  "varispeed": "#e8ecf0",
+  "velocity_loud": "#fe5672",
+  "velocity_quiet": "#17a847",
+  "meter_bg": "#050505",
+  "scope_draw": "#7aa0ff",
+  "fx_strip": "#1a1c28",
+  "background": "#0c0c0d",
+  "input_chip": "#f0b83a",
+  "fretboard": "#050505",
+  "string": "#7a7e94",
+  "channel_palette": 25,
+  "dark": {
+    "background": "#050505"
+  }
+}

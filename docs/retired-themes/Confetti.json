@@ -1,0 +1,28 @@
+{
+  "name": "Confetti",
+  "white_key": "#f6ecbc",
+  "black_key": "#2a0e24",
+  "key_active": "#2cc4b8",
+  "sustain": "#f0587a",
+  "key_separator": "#6a2a5a",
+  "text": "#f8ecd0",
+  "theory_line": "#c0b07a",
+  "interval_text": "#7a1a5c",
+  "recorder_bg": "#4e1a44",
+  "fx_knob": "#6a8af8",
+  "master_knob": "#ff6a50",
+  "varispeed": "#ffd23a",
+  "velocity_loud": "#fe5672",
+  "velocity_quiet": "#17a39e",
+  "meter_bg": "#1e0a1a",
+  "scope_draw": "#ffd23a",
+  "fx_strip": "#3c1234",
+  "background": "#f6ecbc",
+  "input_chip": "#2cc4b8",
+  "fretboard": "#1e0a1a",
+  "string": "#c8a8b8",
+  "channel_palette": 29,
+  "dark": {
+    "background": "#2a0e24"
+  }
+}

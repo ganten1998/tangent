@@ -1,0 +1,28 @@
+{
+  "name": "Overprint",
+  "white_key": "#fbf7ef",
+  "black_key": "#1a1030",
+  "key_active": "#2f52d8",
+  "sustain": "#f06aa0",
+  "key_separator": "#c8a8b8",
+  "text": "#2a1a44",
+  "theory_line": "#c8b8c0",
+  "interval_text": "#1e3590",
+  "recorder_bg": "#f9d2e0",
+  "fx_knob": "#1e3590",
+  "master_knob": "#a82a1a",
+  "varispeed": "#2a1a44",
+  "velocity_loud": "#ffa3c2",
+  "velocity_quiet": "#a2b9fe",
+  "meter_bg": "#2a1a44",
+  "scope_draw": "#f9a8c8",
+  "fx_strip": "#f1e9ee",
+  "background": "#fbf7ef",
+  "input_chip": "#1e3590",
+  "fretboard": "#c8a8b8",
+  "string": "#4a3a5a",
+  "channel_palette": 26,
+  "dark": {
+    "background": "#1a1030"
+  }
+}

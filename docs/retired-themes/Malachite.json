@@ -1,0 +1,28 @@
+{
+  "name": "Malachite",
+  "white_key": "#f3ecec",
+  "black_key": "#1a2a22",
+  "key_active": "#ff86a4",
+  "sustain": "#2fa070",
+  "key_separator": "#2a5a44",
+  "text": "#e8f4ec",
+  "theory_line": "#b0a4a6",
+  "interval_text": "#1a6a4a",
+  "recorder_bg": "#00543c",
+  "fx_knob": "#c4ecd0",
+  "master_knob": "#ff7080",
+  "varispeed": "#f0b8c8",
+  "velocity_loud": "#ff7088",
+  "velocity_quiet": "#19b480",
+  "meter_bg": "#0c1e16",
+  "scope_draw": "#ff86a4",
+  "fx_strip": "#003e2c",
+  "background": "#f3ecec",
+  "input_chip": "#ff86a4",
+  "fretboard": "#0c1e16",
+  "string": "#a8c8b8",
+  "channel_palette": 21,
+  "dark": {
+    "background": "#1a2a22"
+  }
+}

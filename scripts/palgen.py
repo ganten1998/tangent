@@ -25,15 +25,14 @@ beside it, because equal luminance is not equal vividness.
     --legacy     the eight retired abstract palettes (pre theme-named runs)
     --gradients  the monotone-ramp model that was explored and never shipped
     --dark       the factory themes designed in this file, held to the ported
-                 Rust sweeps (the dark two, and Silverface)
+                 Rust sweeps (the old spelling of `--themes`)
     --silverface the Silverface run re-derived from its families and proved
                  equal to the pinned bytes, plus the whole-desk gates
-    --redo       the 2026-09-18 redo: the seven replacement runs re-derived
-                 from their families and proved equal to the pins, plus the
-                 whole-desk gates on each (the Rust floors, ported)
-    --themes     every factory theme designed in this file (the redo's ten,
-                 Phosphor, Silverface) held to the ported Rust sweeps;
-                 `--dark` is the old spelling and still works
+    --redo       every run designed since 2026-09-18 re-derived from its
+                 families and proved equal to its pin, plus the whole-desk
+                 gates on each (the Rust floors, ported)
+    --themes     every factory theme designed in this file held to the ported
+                 Rust sweeps
 """
 import colorsys
 import re
@@ -806,6 +805,49 @@ REDO = [
     ("Lamplight", 30, [("bottle", 165, 0.60), ("emerald", 150, 0.70), ("brass", 42, 0.60), ("amber", 32, 0.70),
                      ("bottle", 165, 0.60), ("leather", 18, 0.55), ("brass", 42, 0.60), ("emerald", 150, 0.70)], (140, 0.12), 340),
     ("Ditto", 31, [("blueviolet", 262, 0.55), ("damson", 313, 0.52), ("washed", 289, 0.30), ("aniline", 281, 0.62)], (300, 0.17), 10),
+    # **The 2026-12-21 sixteen: skins drawn from nature, each in the slot of
+    # a theme it replaces.** The owner asked for skins that are distinct but
+    # homey and cozy, from palettes nature already proved. Slot order here,
+    # so each run's place in the table follows the menu. Every family is a
+    # thing in the scene its theme is drawn from, and the eight-entry ones
+    # weight what the scene is mostly made of.
+    #
+    # **The first family is one that stands clear of that theme's own dark
+    # lanes**, because it is what track 1 wears on a new desk and the owner
+    # works on the arrangement in dark mode all day. Seven of the first cuts
+    # opened on the colour of their own ground, 2 to 6 dE from the lane: a
+    # first clip nobody could find. The first strip of every run now stands
+    # 8 dE or more off its lane, and among the orders that manage it each
+    # run took one that walks unlike its nearest neighbour on the menu.
+    #
+    # The odd degrees are the same rule as above: no run shares a colour
+    # with any other. Each master search starts from the nearest hue whose
+    # answer stands 7 dE off every live master, not only the 6 the gate asks.
+    ("Moorland", 5, [("bracken", 31, 0.42), ("hill", 147, 0.36), ("heather", 307, 0.28), ("fog", 109, 0.17),
+                     ("far", 167, 0.28), ("hill", 147, 0.36), ("heather", 307, 0.28), ("fog", 109, 0.17)], (215, 0.26), 26),
+    ("Stillwater", 8, [("hill", 233, 0.36), ("mountain", 208, 0.60), ("mist", 213, 0.18), ("russet", 17, 0.48),
+                       ("hill", 233, 0.36), ("mountain", 208, 0.60), ("cloud", 23, 0.22), ("lake", 195, 0.52)], (163, 0.26), 8),
+    ("Afterglow", 9, [("coral", 352, 0.53), ("sea", 214, 0.57), ("lilac", 267, 0.37), ("dusk", 231, 0.42)], (230, 0.12), 340),
+    ("Fern", 11, [("straw", 49, 0.58), ("sage", 95, 0.32), ("shade", 173, 0.40), ("frond", 143, 0.42),
+                  ("dry", 27, 0.48), ("sage", 95, 0.32), ("shade", 173, 0.40), ("frond", 143, 0.42)], (110, 0.10), 26),
+    ("Causeway", 14, [("lilac", 262, 0.33), ("peach", 19, 0.50), ("basalt", 217, 0.32), ("stone", 204, 0.53)], (25, 0.14), 18),
+    ("Pinewood", 17, [("resin", 21, 0.32), ("night", 205, 0.30), ("needle", 167, 0.25), ("bark", 37, 0.18),
+                      ("silver", 45, 0.05), ("night", 205, 0.30), ("needle", 167, 0.25), ("bark", 37, 0.18)], (290, 0.14), 32),
+    ("Ember", 20, [("crust", 347, 0.50), ("ember", 17, 0.75), ("smoke", 229, 0.47), ("basalt", 259, 0.31)], (260, 0.12), 34),
+    ("Salvia", 21, [("rust", 23, 0.67), ("petal", 233, 0.66), ("pond", 197, 0.73), ("leaf", 174, 0.62)], (195, 0.16), 356),
+    ("Nebula", 22, [("rose", 342, 0.66), ("indigo", 237, 0.61), ("rim", 191, 0.60), ("night", 221, 0.58),
+                    ("violet", 277, 0.50), ("indigo", 237, 0.61), ("rose", 342, 0.66), ("night", 221, 0.58)], (250, 0.14), 0),
+    ("Daybreak", 24, [("sky", 209, 0.55), ("ridge", 27, 0.32), ("firstlight", 39, 0.70), ("haze", 219, 0.24),
+                      ("sky", 209, 0.55), ("cloud", 41, 0.20), ("peach", 18, 0.50), ("haze", 219, 0.24)], (163, 0.24), 350),
+    ("Fittonia", 25, [("vein", 311, 0.43), ("slate", 238, 0.34), ("mint", 165, 0.38), ("leaf", 201, 0.46)], (200, 0.12), 340),
+    ("Squall", 26, [("timber", 29, 0.46), ("foam", 163, 0.40), ("slate", 213, 0.35), ("sea", 201, 0.66),
+                    ("timber", 29, 0.46), ("foam", 163, 0.40), ("cloud", 43, 0.25), ("sea", 201, 0.66)], (95, 0.24), 16),
+    ("Lichen", 28, [("lichen", 186, 0.44), ("wet", 243, 0.20), ("umber", 41, 0.46), ("bark", 19, 0.49),
+                    ("mint", 169, 0.34), ("rust", 13, 0.56), ("umber", 41, 0.46), ("bark", 19, 0.49)], (30, 0.12), 346),
+    ("Meltwater", 29, [("ice", 201, 0.62), ("sand", 34, 0.48), ("glacier", 191, 0.71), ("stone", 159, 0.27),
+                       ("cave", 179, 0.43), ("sand", 34, 0.48), ("glacier", 191, 0.71), ("stone", 159, 0.27)], (7, 0.18), 24),
+    ("Dune", 30, [("sand", 36, 0.41), ("sky", 253, 0.51), ("taupe", 23, 0.30), ("shade", 278, 0.32)], (210, 0.12), 12),
+    ("Orchid", 31, [("wisp", 199, 0.41), ("peach", 13, 0.47), ("plum", 284, 0.52), ("orchid", 318, 0.52)], (285, 0.12), 0),
 ]
 
 # The pins: what the machinery above produced, frozen the day it shipped and
@@ -1173,6 +1215,294 @@ REDO_PINS = {
         click=(0x5d, 0x4e, 0x5d),
         master=(0x91, 0x45, 0x24),
     ),
+    "Moorland": dict(
+        slots=[
+            (0x29, 0x21, 0x18), (0x26, 0x3b, 0x30), (0x5b, 0x41, 0x58), (0x51, 0x5e, 0x4e),
+            (0x2a, 0x3a, 0x37), (0x33, 0x4f, 0x40), (0x70, 0x51, 0x6c), (0x1f, 0x23, 0x1d),
+            (0x58, 0x47, 0x33), (0x3f, 0x62, 0x4f), (0x2a, 0x1f, 0x29), (0x32, 0x39, 0x30),
+            (0x45, 0x60, 0x5b), (0x17, 0x25, 0x1d), (0x43, 0x31, 0x41), (0x42, 0x4c, 0x3f),
+        ],
+        ext=[
+            (0x33, 0x2d, 0x1e), (0x2d, 0x46, 0x3d), (0x67, 0x4a, 0x5e), (0x52, 0x62, 0x52),
+            (0x31, 0x44, 0x44), (0x39, 0x59, 0x4d), (0x75, 0x54, 0x6b), (0x28, 0x2f, 0x27),
+        ],
+        ext2=[
+            (0x69, 0x4c, 0x3d), (0x42, 0x66, 0x4c), (0x38, 0x29, 0x38), (0x3c, 0x43, 0x38),
+            (0x48, 0x63, 0x59), (0x20, 0x31, 0x25), (0x4f, 0x3a, 0x51), (0x4c, 0x55, 0x47),
+        ],
+        click=(0x49, 0x53, 0x62),
+        master=(0x85, 0x4c, 0x21),
+    ),
+    "Stillwater": dict(
+        slots=[
+            (0x1f, 0x21, 0x30), (0x20, 0x39, 0x4f), (0x44, 0x4b, 0x53), (0x7b, 0x50, 0x40),
+            (0x32, 0x36, 0x4e), (0x2a, 0x4c, 0x6a), (0x66, 0x59, 0x50), (0x14, 0x25, 0x2a),
+            (0x43, 0x48, 0x69), (0x34, 0x5e, 0x83), (0x1f, 0x22, 0x26), (0x4a, 0x31, 0x27),
+            (0x53, 0x58, 0x81), (0x14, 0x24, 0x31), (0x3e, 0x35, 0x30), (0x2b, 0x4f, 0x5a),
+        ],
+        ext=[
+            (0x2c, 0x2b, 0x44), (0x2a, 0x41, 0x69), (0x4e, 0x52, 0x5f), (0x77, 0x57, 0x3e),
+            (0x3f, 0x3e, 0x60), (0x35, 0x52, 0x85), (0x67, 0x5d, 0x50), (0x1d, 0x2f, 0x3d),
+        ],
+        ext2=[
+            (0x47, 0x53, 0x6f), (0x31, 0x65, 0x7b), (0x29, 0x2e, 0x32), (0x5f, 0x36, 0x31),
+            (0x51, 0x5e, 0x7e), (0x18, 0x31, 0x3b), (0x4c, 0x3e, 0x3b), (0x2d, 0x59, 0x5e),
+        ],
+        click=(0x41, 0x57, 0x51),
+        master=(0x90, 0x1d, 0x0b),
+    ),
+    "Afterglow": dict(
+        slots=[
+            (0x36, 0x19, 0x1d), (0x23, 0x38, 0x52), (0x54, 0x42, 0x69), (0x4f, 0x58, 0x88),
+            (0x56, 0x29, 0x2f), (0x30, 0x4b, 0x6e), (0x67, 0x51, 0x81), (0x1e, 0x21, 0x33),
+            (0x74, 0x36, 0x3f), (0x3b, 0x5c, 0x89), (0x27, 0x1e, 0x30), (0x30, 0x36, 0x53),
+            (0x8f, 0x43, 0x4e), (0x16, 0x22, 0x33), (0x3f, 0x31, 0x4e), (0x40, 0x47, 0x6f),
+        ],
+        ext=[
+            (0x48, 0x23, 0x22), (0x2f, 0x40, 0x6d), (0x63, 0x48, 0x73), (0x59, 0x57, 0x97),
+            (0x66, 0x32, 0x30), (0x3b, 0x51, 0x8a), (0x70, 0x53, 0x83), (0x2b, 0x2b, 0x49),
+        ],
+        ext2=[
+            (0x82, 0x3d, 0x51), (0x37, 0x62, 0x80), (0x31, 0x2a, 0x42), (0x35, 0x41, 0x5b),
+            (0x93, 0x45, 0x5c), (0x1b, 0x30, 0x3e), (0x45, 0x3b, 0x5e), (0x43, 0x52, 0x74),
+        ],
+        click=(0x51, 0x52, 0x5c),
+        master=(0xb4, 0x0e, 0x45),
+    ),
+    "Fern": dict(
+        slots=[
+            (0x26, 0x22, 0x10), (0x2f, 0x3a, 0x28), (0x30, 0x4f, 0x4c), (0x3a, 0x63, 0x4a),
+            (0x46, 0x33, 0x24), (0x40, 0x4e, 0x35), (0x3a, 0x61, 0x5d), (0x16, 0x25, 0x1c),
+            (0x52, 0x4a, 0x23), (0x4e, 0x60, 0x42), (0x16, 0x24, 0x23), (0x23, 0x3c, 0x2d),
+            (0x73, 0x55, 0x3c), (0x1d, 0x24, 0x19), (0x24, 0x3b, 0x39), (0x2f, 0x50, 0x3c),
+        ],
+        ext=[
+            (0x2f, 0x2f, 0x14), (0x35, 0x45, 0x2f), (0x36, 0x59, 0x5a), (0x3b, 0x66, 0x53),
+            (0x4d, 0x3f, 0x28), (0x43, 0x58, 0x3c), (0x3e, 0x64, 0x67), (0x1d, 0x32, 0x29),
+        ],
+        ext2=[
+            (0x64, 0x50, 0x2a), (0x55, 0x62, 0x43), (0x1e, 0x31, 0x2c), (0x29, 0x47, 0x30),
+            (0x7f, 0x54, 0x42), (0x29, 0x30, 0x21), (0x2a, 0x46, 0x3f), (0x35, 0x5b, 0x3d),
+        ],
+        click=(0x4e, 0x55, 0x4c),
+        master=(0x76, 0x39, 0x09),
+    ),
+    "Causeway": dict(
+        slots=[
+            (0x25, 0x1f, 0x2f), (0x4a, 0x31, 0x25), (0x3f, 0x4a, 0x5d), (0x39, 0x5f, 0x78),
+            (0x3c, 0x33, 0x4b), (0x63, 0x42, 0x32), (0x4e, 0x5b, 0x72), (0x15, 0x23, 0x2d),
+            (0x51, 0x44, 0x66), (0x7a, 0x51, 0x3d), (0x1d, 0x22, 0x2b), (0x22, 0x39, 0x49),
+            (0x63, 0x54, 0x7d), (0x2e, 0x1f, 0x17), (0x2f, 0x37, 0x45), (0x2e, 0x4e, 0x62),
+        ],
+        ext=[
+            (0x34, 0x2a, 0x3e), (0x52, 0x3d, 0x29), (0x4a, 0x52, 0x6d), (0x40, 0x5f, 0x88),
+            (0x4a, 0x3b, 0x58), (0x68, 0x4d, 0x34), (0x54, 0x5d, 0x7c), (0x1f, 0x2f, 0x42),
+        ],
+        ext2=[
+            (0x55, 0x4e, 0x74), (0x89, 0x4e, 0x44), (0x25, 0x2f, 0x36), (0x25, 0x45, 0x4f),
+            (0x61, 0x58, 0x84), (0x43, 0x27, 0x21), (0x35, 0x43, 0x4e), (0x2f, 0x59, 0x65),
+        ],
+        click=(0x59, 0x52, 0x4c),
+        master=(0x9a, 0x3f, 0x17),
+    ),
+    "Pinewood": dict(
+        slots=[
+            (0x29, 0x21, 0x1c), (0x2d, 0x39, 0x41), (0x3a, 0x4d, 0x49), (0x60, 0x5a, 0x4f),
+            (0x37, 0x37, 0x34), (0x3c, 0x4b, 0x56), (0x48, 0x5f, 0x5a), (0x24, 0x22, 0x1e),
+            (0x58, 0x46, 0x3c), (0x4b, 0x5d, 0x6b), (0x1b, 0x23, 0x22), (0x3b, 0x37, 0x30),
+            (0x5c, 0x5a, 0x57), (0x1c, 0x23, 0x27), (0x2b, 0x39, 0x36), (0x4f, 0x49, 0x41),
+        ],
+        ext=[
+            (0x35, 0x2d, 0x24), (0x38, 0x41, 0x4f), (0x41, 0x57, 0x56), (0x62, 0x5f, 0x51),
+            (0x42, 0x41, 0x3e), (0x47, 0x53, 0x65), (0x4a, 0x62, 0x61), (0x2f, 0x2d, 0x27),
+        ],
+        ext2=[
+            (0x68, 0x4d, 0x46), (0x4a, 0x62, 0x69), (0x24, 0x30, 0x2c), (0x46, 0x40, 0x3a),
+            (0x5f, 0x5e, 0x5b), (0x24, 0x2f, 0x33), (0x33, 0x44, 0x3e), (0x5a, 0x52, 0x4a),
+        ],
+        click=(0x5a, 0x50, 0x5c),
+        master=(0x6e, 0x3f, 0x09),
+    ),
+    "Ember": dict(
+        slots=[
+            (0x35, 0x1b, 0x20), (0x59, 0x29, 0x16), (0x3e, 0x47, 0x74), (0x61, 0x54, 0x7a),
+            (0x54, 0x2a, 0x33), (0x77, 0x37, 0x1e), (0x4b, 0x57, 0x8e), (0x24, 0x20, 0x2e),
+            (0x71, 0x39, 0x45), (0x8d, 0x47, 0x2c), (0x1c, 0x21, 0x35), (0x3b, 0x33, 0x4a),
+            (0x8b, 0x45, 0x55), (0x37, 0x1a, 0x0e), (0x2e, 0x35, 0x56), (0x4e, 0x45, 0x64),
+        ],
+        ext=[
+            (0x47, 0x24, 0x25), (0x5e, 0x38, 0x18), (0x4b, 0x4c, 0x8e), (0x69, 0x56, 0x7d),
+            (0x64, 0x32, 0x35), (0x78, 0x47, 0x1e), (0x56, 0x57, 0x98), (0x34, 0x2a, 0x3d),
+        ],
+        ext2=[
+            (0x7d, 0x3f, 0x57), (0x97, 0x45, 0x3b), (0x23, 0x2d, 0x42), (0x42, 0x3e, 0x59),
+            (0x8f, 0x47, 0x63), (0x52, 0x1c, 0x15), (0x32, 0x41, 0x5e), (0x54, 0x4e, 0x72),
+        ],
+        click=(0x55, 0x51, 0x5c),
+        master=(0x60, 0x45, 0x08),
+    ),
+    "Salvia": dict(
+        slots=[
+            (0x32, 0x1d, 0x11), (0x28, 0x31, 0x70), (0x1b, 0x4f, 0x64), (0x26, 0x64, 0x5e),
+            (0x4f, 0x2f, 0x1a), (0x3c, 0x45, 0x83), (0x21, 0x62, 0x7b), (0x0e, 0x25, 0x23),
+            (0x6b, 0x3e, 0x23), (0x4d, 0x55, 0x99), (0x0c, 0x25, 0x2e), (0x17, 0x3c, 0x39),
+            (0x84, 0x4d, 0x2c), (0x18, 0x1e, 0x48), (0x14, 0x3b, 0x4b), (0x1f, 0x51, 0x4c),
+        ],
+        ext=[
+            (0x3d, 0x2a, 0x14), (0x3d, 0x39, 0x78), (0x23, 0x57, 0x81), (0x29, 0x66, 0x6b),
+            (0x56, 0x3c, 0x1d), (0x4f, 0x4b, 0x8c), (0x27, 0x61, 0x91), (0x14, 0x32, 0x35),
+        ],
+        ext2=[
+            (0x84, 0x3f, 0x2b), (0x42, 0x5c, 0x9d), (0x0f, 0x32, 0x37), (0x1c, 0x48, 0x3d),
+            (0x94, 0x48, 0x34), (0x1d, 0x2c, 0x54), (0x15, 0x47, 0x4e), (0x23, 0x5c, 0x4d),
+        ],
+        click=(0x4a, 0x54, 0x58),
+        master=(0x96, 0x0c, 0x15),
+    ),
+    "Nebula": dict(
+        slots=[
+            (0x3c, 0x14, 0x20), (0x2d, 0x31, 0x6e), (0x24, 0x50, 0x59), (0x3e, 0x5a, 0x94),
+            (0x46, 0x2c, 0x57), (0x40, 0x43, 0x83), (0x96, 0x3c, 0x57), (0x17, 0x22, 0x37),
+            (0x80, 0x2c, 0x45), (0x51, 0x55, 0x99), (0x11, 0x25, 0x29), (0x26, 0x37, 0x5a),
+            (0x72, 0x4a, 0x8a), (0x1b, 0x1e, 0x46), (0x60, 0x21, 0x33), (0x32, 0x49, 0x78),
+        ],
+        ext=[
+            (0x51, 0x1b, 0x23), (0x40, 0x39, 0x78), (0x2c, 0x58, 0x6f), (0x4e, 0x59, 0x9c),
+            (0x58, 0x32, 0x63), (0x52, 0x4a, 0x8d), (0x9b, 0x41, 0x4d), (0x23, 0x2a, 0x54),
+        ],
+        ext2=[
+            (0x8a, 0x34, 0x5c), (0x48, 0x5b, 0x9f), (0x14, 0x32, 0x33), (0x28, 0x43, 0x5f),
+            (0x6e, 0x51, 0x90), (0x20, 0x2c, 0x53), (0x70, 0x26, 0x48), (0x33, 0x55, 0x79),
+        ],
+        click=(0x54, 0x51, 0x5f),
+        master=(0x8b, 0x23, 0x23),
+    ),
+    "Daybreak": dict(
+        slots=[
+            (0x16, 0x24, 0x30), (0x40, 0x35, 0x2b), (0x5d, 0x46, 0x1c), (0x52, 0x5c, 0x6c),
+            (0x23, 0x38, 0x4d), (0x4e, 0x4a, 0x3f), (0x7c, 0x50, 0x3e), (0x1f, 0x23, 0x29),
+            (0x2f, 0x4c, 0x68), (0x6a, 0x57, 0x48), (0x2b, 0x21, 0x0d), (0x32, 0x37, 0x41),
+            (0x39, 0x5e, 0x7f), (0x24, 0x21, 0x1d), (0x4b, 0x31, 0x25), (0x43, 0x4b, 0x58),
+        ],
+        ext=[
+            (0x20, 0x2e, 0x47), (0x48, 0x40, 0x31), (0x5f, 0x53, 0x1c), (0x58, 0x5d, 0x74),
+            (0x2e, 0x41, 0x65), (0x56, 0x54, 0x45), (0x77, 0x57, 0x3c), (0x2b, 0x2e, 0x39),
+        ],
+        ext2=[
+            (0x30, 0x58, 0x6a), (0x73, 0x58, 0x4e), (0x3f, 0x29, 0x13), (0x39, 0x42, 0x4b),
+            (0x36, 0x64, 0x78), (0x31, 0x2d, 0x28), (0x5f, 0x36, 0x30), (0x49, 0x54, 0x5f),
+        ],
+        click=(0x42, 0x57, 0x52),
+        master=(0xa9, 0x2a, 0x3f),
+    ),
+    "Fittonia": dict(
+        slots=[
+            (0x30, 0x1b, 0x2c), (0x34, 0x34, 0x4e), (0x31, 0x4f, 0x48), (0x3d, 0x60, 0x72),
+            (0x4c, 0x2c, 0x46), (0x45, 0x47, 0x69), (0x3c, 0x61, 0x58), (0x17, 0x23, 0x2a),
+            (0x67, 0x3b, 0x5f), (0x55, 0x57, 0x82), (0x17, 0x24, 0x21), (0x25, 0x3a, 0x45),
+            (0x7e, 0x48, 0x75), (0x20, 0x20, 0x30), (0x25, 0x3b, 0x36), (0x32, 0x4e, 0x5c),
+        ],
+        ext=[
+            (0x40, 0x25, 0x37), (0x42, 0x3e, 0x5d), (0x37, 0x58, 0x56), (0x44, 0x61, 0x7f),
+            (0x5c, 0x35, 0x4e), (0x54, 0x4e, 0x76), (0x3e, 0x65, 0x62), (0x21, 0x2f, 0x3d),
+        ],
+        ext2=[
+            (0x72, 0x41, 0x72), (0x54, 0x5d, 0x7f), (0x1f, 0x31, 0x2a), (0x29, 0x45, 0x4c),
+            (0x82, 0x4a, 0x81), (0x29, 0x2d, 0x3e), (0x2c, 0x46, 0x3b), (0x34, 0x58, 0x61),
+        ],
+        click=(0x4d, 0x53, 0x57),
+        master=(0xa7, 0x2a, 0x53),
+    ),
+    "Squall": dict(
+        slots=[
+            (0x2a, 0x20, 0x17), (0x24, 0x3b, 0x35), (0x3d, 0x4b, 0x5d), (0x2b, 0x60, 0x7d),
+            (0x44, 0x33, 0x24), (0x30, 0x4f, 0x46), (0x61, 0x5a, 0x49), (0x10, 0x25, 0x2f),
+            (0x5b, 0x46, 0x31), (0x3b, 0x62, 0x57), (0x1c, 0x23, 0x2b), (0x1a, 0x3a, 0x4c),
+            (0x70, 0x55, 0x3d), (0x16, 0x25, 0x20), (0x3b, 0x37, 0x2c), (0x23, 0x4e, 0x66),
+        ],
+        ext=[
+            (0x35, 0x2d, 0x1d), (0x2a, 0x46, 0x43), (0x48, 0x52, 0x6e), (0x32, 0x61, 0x92),
+            (0x4c, 0x3f, 0x29), (0x36, 0x59, 0x55), (0x61, 0x5e, 0x49), (0x18, 0x2f, 0x48),
+        ],
+        ext2=[
+            (0x6d, 0x4b, 0x3b), (0x3d, 0x66, 0x54), (0x24, 0x2f, 0x37), (0x1b, 0x46, 0x50),
+            (0x7c, 0x55, 0x43), (0x1e, 0x31, 0x29), (0x48, 0x3f, 0x36), (0x23, 0x5a, 0x66),
+        ],
+        click=(0x4a, 0x56, 0x42),
+        master=(0x94, 0x42, 0x25),
+    ),
+    "Lichen": dict(
+        slots=[
+            (0x15, 0x25, 0x26), (0x36, 0x36, 0x43), (0x55, 0x49, 0x2e), (0x7a, 0x51, 0x3e),
+            (0x27, 0x3a, 0x37), (0x6c, 0x3d, 0x30), (0x68, 0x59, 0x38), (0x2e, 0x1e, 0x17),
+            (0x2e, 0x4f, 0x53), (0x5a, 0x59, 0x6f), (0x27, 0x21, 0x15), (0x4a, 0x31, 0x26),
+            (0x40, 0x61, 0x5b), (0x33, 0x1c, 0x16), (0x3f, 0x35, 0x22), (0x63, 0x42, 0x33),
+        ],
+        ext=[
+            (0x1f, 0x30, 0x37), (0x42, 0x3f, 0x4f), (0x5a, 0x54, 0x30), (0x76, 0x58, 0x3c),
+            (0x2e, 0x45, 0x45), (0x70, 0x4a, 0x31), (0x66, 0x5f, 0x37), (0x39, 0x2b, 0x1d),
+        ],
+        ext2=[
+            (0x32, 0x59, 0x57), (0x5a, 0x5d, 0x71), (0x38, 0x2c, 0x1e), (0x5d, 0x37, 0x30),
+            (0x42, 0x65, 0x59), (0x49, 0x22, 0x20), (0x4f, 0x3e, 0x2b), (0x77, 0x46, 0x3d),
+        ],
+        click=(0x57, 0x52, 0x4d),
+        master=(0xb5, 0x0e, 0x35),
+    ),
+    "Meltwater": dict(
+        slots=[
+            (0x12, 0x24, 0x2f), (0x42, 0x35, 0x22), (0x1b, 0x50, 0x5d), (0x46, 0x60, 0x57),
+            (0x22, 0x3b, 0x3b), (0x59, 0x46, 0x2e), (0x21, 0x62, 0x71), (0x1b, 0x24, 0x21),
+            (0x26, 0x4f, 0x64), (0x6d, 0x57, 0x39), (0x0d, 0x26, 0x2b), (0x2b, 0x3a, 0x35),
+            (0x38, 0x61, 0x61), (0x29, 0x21, 0x15), (0x14, 0x3c, 0x44), (0x39, 0x4e, 0x47),
+        ],
+        ext=[
+            (0x1a, 0x2f, 0x46), (0x4a, 0x40, 0x26), (0x22, 0x58, 0x74), (0x49, 0x63, 0x5f),
+            (0x2a, 0x46, 0x4a), (0x5d, 0x52, 0x31), (0x26, 0x64, 0x85), (0x23, 0x30, 0x2e),
+        ],
+        ext2=[
+            (0x26, 0x5a, 0x65), (0x79, 0x57, 0x3f), (0x0f, 0x33, 0x33), (0x33, 0x45, 0x3c),
+            (0x3a, 0x66, 0x5d), (0x3b, 0x2a, 0x1f), (0x15, 0x49, 0x49), (0x40, 0x58, 0x4c),
+        ],
+        click=(0x5f, 0x50, 0x4e),
+        master=(0x90, 0x46, 0x16),
+    ),
+    "Dune": dict(
+        slots=[
+            (0x27, 0x21, 0x17), (0x3a, 0x30, 0x61), (0x57, 0x46, 0x3d), (0x6a, 0x51, 0x78),
+            (0x40, 0x35, 0x26), (0x4e, 0x40, 0x7e), (0x6a, 0x57, 0x4b), (0x28, 0x1f, 0x2d),
+            (0x56, 0x48, 0x32), (0x5f, 0x51, 0x93), (0x28, 0x21, 0x1c), (0x40, 0x32, 0x49),
+            (0x6a, 0x59, 0x3e), (0x24, 0x1d, 0x3c), (0x40, 0x35, 0x2d), (0x56, 0x43, 0x62),
+        ],
+        ext=[
+            (0x32, 0x2e, 0x1e), (0x4c, 0x36, 0x6e), (0x5d, 0x51, 0x41), (0x73, 0x53, 0x7a),
+            (0x47, 0x41, 0x2a), (0x5e, 0x47, 0x85), (0x6a, 0x5b, 0x4a), (0x38, 0x29, 0x3c),
+        ],
+        ext2=[
+            (0x66, 0x4f, 0x3c), (0x5a, 0x57, 0x98), (0x38, 0x2a, 0x27), (0x49, 0x3b, 0x57),
+            (0x73, 0x58, 0x44), (0x2b, 0x28, 0x53), (0x4f, 0x3d, 0x38), (0x5c, 0x4c, 0x6f),
+        ],
+        click=(0x4e, 0x54, 0x59),
+        master=(0x86, 0x2b, 0x14),
+    ),
+    "Orchid": dict(
+        slots=[
+            (0x18, 0x24, 0x29), (0x4b, 0x30, 0x28), (0x64, 0x38, 0x74), (0x89, 0x42, 0x73),
+            (0x27, 0x3a, 0x42), (0x66, 0x40, 0x36), (0x77, 0x49, 0x87), (0x34, 0x19, 0x2c),
+            (0x35, 0x4d, 0x59), (0x7d, 0x4f, 0x43), (0x2e, 0x1a, 0x36), (0x53, 0x28, 0x46),
+            (0x40, 0x5f, 0x6d), (0x2f, 0x1e, 0x19), (0x4b, 0x2a, 0x56), (0x6f, 0x36, 0x5e),
+        ],
+        ext=[
+            (0x23, 0x2f, 0x3a), (0x54, 0x3c, 0x2d), (0x74, 0x3f, 0x79), (0x8f, 0x45, 0x6c),
+            (0x31, 0x43, 0x53), (0x6b, 0x4c, 0x39), (0x7f, 0x4a, 0x85), (0x46, 0x21, 0x35),
+        ],
+        ext2=[
+            (0x37, 0x58, 0x5e), (0x8b, 0x4d, 0x49), (0x3b, 0x24, 0x4c), (0x61, 0x2f, 0x5a),
+            (0x3f, 0x64, 0x6a), (0x44, 0x25, 0x24), (0x53, 0x34, 0x6b), (0x7b, 0x3b, 0x73),
+        ],
+        click=(0x58, 0x50, 0x5b),
+        master=(0x82, 0x2d, 0x20),
+    ),
 }
 
 for _name, _p in REDO_PINS.items():
@@ -1189,7 +1519,25 @@ ALL_RUNS = {**SHIPPED, **DARK_RUNS, **APPENDED_RUNS}
 # four blocks stay exactly where they were, reachable by every desk that
 # ever painted a track with them. The replacements' runs are appended after
 # Silverface (see REDO below) and the slot's Palette row points there.
-RETIRED = {"Carbon", "Studio", "Aurora", "Blueprint", "Porcelain", "Dusk", "Iris", "Nocturne"}
+#
+# The 2026-12-21 batch did the same for sixteen more. `RETIRED_ON` keeps the
+# two days apart, because a run's master was chosen against the masters that
+# were live on ITS day: `redo_report` has to ask the old question to get the
+# old answer.
+RETIRED_ON = {
+    "2026-09-18": {"Carbon", "Studio", "Aurora", "Blueprint", "Porcelain", "Dusk", "Iris", "Nocturne"},
+    "2026-12-21": {
+        "Ochre", "Centennial", "Zinc", "Moss", "Prism", "Phosphor", "Paperback", "Malachite",
+        "Sodium", "Lapis", "Chartres", "Overprint", "Toffee", "Confetti", "Lamplight", "Ditto",
+    },
+}
+RETIRED = set().union(*RETIRED_ON.values())
+# The runs that arrived on the second of those days, by name: the menu's
+# sixteen newest, and the only ones designed against today's masters.
+NATURE = [
+    "Moorland", "Stillwater", "Afterglow", "Fern", "Causeway", "Pinewood", "Ember", "Salvia",
+    "Nebula", "Daybreak", "Fittonia", "Squall", "Lichen", "Meltwater", "Dune", "Orchid",
+]
 
 # Where each run's four blocks sit. The first sixteen follow the original
 # formula; the dark batch was appended after the 300-block masters; the
@@ -1217,12 +1565,12 @@ TABLE_LEN = TABLE_LEN_SILVERFACE + 34 * len(REDO)
 # more -- a replaced slot points past the runs that follow it -- so it is
 # written down once and `--check` holds the Rust to it.
 MENU = [
-    "Default", "Valentine", "Hydra", "Navi", "Mono", "Ochre", "Reed",
-    "Sandstone", "Centennial", "Zinc", "Celadon", "Moss", "Rhodes", "Copper",
-    "Prism", "Storm", "Amber", "Phosphor", "Silverface",
+    "Default", "Valentine", "Hydra", "Navi", "Mono", "Moorland", "Reed",
+    "Sandstone", "Stillwater", "Afterglow", "Celadon", "Fern", "Rhodes", "Copper",
+    "Causeway", "Storm", "Amber", "Pinewood", "Silverface",
     # The 2026-10-08 batch, appended in slot order (19..31).
-    "Urushi", "Paperback", "Malachite", "Sodium", "Kiln", "Lapis", "Chartres",
-    "Overprint", "Woodblock", "Toffee", "Confetti", "Lamplight", "Ditto",
+    "Urushi", "Ember", "Salvia", "Nebula", "Kiln", "Daybreak", "Fittonia",
+    "Squall", "Woodblock", "Lichen", "Meltwater", "Dune", "Orchid",
 ]
 
 
@@ -1605,6 +1953,13 @@ def check(verbose=True):
             continue
         if p["master"] in strips:
             errs.append(f"{name}: master {hexs(p['master'])} is a strip of {', '.join(strips[p['master']])}")
+    # **And no nature run wears another run's colour at all.** The odd
+    # degrees above REDO are chosen by eye and this is what holds them to
+    # it: Moorland's bracken landed on one of Dune's sands the day they
+    # were both new, and nothing but this line said so.
+    for c, who in strips.items():
+        if len(set(who)) > 1 and set(who) & set(NATURE):
+            errs.append(f"{hexs(c)} is a strip of {' and '.join(sorted(set(who)))}")
 
     # The chord strip's ink, every theme. Not a palette question, but
     # `--check` is the gate that runs, and this surface was only ever seen
@@ -1821,8 +2176,18 @@ def redo_report():
     designed = []
     for spec in REDO:
         name = spec[0]
-        others = [m for n, m in live_master_items() if n != name and n not in REDO_PINS] + designed
-        others += [m for n, m in live_master_items() if n in REDO_PINS and n != name]
+        # The menu as it stood on this run's day. An older run is asked its
+        # own question (every master live before the 2026-12-21 sixteen,
+        # those it was retired beside included); a new one is asked today's.
+        if name in NATURE:
+            day = [(n, m) for n, m in live_master_items() if n not in NATURE or NATURE.index(n) < NATURE.index(name)]
+        else:
+            day = [
+                (n, p["master"]) for n, p in ALL_RUNS.items()
+                if n not in NATURE and n not in RETIRED_ON["2026-09-18"]
+            ]
+        others = [m for n, m in day if n != name and n not in REDO_PINS] + designed
+        others += [m for n, m in day if n in REDO_PINS and n != name]
         fresh = design_redo(spec, others)
         errs = desk_errors(fresh, others)
         pin = REDO_PINS.get(name)
@@ -1844,7 +2209,7 @@ def redo_report():
             for k in ("slots", "click", "master", "ext", "ext2"):
                 if fresh[k] != pin[k]:
                     errs.append(f"{k}: the machinery no longer reproduces the pin")
-        if fresh["master"]:
+        if fresh["master"] and name not in RETIRED_ON["2026-12-21"]:
             designed.append(fresh["master"])
         desk = fresh["slots"] + fresh["ext"] + fresh["ext2"]
         ds = [de(a, b) for a, b in zip(desk, desk[1:])]
@@ -2213,21 +2578,10 @@ def T(**roles):
 # every factory theme names only its ground there and takes the keyboard
 # swap and the lift (`idle_colors` below, ported from piano.rs).
 #
-# Nocturne was designed here and is retired (2026-09-18, "also just Navi");
-# its bytes stay in DARK_RUNS. Phosphor's entry used to name a dark
-# keyboard of its own, which the Rust no longer carries -- see piano.rs --
-# so it names its ground alone now, like everybody else.
+# Nocturne and Phosphor were designed here and are retired (2026-09-18 and
+# 2026-12-21); their bytes stay in DARK_RUNS. A retired theme leaves these
+# tables with its slot: what is held to the sweeps is what ships.
 DESIGNED_THEMES = {
-    "Phosphor": T(
-        background="#0b0e0a", white_key="#0b0e0a", black_key="#050705",
-        key_active="#a3e048", sustain="#d2a36c", key_separator="#222c1e",
-        text="#c8e8b0", theory_line="#3a4834", interval_text="#9ac084",
-        recorder_bg="#1c2c16", fx_knob="#8fae3f", master_knob="#e05840",
-        varispeed="#c8e8b0", velocity_loud="#e88c40", velocity_quiet="#48a888",
-        meter_bg="#050705", scope_draw="#a3e048", fx_strip="#162212",
-        input_chip="#6fae3f", fretboard="#050705", string="#6a8060",
-        dark=dict(background="#050705"),
-    ),
     # The turquoise is not the panel's #18808f: that one sits at luminance
     # 0.176, in the dead zone, and read 2.94:1 on the band and 3.75:1 under
     # its own note name. Lifted to 0.24 — the lowest turquoise that clears
@@ -2267,9 +2621,9 @@ DESIGNED_THEMES = {
 # mark that clears 3:1 on the old band was re-measured on the new one: the
 # fx knob deepened a step, the scope trace with it.
 #
-# **Centennial, a darker band.** "Make the recorder colour slightly darker
-# grey." 0x c2 to 0x b6, about seven percent, and the gold marks deepened
-# one step so they keep 3:1 on it.
+# The third retuned was Centennial, and four of the seven that replaced have
+# been replaced in their turn (Ochre, Zinc, Prism on 2026-12-21, Pewter the
+# day it was drawn); Reed, Celadon, Storm and Amber are the ones still here.
 REDO_THEMES = {
     "Valentine": T(
         background="#f3dce7", white_key="#f3dce7", black_key="#23131a",
@@ -2291,32 +2645,6 @@ REDO_THEMES = {
         input_chip="#7d8f5a", fretboard="#b9a37c", string="#5a4c3a",
         dark=dict(background="#2b241d"),
     ),
-    "Centennial": T(
-        background="#f2f1ee", white_key="#f2f1ee", black_key="#26262a",
-        key_active="#6f5515", sustain="#3f4a55", key_separator="#9a9aa0",
-        text="#1f1f23", theory_line="#8e8e96", interval_text="#6f5714",
-        recorder_bg="#b6b6bc", fx_knob="#725716", master_knob="#9c3226",
-        varispeed="#35506e", velocity_loud="#ffa3ab", velocity_quiet="#47d067",
-        meter_bg="#2a2a2e", scope_draw="#d8b45a", fx_strip="#d5d5da",
-        input_chip="#5d6b78", fretboard="#3a3a40", string="#c9c9cf",
-        dark=dict(background="#26262a"),
-    ),
-    # Ochre: the earth pigment as the BAND, the one warm band in the set
-    # with real chroma (Rhodes' brown and Copper's verdigris sit under 15).
-    # Chalk page, bone knobs, cornflower for what sounds, indigo for what is
-    # held: the yellow ochre and ultramarine of a fresco. A band at 0.084
-    # luminance is lighter than any other dark band here, which is why
-    # every mark on it is pale: 3:1 over it starts at 0.35.
-    "Ochre": T(
-        background="#f1ede2", white_key="#f1ede2", black_key="#1e1a12",
-        key_active="#8ab0d8", sustain="#2e3a7a", key_separator="#8a7030",
-        text="#f4ecd6", theory_line="#a89460", interval_text="#f0d080",
-        recorder_bg="#5a4111", fx_knob="#ecdcb0", master_knob="#ff7a6a",
-        varispeed="#8ab0d8", velocity_loud="#fe7d3d", velocity_quiet="#709ffe",
-        meter_bg="#241c0e", scope_draw="#f0b830", fx_strip="#4a3510",
-        input_chip="#8ab0d8", fretboard="#241c0e", string="#c8b070",
-        dark=dict(background="#1e1a12"),
-    ),
     # Reed: the reed electric piano this app models (keys/reed.rs), in the
     # avocado the 200 wore: an olive band, the lid's black-olive strips,
     # cream keys, the script's coral for what sounds, a pale sage for what
@@ -2331,37 +2659,6 @@ REDO_THEMES = {
         input_chip="#ff8468", fretboard="#1c2010", string="#c0c098",
         dark=dict(background="#171a10"),
     ),
-    # Zinc: the metal, and the violet the set lost. Blueprint's slot
-    # (retired 2026-09-18, "essentially an alternate Navi"), so the one hue
-    # the replacement must not be is blue. Zinc weathers to a blue-violet
-    # grey and nothing else here is violet at all since Dusk and Iris went,
-    # so the band is that patina with brass for what is HELD -- the two
-    # metals an old panel is made of -- and a pale zinc lilac for what
-    # sounds. The brass is deeper than a brass wants to be: at #c99a3a it
-    # read 1.19:1 against the lilac, which is a held note and a struck one
-    # telling nothing apart.
-    #
-    # **It began as a mid-tone desk and could not stay one.** The first
-    # design for this slot was a pewter band at 0.30 luminance with dark ink
-    # on it -- the daylight desk that does not glare, which is genuinely not
-    # covered by the rest. Every gate in this file passed and
-    # `dialogs::every_theme_dresses_the_export_window` did not: a well in
-    # the middle of the range sits within 3:1 of the app's shipped transport
-    # red, so the playhead had to be recoloured on all four of that theme's
-    # dressings, where the whole set is allowed seven. That is not a
-    # technicality -- a desk where the one fixed red in the app has to be
-    # moved everywhere is a desk fighting the transport -- so the concept
-    # yielded and the metal stayed. See `playhead_moves`.
-    "Zinc": T(
-        background="#e8e4ee", white_key="#e8e4ee", black_key="#1a1622",
-        key_active="#b9a8e0", sustain="#b08430", key_separator="#4a4060",
-        text="#e8e4ee", theory_line="#6a5f80", interval_text="#c9b8e8",
-        recorder_bg="#332a45", fx_knob="#bfb0e0", master_knob="#ff5a6a",
-        varispeed="#78c8d8", velocity_loud="#ff7088", velocity_quiet="#19b394",
-        meter_bg="#1a1622", scope_draw="#cbb8f0", fx_strip="#282036",
-        input_chip="#8f7fb8", fretboard="#1a1622", string="#a09ab0",
-        dark=dict(background="#1a1622"),
-    ),
     # Celadon: the glaze. A light desk cool where Sandstone is warm and
     # green where Centennial is grey, with plum for what sounds and pine for
     # what is held -- both DARK, as marks on paper have to be. The well is
@@ -2375,20 +2672,6 @@ REDO_THEMES = {
         meter_bg="#22302a", scope_draw="#a8d8c0", fx_strip="#d2dfd5",
         input_chip="#5a7a6a", fretboard="#9ab0a4", string="#2c3a34",
         dark=dict(background="#2c3a34"),
-    ),
-    # Prism: charcoal, and one colour per control -- the slider caps of a
-    # polysynth. Cyan for what sounds, magenta for what is held, yellow
-    # knobs, a red master, green on the scope, orange on the input chip;
-    # the pitch dial is the one white thing so it is not another cap.
-    "Prism": T(
-        background="#eeeef2", white_key="#eeeef2", black_key="#18181c",
-        key_active="#38b8f0", sustain="#f050b0", key_separator="#35353c",
-        text="#ecece8", theory_line="#8a8a92", interval_text="#f0c020",
-        recorder_bg="#35353c", fx_knob="#f0c020", master_knob="#ff4040",
-        varispeed="#e6e6ec", velocity_loud="#ff7070", velocity_quiet="#21a7eb",
-        meter_bg="#1c1c20", scope_draw="#50e070", fx_strip="#28282e",
-        input_chip="#f08a30", fretboard="#1c1c20", string="#a0a0a8",
-        dark=dict(background="#18181c"),
     ),
     # Storm: slate, and the bolt. A blue-grey band darker than Pewter's
     # and greyer than Navi's, cloud-white knobs, and yellow -- the one hero
@@ -2424,23 +2707,16 @@ REDO_THEMES = {
 
 # ── the 2026-10-08 batch: thirteen new themes, slots 19..31 ──────────────────
 #
-# **Added, not replaced: the menu grows from nineteen to thirty-two.** Each
-# fills a gap the nineteen left -- a saturated band between hue 20 and 60
-# (Urushi, Paperback, Toffee), emerald (Malachite, Lamplight), ultramarine
-# (Lapis), the empty arc between 210 and 260 (Woodblock), a dark ground in
-# something other than amber or green (Urushi, Sodium, Chartres, Toffee,
-# Lamplight), a clay page (Kiln), a butter page (Confetti), a pink light
-# desk (Overprint), a violet band on white copy paper (Ditto). The comments on each
-# theme's Rust say what it is and why each mark is the colour it is; the
-# numbers that forced a choice are recorded there too.
+# **Added, not replaced: the menu grew from nineteen to thirty-two.** Ten of
+# the thirteen gave their slots to the 2026-12-21 sixteen (below). The three
+# still here each fill a gap nothing else does: Urushi the saturated
+# red-brown band on a dark ground, Kiln the clay page, Woodblock Prussian
+# blue on washi. The comments on each theme's Rust say what it is and why
+# each mark is the colour it is.
 #
-# **Five of them join the lifted list** (`LIFTED` below): a dark ground
-# means a near-black light page, and `piano::keys_apart` lifts the sharps
-# of every theme built that way. **Overprint is the one light band**, so
-# it also joins app.rs `heart_border`'s charcoal edge, and it is the one
-# that had to be fitted to the export window's playhead budget: its strip
-# is a paler pink than the brief's first pick because a strip at 0.82
-# luminance left its dark-mode well 2.95:1 from the transport red.
+# **Urushi is on the lifted list** (`LIFTED` below): a dark ground means a
+# near-black light page, and `piano::keys_apart` lifts the sharps of every
+# theme built that way.
 NEW_THEMES = {
     "Urushi": T(
         background="#140a08", white_key="#140a08", black_key="#0a0504",
@@ -2452,36 +2728,6 @@ NEW_THEMES = {
         input_chip="#f0c850", fretboard="#0a0504", string="#8a6450",
         dark=dict(background="#0a0504"),
     ),
-    "Paperback": T(
-        background="#f5f3ee", white_key="#f5f3ee", black_key="#1e140e",
-        key_active="#ff8a3a", sustain="#5a8ae0", key_separator="#8a5a3a",
-        text="#f2e6cc", theory_line="#b0a898", interval_text="#c04a14",
-        recorder_bg="#74381a", fx_knob="#ffcc9c", master_knob="#ff6a5a",
-        varispeed="#9cc0f8", velocity_loud="#fa753c", velocity_quiet="#19b24c",
-        meter_bg="#24140c", scope_draw="#9cc0f8", fx_strip="#5e2c14",
-        input_chip="#ff8a3a", fretboard="#24140c", string="#c8b8a0",
-        dark=dict(background="#1e140e"),
-    ),
-    "Malachite": T(
-        background="#f3ecec", white_key="#f3ecec", black_key="#1a2a22",
-        key_active="#ff86a4", sustain="#2fa070", key_separator="#2a5a44",
-        text="#e8f4ec", theory_line="#b0a4a6", interval_text="#1a6a4a",
-        recorder_bg="#00543c", fx_knob="#c4ecd0", master_knob="#ff7080",
-        varispeed="#f0b8c8", velocity_loud="#ff7088", velocity_quiet="#19b480",
-        meter_bg="#0c1e16", scope_draw="#ff86a4", fx_strip="#003e2c",
-        input_chip="#ff86a4", fretboard="#0c1e16", string="#a8c8b8",
-        dark=dict(background="#1a2a22"),
-    ),
-    "Sodium": T(
-        background="#0e0a16", white_key="#0e0a16", black_key="#060409",
-        key_active="#ff9a2a", sustain="#e85ad0", key_separator="#2c1e44",
-        text="#f0c890", theory_line="#4a3a6a", interval_text="#e8a0e0",
-        recorder_bg="#241b4f", fx_knob="#6ad8c8", master_knob="#ff5040",
-        varispeed="#f0c890", velocity_loud="#e57c20", velocity_quiet="#c17be5",
-        meter_bg="#060409", scope_draw="#ff9a2a", fx_strip="#1a1440",
-        input_chip="#d070e0", fretboard="#060409", string="#7a6a90",
-        dark=dict(background="#060409"),
-    ),
     "Kiln": T(
         background="#f8cfb9", white_key="#f8cfb9", black_key="#2a1612",
         key_active="#ea5401", sustain="#3c6656", key_separator="#8a5a44",
@@ -2491,36 +2737,6 @@ NEW_THEMES = {
         meter_bg="#140c0a", scope_draw="#ff9440", fx_strip="#201612",
         input_chip="#ea5401", fretboard="#140c0a", string="#c09070",
         dark=dict(background="#2a1612"),
-    ),
-    "Lapis": T(
-        background="#efece4", white_key="#efece4", black_key="#141a40",
-        key_active="#8c8cff", sustain="#e8b640", key_separator="#2a3478",
-        text="#ece8dc", theory_line="#a8aabc", interval_text="#2a3a9a",
-        recorder_bg="#232d6a", fx_knob="#f8d060", master_knob="#ff6a5a",
-        varispeed="#f4e4b0", velocity_loud="#fe7256", velocity_quiet="#709afe",
-        meter_bg="#0c1030", scope_draw="#f8e8a8", fx_strip="#1a2152",
-        input_chip="#8c8cff", fretboard="#0c1030", string="#a8acc8",
-        dark=dict(background="#141a40"),
-    ),
-    "Chartres": T(
-        background="#0c0c0d", white_key="#0c0c0d", black_key="#050505",
-        key_active="#e8577e", sustain="#48d890", key_separator="#2a2c3a",
-        text="#e8ecf0", theory_line="#404458", interval_text="#f0b83a",
-        recorder_bg="#242838", fx_knob="#4070ff", master_knob="#ff7a50",
-        varispeed="#e8ecf0", velocity_loud="#fe5672", velocity_quiet="#17a847",
-        meter_bg="#050505", scope_draw="#7aa0ff", fx_strip="#1a1c28",
-        input_chip="#f0b83a", fretboard="#050505", string="#7a7e94",
-        dark=dict(background="#050505"),
-    ),
-    "Overprint": T(
-        background="#fbf7ef", white_key="#fbf7ef", black_key="#1a1030",
-        key_active="#2f52d8", sustain="#f06aa0", key_separator="#c8a8b8",
-        text="#2a1a44", theory_line="#c8b8c0", interval_text="#1e3590",
-        recorder_bg="#f9d2e0", fx_knob="#1e3590", master_knob="#a82a1a",
-        varispeed="#2a1a44", velocity_loud="#ffa3c2", velocity_quiet="#a2b9fe",
-        meter_bg="#2a1a44", scope_draw="#f9a8c8", fx_strip="#f1e9ee",
-        input_chip="#1e3590", fretboard="#c8a8b8", string="#4a3a5a",
-        dark=dict(background="#1a1030"),
     ),
     "Woodblock": T(
         background="#e9e6df", white_key="#e9e6df", black_key="#0e2a3c",
@@ -2532,45 +2748,180 @@ NEW_THEMES = {
         input_chip="#f0623a", fretboard="#081c28", string="#a8c0cc",
         dark=dict(background="#0e2a3c"),
     ),
-    "Toffee": T(
-        background="#160e08", white_key="#160e08", black_key="#0a0604",
-        key_active="#34a078", sustain="#dc9038", key_separator="#3a2410",
-        text="#f4e2b8", theory_line="#5a4020", interval_text="#e8b060",
-        recorder_bg="#4e2d04", fx_knob="#f05a5a", master_knob="#f8ecd0",
-        varispeed="#9ee8cc", velocity_loud="#fe7d3d", velocity_quiet="#1ab782",
-        meter_bg="#0a0604", scope_draw="#ff8a80", fx_strip="#3a2204",
-        input_chip="#34a078", fretboard="#0a0604", string="#9a7a50",
-        dark=dict(background="#0a0604"),
+}
+
+# ── the 2026-12-21 sixteen: skins drawn from nature ─────────────────────────
+#
+# **Sixteen replaced in their slots, at the owner's word**: "distinct, but
+# homey and cozy", "nature inspired tried and true palettes". Each is one
+# scene, and theme.rs says what every main colour is in it. The rule that
+# shaped them is how the owner works: the arrangement in dark mode, all day.
+# So the lanes are what was judged first, and a skin whose band and lanes
+# together could be taken for another's was moved until it could not.
+#
+# Stillwater, Meltwater and Squall are light bands (`heart_border` measures
+# that now, so there is no list to join), and none of the sixteen has a
+# near-black light page, so `LIFTED` is down to the two that stayed.
+NATURE_THEMES = {
+    "Moorland": T(
+        background="#dfe3da", white_key="#dfe3da", black_key="#161b18",
+        key_active="#c9b878", sustain="#9d7f9b", key_separator="#4a594e",
+        text="#e6e8dc", theory_line="#6b776b", interval_text="#d0e2c7",
+        recorder_bg="#494e40", fx_knob="#b5beb0", master_knob="#f2a08c",
+        varispeed="#8b6d8a", velocity_loud="#ff7088", velocity_quiet="#2bb559",
+        meter_bg="#18201c", scope_draw="#d4c48c", fx_strip="#3a463c",
+        input_chip="#8a7a90", fretboard="#171c19", string="#98a294",
+        dark=dict(background="#161b18"),
     ),
-    "Confetti": T(
-        background="#f6ecbc", white_key="#f6ecbc", black_key="#2a0e24",
-        key_active="#2cc4b8", sustain="#f0587a", key_separator="#6a2a5a",
-        text="#f8ecd0", theory_line="#c0b07a", interval_text="#7a1a5c",
-        recorder_bg="#4e1a44", fx_knob="#6a8af8", master_knob="#ff6a50",
-        varispeed="#ffd23a", velocity_loud="#fe5672", velocity_quiet="#17a39e",
-        meter_bg="#1e0a1a", scope_draw="#ffd23a", fx_strip="#3c1234",
-        input_chip="#2cc4b8", fretboard="#1e0a1a", string="#c8a8b8",
-        dark=dict(background="#2a0e24"),
+    "Stillwater": T(
+        background="#e9e6e2", white_key="#e9e6e2", black_key="#131b24",
+        key_active="#35628a", sustain="#d0a189", key_separator="#a9aaaa",
+        text="#1c252d", theory_line="#8d9499", interval_text="#35628a",
+        recorder_bg="#d4cdd2", fx_knob="#784936", master_knob="#a33a34",
+        varispeed="#274d69", velocity_loud="#ff9170", velocity_quiet="#57b0ff",
+        meter_bg="#1c2833", scope_draw="#a3c9de", fx_strip="#3a4b57",
+        input_chip="#7095ac", fretboard="#31414e", string="#c6c4c4",
+        dark=dict(background="#131b24"),
     ),
-    "Lamplight": T(
-        background="#0a120e", white_key="#0a120e", black_key="#050806",
-        key_active="#ffe6a8", sustain="#6fcf9a", key_separator="#1a3426",
-        text="#f0e2c0", theory_line="#2a4a36", interval_text="#e8c070",
-        recorder_bg="#00461f", fx_knob="#d0705a", master_knob="#ff5a6a",
-        varispeed="#f0d8a0", velocity_loud="#fe7256", velocity_quiet="#19b366",
-        meter_bg="#050806", scope_draw="#e8c070", fx_strip="#003416",
-        input_chip="#d0705a", fretboard="#050806", string="#8a9a80",
-        dark=dict(background="#050806"),
+    "Afterglow": T(
+        background="#ede0e6", white_key="#ede0e6", black_key="#151e32",
+        key_active="#f0949c", sustain="#589cd4", key_separator="#4d517c",
+        text="#f2e6ea", theory_line="#a59cb0", interval_text="#eab4d8",
+        recorder_bg="#4b4867", fx_knob="#f2a9b0", master_knob="#ff7a6a",
+        varispeed="#f6e2d6", velocity_loud="#ff8995", velocity_quiet="#57a5ff",
+        meter_bg="#1a2138", scope_draw="#f7a3a6", fx_strip="#27304e",
+        input_chip="#f0949c", fretboard="#151e32", string="#a5a0c8",
+        dark=dict(background="#151e32"),
     ),
-    "Ditto": T(
-        background="#f6f5f2", white_key="#f6f5f2", black_key="#2a1236",
-        key_active="#9a7cff", sustain="#7a3aa8", key_separator="#6a3a7a",
-        text="#f4e8f0", theory_line="#b8b0bc", interval_text="#6a2a7a",
-        recorder_bg="#451f59", fx_knob="#e8d0f0", master_knob="#ff6a50",
-        varispeed="#a8e0d8", velocity_loud="#ff579d", velocity_quiet="#1f9ede",
-        meter_bg="#1e0a26", scope_draw="#c0a8ff", fx_strip="#36164a",
-        input_chip="#9a7cff", fretboard="#1e0a26", string="#b8a0c0",
-        dark=dict(background="#2a1236"),
+    "Fern": T(
+        background="#dfe4d6", white_key="#dfe4d6", black_key="#0c1311",
+        key_active="#96a374", sustain="#d8b465", key_separator="#35463a",
+        text="#dfe4d2", theory_line="#66735b", interval_text="#c7d19f",
+        recorder_bg="#1c3826", fx_knob="#8fac94", master_knob="#dd8a5c",
+        varispeed="#e3dbae", velocity_loud="#fa753c", velocity_quiet="#17a237",
+        meter_bg="#030d09", scope_draw="#c7d19f", fx_strip="#27372c",
+        input_chip="#66735b", fretboard="#0d1616", string="#8a937c",
+        dark=dict(background="#0c1311"),
+    ),
+    "Causeway": T(
+        background="#eee5df", white_key="#eee5df", black_key="#10222e",
+        key_active="#eea888", sustain="#6fa2bf", key_separator="#4a4a5c",
+        text="#f4e6de", theory_line="#a89c98", interval_text="#f0bfa6",
+        recorder_bg="#614356", fx_knob="#a2bccd", master_knob="#ff947c",
+        varispeed="#f6d8c4", velocity_loud="#ff7857", velocity_quiet="#24a7ff",
+        meter_bg="#111b26", scope_draw="#f4b898", fx_strip="#344655",
+        input_chip="#6fa2bf", fretboard="#101a24", string="#a9a6b0",
+        dark=dict(background="#10222e"),
+    ),
+    "Pinewood": T(
+        background="#dcd9d3", white_key="#dcd9d3", black_key="#0f1514",
+        key_active="#f3ae62", sustain="#92908e", key_separator="#33403b",
+        text="#e2ddd2", theory_line="#6f6f6c", interval_text="#c9c3b8",
+        recorder_bg="#0e2725", fx_knob="#a8a29a", master_knob="#e8764a",
+        varispeed="#f2ede4", velocity_loud="#e57c20", velocity_quiet="#18aa96",
+        meter_bg="#030807", scope_draw="#ebc9a0", fx_strip="#424b49",
+        input_chip="#7a7873", fretboard="#141b19", string="#9a9a98",
+        dark=dict(background="#0f1514"),
+    ),
+    "Ember": T(
+        background="#e4dcda", white_key="#e4dcda", black_key="#130f22",
+        key_active="#f28c30", sustain="#7a8cc6", key_separator="#3c3354",
+        text="#f0e2d4", theory_line="#a39aa8", interval_text="#f0a878",
+        recorder_bg="#3c232c", fx_knob="#ee6c46", master_knob="#ffd27a",
+        varispeed="#eadfd6", velocity_loud="#ff843d", velocity_quiet="#7091ff",
+        meter_bg="#181428", scope_draw="#ffb060", fx_strip="#3d3756",
+        input_chip="#7a8cc6", fretboard="#130f22", string="#a79fb8",
+        dark=dict(background="#130f22"),
+    ),
+    "Salvia": T(
+        background="#dfecee", white_key="#dfecee", black_key="#051a28",
+        key_active="#4fb4e6", sustain="#d8762e", key_separator="#0a4a62",
+        text="#e0eef0", theory_line="#86a4ae", interval_text="#9fb0f8",
+        recorder_bg="#003848", fx_knob="#8a9cf4", master_knob="#ff7a5c",
+        varispeed="#d8eef0", velocity_loud="#fe7d3d", velocity_quiet="#3da5ff",
+        meter_bg="#021b2a", scope_draw="#6cc8f2", fx_strip="#063a4a",
+        input_chip="#d8762e", fretboard="#021b2a", string="#86aebc",
+        dark=dict(background="#051a28"),
+    ),
+    "Nebula": T(
+        background="#e7e2ee", white_key="#e7e2ee", black_key="#0f0e28",
+        key_active="#e0708f", sustain="#3c8bad", key_separator="#2c2a66",
+        text="#e9e4f4", theory_line="#9a98bc", interval_text="#c58bd6",
+        recorder_bg="#232248", fx_knob="#c58bd6", master_knob="#ff6a50",
+        varispeed="#e9dff2", velocity_loud="#ff5778", velocity_quiet="#1aa1bc",
+        meter_bg="#0b0b22", scope_draw="#7cc4d8", fx_strip="#272746",
+        input_chip="#e0708f", fretboard="#0f0e28", string="#8d8bb8",
+        dark=dict(background="#0f0e28"),
+    ),
+    "Daybreak": T(
+        background="#e9e2d8", white_key="#e9e2d8", black_key="#12171b",
+        key_active="#f4cb8a", sustain="#90a3b4", key_separator="#3a4c5b",
+        text="#f0e6d8", theory_line="#6f7f8c", interval_text="#e0bfa4",
+        recorder_bg="#122537", fx_knob="#e0bfa4", master_knob="#ee7f5c",
+        varispeed="#a9bbcb", velocity_loud="#dd681f", velocity_quiet="#398aee",
+        meter_bg="#08090b", scope_draw="#fbe3ac", fx_strip="#544a43",
+        input_chip="#c6c0ba", fretboard="#1a2127", string="#c6c0ba",
+        dark=dict(background="#12171b"),
+    ),
+    "Fittonia": T(
+        background="#e1e9e7", white_key="#e1e9e7", black_key="#15212d",
+        key_active="#c78fc4", sustain="#4f9384", key_separator="#4d3f64",
+        text="#e8e2ec", theory_line="#92a09e", interval_text="#a2d3b8",
+        recorder_bg="#392f47", fx_knob="#a2d3b8", master_knob="#f0687c",
+        varispeed="#e6b8dc", velocity_loud="#ff70a5", velocity_quiet="#19b58e",
+        meter_bg="#0f2528", scope_draw="#dc9fd0", fx_strip="#1f2e3b",
+        input_chip="#c78fc4", fretboard="#15212d", string="#8f98a8",
+        dark=dict(background="#15212d"),
+    ),
+    "Squall": T(
+        background="#ebe1d0", white_key="#ebe1d0", black_key="#0c212e",
+        key_active="#24695c", sustain="#d4633a", key_separator="#b0a591",
+        text="#13262f", theory_line="#8f8a7c", interval_text="#24695c",
+        recorder_bg="#eedfd3", fx_knob="#2c4d5d", master_knob="#a8362a",
+        varispeed="#4a3124", velocity_loud="#ff7857", velocity_quiet="#19b58b",
+        meter_bg="#0a2432", scope_draw="#81c2b3", fx_strip="#0e3e4f",
+        input_chip="#80aa9e", fretboard="#3a2a1f", string="#d1c6b5",
+        dark=dict(background="#0c212e"),
+    ),
+    "Lichen": T(
+        background="#ebe2d8", white_key="#ebe2d8", black_key="#1b1412",
+        key_active="#84c3c8", sustain="#be8055", key_separator="#5a4638",
+        text="#efe4d6", theory_line="#8a7466", interval_text="#b3d9d3",
+        recorder_bg="#583c2a", fx_knob="#c3e2d2", master_knob="#f58a62",
+        varispeed="#deb48c", velocity_loud="#f7703b", velocity_quiet="#19a8b2",
+        meter_bg="#1f1613", scope_draw="#abe4e5", fx_strip="#3f2c22",
+        input_chip="#6e939a", fretboard="#261b17", string="#a89484",
+        dark=dict(background="#1b1412"),
+    ),
+    "Meltwater": T(
+        background="#dfebec", white_key="#dfebec", black_key="#0a2025",
+        key_active="#84572a", sustain="#3f9fae", key_separator="#7fa9ae",
+        text="#0f2a30", theory_line="#6f9496", interval_text="#02515b",
+        recorder_bg="#b3d8de", fx_knob="#02515b", master_knob="#9c3a2a",
+        varispeed="#5a4128", velocity_loud="#ff843d", velocity_quiet="#1cb6c8",
+        meter_bg="#0f2427", scope_draw="#b2e4fa", fx_strip="#35504f",
+        input_chip="#629e90", fretboard="#1f3a3a", string="#b9c8c2",
+        dark=dict(background="#0a2025"),
+    ),
+    "Dune": T(
+        background="#ebe0d6", white_key="#ebe0d6", black_key="#171125",
+        key_active="#a49bd6", sustain="#a98570", key_separator="#52465c",
+        text="#efe3d6", theory_line="#a8988f", interval_text="#dcc0a6",
+        recorder_bg="#5b4846", fx_knob="#b3a9e2", master_knob="#f0785c",
+        varispeed="#eadfd2", velocity_loud="#f56c3b", velocity_quiet="#9885f7",
+        meter_bg="#1a1327", scope_draw="#b9aef2", fx_strip="#392e3a",
+        input_chip="#a49bd6", fretboard="#221a30", string="#b7a79c",
+        dark=dict(background="#171125"),
+    ),
+    "Orchid": T(
+        background="#f4e2da", white_key="#f4e2da", black_key="#1a0a24",
+        key_active="#cb76b0", sustain="#e8a27e", key_separator="#643c82",
+        text="#f4e4ea", theory_line="#b09cac", interval_text="#dd86bf",
+        recorder_bg="#46264e", fx_knob="#e1b6d0", master_knob="#ff7a62",
+        varispeed="#a9c6c4", velocity_loud="#ff57a0", velocity_quiet="#aa81f0",
+        meter_bg="#1e1024", scope_draw="#f6c4c0", fx_strip="#321d3c",
+        input_chip="#cb76b0", fretboard="#14081c", string="#a890b4",
+        dark=dict(background="#1a0a24"),
     ),
 }
 
@@ -2794,13 +3145,42 @@ def separate(c, t):
     return lerp(c, (255, 255, 255) if wants_light_ink(c) else (0, 0, 0), t)
 
 
+def lift(c, k):
+    """`arrangement_panel::shade`: above one it walks the headroom, below it
+    scales, so a near-black lifts where a plain multiply would leave it."""
+    if k >= 1.0:
+        t = min(k - 1.0, 1.0) * 0.28
+        return tuple(int(min(max(v + (255.0 - v) * t, 0.0), 255.0)) for v in c)
+    return tuple(int(min(max(v * k, 0.0), 255.0)) for v in c)
+
+
+# `arrangement_panel::DARK_FIELD_MAX`.
+DARK_FIELD_MAX = 0.10
+
+
+def lane_field(t, dark):
+    """`arrangement_panel::lane_field`: the ground every clip sits on. Dark
+    is the darker of the two derivations and light the paler, on every
+    theme, and dark is then walked under the dead zone."""
+    well, strip = t["meter_bg"], t["fx_strip"]
+    lifted = legible_surface(lift(well, 1.55))
+    mixed = legible_surface(lerp(well, strip, 0.46))
+    darker, lighter = (lifted, mixed) if luminance(lifted) <= luminance(mixed) else (mixed, lifted)
+    if not dark:
+        return lighter
+    out = darker
+    for _ in range(24):
+        if luminance(out) <= DARK_FIELD_MAX:
+            break
+        out = lift(out, 0.88)
+    return legible_surface(out)
+
+
 def marker_strip(t, dark):
     """`arrangement_panel::ink`'s `ruler`: the blend that gives the strip
     its character, walked until it is a surface of its own."""
     wood = t["recorder_bg"]
-    strip = t["fx_strip"]
-    well = t["meter_bg"]
-    lane = legible_surface(shade(well, 1.55) if dark else lerp(well, strip, 0.46))
+    lane = lane_field(t, dark)
     r = legible_surface(separate(lerp(wood, lane, 0.55), 0.10))
     for _ in range(9):
         if contrast(r, wood) >= 1.35:
@@ -2935,7 +3315,7 @@ def playhead_moves(t):
 # `piano::every_theme_keeps_a_legible_keyboard_in_both_modes` names, in
 # factory order. A theme on it that the piano does not lift, or a theme
 # off it that the piano does, is a theme whose keys have drifted.
-LIFTED = ("Amber", "Phosphor", "Urushi", "Sodium", "Chartres", "Toffee", "Lamplight")
+LIFTED = ("Amber", "Urushi")
 
 
 def theme_gates(name, t):
@@ -3011,7 +3391,7 @@ def theme_gates(name, t):
     # `piano::keys_apart` walks the sharps away from the naturals when a
     # theme cannot separate them itself, and
     # `every_theme_keeps_a_legible_keyboard_in_both_modes` names the themes
-    # that need it: Amber and Phosphor, whose light ground is a near-black
+    # that need it: Amber and Urushi, whose light ground is a near-black
     # and who therefore have no key colour left to spend. Any other theme
     # needing it is one whose page and sharps have drifted together, which
     # is exactly what a darker page does if its sharps do not follow -- the
@@ -3067,9 +3447,14 @@ def theme_gates(name, t):
 
 def dark_report():
     bad = 0
-    for name, t in {**REDO_THEMES, **DESIGNED_THEMES, **NEW_THEMES}.items():
+    for name, t in {**REDO_THEMES, **DESIGNED_THEMES, **NEW_THEMES, **NATURE_THEMES}.items():
         errs = theme_gates(name, t)
         moves = playhead_moves(t)
+        # The app's one red is the transport's, and a new theme does not get
+        # to move it: the four moves in the set belong to Default, Sandstone
+        # and Celadon, whose wells were pale before this was measured.
+        if moves and name in NATURE_THEMES:
+            errs.append(f"the playhead has to change colour on {moves} of its 4 dressings")
         print(f"{name:10s} {'FAIL' if errs else 'ok':4s} playhead moves on {moves} of its 4 dressings")
         for e in errs:
             print(f"           - {e}")

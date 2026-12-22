@@ -1,0 +1,28 @@
+{
+  "name": "Lapis",
+  "white_key": "#efece4",
+  "black_key": "#141a40",
+  "key_active": "#8c8cff",
+  "sustain": "#e8b640",
+  "key_separator": "#2a3478",
+  "text": "#ece8dc",
+  "theory_line": "#a8aabc",
+  "interval_text": "#2a3a9a",
+  "recorder_bg": "#232d6a",
+  "fx_knob": "#f8d060",
+  "master_knob": "#ff6a5a",
+  "varispeed": "#f4e4b0",
+  "velocity_loud": "#fe7256",
+  "velocity_quiet": "#709afe",
+  "meter_bg": "#0c1030",
+  "scope_draw": "#f8e8a8",
+  "fx_strip": "#1a2152",
+  "background": "#efece4",
+  "input_chip": "#8c8cff",
+  "fretboard": "#0c1030",
+  "string": "#a8acc8",
+  "channel_palette": 24,
+  "dark": {
+    "background": "#141a40"
+  }
+}

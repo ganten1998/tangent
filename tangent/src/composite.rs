@@ -1843,7 +1843,7 @@ mod shot {
         settings.show_recorder = true;
         // A named theme, so the band can be looked at in the colours a
         // legibility test only ever measures.
-        //   TANGENT_SHOT_THEME=Centennial TANGENT_SHOT=/tmp/x.png ...
+        //   TANGENT_SHOT_THEME=Stillwater TANGENT_SHOT=/tmp/x.png ...
         if let Ok(name) = std::env::var("TANGENT_SHOT_THEME") {
             if let Some(t) = tangent_ui::theme::factory().into_iter().find(|t| t.name == name) {
                 t.apply(&mut settings);

@@ -1,0 +1,28 @@
+{
+  "name": "Centennial",
+  "white_key": "#f2f1ee",
+  "black_key": "#26262a",
+  "key_active": "#6f5515",
+  "sustain": "#3f4a55",
+  "key_separator": "#9a9aa0",
+  "text": "#1f1f23",
+  "theory_line": "#8e8e96",
+  "interval_text": "#6f5714",
+  "recorder_bg": "#b6b6bc",
+  "fx_knob": "#725716",
+  "master_knob": "#9c3226",
+  "varispeed": "#35506e",
+  "velocity_loud": "#ffa3ab",
+  "velocity_quiet": "#47d067",
+  "meter_bg": "#2a2a2e",
+  "scope_draw": "#d8b45a",
+  "fx_strip": "#d5d5da",
+  "background": "#f2f1ee",
+  "input_chip": "#5d6b78",
+  "fretboard": "#3a3a40",
+  "string": "#c9c9cf",
+  "channel_palette": 8,
+  "dark": {
+    "background": "#26262a"
+  }
+}

@@ -4906,7 +4906,7 @@ pub fn snowflake(painter: &Painter, c: Pos2, r: f32, ink: Color32) {
 pub fn lane_field(strip: Color32, well: Color32, dark: bool) -> Color32 {
     // **Dark is the darker of the two, on every theme.** The two derivations
     // used to be pinned to the switch: dark lifted the well, light blended it
-    // toward the strip face. On a theme whose strip is dark (27 of the 32)
+    // toward the strip face. On a theme whose strip is dark (29 of the 32)
     // the blend is the DARKER one, so "light" was the darker field there and
     // D read backwards; and Sandstone's well is pale, so its dark field was
     // paler than its light one. Somebody who pressed D until the lanes went
