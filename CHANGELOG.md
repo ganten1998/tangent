@@ -144,6 +144,8 @@ Versions 1.x are the original Python/Qt app; 2.x is the Rust rewrite.
   lanes, it could come up on a clip of the new project that nobody had opened.
   And Escape puts away the editor's humanize and note menus before it touches
   what you have selected, as it did for the swing menu.
+- **Dropping a sample on a drum pad no longer cuts the pads that are still
+  ringing.** Only the pad you changed stops.
 - **Closing the drumpad while trimming a sample can be undone.** The trim
   stayed but undo skipped over it.
 - **Leaving screen-reader mode no longer turns on separate windows on a

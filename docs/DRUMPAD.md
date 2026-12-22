@@ -109,9 +109,8 @@ crate-wide currency for "a media file being dragged".
 - **The panel's position is session state** (not saved), as is
   `drumpad_open` and the MIDI chip. Its window's place is not: see "A window
   of its own" below.
-- A kit swap silences all sixteen voices for one block (documented and
-  tested); a replace-one-pad load therefore cuts a ringing crash. Nobody
-  will notice while loading samples, but a per-pad swap would fix it.
+- A kit is swapped in whole, and the pads whose sample changed stop; the
+  others ring on (since 2026-12-21).
 
 ## v2 (4.50.0)
 

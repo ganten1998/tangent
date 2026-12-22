@@ -9533,10 +9533,19 @@ impl PadBank {
         }
     }
 
-    /// Hard-stop every voice, for a kit swap: see [`PadVoice::silence`].
-    fn silence(&mut self) {
-        for v in &mut self.voices {
-            v.silence();
+    /// Hard-stop the voices of the pads whose sample is another one after a
+    /// kit swap (see [`PadVoice::silence`]). A pad that holds the very sample
+    /// it held is left ringing: a kit is sent whole for one pad's change.
+    fn silence_changed(&mut self, was: &PadKit, is: &PadKit) {
+        for ((v, was), is) in self.voices.iter_mut().zip(&was.pads).zip(&is.pads) {
+            let same = match (was, is) {
+                (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+                (None, None) => true,
+                _ => false,
+            };
+            if !same {
+                v.silence();
+            }
         }
     }
 }
@@ -9616,9 +9625,11 @@ impl crate::lane_bank::Attach<LanePart> for Lane {
             }
             LanePart::Kit(kit) => {
                 // The voices index into the samples that are leaving: the
-                // shim's swap silences them for the same reason.
-                if let Some(bank) = b.pads.as_deref_mut() {
-                    bank.silence();
+                // shim's swap silences them for the same reason, and leaves
+                // the pads that keep theirs ringing. A lane with no kit yet
+                // has nothing sounding.
+                if let (Some(bank), Some(was)) = (b.pads.as_deref_mut(), b.kit.as_deref()) {
+                    bank.silence_changed(was, &kit);
                 }
                 b.kit.replace(kit).map(LanePart::Kit)
             }
@@ -19672,7 +19683,7 @@ impl Renderer {
         }
         // A kit arriving — and the displaced one going BACK, by the racks'
         // own protocol: no room to return it, no swap this block. The voices
-        // are silenced across a swap; see `PadVoice::silence`.
+        // whose sample changed are silenced; see `PadBank::silence_changed`.
         //
         // **Into the LANE's own kit** (design 7.2: a lane's pads live in its
         // box), the one copy every reader asks. A lane with no kit box (a
@@ -19685,11 +19696,14 @@ impl Renderer {
                 match body {
                     Some(LaneBody { kit: Some(kit), pads, .. }) => {
                         std::mem::swap(&mut **kit, &mut next);
-                        // Only THIS lane's voices stop. Another kit on another
+                        // Only THIS lane's voices stop, and of those only the
+                        // pads whose sample changed. Another kit on another
                         // channel is a different instrument and has no reason
-                        // to be interrupted because this one was reloaded.
+                        // to be interrupted because this one was reloaded;
+                        // no more has a crash still ringing beside the pad a
+                        // sample was just dropped on.
                         if let Some(bank) = pads.as_deref_mut() {
-                            bank.silence();
+                            bank.silence_changed(&next, kit);
                         }
                     }
                     _ => {}
@@ -43825,6 +43839,49 @@ mod tests {
         // The lane comes back with it, and it is the one that was sent.
         assert_eq!(old.0, 0, "the retired kit came back on the wrong lane");
         assert!(old.1.pads[36].is_some(), "the wrong kit was returned");
+    }
+
+    /// **A sample dropped on one pad leaves the others ringing.** The host
+    /// sends the whole kit for any change, the unchanged pads by the same
+    /// `Arc`, and every voice was stopped for it: a crash was cut by loading a
+    /// clap beside it. The ringing pad plays on to the bit; the pad that was
+    /// changed under its own sound stops.
+    ///
+    /// Revert check, run: with every voice stopped the crash is gone at the
+    /// swap.
+    #[test]
+    fn a_sample_dropped_on_one_pad_leaves_the_others_ringing() {
+        // What is heard after a swap that puts `into` in the kit, pad 36
+        // ringing with a sample no two frames of which are alike.
+        let ring = |into: Option<usize>| -> Vec<f32> {
+            let ramp = Arc::new(tangent_record::decode::Clip {
+                samples: (0..200_000).map(|i| ((i / 2) as f32 * 0.013).sin() * 0.5).collect(),
+                rate: RATE as u32,
+                source: PathBuf::new(),
+            });
+            let mut kit = PadKit::default();
+            kit.pads[36] = Some(ramp);
+            let (mut r, mut tx, _shared) = renderer_with_midi(2);
+            let mut out = vec![0.0_f32; 2 * 2048];
+            let mut next = PadKit { pads: std::array::from_fn(|p| kit.pads[p].clone()) };
+            *r.lane_body_mut(0).kit.as_deref_mut().expect("a legacy lane carries a kit") = kit;
+            queue(&mut tx, 0, [0x99, 36, 100]);
+            r.render(&mut out, 0, 0);
+            let (mut to, incoming) = RingBuffer::<(usize, PadKit)>::new(2);
+            let (retiring, _from) = RingBuffer::<(usize, PadKit)>::new(2);
+            r.pad_incoming = incoming;
+            r.pad_retiring = retiring;
+            if let Some(pad) = into {
+                next.pads[pad] = test_kit(&[1], 4800, 0.25).pads[1].clone();
+                to.push((0, next)).expect("room for the kit");
+            }
+            r.render(&mut out, 0, 0);
+            out
+        };
+        let alone = ring(None);
+        assert!(alone.iter().any(|s| s.abs() > 0.1), "the pad was not ringing, so nothing was proved");
+        assert_eq!(ring(Some(39)), alone, "a sample dropped on pad 39 was heard in pad 36's ring");
+        assert!(ring(Some(36)).iter().all(|s| s.abs() < 1.0e-4), "a voice played on into another sample");
     }
 
     /// **A hardware route puts a channel on its own jacks, and does not take
