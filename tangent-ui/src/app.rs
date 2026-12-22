@@ -33796,6 +33796,13 @@ fn matches_stock(d: &crate::arrangement::DeskSnap, shipped: &[(usize, &str)]) ->
         }
     }
 
+    /// **A question is up and holds every other window until it is answered**,
+    /// asked by the dialog slot or by the window stacked over it. The host
+    /// asks too, before it lets a plugin's window go for a drag.
+    pub fn question_up(&self) -> bool {
+        self.dialog.as_ref().is_some_and(Dialog::is_modal) || self.stacked_dialog().is_some_and(Dialog::is_modal)
+    }
+
     /// The window standing over the amp face, when one is.
     fn stacked_dialog(&self) -> Option<&Dialog> {
         self.pedal_stack.as_ref().and_then(|st| st.dialog.as_ref())
@@ -35661,8 +35668,7 @@ fn matches_stock(d: &crate::arrangement::DeskSnap, shipped: &[(usize, &str)]) ->
         if !self.face_windows_allowed {
             return;
         }
-        let held = self.dialog.as_ref().is_some_and(Dialog::is_modal)
-            || self.stacked_dialog().is_some_and(Dialog::is_modal);
+        let held = self.question_up();
         let face = self.panel_face();
         let placement = dialogs::Placement { raise: false, ..placement };
         // Every window of an embedded context reports the main window's
@@ -36002,8 +36008,17 @@ fn matches_stock(d: &crate::arrangement::DeskSnap, shipped: &[(usize, &str)]) ->
         // 33 ms as before. In the background the switch decides: on, a
         // stream's 33 ms behind another app or covered; off, a tenth of a
         // second behind another app and nothing covered. Hidden nothing.
-        if let Some(due) = self.meter_tick(Duration::from_millis(33)) {
-            ctx.request_repaint_after(due);
+        //
+        // **And nothing while a window is in the hand** (`Gesture::carried`).
+        // Each of these frames is a pass of the main window and of every
+        // window open, sixty a second under the drag, where Melody's window
+        // asks for none. Whatever really moves, the playhead or a level,
+        // asks for its own frames, and the face is drawn in those. The host
+        // paints once more when the window is let go, and this starts again.
+        if !self.host_gesture.carried {
+            if let Some(due) = self.meter_tick(Duration::from_millis(33)) {
+                ctx.request_repaint_after(due);
+            }
         }
         Some(Dialog::InsertFace { bay: sb, live })
     }
@@ -83746,6 +83761,7 @@ mod tests {").expect("the tests module")];
             mouse_down: false,
             resize_known: true,
             mouse_known: true,
+            carried: false,
         };
         let holding = crate::host::Gesture { mouse_down: true, ..gone };
 

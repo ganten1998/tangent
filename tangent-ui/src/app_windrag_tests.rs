@@ -343,3 +343,59 @@ fn a_grip_sizes_a_face_as_it_sizes_melodys_window() {
         assert_eq!(sized(a_face(path)).0, steps, "{path}");
     }
 }
+
+impl Desk {
+    /// How many passes one second of a drag comes to, when the only passes
+    /// are the ones the desk itself asks for. `tangent::macwin` holds the
+    /// window's moves back until it stands still, so on macOS there are no
+    /// others.
+    fn passes_a_second(mut self, carried: bool) -> usize {
+        self.app.set_host_gesture(crate::host::Gesture {
+            mouse_down: carried,
+            mouse_known: true,
+            resize_known: true,
+            carried,
+            ..Default::default()
+        });
+        // What opening the window left behind is over long before anybody
+        // drags anything: the deadlines that run on the wall clock, and a
+        // thread of Melody's that wakes the desk when it has its answer.
+        for _ in 0..40 {
+            self.app.decor_nudge_until = None;
+            self.app.settings_save_at.set(None);
+            self.app.geometry_save_at = None;
+            self.frame();
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let (mut at, mut passes) = (0.0, 0);
+        loop {
+            at += self.root.delay.map_or(f64::MAX, |d| d.as_secs_f64().max(1.0 / 240.0));
+            if at >= 1.0 {
+                return passes;
+            }
+            {
+                let mut w = self.only();
+                w.rect = w.rect.translate(Vec2::new(3.0, 1.0));
+            }
+            self.frame();
+            passes += 1;
+        }
+    }
+}
+
+/// **A face in the hand asks for no more frames than Melody's window: none.**
+///
+/// A pass paints the main window and every window open. With nothing playing,
+/// a face used to ask for sixty of them a second through its whole drag, for
+/// the sake of its meters. Out of the hand it still does. Revert check,
+/// performed: with `refreshed_face` asking whatever the hand is doing, every
+/// face made 61 passes here to Melody's none.
+#[test]
+fn a_face_in_the_hand_asks_for_no_frames_as_melodys_window_asks_for_none() {
+    assert_eq!(melody().settle().passes_a_second(true), 0, "Melody's window");
+    for path in FACES {
+        assert_eq!(a_face(path).settle().passes_a_second(true), 0, "{path}, in the hand");
+        let resting = a_face(path).settle().passes_a_second(false);
+        assert!((25..=70).contains(&resting), "{path}: the meters breathe again once it is let go, {resting} a second");
+    }
+}

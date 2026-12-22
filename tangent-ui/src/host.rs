@@ -221,6 +221,13 @@ pub struct Gesture {
     /// gesture immediately on Windows and on Linux. Only a host that sets
     /// this may be believed when it says the button is up.
     pub mouse_known: bool,
+    /// **A window of ours is being carried or sized by the hand**, any of
+    /// them, or has only just come to rest. A plugin's window asks for no
+    /// frame of its own while this is set (`TangentApp::refreshed_face`):
+    /// the picture under a moving hand is the window server's work, and
+    /// Melody's window asks for none either. False on every host that cannot
+    /// say, which leaves the meters their pace.
+    pub carried: bool,
 }
 
 impl Gesture {
