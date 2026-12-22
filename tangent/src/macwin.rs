@@ -1270,7 +1270,7 @@ fn guard_child_frames(main: &NSWindow) {
         static WATCHED: RefCell<HashMap<usize, Watched>> = RefCell::new(HashMap::new());
     }
     watch_presses();
-    let pressed = PRESSED.with(std::cell::RefCell::take);
+    let pressed = PRESSED.with(RefCell::take);
     let main_now = main.frame();
     let main_moved = LAST_MAIN.with(|m| {
         let moved = m.get().is_some_and(|prev| !same_rect(prev, main_now));
