@@ -423,9 +423,9 @@ mod thanks_tests {
     /// and the colour each piece of text carries, not from the theme table.
     ///
     /// The light bands are the hard case: their `text` role is chosen beside
-    /// a pale band and the strip never follows the theme, so as named Squall
-    /// and Stillwater are 1.35:1 on this black. The theme this was written
-    /// for (Centennial, retired since) shipped a chord name at 1.2:1. The transpose offset
+    /// a pale band and the strip never follows the theme, so as named
+    /// Centennial's is 1.2:1 on this black, which is how its chord names once
+    /// shipped, and Squall's and Stillwater's are 1.35:1. The transpose offset
     /// was `#707070`, 4.2:1, on every theme.
     #[test]
     fn every_theme_writes_the_strip_in_ink_the_strip_can_carry() {
@@ -596,7 +596,7 @@ pub const GROUND: Color32 = Color32::BLACK;
 /// **Ink is a property of the SURFACE.** The chord colour is a theme role
 /// (`text`) and a user setting (`Set Chord Color...`), and a theme picks it
 /// next to its own palette: a light desk names a near-black for it
-/// (Stillwater's is `#1c252d`), which is 1.35:1 on this strip and a chord
+/// (Centennial's is `#1f1f23`), which is 1.2:1 on this strip and a chord
 /// name nobody could read. The strip does not change colour with the theme, so the theme
 /// cannot be trusted to have chosen against it. The asked-for colour is kept
 /// whenever it already clears 4.5:1 on [`GROUND`], and otherwise lifted off

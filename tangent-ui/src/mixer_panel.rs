@@ -1328,7 +1328,9 @@ pub const STRIP_COLORS: [(u8, u8, u8); 1932] = [
     // sixteen themes replaced in their slots, each appended WHOLE like the
     // batches above. The retired sixteen keep every byte they had, wherever
     // in this table they sit, for every desk that painted a track with one;
-    // each slot's row in PALETTES points here. Designed and gated by
+    // each slot's row in PALETTES points here. (Moorland's run is history of
+    // the same kind since the day after: its row is Stillwater's now, and
+    // Centennial has its own back.) Designed and gated by
     // scripts/palgen.py --redo, held to the bytes by --check. Every strip
     // stands clear of that theme's own lanes in both modes, so no track is
     // a clip lost in the field (`arrangement_panel`'s
@@ -1688,16 +1690,22 @@ impl Palette {
 /// desk now wears the new one: Phosphor's night green went to Pinewood's,
 /// Overprint's light band to Squall's. A track somebody DID paint keeps its
 /// colour, whichever run it came from.
+///
+/// **One of those sixteen has its row back.** Centennial returned to row 8
+/// the next day, at the owner's word, with the run it always had, so every
+/// desk saved before then means by 8 what it meant when it was saved.
+/// Stillwater moved from 8 to 5 and Moorland left 5; nothing had been
+/// released with either of them where they were.
 pub const PALETTES: [Palette; 32] = [
     Palette { name: "Default", base: 28, master_at: 300, ext: 370, ext2: 522 },
     Palette { name: "Valentine", base: 45, master_at: 301, ext: 378, ext2: 530 },
     Palette { name: "Hydra", base: 62, master_at: 302, ext: 386, ext2: 538 },
     Palette { name: "Navi", base: 79, master_at: 303, ext: 394, ext2: 546 },
     Palette { name: "Mono", base: 96, master_at: 304, ext: 402, ext2: 554 },
-    Palette { name: "Moorland", base: 1388, master_at: 1405, ext: 1406, ext2: 1414 },
+    Palette { name: "Stillwater", base: 1422, master_at: 1439, ext: 1440, ext2: 1448 },
     Palette { name: "Reed", base: 742, master_at: 759, ext: 760, ext2: 768 },
     Palette { name: "Sandstone", base: 147, master_at: 307, ext: 426, ext2: 578 },
-    Palette { name: "Stillwater", base: 1422, master_at: 1439, ext: 1440, ext2: 1448 },
+    Palette { name: "Centennial", base: 164, master_at: 308, ext: 434, ext2: 586 },
     Palette { name: "Afterglow", base: 1456, master_at: 1473, ext: 1474, ext2: 1482 },
     Palette { name: "Celadon", base: 810, master_at: 827, ext: 828, ext2: 836 },
     Palette { name: "Fern", base: 1490, master_at: 1507, ext: 1508, ext2: 1516 },

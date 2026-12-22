@@ -1872,8 +1872,8 @@ mod tests {
     /// ink both, at 4.5:1.
     ///
     /// The light bands are the hard case: their chord colour is chosen for
-    /// the band and Squall's is 1.14:1 on its own board. The theme this was
-    /// written for (Centennial, retired since) was 1.3:1.
+    /// the band, and as named it is 1.14:1 on Squall's own board and 1.3:1 on
+    /// Centennial's, which is the one this was written for.
     #[test]
     fn every_theme_writes_the_neck_in_ink_its_ground_can_carry() {
         use crate::recorder_panel::contrast_ratio;

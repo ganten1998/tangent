@@ -75143,6 +75143,10 @@ mod tests {
     /// charcoal on a light one, over every factory theme, and that the edge
     /// can be seen on the band it lands on.
     ///
+    /// A band is light here from 0.3 up. The palest dark band is under 0.1
+    /// and the darkest light one, Centennial's grey, is 0.47, so nothing
+    /// stands near the line.
+    ///
     /// Revert check: put the list of names back in `heart_border` and
     /// Stillwater, the first light band that was never on it, fails here.
     #[test]
@@ -75161,7 +75165,7 @@ mod tests {
             for dark in [false, true] {
                 app.settings.dark_mode = dark;
                 let band = recorder_panel::palette(&app.settings).bg;
-                let is_light = recorder_panel::luminance(band) > 0.5;
+                let is_light = recorder_panel::luminance(band) > 0.3;
                 for fill in [dark_fill, egui::Color32::from_rgb(0xe0, 0x40, 0x40), egui::Color32::WHITE] {
                     let want = if is_light { charcoal } else { recorder_panel::heart_border(fill) };
                     assert_eq!(app.heart_border(fill), want, "{}: a {fill:?} heart", theme.name);
@@ -75180,7 +75184,7 @@ mod tests {
         }
         // Named, so a new light band says so here rather than arriving
         // unannounced.
-        assert_eq!(light, ["Sandstone", "Stillwater", "Celadon", "Squall", "Meltwater"]);
+        assert_eq!(light, ["Stillwater", "Sandstone", "Centennial", "Celadon", "Squall", "Meltwater"]);
     }
 
     /// Throwaway probe, the reconcile probe's shape (see desktop.rs): what
@@ -87911,7 +87915,8 @@ mod folder_tests {
 
     /// **Somebody wearing a theme that left the menu is still wearing it.**
     ///
-    /// The 2026-12-21 batch took sixteen themes out of the factory list. The
+    /// The 2026-12-21 batch took sixteen themes out of the factory list, and
+    /// the day after put one back and took another out. The
     /// settings file holds every colour, so it cannot lose them, but a
     /// session holds the theme's NAME alone and the app opens a session every
     /// time it starts: a name nobody answers for was opened as Default, over
@@ -87970,6 +87975,60 @@ mod folder_tests {
             app.undo();
             assert_eq!(worn(&app.settings), old, "{name}: undo did not wear it again");
         }
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// **A song means Centennial by the number 8, whenever it was saved.**
+    ///
+    /// Centennial was out of the menu for a day and Stillwater had its row.
+    /// A session holds the theme's name and the number of a set of track
+    /// colours, so four of them, each written by hand the way its day wrote
+    /// it: an old song in Centennial, an old song that only picked
+    /// Centennial's track colours, and from the day between one in
+    /// Stillwater (then 8) and one in Moorland (5, and now out of the menu).
+    /// The first two open as they were saved. The other two keep every colour
+    /// of the theme they name, and their unpainted tracks take the set of the
+    /// row the theme points at today.
+    ///
+    /// Revert check: with rows 5 and 8 of `factory` and `PALETTES` as they
+    /// were on 2026-12-21 nobody answers for Centennial, and the first of the
+    /// four fails.
+    #[test]
+    fn a_song_that_means_centennial_by_eight_still_gets_it() {
+        let root = tests::project_scratch("rowback");
+        for (theme, palette, auto, row, set) in [
+            ("Centennial", 8, true, 8, "Centennial"),
+            ("Default", 8, false, 8, "Centennial"),
+            ("Stillwater", 8, true, 5, "Stillwater"),
+            ("Moorland", 5, true, 5, "Stillwater"),
+        ] {
+            let doc = crate::arrangement::doc_in(&root.join(format!("{theme}-{palette}")));
+            std::fs::create_dir_all(doc.parent().expect("a folder")).expect("project dir");
+            let mut arr = crate::arrangement::Arrangement::default();
+            let mut desk = TangentApp::desk_snapshot_of(&Settings::default());
+            let look = desk.look.as_mut().expect("a desk has a look");
+            look.theme = theme.to_owned();
+            look.palette = palette;
+            look.palette_auto = auto;
+            arr.desk = Some(desk);
+            arr.save_to(&doc);
+
+            let (_ctx, mut app) = headless_with(Caps::DESKTOP, Settings::default());
+            app.open_project(&doc);
+            let want = crate::theme::by_name(theme).expect("nobody answers for it");
+            assert_eq!(app.settings.theme_name, theme);
+            assert_eq!(
+                crate::theme::Theme::capture(theme, &app.settings).recorder_bg,
+                want.recorder_bg,
+                "{theme} opened in another theme's colours"
+            );
+            let got = app.settings.palette_choice;
+            assert_eq!(got, row, "{theme}: the tracks took another row");
+            assert_eq!(crate::mixer_panel::PALETTES[got as usize].name, set, "{theme}: the tracks' colours");
+        }
+        // And the colours themselves: the first track of an old song.
+        let first = crate::mixer_panel::STRIP_COLORS[crate::mixer_panel::PALETTES[8].slot(0)];
+        assert_eq!(first, (0x58, 0x49, 0x19), "Centennial's first track is another colour");
         let _ = std::fs::remove_dir_all(&root);
     }
 
