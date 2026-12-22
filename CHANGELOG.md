@@ -154,6 +154,10 @@ Versions 1.x are the original Python/Qt app; 2.x is the Rust rewrite.
   and the sampler kept it, so a layered track came apart. All three now
   keep it. A track disarmed under a held wheel goes back to centre, and one
   armed under it starts bent.
+- **Recording with two keyboards keeps each one's pedal and wheel to its
+  own track.** A pedal or a pitch wheel held down when you pressed record
+  was written at the start of every armed MIDI track, whichever keyboard it
+  was on. It is now written only on the tracks that keyboard plays.
 - **Overlapping MIDI clips that start almost together glue as they play.**
   Where two clips with pitch bends started within one sample of each other,
   playback could follow one clip's wheel and glue the other's.

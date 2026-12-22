@@ -513,22 +513,18 @@ struct Recorder {
     /// The red button is DOWN: armed lanes are being recorded into the
     /// arrangement. `None` the rest of the time.
     arr_rec: Option<ArrRec>,
-    /// **Where the three pedals stand RIGHT NOW**, kept whether or not a
-    /// record is running, by the always-on MIDI tap.
+    /// **Where every hand and foot stands RIGHT NOW**: the three pedals and
+    /// the pitch wheel of each keyboard, kept whether or not a record is
+    /// running, by the always-on MIDI tap.
     ///
     /// This is `tangent_record::smf`'s rule 8 for the arrangement: the pedal
     /// may already be down when the red button is pressed, and a clip that
     /// only holds the edges that arrived AFTER T0 opens with the damper up
     /// and then lifts it in bar three for no reason anybody can see. A take
-    /// begins by restating whatever this says. Indexed by
-    /// `ArrRec::pedal_slot`.
-    pedal_live: [u8; 3],
-    /// **Where the pitch wheel stands RIGHT NOW**, its travel from centre,
-    /// kept beside `pedal_live` by the same tap and for the same reason: a
-    /// wheel already off centre at the press opens the take bent, and a
-    /// clip that holds only what moved after T0 would open straight and
-    /// then jump (`wheel_at_press`).
-    bend_live: i16,
+    /// begins by restating whatever this says of the keyboards its track
+    /// listens to (`LiveStands::on`), and the wheel by the same rule: one
+    /// already off centre at the press opens the take bent.
+    stands: Box<LiveStands>,
     /// **The always-on MIDI tap's last second**, three-byte messages with
     /// their stamps: what a record begun on a count's go was played since
     /// the go, before the frame that saw the go made the record. The tap
@@ -1469,8 +1465,116 @@ impl ArrRec {
 #[cfg(feature = "recorder")]
 const RECENT_MIDI_NS: i64 = 1_000_000_000;
 
+/// **Where the pedals and the wheel of every keyboard stand**, by the input
+/// each came in on: the port's source slot and the wire channel, the two a
+/// track's route admits by (`MidiRoute`). See `Recorder::stands`.
+///
+/// It was one set of levels for the whole room, so a wheel held up on one
+/// keyboard was stated at the head of a take on a track that listens to
+/// another, which its player never touched and which had nothing to bring it
+/// home.
+#[cfg(feature = "recorder")]
+struct LiveStands {
+    /// By source slot, the app's own last, then by wire channel.
+    inputs: Vec<[InputStands; 16]>,
+    /// Messages heard, which is what "last" is counted in.
+    clock: u64,
+}
+
+/// One input's three pedals (in `ArrRec::pedal_slot`'s order) and its wheel,
+/// each with when it last moved (`LiveStands::clock`), zero for never.
+#[cfg(feature = "recorder")]
+#[derive(Clone, Copy, Default)]
+struct InputStands {
+    pedal: [(u64, u8); 3],
+    bend: (u64, i16),
+}
+
+#[cfg(feature = "recorder")]
+impl Default for LiveStands {
+    fn default() -> Self {
+        Self { inputs: vec![Default::default(); tangent_ui::recorder::MIDI_SOURCES + 1], clock: 0 }
+    }
+}
+
+#[cfg(feature = "recorder")]
+impl LiveStands {
+    /// One message off the tap.
+    fn hear(&mut self, src: u8, bytes: &[u8]) {
+        use tangent_ui::recorder::{MIDI_SOURCES, MIDI_SRC_APP};
+        let [status, data1, data2] = *bytes else {
+            return;
+        };
+        // The slot a route's own mask is asked about (`MidiRoute::admits`).
+        let slot = if src == MIDI_SRC_APP { MIDI_SOURCES } else { usize::from(src).min(MIDI_SOURCES - 1) };
+        let Some(input) = self.inputs.get_mut(slot).map(|s| &mut s[usize::from(status & 0x0F)]) else {
+            return;
+        };
+        self.clock += 1;
+        match status & 0xF0 {
+            0xB0 => {
+                if let Some(slot) = ArrRec::pedal_slot(data1 & 0x7F) {
+                    input.pedal[slot] = (self.clock, data2 & 0x7F);
+                }
+            }
+            0xE0 => input.bend = (self.clock, ArrRec::wheel_value(data1, data2)),
+            _ => {}
+        }
+    }
+
+    /// **Where the pedals and the wheel stand for a track listening through
+    /// `route`**: of the inputs it admits, the one that moved last, which is
+    /// what the engine has the same track at (`LaneBody::live_pedal`,
+    /// `live_bend`).
+    fn on(&self, route: tangent_ui::recorder::MidiRoute) -> ([u8; 3], i16) {
+        use tangent_ui::recorder::{MIDI_SOURCES, MIDI_SRC_APP};
+        let mut last = InputStands::default();
+        for (slot, chans) in self.inputs.iter().enumerate() {
+            let src = if slot == MIDI_SOURCES { MIDI_SRC_APP } else { slot as u8 };
+            for (chan, input) in chans.iter().enumerate() {
+                if !route.admits(src, chan as u8) {
+                    continue;
+                }
+                for (best, here) in last.pedal.iter_mut().zip(input.pedal) {
+                    if here.0 > best.0 {
+                        *best = here;
+                    }
+                }
+                if input.bend.0 > last.bend.0 {
+                    last.bend = input.bend;
+                }
+            }
+        }
+        (last.pedal.map(|p| p.1), last.bend.1)
+    }
+}
+
 #[cfg(feature = "recorder")]
 impl ArrRecLane {
+    /// **A track's part of a take, as the red button goes down**: nothing
+    /// played yet, and what the hands and feet on ITS keyboards were already
+    /// doing, restated at the take's own zero. Rule 8: without it a pedal
+    /// held from before the press is released, in the clip, by an edge with
+    /// no cause, and a wheel held up opens the clip straight.
+    fn pressed(id: tangent_ui::desk_id::TrackId, route: tangent_ui::recorder::MidiRoute, stands: &LiveStands) -> Self {
+        let (pedal_at, bend_at) = stands.on(route);
+        Self {
+            route,
+            id,
+            notes: Vec::new(),
+            pedal: [64_u8, 66, 67]
+                .into_iter()
+                .zip(pedal_at)
+                .filter(|&(_, value)| value > 0)
+                .map(|(cc, value)| tangent_ui::arrangement::ArrPedal { at_s: 0.0, cc, value })
+                .collect(),
+            pedal_at,
+            bend: ArrRec::wheel_at_press(bend_at),
+            bend_at,
+            open: std::collections::HashMap::new(),
+        }
+    }
+
     /// One message this lane has already agreed to hear, at clip-relative
     /// `rel` seconds.
     fn note_event(&mut self, rel: f64, status: u8, data1: u8, data2: u8) {
@@ -6743,38 +6847,23 @@ impl DesktopApp {
         // here, at frame rate — exactly as fresh as the old mirror was.
         self.midi_lane.set_pads_live(self.app.drumpad_live());
         let mut arr = self.recorder.arr_rec.as_mut();
-        // Read out, mutated in the closure, written back: `arr` already holds
-        // a mutable borrow of `self.recorder`, and three bytes copied twice a
-        // frame is cheaper than restructuring the drain around it.
-        let mut pedal_live = self.recorder.pedal_live;
-        let mut bend_live = self.recorder.bend_live;
+        let stands = &mut self.recorder.stands;
         let recent = &mut self.recorder.recent_midi;
         self.recorder.session.pump_midi(|src, t, bytes| {
             // The last second of it, for a record begun on a count's go.
             if let [status, data1, data2] = *bytes {
                 recent.push_back((src, t, [status, data1, data2]));
             }
-            // Where the pedals stand, kept whether or not a take is running —
-            // so the NEXT press knows what it inherits. See `pedal_live`.
-            if let [status, data1, data2] = *bytes {
-                if status & 0xF0 == 0xB0 {
-                    if let Some(slot) = ArrRec::pedal_slot(data1 & 0x7F) {
-                        pedal_live[slot] = data2 & 0x7F;
-                    }
-                }
-                // And where the wheel stands, for the same next press.
-                if status & 0xF0 == 0xE0 {
-                    bend_live = ArrRec::wheel_value(data1, data2);
-                }
-            }
+            // Where the pedals and the wheel stand, kept whether or not a
+            // take is running, so the NEXT press knows what it inherits. See
+            // `Recorder::stands`.
+            stands.hear(src, bytes);
             // The arrangement's own collection: raw note edges, stamped
             // against the record's T0, on the clock the engine hears.
             if let Some(rec) = arr.as_deref_mut() {
                 rec.note_event(src, t, bytes);
             }
         });
-        self.recorder.pedal_live = pedal_live;
-        self.recorder.bend_live = bend_live;
         if let Some(newest) = self.recorder.recent_midi.back().map(|e| e.1) {
             while self.recorder.recent_midi.front().is_some_and(|e| e.1 < newest - RECENT_MIDI_NS) {
                 self.recorder.recent_midi.pop_front();
@@ -11143,29 +11232,13 @@ impl DesktopApp {
             self.recorder.transport.toggle_play();
             self.recorder.motor_hold = true;
         }
-        // **What the foot was already doing at T0**, restated at the take's
-        // own zero. Rule 8: without it a pedal held from before the press is
-        // released, in the clip, by an edge with no cause.
-        let pedal_at = self.recorder.pedal_live;
-        let pedal: Vec<tangent_ui::arrangement::ArrPedal> = [64_u8, 66, 67]
-            .into_iter()
-            .enumerate()
-            .filter(|&(slot, _)| pedal_at[slot] > 0)
-            .map(|(slot, cc)| tangent_ui::arrangement::ArrPedal {
-                at_s: 0.0,
-                cc,
-                value: pedal_at[slot],
-            })
-            .collect();
         // **The routes, snapshotted at the press**, exactly as the arm mask
         // is: what a take records must not change under it because somebody
         // opened the MIDI Inputs dialog halfway through. The SAME function
         // the live path pushes into the engine, so a note that sounded on
         // this track is a note recorded on it.
         let routes = self.app.midi_routes();
-        // And the wheel, by the same rule (`wheel_at_press`).
-        let bend_at = self.recorder.bend_live;
-        let bend = ArrRec::wheel_at_press(bend_at);
+        let stands = &self.recorder.stands;
         let mut rec = ArrRec {
             start_s,
             start_ns,
@@ -11173,18 +11246,12 @@ impl DesktopApp {
             hold,
             midi: midi_lanes
                 .into_iter()
-                .map(|(id, row)| ArrRecLane {
-                    route: routes
+                .map(|(id, row)| {
+                    let route = routes
                         .get(row)
                         .copied()
-                        .unwrap_or(tangent_ui::recorder::MidiRoute::EVERYTHING),
-                    id,
-                    notes: Vec::new(),
-                    pedal: pedal.clone(),
-                    pedal_at,
-                    bend: bend.clone(),
-                    bend_at,
-                    open: std::collections::HashMap::new(),
+                        .unwrap_or(tangent_ui::recorder::MidiRoute::EVERYTHING);
+                    ArrRecLane::pressed(id, route, stands)
                 })
                 .collect(),
             audio,
@@ -21884,8 +21951,7 @@ impl DesktopApp {
                 pending_monitor: None,
                 input_names: Vec::new(),
                 arr_rec: None,
-            pedal_live: [0; 3],
-            bend_live: 0,
+                stands: Box::default(),
                 recent_midi: std::collections::VecDeque::new(),
                 count_tee: None,
                 bounce: None,
@@ -40984,6 +41050,44 @@ mod arr_pedal {
         // And the note is a note: the wheel never touched its length.
         assert_eq!(only(&r).notes.len(), 1);
         assert!((only(&r).notes[0].dur_s - 1.25).abs() < 1e-9);
+    }
+
+    /// **The press restates what ITS OWN keyboards are doing.** Two
+    /// keyboards, the first with its wheel up and its damper down, the second
+    /// untouched but for a wheel channel two sent home: a track listening to
+    /// the first opens bent and pedalled, one listening to the second opens
+    /// with neither, one on the first's other channel likewise, and one that
+    /// hears the whole room is where the last hand to move left it, which is
+    /// where the engine has it.
+    ///
+    /// Revert check, run: the route not asked (`LiveStands::on` reading
+    /// every input's), which is the one stand for the whole room there was,
+    /// failed "the second keyboard's track", `left: (1, 1)`, `right: (0, 0)`.
+    #[test]
+    fn a_press_restates_what_this_tracks_own_keyboards_are_doing() {
+        use tangent_ui::recorder::MidiRoute;
+        let mut stands = LiveStands::default();
+        stands.hear(0, &[0xE0, 0x00, 0x60]);
+        stands.hear(0, &[0xB0, 64, 127]);
+        let id = rec().midi[0].id;
+        let take = |stands: &LiveStands, src: u32, chan: u32| ArrRecLane::pressed(id, MidiRoute { src, chan }, stands);
+        let told = |l: &ArrRecLane| (l.pedal.len(), l.bend.len());
+        let first = take(&stands, 1 << 0, u32::MAX);
+        assert_eq!(told(&first), (1, 1), "the first keyboard's track");
+        assert_eq!((first.pedal[0].cc, first.pedal[0].value, first.bend[0].value), (64, 127, 4096));
+        assert_eq!((first.pedal_at, first.bend_at), ([127, 0, 0], 4096), "the ledgers a restatement is judged by");
+        assert_eq!(told(&take(&stands, 1 << 1, u32::MAX)), (0, 0), "the second keyboard's track");
+        assert_eq!(told(&take(&stands, 1 << 0, 1 << 1)), (0, 0), "the first keyboard's second channel");
+        assert_eq!(told(&take(&stands, u32::MAX, u32::MAX)), (1, 1), "a track that hears the room");
+        // The second keyboard's wheel moves and comes home: the room's last
+        // word on the wheel is home, and the first keyboard's is as it was.
+        stands.hear(1, &[0xE1, 0x00, 0x30]);
+        stands.hear(1, &[0xE1, 0x00, 0x40]);
+        assert_eq!(told(&take(&stands, u32::MAX, u32::MAX)), (1, 0), "a track that hears the room, after the second's wheel");
+        assert_eq!(told(&take(&stands, 1 << 0, u32::MAX)), (1, 1), "the first keyboard's track, after the second's wheel");
+        // The app's own notes reach every track, and so does its pedal.
+        stands.hear(tangent_ui::recorder::MIDI_SRC_APP, &[0xB0, 66, 127]);
+        assert_eq!(take(&stands, 1 << 1, u32::MAX).pedal_at, [0, 127, 0], "the app's own");
     }
 }
 

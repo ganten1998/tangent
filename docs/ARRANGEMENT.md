@@ -713,6 +713,11 @@ whatever its kind, and plays it through that track's instrument.
   (`LaneBody::letting_go`), eight seconds at the most. It used to be stood
   down at once with whatever the clip was holding, and the next thing played
   there found it.
+- **What a record states at its press is per track.** The pedal and the
+  wheel standing when a record begins are written at the take's own zero
+  from the keyboards that track's MIDI input admits (`LiveStands` in
+  `desktop.rs`), so a wheel held on one keyboard is not written into another
+  keyboard's take.
 - **Post-phase-4 batch SHIPPED (4.47.0)**, all owner-directed:
   - **Snap holds the playhead too**: clicking a lane or the ruler with the
     magnet on lands the locate exactly on the grid line.
