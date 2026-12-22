@@ -159,6 +159,12 @@ fallback of the helper's own (the drumpad's fallback is its panel;
 one). The helper must not make any of them harder: nothing in it may name
 the drumpad.
 
+*Since then* (2026-12-21) the MIDI editor and the Melody window have come
+through it, and the helper sizes a window by hand and remembers the size
+(`Spec::resizable`). The Melody window is the first with no chip to choose
+by: it is a window wherever one is allowed, and a panel over the canvas
+where one is not (`tangent-ui/src/app_melody.rs`).
+
 ## The brief
 
 ### Build

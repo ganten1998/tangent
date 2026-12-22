@@ -1540,6 +1540,8 @@ pub struct TangentApp {
     /// What the host heard in each clip a Melody reaches, by clip id. Never
     /// saved: the document holds the edits, and the notes are heard again.
     melody_heard: HashMap<u64, crate::melody::Heard>,
+    /// The Melody window: `app_melody.rs`.
+    melody_ui: app_melody::MelodyUi,
     /// **Where the quantize window's detector says the attacks are, and
     /// where they would land** - per clip, source-relative seconds, pushed
     /// by the host while that window is open and empty the rest of the
@@ -4938,6 +4940,7 @@ impl TangentApp {
             arrangement_rect: None,
             clip_infos: HashMap::new(),
             melody_heard: HashMap::new(),
+            melody_ui: app_melody::MelodyUi::default(),
             clip_marks: HashMap::new(),
             arr_wave_at: None,
             open_insert_on_load: None,
@@ -21243,7 +21246,7 @@ fn matches_stock(d: &crate::arrangement::DeskSnap, shipped: &[(usize, &str)]) ->
     /// alone, as every surface's nodes are (`offer_nodes`): a sighted
     /// session builds none.
     fn offer_met_to_keyboard(&mut self, ui: &egui::Ui, stage: Rect) {
-        if self.met_menu.is_none() || !self.reader_mode() {
+        if self.met_menu.is_none() || !self.canvas_is_read() {
             return;
         }
         let nodes = recorder_panel::met_a11y_nodes(stage, self.met_anchor(stage), self.met_view());
@@ -31591,10 +31594,11 @@ fn matches_stock(d: &crate::arrangement::DeskSnap, shipped: &[(usize, &str)]) ->
         // own check rather than the stand-down above, because a drop can
         // arrive with no interact position at all.
         let drop_pos = pointer.or_else(|| ctx.input(|i| i.pointer.hover_pos()));
-        let pad_claims = self.drumpad_on_canvas()
-            && drop_pos
-                .zip(self.drumpad_rect)
-                .is_some_and(|(p, r)| r.contains(p));
+        let pad_claims = self.melody_owns(drop_pos)
+            || self.drumpad_on_canvas()
+                && drop_pos
+                    .zip(self.drumpad_rect)
+                    .is_some_and(|(p, r)| r.contains(p));
         if !dropped.is_empty() && !pad_claims {
             // **The HOVER outranks egui's pointer, and that is the whole
             // rule.** An OS drag does not move egui's pointer, so on the
@@ -33728,7 +33732,9 @@ fn matches_stock(d: &crate::arrangement::DeskSnap, shipped: &[(usize, &str)]) ->
     /// it answers false there — which is the honest answer, not a special
     /// case.
     fn dialog_blocks_pointer(&self, ctx: &egui::Context) -> bool {
-        if self.overlay_owns_pointer(ctx) {
+        // Melody over the canvas covers every surface under it, so it is
+        // answered for here, where all of them ask.
+        if self.overlay_owns_pointer(ctx) || self.melody_owns(ctx.pointer_interact_pos()) {
             return true;
         }
         // **A question raised BY the stacked window is still a question.**
@@ -33866,6 +33872,17 @@ fn matches_stock(d: &crate::arrangement::DeskSnap, shipped: &[(usize, &str)]) ->
     /// is not, which is also what the OS delivers, made explicit so the
     /// theme key can never cycle twice.
     fn dialog_blocks_keys(&self, ctx: &egui::Context) -> bool {
+        // Melody over the canvas hides every surface under it, so none of
+        // them hears a key, wherever the pointer is: answered for here, as
+        // the pointer is above, because this is where all of them ask. What
+        // belongs to no surface asks `keys_are_elsewhere`.
+        self.melody_on_canvas() || self.keys_are_elsewhere(ctx)
+    }
+
+    /// [`Self::dialog_blocks_keys`] for the keys that belong to no one
+    /// surface (undo, save, record, the view keys, the help card) and for
+    /// Melody's own: whether a question or another window has the keyboard.
+    fn keys_are_elsewhere(&self, ctx: &egui::Context) -> bool {
         // **A panel's own window has the keys while the main window is not
         // the focused one**, the non-modal arm below for a window that is
         // not a dialog. On the desktop the OS already delivers nothing to an
@@ -33873,7 +33890,9 @@ fn matches_stock(d: &crate::arrangement::DeskSnap, shipped: &[(usize, &str)]) ->
         // one input (an embedded viewport) cannot hear one press twice, the
         // window carrying it back (`detached::Report::keys`) and this window
         // reading it.
-        if (self.drumpad_windowed || self.midi_edit_windowed) && !ctx.input(|i| i.focused) {
+        if (self.drumpad_windowed || self.midi_edit_windowed || self.melody_windowed())
+            && !ctx.input(|i| i.focused)
+        {
             return true;
         }
         // A question raised by the stacked window, for
@@ -35355,6 +35374,10 @@ fn matches_stock(d: &crate::arrangement::DeskSnap, shipped: &[(usize, &str)]) ->
                     self.open_keys_picker(row);
                 }
             }
+            // Melody's is its window, of all the tracks that have one.
+            Some(crate::melody::UNIT) => {
+                self.open_melody(sb);
+            }
             // A suite unit's face is the kit-drawn panel.
             Some(path) if crate::faces::suite_unit(path).is_some() => {
                 self.open_unit_face(sb);
@@ -35440,6 +35463,9 @@ fn matches_stock(d: &crate::arrangement::DeskSnap, shipped: &[(usize, &str)]) ->
     /// the one being worked in is parked and not put away, and a face that is
     /// up already comes to the front as it was left.
     fn open_unit_face(&mut self, sb: crate::desk_id::SeatBay) {
+        if self.open_melody(sb) {
+            return;
+        }
         if self.face_windows_allowed {
             if self.slot_face() == Some(sb) {
                 self.raise_dialog = true;
@@ -36729,6 +36755,7 @@ fn matches_stock(d: &crate::arrangement::DeskSnap, shipped: &[(usize, &str)]) ->
             || self.mixer_typing.is_some()
             || self.drumpad_num.is_some()
             || self.pad_name_typing.is_some()
+            || self.melody_typing()
     }
 
     // ── Keyboard reach (a11y) ──────────────────────────────────────────────
@@ -36854,6 +36881,14 @@ fn matches_stock(d: &crate::arrangement::DeskSnap, shipped: &[(usize, &str)]) ->
         }
     }
 
+    /// **Whether the canvas's own surfaces offer their controls to a screen
+    /// reader**: in reader mode, and not while Melody's panel covers them. A
+    /// stop on a control nobody can see is a press on it with Enter, and Tab
+    /// went round every one of them before it came to a note.
+    fn canvas_is_read(&self) -> bool {
+        self.reader_mode() && !self.melody_on_canvas()
+    }
+
     /// Lay this frame's nodes over a panel, and notice if one has focus.
     ///
     /// Called right after the panel paints, so the rects are the ones just
@@ -36867,7 +36902,7 @@ fn matches_stock(d: &crate::arrangement::DeskSnap, shipped: &[(usize, &str)]) ->
     ) {
         if let Some(node) = offer_nodes(
             ui,
-            self.reader_mode(),
+            self.canvas_is_read(),
             nodes,
             // The colour a held key wears — the app's own "this one is live"
             // accent, already a theme role in every palette. It is decoration
@@ -42330,6 +42365,11 @@ fn matches_stock(d: &crate::arrangement::DeskSnap, shipped: &[(usize, &str)]) ->
                         Some(dialogs::DRUMPAD_PATH) if strip != usize::MAX => self.open_drumpad_for(strip),
                         Some(dialogs::KEYS_PATH) if strip != usize::MAX => self.open_keys_picker(strip),
                         Some(dialogs::BUILTIN_PATH | dialogs::DRUMPAD_PATH | dialogs::KEYS_PATH) => {}
+                        // A Melody just seated opens its window, for the
+                        // reason a suite unit opens its face below.
+                        Some(crate::melody::UNIT) => {
+                            self.open_melody(sb);
+                        }
                         // A freshly picked suite unit opens its face at
                         // once: it loads instantly, so there is no window
                         // to wait for and no reason to make the hand knock
@@ -44400,6 +44440,8 @@ impl TangentApp {
         // frame**, before the keys below ask whether it is over the timeline
         // and before the timeline is drawn under it.
         self.settle_midi_editor_surface(&ctx);
+        // And Melody's, which over the canvas takes its keys here.
+        self.settle_melody_surface(&ctx);
 
         // **The Welcome card waits for the splash.** It is a separate OS
         // window and the splash is a layer inside this one, so the layer
@@ -44535,7 +44577,7 @@ impl TangentApp {
         // "tangent" into a track name and watched T open the about menu, G
         // resize the window and E raise the chord corrector, one letter at a
         // time. One `text_entry_active` answer gates every shortcut path.
-        if !self.dialog_blocks_keys(&ctx)
+        if !self.keys_are_elsewhere(&ctx)
             && self.menu_state.is_none()
             && self.input_menu.is_none()
             && self.swing_menu.is_none()
@@ -44604,6 +44646,11 @@ impl TangentApp {
                     self.midi_edit_owns(ctx.input(|i| i.pointer.hover_pos()));
                 if g_on_mixer {
                     // Swallowed whole: no band on screen, no toggle.
+                } else if self.melody_on_canvas() && !keys::is_every_surfaces(action) {
+                    // **Melody covers the surface this key is for.** S cut a
+                    // clip nobody could see. The panel has taken its own keys
+                    // already (`settle_melody_surface`), and what is let
+                    // through is the window's own switches and the transport.
                 } else if editor_focus && action == keys::KeyAction::ToggleFretboard {
                     self.settings.midi_snap = !self.settings.midi_snap;
                     self.save_settings();
@@ -45612,7 +45659,7 @@ impl TangentApp {
             // scrim would be pressed by Enter where the mouse cannot reach
             // it, and Tab would walk every strip before reaching the panel.
             // The panel offers its own nodes (`offer_met_to_keyboard`).
-            let on_desk = if !self.reader_mode() || self.met_menu.is_some() {
+            let on_desk = if !self.canvas_is_read() || self.met_menu.is_some() {
                 None
             } else {
                 let hits = crate::mixer_panel::Layout::new(rect, &view).targets();
@@ -45781,7 +45828,7 @@ impl TangentApp {
             // nodes once the view's borrow is done (below).
             let on_arr = if self.midi_edit_on_canvas()
                 || self.met_menu.is_some()
-                || !self.reader_mode()
+                || !self.canvas_is_read()
             {
                 None
             } else {
@@ -46002,7 +46049,7 @@ impl TangentApp {
         let musical = self.musical_nodes(&display, piano_rect, chord_rect_for_hit, fret_rect_for_hit);
         if let Some(node) = offer_nodes(
             ui,
-            self.reader_mode(),
+            self.canvas_is_read(),
             &musical,
             self.settings.white_key_active_color.to_color32(),
         ) {
@@ -46184,6 +46231,12 @@ impl TangentApp {
             recorder_rect_for_hit,
         );
         }
+        // **And Melody's, on whichever of the two it is, after the call
+        // above.** Over the canvas its dials and chips are widgets of this
+        // same layer, and that call lays one widget over the whole window:
+        // laid after them, it had every press on them, and the panel was
+        // drawn with controls that answered nothing.
+        self.draw_melody(&ctx, ui);
 
         // A fader being dragged. `hit_test` has no memory, so the app supplies
         // it: the probe's Y is pinned to where the grab started, which keeps a
@@ -47012,7 +47065,7 @@ impl TangentApp {
         // ctrl+A / M / V once; A is free again, and Cmd/Ctrl+A now opens the
         // selected track's automation lanes on the timeline, while the MIDI
         // editor keeps it for select-all.
-        if !self.dialog_blocks_keys(&ctx) && !self.text_entry_active() {
+        if !self.keys_are_elsewhere(&ctx) && !self.text_entry_active() {
             // **Ctrl+Z / Ctrl+Shift+Z — one line of time**, whatever view
             // wrote the moment (Cmd works too, for the muscle that has it).
             //
@@ -47180,7 +47233,7 @@ impl TangentApp {
         // `text_entry_active` is what stops "HHH" from sliding the card.
         let help = keys::help_progress(
             &ctx,
-            !self.dialog_blocks_keys(&ctx)
+            !self.keys_are_elsewhere(&ctx)
                 && self.menu_state.is_none()
                 && !self.text_entry_active()
                 // Not over an open HUMANIZE menu, which is modal: a card
@@ -47202,7 +47255,9 @@ impl TangentApp {
                 // **The card describes the surface you are on.** The keys a
                 // view steals say what they do THERE, and the gestures with
                 // no key at all get rows of their own.
-                if self.midi_edit_on_canvas() {
+                if self.melody_on_canvas() {
+                    keys::HelpView::Melody
+                } else if self.midi_edit_on_canvas() {
                     keys::HelpView::MidiEdit
                 } else if self.arrangement_open {
                     keys::HelpView::Arrange
@@ -96443,6 +96498,8 @@ mod lane_refs_tests {
         ("media_sel", Exempt("a media explorer row")),
         ("midi_edit", Exempt("the MIDI editor, open on a clip by its id")),
         ("midi_edit_seen", Exempt("the MIDI editor's clip by its id, its start and a mark of its notes")),
+        ("melody_heard", Exempt("what was heard in each clip, by the clip's id")),
+        ("melody_ui", Exempt("the Melody window: its track by its id, its notes by their clips' ids")),
         ("drumpad_sel", Exempt("a pad's key")),
         ("drumpad_down", Exempt("a pad's key")),
         ("drumpad_grab", Exempt("a pad knob in a hand")),
@@ -96470,9 +96527,7 @@ mod lane_refs_tests {
         ("view_committed", Exempt("the view, the feel and the view on show")),
         ("undo_hold", Exempt("a count of held batches")),
         ("clip_infos", Exempt("clip pictures, by clip id")),
-        ("melody_heard", Exempt("what the host heard in a clip, by clip id")),
         ("clip_marks", Exempt("attack marks, by clip id")),
-        ("melody_heard", Exempt("what Melody heard, by clip id")),
         ("file_request", Exempt("a file panel request")),
         ("browsed_file", Exempt("a browsed file")),
         ("browsed_dir", Exempt("a browsed folder")),
@@ -96732,6 +96787,12 @@ mod width_tests;
 #[cfg(test)]
 #[path = "app_bus_tests.rs"]
 mod bus_tests;
+
+/// The Melody window's place in the app: which surface it is on, what it is
+/// shown and what is done with what it asks for. The window is
+/// `melody_panel.rs`.
+#[path = "app_melody.rs"]
+mod app_melody;
 
 /// Two arrangement interactions through the app's own roads: a track routed
 /// into another by one road every gesture takes, and an audio clip allowed

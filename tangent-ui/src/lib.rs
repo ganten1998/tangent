@@ -53,6 +53,7 @@ pub mod host;
 pub mod icons;
 pub mod keys;
 pub mod melody;
+pub mod melody_panel;
 pub mod menu;
 pub mod midi_event;
 /// The app's important messages, said in the corner of the window rather than

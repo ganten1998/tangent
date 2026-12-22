@@ -382,12 +382,22 @@ pub enum HelpView {
     /// keys such a window has: the desk's others belong to the main window,
     /// which hears nothing while this one has the focus.
     MidiWindow,
+    /// The Melody window, on either of its surfaces: a window of its own, or
+    /// the panel over the canvas where there are no windows. The card is cut
+    /// to what it hears either way, as [`Self::MidiWindow`]'s is.
+    Melody,
 }
 
 impl HelpView {
     /// The MIDI editor, on either of its surfaces.
     fn is_midi_editor(self) -> bool {
         matches!(self, HelpView::MidiEdit | HelpView::MidiWindow)
+    }
+
+    /// A panel in a window of its own, which has its own keys and the few of
+    /// the desk's that such a window carries back to it.
+    fn is_window(self) -> bool {
+        matches!(self, HelpView::MidiWindow | HelpView::Melody)
     }
 }
 
@@ -435,6 +445,7 @@ fn on_card(view: HelpView, a: KeyAction) -> bool {
             HelpView::MidiWindow => {
                 matches!(a, K::ToggleFretboard | K::ToggleNotePreference | K::CycleTheme)
             }
+            HelpView::Melody => matches!(a, K::ToggleFretboard | K::CycleTheme),
         }
 }
 
@@ -459,6 +470,13 @@ fn is_general(a: KeyAction) -> bool {
     )
 }
 
+/// **Whether a binding is heard with a panel over the whole canvas**: the
+/// ones that mean the same on every surface, and the theme, which every
+/// window of its own carries too.
+pub fn is_every_surfaces(a: KeyAction) -> bool {
+    is_general(a) || a == KeyAction::CycleTheme
+}
+
 /// A section heading row: an empty key column, drawn bold by the card.
 fn heading(word: &'static str) -> (&'static str, &'static str) {
     ("", word)
@@ -468,7 +486,7 @@ fn card_rows(gates: Gates, view: HelpView) -> Vec<(&'static str, &'static str)> 
     // The theme is the piano's own row on the piano's card, and one of the
     // few keys of the desk's that a window of its own carries.
     let general =
-        |a: KeyAction| is_general(a) || (matches!(view, HelpView::MidiWindow) && a == KeyAction::CycleTheme);
+        |a: KeyAction| if view.is_window() { is_every_surfaces(a) } else { is_general(a) };
     let describe_on = |&(_, label, action, _): &(
         Key,
         &'static str,
@@ -495,6 +513,9 @@ fn card_rows(gates: Gates, view: HelpView) -> Vec<(&'static str, &'static str)> 
                 }
                 (HelpView::MidiEdit | HelpView::MidiWindow, KeyAction::ToggleFretboard) => {
                     "snap to grid (the editor's magnet)"
+                }
+                (HelpView::Melody, KeyAction::ToggleFretboard) => {
+                    "snap to grid (this window's magnet)"
                 }
                 (HelpView::MidiEdit | HelpView::MidiWindow, KeyAction::ToggleNotePreference) => {
                     "triplet grid on/off"
@@ -541,10 +562,11 @@ fn card_rows(gates: Gates, view: HelpView) -> Vec<(&'static str, &'static str)> 
                 }
                 // **A window of the editor's own carries the transport and
                 // the theme back to the desk and answers D itself**
-                // (`TangentApp::midi_editor_window_keys`); the rest of this
+                // (`TangentApp::midi_editor_window_keys`), and so does
+                // Melody's (`melody_panel::act_of`); the rest of this
                 // section is the main window's, and a card that offered it
                 // here would be offering keys this window does not have.
-                if matches!(view, HelpView::MidiWindow)
+                if view.is_window()
                     && !matches!(
                         a,
                         KeyAction::ToggleHelp
@@ -572,7 +594,7 @@ fn card_rows(gates: Gates, view: HelpView) -> Vec<(&'static str, &'static str)> 
     // in neither place meant the two most-pressed shortcuts in any editor
     // went undocumented on every surface.
     rows.push(("C-S", "save the project"));
-    if !matches!(view, HelpView::MidiWindow) {
+    if !view.is_window() {
         rows.push(("C-R", "record the arrangement - a take may be rolling"));
     }
     rows.push(("C-Z", "undo"));
@@ -582,6 +604,7 @@ fn card_rows(gates: Gates, view: HelpView) -> Vec<(&'static str, &'static str)> 
         HelpView::Mixer => "MIXER PANEL",
         HelpView::Arrange => "ARRANGE PANEL",
         HelpView::MidiEdit | HelpView::MidiWindow => "MIDI EDITOR PANEL",
+        HelpView::Melody => "MELODY",
     }));
     rows.extend(
         BINDINGS
@@ -767,6 +790,29 @@ fn card_rows(gates: Gates, view: HelpView) -> Vec<(&'static str, &'static str)> 
             ("A-WHL", "alt: move the viewport (the editor's own)"),
             ("C-WHL", "ctrl: walk the piano roll up and down"),
             ("CA-WHL", "ctrl+alt: grid finer or coarser"),
+        ]),
+        HelpView::Melody => rows.extend([
+            ("CLICK", "pick a note · another track's: that track comes to the front"),
+            ("S-CLK", "shift-click: add to the notes picked"),
+            ("BOX", "drag empty room: pick the notes inside"),
+            ("DRAG", "a note up or down: its pitch · sideways: its time · its ends: its length"),
+            ("A-DRG", "alt while dragging: no snap, wherever the hand is"),
+            ("2-CLK", "double-click a note: cut it there"),
+            ("R-CLK", "a note: its menu"),
+            ("ARROWS", "up / down: a step of the key, or a semitone · left / right: a grid step"),
+            ("S-U/D", "shift: the picked notes an octave up / down"),
+            ("A-U/D", "alt: the picked notes ten cents up / down"),
+            ("J", "join the picked notes, or a picked note with the next"),
+            ("DEL", "not a note: leave it as it was sung · again: a note after all"),
+            ("C-A", "pick every note of this track"),
+            ("-/=", "zoom out / in, in steps, around the playhead"),
+            ("W", "fit the clip"),
+            ("ESC", "let go of a drag · of the notes · again to close the window"),
+            ("WHEEL", "zoom at the playhead · sideways: move along"),
+            ("A-WHL", "alt: move along"),
+            ("S-WHL", "shift: more pitches, or fewer"),
+            ("C-WHL", "ctrl, or over the pitch names: up and down the pitches"),
+            ("CA-WHL", "ctrl+alt, or over the grid: finer or coarser"),
         ]),
     }
     rows
@@ -1085,6 +1131,13 @@ mod tests {
     /// about what it is: these tests read code as text, and a parser would
     /// be rigour spent where drift is cheap to catch textually.
     fn handler_body(name: &str) -> &'static str {
+        // Melody's one table of keys is a plain function of its panel.
+        if name == "act_of" {
+            let src = include_str!("melody_panel.rs");
+            let start = src.find("pub fn act_of(").expect("Melody's keys are gone");
+            let end = src[start..].find("\n}\n").expect("the end of its keys");
+            return &src[start..start + end];
+        }
         let start = APP_SRC
             .find(&format!("fn {name}("))
             .unwrap_or_else(|| panic!("{name} is gone; this test reads the wrong thing"));
@@ -1104,6 +1157,8 @@ mod tests {
             "ENTER" => vec!["Enter"],
             "S-H" => vec!["H"],
             "J" => vec!["J"],
+            "G" => vec!["G"],
+            "D" => vec!["D"],
             "Z" => vec!["Z"],
             "N" => vec!["N"],
             "O" => vec!["O"],
@@ -1254,6 +1309,7 @@ mod tests {
             (HelpView::Arrange, Some("arrangement_input")),
             (HelpView::MidiEdit, Some("midi_editor_input")),
             (HelpView::MidiWindow, Some("midi_editor_input")),
+            (HelpView::Melody, Some("act_of")),
         ] {
             let rows = card_rows(gates, view);
             // The GENERAL rows above the second heading are dispatched by
@@ -1329,6 +1385,7 @@ mod tests {
         for (name, views) in [
             ("arrangement_input", vec![HelpView::Arrange]),
             ("midi_editor_input", vec![HelpView::MidiEdit]),
+            ("act_of", vec![HelpView::Melody]),
             // `paint` serves every surface at once: the mixer's inline
             // block plus the shared view chords, so every card's labels
             // may vouch for it.
@@ -1380,6 +1437,7 @@ mod tests {
             HelpView::Arrange,
             HelpView::MidiEdit,
             HelpView::MidiWindow,
+            HelpView::Melody,
         ] {
             let rows = card_rows(gates, view);
             let mut seen: Vec<&str> = Vec::new();
@@ -1432,6 +1490,10 @@ mod tests {
         keys.sort_unstable();
         assert_eq!(keys, ["C-S", "C-S-Z", "C-Z", "D", "H", "Space", "T"], "the window's general keys");
         assert_eq!(panel, halves(HelpView::MidiEdit).1, "the editor is described differently in its window");
+        // Melody's window hears the same few of the desk's.
+        let mut melody: Vec<&str> = halves(HelpView::Melody).0.iter().map(|(l, _)| *l).collect();
+        melody.sort_unstable();
+        assert_eq!(melody, keys, "the Melody window's general keys");
         assert!(panel.iter().any(|(l, _)| *l == "WIN"), "the chip that opens the window is on no card");
     }
 

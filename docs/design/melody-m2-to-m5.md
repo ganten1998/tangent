@@ -231,3 +231,29 @@ the key; Alt free) or its time once the drag goes sideways first, edge drags
 set length, double-click slices at the pointer, `j` joins, Delete marks "not
 a note", arrows nudge, `g` toggles the snap, Space plays, undo and redo are
 the desk's. Every one of them is on the help card.
+
+*As built* (2026-12-21, `tangent-ui/src/melody_panel.rs` and
+`app_melody.rs`; `docs/ARRANGEMENT.md` describes it). Decided on the way:
+
+- **A window always, with no chip.** The MIDI editor has a place in the
+  canvas to go back to and this never had one, so WIN would choose between
+  one thing and nothing.
+- **A drag is worked out from where it began, every time**, never from its
+  own last step, so a note pushed against its neighbour gives back what it
+  took when the hand goes back.
+- **A group goes up by degrees of the key**, or by semitones without one,
+  not by the cents of the note under the hand: each stays as far off its own
+  degree as it was sung. A
+  note put somewhere with Alt is held there against PITCH
+  (`TARGET_LOCKED`); one put on a degree is let go again.
+- **The front edge puts the vowel on the grid**, not the consonant, and the
+  consonant goes with it at its own speed.
+- **A dial turned to the track's own value takes a note's override off**, so
+  the note follows the track again.
+- **`set_edits` writes what it is given.** It dropped rows with nothing
+  moved in them, and a cut that moves nothing was lost with them.
+  `melody::kept` decides now, against the analysis.
+- **An hour of notes** (about 5,800 of them) paints the few dozen in view
+  and no others, which a test counts. Two things go by the whole clip: its
+  entry is compared with the document once a frame (0.1 ms), and each move
+  of a drag plans it again (2 ms). A hand held still plans nothing.

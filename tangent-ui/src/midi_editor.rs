@@ -962,7 +962,7 @@ pub fn velocity_hue(loud: Color32, quiet: Color32, face: Color32, vel: u8) -> Co
 /// different ink for the express purpose of being seen, and letting an
 /// unselected mark that happens to sit in the same cell hide it would be the
 /// kind of silent-invisibility fault this app has learned to be afraid of.
-struct Coverage {
+pub(crate) struct Coverage {
     cols: usize,
     /// Four words a column: two of a hundred and twenty-eight rows,
     /// unselected then selected.
@@ -977,7 +977,7 @@ impl Coverage {
     /// **Claims the cell `x` falls in**, and says whether it was free. A
     /// caller draws when this is true and skips when it is false: the mark
     /// it would have drawn is within a point of the one already there.
-    fn claim(&mut self, x: f32, left: f32, row: usize, selected: bool) -> bool {
+    pub(crate) fn claim(&mut self, x: f32, left: f32, row: usize, selected: bool) -> bool {
         let c = ((x - left).max(0.0) as usize).min(self.cols - 1);
         let row = row & 127;
         let w = c * 4 + usize::from(selected) * 2 + row / 64;
@@ -995,7 +995,7 @@ impl Coverage {
 /// a walk over every one of them, paid every frame by exactly the parts that
 /// have the most and the least to gain — the arrangement learned that the
 /// expensive way. Columns are bounded by the screen; notes are not.
-fn coverage(w: f32, notes: usize) -> Option<Coverage> {
+pub(crate) fn coverage(w: f32, notes: usize) -> Option<Coverage> {
     #[cfg(test)]
     if !CULL.with(std::cell::Cell::get) {
         return None;
