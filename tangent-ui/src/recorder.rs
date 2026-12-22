@@ -2540,6 +2540,10 @@ pub enum RecorderRequest {
     /// live and the one below it is holding its last picture, which is the
     /// right answer for a needle nobody is looking at and much better than
     /// the alternative of a second tap nothing in the engine has.
+    ///
+    /// **And any number of plugins may be open beside each other** (the
+    /// app's parked faces, 2026-12-21), on the same rule: the tap is on the
+    /// face in hand, and the analyzer of one parked beside it falls to rest.
     SetInsertTap { bay: crate::desk_id::SeatBay, on: bool },
     // ── presets ─────────────────────────────────────────────────────────
     // The preset road's three requests, at the END because the enum is

@@ -2985,7 +2985,7 @@ mod tests {
     /// there would be no way back.
     ///
     /// Revert check, performed: with WIN's room left out of the navigator's
-    /// limit, WIN stood in the clip's name at 700 points wide.
+    /// limit, WIN stood in the clip's name at 560 points wide.
     #[test]
     fn every_strip_chip_fits_and_win_moves_no_other() {
         for w in [WINDOW_MIN.x, 600.0_f32, 660.0, 700.0, 740.0, 900.0, 1300.0, 2560.0] {

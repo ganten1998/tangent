@@ -52,6 +52,16 @@ Versions 1.x are the original Python/Qt app; 2.x is the Rust rewrite.
   name is left alone. From now on presets added in an update arrive in a
   folder you already have, which the Analog's could not do before.
 
+- **Several plugins open at once.** Tangent's own plugins each open in a
+  window of their own, and opening a second no longer closes the first, so
+  you can turn an equaliser and a compressor side by side. Every open window
+  goes on moving with its automation and its gain reduction; the analyzer
+  and the stereo scope draw for the window you are working in. Click a
+  plugin's slot again and its window comes to the front. A window closes
+  when its plugin is taken off, and an amp's pedal window stays with its
+  amp. In fullscreen and in screen-reader mode there is one at a time, as
+  before.
+
 - **A track is routed by dragging its routing button onto another track.**
   In the arrangement, press a track's routing button, drag, and let go over
   another track's row, on its header or out on its lane; in the mixer, drag
