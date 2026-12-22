@@ -1021,6 +1021,9 @@ pub(crate) struct MelodyHost {
     placed: HashSet<u64>,
     /// What the window was last told.
     told: HashMap<u64, Heard>,
+    /// The folder the song's files were last read beside: see
+    /// [`MelodyHost::settle_home`].
+    home: PathBuf,
 }
 
 /// **One reload's worth of questions**: what is reached, and what the answers
@@ -1102,6 +1105,7 @@ impl MelodyHost {
     /// and answer whether the clips have to be placed again. A desk with no
     /// Melody on it and nothing owed answers from two empty lists.
     pub fn tick(&mut self, app: &TangentApp, renders: &mut HashMap<StretchKey, Decoded>, now: Instant) -> bool {
+        self.settle_home(app);
         let mut owed = std::mem::take(&mut self.news);
         for done in self.crew.landed() {
             owed |= self.land(done, renders);
@@ -1129,6 +1133,35 @@ impl MelodyHost {
         }
         self.room = Room { seats, settings: settings.cloned(), beat: self.beat };
         true
+    }
+
+    /// **The song has moved house**: its first save, which takes the folder
+    /// along, or a Save As, which goes on in the copy. Every file has another
+    /// path and the same sound, so what was kept under the old one is kept
+    /// under the new: without it every tuned clip played as it was recorded
+    /// until it had been heard and rendered a second time. The decodes are new
+    /// ones, and the crew still reads each to be sure before anything is
+    /// rendered from it, as after a device that reopened.
+    ///
+    /// Another project is not this one moved, and [`MelodyHost::forget`] has
+    /// left nothing here to take along.
+    fn settle_home(&mut self, app: &TangentApp) {
+        let home = app.clip_doc().and_then(|d| d.parent().map(Path::to_path_buf)).unwrap_or_default();
+        if self.home == home {
+            return;
+        }
+        let old = std::mem::replace(&mut self.home, home);
+        if old.as_os_str().is_empty() || (self.ears.is_empty() && self.singers.is_empty()) {
+            return;
+        }
+        self.stop_listening();
+        let new = &self.home;
+        let moved = |path: &Path| path.strip_prefix(&old).map_or_else(|_| path.to_path_buf(), |rest| new.join(rest));
+        self.ears = std::mem::take(&mut self.ears).into_iter().map(|((path, range), ear)| ((moved(&path), range), ear)).collect();
+        for last in self.singers.values_mut().filter_map(|s| s.last.as_mut()) {
+            last.key.0 = moved(&last.key.0);
+            last.basis.path = moved(&last.basis.path);
+        }
     }
 
     /// Read the song's tempo and meter, and count a new beat when they moved.

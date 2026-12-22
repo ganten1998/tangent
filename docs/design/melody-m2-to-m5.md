@@ -196,6 +196,10 @@ of it is `tangent/src/melody_host.rs`; the desktop asks it per clip.
   sure, the last render is the render.
 - **Nothing kept by clip id outlives its document** (`MelodyHost::forget`): ids
   start at 1 in every one.
+- **A song that moves takes what was kept along** (`MelodyHost::settle_home`):
+  its first save moves the folder and a Save As goes on in the copy, so every
+  file has another path and the same sound. The last renders go on playing and
+  are the renders again once the crew has read the files in the new place.
 - **A hand still moving** is one with a button down in any window and an edit
   under 40 ms old. A key, an undo and a release render at once.
 - **An export at another rate** uses the desk's analysis and `at_rate`. A clip

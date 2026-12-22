@@ -1191,6 +1191,39 @@ fn a_device_that_reopens_at_the_same_rate_is_not_heard() {
     }
 }
 
+/// **A song's first save is not heard**: its folder is moved to where it was
+/// asked for, every file in it has another path, and a tuned clip goes on with
+/// the render it has, a stretched one too, which is seconds to make again. A
+/// clip whose file is outside the project keeps it where it is.
+///
+/// Undone (nothing taken along), the first frame in the new folder plays the
+/// take as recorded with an empty page.
+#[test]
+fn a_song_that_moves_house_keeps_its_renders() {
+    let mut desk = Desk::new("house", vec![on_take(0.0)]);
+    let id = desk.id();
+    desk.rest();
+    desk.edit(id, |e| assert!(e.shift(&[1], 100)));
+    let on = desk.rest().remove(&id).expect("the clip");
+    let notes = desk.host.told[&id].analysis.clone().expect("heard");
+    let made = desk.made();
+
+    let to = desk.dir.with_extension("saved");
+    let _ = std::fs::remove_dir_all(&to);
+    assert!(desk.app.save_project_first(&to), "the song was not saved");
+    let old = std::mem::replace(&mut desk.dir, to);
+    assert!(!old.exists(), "fixture: the folder was copied and not moved");
+    assert!(desk.source(&on_take(0.0)).0.starts_with(&desk.dir), "fixture: the files are read in the old place");
+    desk.decodes.retain(|path, _| path.starts_with(&desk.dir));
+
+    let first = desk.frame().remove(&id).expect("the clip");
+    assert!(Arc::ptr_eq(first.audio.audio(), on.audio.audio()), "it fell back to the take as recorded");
+    assert!(desk.host.told[&id].analysis.as_ref().is_some_and(|a| Arc::ptr_eq(a, &notes)), "the page went blank");
+    let then = desk.rest().remove(&id).expect("the clip");
+    assert!(then.settled && Arc::ptr_eq(then.audio.audio(), on.audio.audio()), "it was rendered again");
+    assert!(!desk.host.owes() && desk.made() == made);
+}
+
 /// **What stands in is never another take's**, however alike the two files
 /// are: one that shows is not stood in for at all, and one that hides between
 /// the samples that are compared is found out when the crew has read it, with

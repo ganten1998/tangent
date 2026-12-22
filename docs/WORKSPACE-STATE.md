@@ -53,8 +53,6 @@ try is in the last column.
 3. **Moving one note of a Melody clip that is also stretched** renders the
    whole file again: five seconds on a three minute take. The last render
    plays until it is done. It wants the stretch by region, as the pitch is.
-   The first save of an untitled project, by reading, makes its tuned clips
-   be listened to and rendered again under the new folder.
    What Melody hears has its own weak spots, known since the first milestone
    (`design/melody-m1-hears.md`): syllables under 100 ms are dropped, and a
    glide breaks into short notes.
