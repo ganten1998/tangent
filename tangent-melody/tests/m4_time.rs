@@ -200,6 +200,185 @@ fn t1_a_burst_is_played_once() {
     assert!(wrong.is_empty(), "{} of eighty ticks: {wrong:?}", wrong.len());
 }
 
+/// The plan's own road from the take to the render, laid over any sound at
+/// all: the places are found by `x` and what is read there is `probe`'s.
+fn through(x: &[f32], a: &Analysis, p: &Plan, probes: &[Vec<f32>]) -> Vec<Vec<f32>> {
+    let layout = Layout::new(&p.anchors, x.len(), a);
+    let paths: Vec<_> = layout.moves.iter().map(|m| (m.dst(), m.path(x, 1, a, &p.pitch))).collect();
+    let lay = |probe: &Vec<f32>| {
+        let mut out = vec![0.0f32; layout.frames];
+        for b in &layout.blocks {
+            b.lay(probe, 1, &mut out[b.dst..b.dst + b.len]);
+        }
+        for (dst, path) in &paths {
+            path.lay(probe, 1, &mut out[dst.clone()]);
+        }
+        out
+    };
+    probes.iter().map(lay).collect()
+}
+
+/// How many times each of `spans` of the take is heard in the render: 1 when
+/// all of it is played once, more when a crossing goes back over any of it,
+/// however softly it is faded. Told for the 8 ms of it that are furthest from
+/// once, so that one millisecond of a long consonant is not lost in the rest.
+/// `weight` says how much each frame of a span counts, from 0 to 1 along it.
+fn times_heard(x: &[f32], a: &Analysis, p: &Plan, spans: &[std::ops::Range<usize>], weight: &dyn Fn(usize, f32) -> f32) -> Vec<f64> {
+    let part = a.rate as usize / 125;
+    let parts: Vec<(usize, std::ops::Range<usize>)> = spans
+        .iter()
+        .enumerate()
+        .flat_map(|(i, s)| (0..s.len() / part).map(move |k| (i, s.start + k * part..if k + 1 == s.len() / part { s.end } else { s.start + (k + 1) * part })))
+        .collect();
+    let probes: Vec<Vec<f32>> = parts
+        .iter()
+        .map(|(i, s)| {
+            let mut probe = vec![0.0f32; x.len()];
+            for at in s.clone() {
+                probe[at] = weight(*i, (at - spans[*i].start) as f32 / spans[*i].len() as f32);
+            }
+            probe
+        })
+        .collect();
+    let mut times = vec![1.0f64; spans.len()];
+    for (((i, _), out), probe) in parts.iter().zip(through(x, a, p, &probes)).zip(&probes) {
+        let sum = |x: &[f32]| x.iter().map(|v| f64::from(*v)).sum::<f64>();
+        let heard = sum(&out) / sum(probe);
+        if (heard - 1.0).abs() > (times[*i] - 1.0).abs() {
+            times[*i] = heard;
+        }
+    }
+    times
+}
+
+/// **T1, a note begins once.** A plosive, a sibilant and a soft onset behind a
+/// rest, at both ends of the dial's reach and with the rest made longer and
+/// shorter by hand: from two milliseconds before the note to ten into its
+/// vowel, the take is heard exactly once. So is the attack of anything in a rest
+/// that no note was made of, a burst or a syllable too short to be a note,
+/// wherever in the rest it stands. Undone (a path let past its move's end), 35 of 480
+/// are not, a soft onset 1.31 times. Undone (no attack looked for), 6 are not,
+/// the syllable's.
+#[test]
+fn t1_an_attack_is_heard_once() {
+    let (mut all, mut wrong) = (0, Vec::new());
+    for rate in RATES {
+        let ms = rate as usize / 1000;
+        for low in [0.0f32, 1200.0] {
+            let spec = VoiceSpec::new(rate)
+                .note(SynthNote::new(5500.0 - low, 0.45))
+                .rest(0.16)
+                .note(SynthNote::new(5700.0 - low, 0.40).onset(Onset::Plosive))
+                .rest(0.13)
+                .note(SynthNote::new(6200.0 - low, 0.35).onset(Onset::Sibilant(0.09)))
+                .rest(0.21)
+                .note(SynthNote::new(6000.0 - low, 0.50))
+                .rest(0.15);
+            let (clean, t) = sing(&spec);
+            let a = t.to_analysis(rate);
+            let hand = |i: usize, by: i64| {
+                let mut e = ClipEdits::snapshot_from(&a);
+                assert!(e.move_notes(&[i], by * ms as i64));
+                planned(&a, Some(&e), None, 1.0)
+            };
+            let mut plans: Vec<(String, Plan)> = GRIDS.map(|g| (format!("grid {g}"), quantized(&a, 1.0, 0.0, g))).into();
+            plans.extend([(1, -50), (1, -21), (1, 33), (2, -40), (2, 47), (3, -70), (3, 25), (3, 90)].map(|(i, by)| (format!("note {i} by {by} ms"), hand(i, by))));
+            // Something no note was made of goes into the rest before the last
+            // note, a little further on for each plan: a burst by itself, or
+            // a short syllable, with a vowel as sharp as the burst behind it.
+            let rest = a.notes[2].end as usize;
+            let first = a.notes[1].start as usize;
+            let syllable: Vec<f32> = clean[first..first + 70 * ms].iter().enumerate().map(|(i, v)| v * ((70 * ms - i) as f32 / (10 * ms) as f32).min(1.0)).collect();
+            let burst: Vec<f32> = (0..8 * ms).map(|i| 0.15 * ((i as f32 * 12.9898).sin() * 43_758.547).fract() * (1.0 - i as f32 / (8 * ms) as f32)).collect();
+            for (k, (what, p)) in plans.iter().enumerate() {
+                for (extra, sound) in [("a burst in a rest", &burst), ("a syllable in a rest", &syllable)] {
+                    let at = rest + (20 + 11 * k) * ms;
+                    let mut x = clean.clone();
+                    for (v, s) in x[at..].iter_mut().zip(sound) {
+                        *v += s;
+                    }
+                    let mut spans: Vec<_> = a.notes[1..].iter().map(|n| n.start as usize - 2 * ms..n.vowel as usize + 10 * ms).collect();
+                    spans.push(at..at + 8 * ms);
+                    // Every frame of an onset counts the same. The other two die
+                    // away over all of their eight milliseconds, and the last
+                    // of that may be faded out: each frame counts by about the
+                    // energy it has.
+                    let weight = |i: usize, along: f32| if i == 3 { (-4.0 * along).exp() } else { 1.0 };
+                    for (i, times) in times_heard(&x, &a, p, &spans, &weight).into_iter().enumerate() {
+                        all += 1;
+                        if (times - 1.0).abs() > 0.02 {
+                            wrong.push(format!("{rate} Hz, {low} down, {what}: {} {times:.2} times", ["a plosive", "a sibilant", "a soft onset", extra][i]));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{} of {all}: {wrong:#?}", wrong.len());
+}
+
+/// **T1, the closures keep their step.** Where a loud voice is crossed over,
+/// the two sides are the same waveform: no crossing between places less than
+/// 0.6 alike, a period either side, within 25 dB of the note's own level, at any
+/// stop of the dial, with the vowels at half to twice their length, and with
+/// notes that run into each other. What the periods leave over is read off the
+/// take's speed instead, and by under a semitone wherever a note is held.
+/// Undone (any likeness will do), 4 crossings of 13,799 are not alike; the
+/// first build of this stage had 129. Undone (nothing taken of the rest behind
+/// a note), 2 are not.
+#[test]
+fn t1_a_loud_voice_is_crossed_between_like_places() {
+    let (mut all, mut broken, mut steep) = (0, Vec::new(), Vec::new());
+    for rate in RATES {
+        let ms = rate as usize / 1000;
+        for low in [0.0f32, 1200.0] {
+            let (x, t) = sing(&phrase(rate, low));
+            let a = t.to_analysis(rate);
+            let hop = t.hop_s * f64::from(rate);
+            let period = |at: f64| t.f0_cents.get((at / hop).round() as usize).filter(|c| c.is_finite()).map(|c| f64::from(rate) / tangent_melody::hz_of_cents(f64::from(*c)));
+            let level = |at: usize, half: usize| x[at.saturating_sub(half)..(at + half).min(x.len())].iter().map(|v| f64::from(*v).powi(2)).sum::<f64>() / (2 * half) as f64;
+            let dials = GRIDS.iter().flat_map(|g| DIAL.map(|d| (format!("grid {g}, dial {d}"), quantized(&a, d, 0.0, *g))));
+            for (what, p) in dials.chain(LONGER.map(|f| (format!("vowels {f} times as long"), stretched(&a, f)))) {
+                for m in &Layout::new(&p.anchors, x.len(), &a).moves {
+                    let path = m.path(&x, 1, &a, &[]);
+                    let from: Vec<f64> = (0..m.dst().len()).map(|i| path.from(i)).collect();
+                    let loud = a.notes.iter().filter(|n| (n.start as usize) < m.src().end + 20 * ms && n.end as usize + 20 * ms > m.src().start);
+                    let loud = loud.map(|n| level((n.vowel + n.end) as usize / 2, 20 * ms)).fold(0.0f64, f64::max);
+                    for (i, w) in from.windows(2).enumerate() {
+                        let (Some(one), Some(_)) = (period(w[0]), period(w[1])) else { continue };
+                        let half = one.round() as usize;
+                        let (u, v) = (w[0] as usize, w[1] as usize);
+                        if u.min(v) < half || u.max(v) + half > x.len() || level(u, half).max(level(v, half)) < 0.003 * loud {
+                            continue;
+                        }
+                        let by = w[1] - w[0] - 1.0;
+                        if by.abs() < 2.0 {
+                            if by.abs() > 0.06 && level(u, half) > 0.5 * loud {
+                                steep.push((what.clone(), rate, low, i / ms, 1731.0 * by));
+                            }
+                            continue;
+                        }
+                        all += 1;
+                        let (mut uv, mut uu, mut vv) = (0.0f64, 1e-12f64, 1e-12f64);
+                        for (r, s) in x[u - half..u + half].iter().zip(&x[v - half..v + half]) {
+                            let (r, s) = (f64::from(*r), f64::from(*s));
+                            (uv, uu, vv) = (uv + r * s, uu + r * r, vv + s * s);
+                        }
+                        // The waveforms alone: a note that dies away is no
+                        // less itself for being softer a period on.
+                        let alike = uv / (uu * vv).sqrt();
+                        if alike < 0.6 {
+                            broken.push(format!("{rate} Hz, {low} down, {what}: {alike:.2} alike, {:.2} periods, {} ms into {} becoming {}, {:.1} dB under", by / one, i / ms, m.src().len() / ms, from.len() / ms, 10.0 * (loud / level(u, half)).log10()));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    let (some, head) = (&broken[..broken.len().min(20)], &steep[..steep.len().min(3)]);
+    assert!(broken.is_empty() && steep.is_empty(), "{} of {all} crossings: {some:#?}; {} ms read off speed: {head:?}", broken.len(), steep.len() / 48);
+}
+
 /// A held note cut off at both its ends, and every kind of short move beside
 /// either cut: `each` hears the take, the path, its move and what it is.
 fn beside_a_cut(each: &mut dyn FnMut(&[f32], &Path, &Move, String)) {
@@ -216,7 +395,7 @@ fn beside_a_cut(each: &mut dyn FnMut(&[f32], &Path, &Move, String)) {
                         let late = [at(0, 0), at(end - ms(long), end - ms(long)), at(end, end + ms(*by))];
                         let early = [at(ms(tail), ms(tail)), at(ms(tail + long), ms(tail + long + by))];
                         for (which, anchors) in [("last", &late[..]), ("first", &early[..])] {
-                            for m in &Layout::new(anchors, x.len(), rate).moves {
+                            for m in &Layout::new(anchors, x.len(), &a).moves {
                                 let what = format!("{rate} Hz, {cents}, the {which} {long} ms by {by}, {tail} from the cut");
                                 each(&x, &m.path(&x, 1, &a, &[]), m, what);
                             }
@@ -343,7 +522,8 @@ fn pitch_errors(y: &[f32], t: &Truth) -> (Vec<f64>, usize) {
 
 /// **T2. Time moves no pitch**: with every vowel at half to twice its length
 /// the median error against what was sung is under 5 cents, and the 95th
-/// percentile under 20. Undone (all of it read faster or slower and nothing
+/// percentile under 20. Undone (nothing taken of the rest behind a note), the
+/// median of the low one is 6.3. Undone (all of it read faster or slower and nothing
 /// crossed), the 95th is 370. Undone (the last whole periods given up on where
 /// a move ends in a rest), a low note at half its length is 103 cents sharp from
 /// end to end.
@@ -479,7 +659,7 @@ fn t6_the_same_bits_from_any_order() {
         let p = quantized(&a, 1.0, 0.0, 0.125);
         let y = moved(&x, &a, &p);
         assert!(bits(&y) == bits(&moved(&x, &a, &p)));
-        let layout = Layout::new(&p.anchors, x.len(), rate);
+        let layout = Layout::new(&p.anchors, x.len(), &a);
         let mut z = vec![0.0f32; layout.frames];
         for b in layout.blocks.iter().rev() {
             b.lay(&x, 1, &mut z[b.dst..b.dst + b.len]);
@@ -569,7 +749,7 @@ fn any_list_of_anchors_renders() {
             d += if roll(4) == 0 { roll(long) } else { roll(long).min(20_000) };
         }
         let Some(y) = render(&x, 1, &a, &[], &anchors) else { continue };
-        let layout = Layout::new(&anchors, x.len(), 48_000);
+        let layout = Layout::new(&anchors, x.len(), &a);
         assert_eq!(y.len(), layout.frames);
         let mut laid: Vec<_> = layout.blocks.iter().map(|b| b.dst..b.dst + b.len).chain(layout.moves.iter().map(|m| m.dst())).collect();
         laid.sort_by_key(|r| r.start);
@@ -618,7 +798,7 @@ fn the_scorecard() {
                     let found = clicks::added(&x, &y, rate, &|n| along(&p.anchors, n as f64, true));
                     let stands = clicks::profile(&y, rate).iter().fold(0.0f64, |m, c| m.max(c.by));
                     let (e, lost) = pitch_errors(&y, &landed(&t, &p.anchors));
-                    let layout = Layout::new(&p.anchors, x.len(), rate);
+                    let layout = Layout::new(&p.anchors, x.len(), &a);
                     let costs: Vec<(usize, f64)> = layout.moves.iter().map(|m| m.path(&x, 1, &a, &[]).cost()).collect();
                     println!(
                         "{rate:>6} low {low:>4} {what}: {} clicks (the most anything stands out {stands:.1}), pitch {:.2} and {:.2} cents, {lost} hops lost, {} moves, {} crossings, most lean {:.0} cents",

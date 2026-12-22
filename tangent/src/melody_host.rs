@@ -313,7 +313,7 @@ impl Sung {
         // A voice the pitch stage gave up on is at the pitch it was sung at.
         let pitch: &[PitchRegion] = if Arc::ptr_eq(decoded, voice) { &[] } else { &plan.pitch };
         let (content, patches) = self.store(decoded);
-        let layout = time::Layout::new(&anchors, voice.frames(), rate);
+        let layout = time::Layout::new(&anchors, voice.frames(), &analysis);
         let mut samples = vec![0.0f32; layout.frames * STEREO];
         // Every copy and every move has a part of the render to itself.
         let mut parts: Vec<(Part<'_>, &mut [f32])> = Vec::with_capacity(layout.blocks.len() + layout.moves.len());
