@@ -528,7 +528,8 @@ fn lamp(painter: &Painter, at: Pos2, r: f32, lit: bool, ground: Color32) {
 
 /// **The pilot lamp is the bypass**: lit while the amp is in circuit, dark
 /// when it is not, and pressing it is the switch. The flag is the mixer's
-/// (`FaceAction::SetBypass`), so this is a second door onto one switch.
+/// (`FaceAction::SetBypass`), so this is a second door onto one switch. The
+/// pedals go with it (`TangentApp::out_of_circuit`), each switch as it was.
 fn pilot(
     ui: &mut egui::Ui,
     painter: &Painter,
@@ -563,9 +564,9 @@ fn pilot(
     resp.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::Checkbox, true, !bypassed, "amp in circuit"));
     face::focus_ring(painter, st, &resp, cell);
     resp.clone().on_hover_text(if bypassed {
-        "the amp is out of circuit - press to put it back"
+        "the amp is out of circuit, and its pedals with it - press to put them back"
     } else {
-        "take the amp out of circuit without unloading it"
+        "take the amp and its pedals out of circuit without unloading them"
     });
     resp.clicked().then_some(FaceAction::SetBypass { on: !bypassed })
 }
@@ -912,6 +913,8 @@ struct Tenant {
     whole: String,
     empty: bool,
     off: bool,
+    /// Its own switch is on and the amp's is not, so it is not heard either.
+    waits: bool,
 }
 
 impl Tenant {
@@ -928,6 +931,7 @@ impl Tenant {
             path: path.to_owned(),
             empty: label.is_empty(),
             off: !label.is_empty() && live.pedals_off[seat],
+            waits: !label.is_empty() && !live.pedals_off[seat] && live.bypassed,
         }
     }
 }
@@ -1150,15 +1154,26 @@ fn marks_of(path: &str) -> Vec<Vec<(f32, f32)>> {
     }
 }
 
+/// **A pedal's lamp**: lit, dark, or an ember for one that is on behind an
+/// amp that is out. The box is as quiet as a bypassed one, because neither is
+/// heard; the ember says which of them come back with the amp.
+fn pedal_lamp(painter: &Painter, t: &Tenant, at: Pos2, r: f32, ground: Color32) {
+    lamp(painter, at, r, !t.off && !t.waits, ground);
+    if t.waits {
+        painter.circle_filled(at, r * 0.40, face::lerp(LAMP_OUT, LAMP_LIT, 0.70));
+    }
+}
+
 /// One pedal, or the chip it is when the floor cannot hold a pedal.
 fn pedal(painter: &Painter, st: &FaceStyle, t: &Tenant, at: Rect, chip: bool, lit: bool) {
-    let s = pedal_surface(st, hue_of(&t.path), t.off);
-    let edge = if lit { st.s.ink } else { face::lerp(s.bg, st.s.ink, if t.off { 0.35 } else { 0.55 }) };
+    let quiet = t.off || t.waits;
+    let s = pedal_surface(st, hue_of(&t.path), quiet);
+    let edge = if lit { st.s.ink } else { face::lerp(s.bg, st.s.ink, if quiet { 0.35 } else { 0.55 }) };
     painter.rect_filled(at, 5.0, s.bg);
     painter.rect_stroke(at, 5.0, Stroke::new(1.0_f32, edge), StrokeKind::Inside);
-    let ink = if t.off { s.faint } else { s.ink };
+    let ink = if quiet { s.faint } else { s.ink };
     if chip {
-        lamp(painter, Pos2::new(at.left() + 9.0, at.center().y), 3.4, !t.off, s.bg);
+        pedal_lamp(painter, t, Pos2::new(at.left() + 9.0, at.center().y), 3.4, s.bg);
         let font = FontId::new(9.0, fonts::courier_bold());
         let said = crate::drumpad_panel::cut_text(painter, (at.width() - 20.0).max(0.0), &t.word, &font);
         painter.text(Pos2::new(at.left() + 16.0, at.center().y), Align2::LEFT_CENTER, said, font, ink);
@@ -1168,7 +1183,7 @@ fn pedal(painter: &Painter, st: &FaceStyle, t: &Tenant, at: Rect, chip: bool, li
     // Everything on the box grows with the box, so a big window has big
     // pedals and not the same ones with more paint round them.
     let k = (at.height() / PEDAL_H).clamp(0.85, 1.3);
-    lamp(painter, Pos2::new(at.center().x, at.top() + 11.0 * k), 4.2 * k, !t.off, s.bg);
+    pedal_lamp(painter, t, Pos2::new(at.center().x, at.top() + 11.0 * k), 4.2 * k, s.bg);
     let room = at.width() - 8.0;
     let size = face::fitted_pt(painter, room, &t.word, face::NAME_PT * k.max(1.0), fonts::courier_bold()).max(9.0);
     let font = FontId::new(size, fonts::courier_bold());
@@ -1216,7 +1231,13 @@ fn pedal_asks(
 ) -> Option<FaceAction> {
     let mut out = None;
     let n = pedal + 1;
-    let stands = if t.off { "bypassed" } else { "on" };
+    let stands = if t.off {
+        "bypassed"
+    } else if t.waits {
+        "on, but the amp is bypassed"
+    } else {
+        "on"
+    };
     resp.widget_info(|| {
         let said = if t.empty { format!("pedal {n}, empty") } else { format!("pedal {n}, {}, {stands}", t.whole) };
         egui::WidgetInfo::labeled(egui::WidgetType::Button, true, said)
@@ -1228,6 +1249,12 @@ fn pedal_asks(
         format!(
             "pedal {n}: {} - BYPASSED. click to open; the footswitch or a shift-click puts it back in circuit; \
              alt-click removes it; drag to move it",
+            t.whole
+        )
+    } else if t.waits {
+        format!(
+            "pedal {n}: {} - on, but NOT HEARD while the amp is bypassed. click to open; the footswitch or a \
+             shift-click bypasses it; alt-click removes it; drag to move it",
             t.whole
         )
     } else {
@@ -2103,6 +2130,13 @@ mod tests {
     }
 
     /// Every word the last frame painted, and where.
+    fn each_shape(s: &Shape, f: &mut impl FnMut(&Shape)) {
+        match s {
+            Shape::Vec(v) => v.iter().for_each(|s| each_shape(s, f)),
+            s => f(s),
+        }
+    }
+
     fn words_of(hand: &Hand) -> Vec<(String, Rect)> {
         fn walk(s: &Shape, into: &mut Vec<(String, Rect)>) {
             match s {
@@ -2253,6 +2287,63 @@ mod tests {
             let word = if off { "bypassed" } else { "on" };
             assert!(words_of(&hand).iter().any(|(w, _)| w == word), "the lamp does not say {word:?}");
         }
+    }
+
+    /// **A board behind a bypassed amp looks out of circuit, and says which
+    /// pedals are waiting**: every box as quiet as a bypassed one, because
+    /// none is heard, and an ember in the lamp of the ones that come back
+    /// with the amp. The one that is off has no ember, and a reader is told
+    /// the same.
+    ///
+    /// Revert check, performed: with `waits` never set the comp keeps its
+    /// lit ground behind a dark amp.
+    #[test]
+    fn a_board_behind_a_bypassed_amp_is_quiet_and_says_which_pedals_wait() {
+        let st = style_of(&crate::settings::Settings::default());
+        let look = |amp_off: bool, word: &str| {
+            let mut live = an_amp(ID_CEILING);
+            live.pedals_off = [false, true, false, false, false, false, false];
+            live.bypassed = amp_off;
+            let words = chip_looks(&mut live, &st, 700.0);
+            words.into_iter().find(|(s, _)| s == word).unwrap_or_else(|| panic!("no {word:?} on the board")).1
+        };
+        let word = |n: usize| pedal_name(crate::recorder::AMP_DEFAULT_BOARD[n]).to_uppercase();
+        let (first, second) = (word(0), word(1));
+        let (lit, waits) = (look(false, &first), look(true, &first));
+        assert_ne!(waits.ground, lit.ground, "a pedal nobody hears stands lit behind a bypassed amp");
+        assert_ne!(waits.ink, lit.ink);
+        assert_eq!(look(true, &second), look(false, &second), "a bypassed pedal changed with the amp");
+        let got = crate::recorder_panel::contrast_ratio(waits.ink, waits.ground);
+        assert!(got >= 3.0, "a waiting pedal's word is {got:.2}:1 on its box");
+
+        // The lamps, by the colour in the middle of each.
+        let ember = face::lerp(LAMP_OUT, LAMP_LIT, 0.70);
+        let embers = |amp_off: bool, off: [bool; AMP_PEDALS]| {
+            let mut live = an_amp(ID_CEILING);
+            (live.bypassed, live.pedals_off) = (amp_off, off);
+            let hand = Hand::on(live);
+            let floor = hand.layout().floor;
+            let out = hand.out.as_ref().expect("a frame ran");
+            let mut lamps = 0;
+            for cs in &out.shapes {
+                each_shape(&cs.shape, &mut |s| {
+                    if let Shape::Circle(c) = s {
+                        lamps += usize::from(c.fill == ember && floor.contains(c.center));
+                    }
+                });
+            }
+            lamps
+        };
+        let mixed = [false, true, false, false, true, false, false];
+        assert_eq!((embers(true, mixed), embers(false, mixed)), (5, 0), "the embers are not the pedals that wait");
+
+        let mut live = an_amp(ID_CEILING);
+        (live.bypassed, live.pedals_off) = (true, mixed);
+        let mut hand = Hand::on(live);
+        let said = hand.tab_to("pedal 1,").expect("the focus never reached the first pedal");
+        assert!(said.ends_with("on, but the amp is bypassed"), "{said}");
+        let said = hand.tab_to("pedal 2,").expect("the focus never reached the second pedal");
+        assert!(said.ends_with(", bypassed"), "{said}");
     }
 
     /// **A pedal dragged along the board asks to change places with the one

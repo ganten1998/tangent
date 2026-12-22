@@ -9558,7 +9558,7 @@ impl DesktopApp {
             let Some(live) = hw_live(&self.app, e, at.0, at.1) else {
                 continue;
             };
-            if !self.app.bay_bypassed(sb) {
+            if !self.app.out_of_circuit().contains(&sb) {
                 slips = slips.saturating_add(live.slips);
                 if !live.connected && down.is_none() {
                     down = Some(live.status.clone());

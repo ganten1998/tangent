@@ -177,6 +177,14 @@ Versions 1.x are the original Python/Qt app; 2.x is the Rust rewrite.
 
 ### Fixed
 
+- **Bypassing Tangent Amp bypasses its pedals.** The pedals in front of the
+  amp went on sounding with the amp switched off: only the amp itself was
+  taken out. Now the whole of it goes, wherever you hear it: playing through
+  it, a clip, a folder, an export, a freeze. Each pedal keeps its own switch,
+  so the ones that were on are on again when the amp is, and their lamps
+  show an ember while they wait. If a track has two amps, the pedals go out
+  when both are off. And the switch no longer clicks: the amp itself was cut
+  in and out mid-note, where its pedals already faded.
 - **The reed pianos' Reed knob does something.** On Reed 200 and Reed Amp it
   could be turned from end to end and hardly be heard. Turned down, the note
   is now round and hollow, close to a bare fundamental; turned up, you hear

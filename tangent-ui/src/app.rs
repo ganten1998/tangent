@@ -15694,7 +15694,7 @@ fn matches_stock(d: &crate::arrangement::DeskSnap, shipped: &[(usize, &str)]) ->
     /// **Every clip a live Melody reaches**, with its track: what
     /// the host listens to and renders. See [`crate::melody::reached`].
     pub fn melody_reached(&self) -> Vec<(&crate::arrangement::ArrClip, crate::desk_id::TrackId)> {
-        crate::melody::reached(&self.arrangement, self.plugins(), self.bypass(), |lane| self.track_at(lane))
+        crate::melody::reached(&self.arrangement, self.plugins(), &self.out_of_circuit(), |lane| self.track_at(lane))
     }
 
     /// **What one clip sounds like now**, over what the host heard in it: the
@@ -38580,9 +38580,49 @@ fn matches_stock(d: &crate::arrangement::DeskSnap, shipped: &[(usize, &str)]) ->
         &self.settings.plugins
     }
 
-    /// **Every bypassed bay**, by identity (C11): what the host publishes.
+    /// **Every bypassed bay**, by identity (C11): the switches as they are
+    /// set. What the signal really goes past is [`Self::out_of_circuit`].
     pub fn bypass(&self) -> &std::collections::BTreeSet<crate::desk_id::SeatBay> {
         &self.settings.bypass
+    }
+
+    /// **Every bay the signal goes past**: what the host publishes.
+    ///
+    /// The bypassed ones, and the pedals in front of an amp that is
+    /// bypassed. The board is part of the amp, not a second thing beside it:
+    /// it is drawn in the amp's window and it runs because a bay holds the
+    /// amp, so a hand that takes the amp out has taken all of it out. The
+    /// engine arms the board by what is SEATED, whatever its switch says, and
+    /// goes on doing so, which keeps the pedals' delay in the graph; what
+    /// tells it they are out is this list.
+    ///
+    /// A track with two amps has one board, and it stands down when both
+    /// are out. A track that is no folder has its second rack kept and not
+    /// run, so an amp left there arms nothing and is not asked (the engine's
+    /// `lane_board_arms`, the same rule). **No switch is moved here**: a
+    /// pedal that was on is on again with its amp, and one that was off is
+    /// still off.
+    pub fn out_of_circuit(&self) -> std::borrow::Cow<'_, std::collections::BTreeSet<crate::desk_id::SeatBay>> {
+        let mut boards = std::collections::BTreeMap::new();
+        for (sb, _) in self.settings.plugins.iter().filter(|(_, p)| p.as_str() == crate::faces_amp::AMP_PATH) {
+            let runs = |owner: &crate::desk_id::Node| {
+                sb.seat.rack == crate::desk_id::Rack::Chain(0)
+                    || owner.track().and_then(|id| self.row_of(id)).is_some_and(|row| self.is_folder(row))
+            };
+            if let Some(owner) = pedal_board_of(*sb).filter(runs) {
+                *boards.entry(owner).or_insert(true) &= self.bay_bypassed(*sb);
+            }
+        }
+        boards.retain(|_, out| *out);
+        if boards.is_empty() {
+            return std::borrow::Cow::Borrowed(&self.settings.bypass);
+        }
+        let pedals = self
+            .settings
+            .plugins
+            .keys()
+            .filter(|sb| matches!(sb.seat.rack, crate::desk_id::Rack::Pedal(_)) && boards.contains_key(&sb.seat.node));
+        std::borrow::Cow::Owned(self.settings.bypass.iter().chain(pedals).copied().collect())
     }
 
     /// Put an effect in one, or take one out.

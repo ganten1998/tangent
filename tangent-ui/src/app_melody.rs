@@ -142,7 +142,7 @@ impl TangentApp {
     /// The parts of the song that have to be put together for the window. The
     /// rest it borrows.
     fn melody_song(&self) -> MelodySong {
-        let live = melody::live(self.plugins(), self.bypass());
+        let live = melody::live(self.plugins(), &self.out_of_circuit());
         let seated: std::collections::BTreeSet<TrackId> = self
             .plugins()
             .iter()

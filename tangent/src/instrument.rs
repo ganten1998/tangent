@@ -12941,8 +12941,9 @@ fn run_rack(
         // after it is taken out, faded into what it was handed, and comes in
         // the same way; at rest either way it is the wire, or the unit, to
         // the bit. A unit that keeps its delay has its own dry line and its
-        // own arm below, and a hosted plugin's block is not run past the
-        // moment it was switched out.
+        // own arm below, and of those the amp is crossed over too, to that
+        // line (`BuiltinUnit::crosses`); a hosted plugin's block is not run
+        // past the moment it was switched out.
         let to = if shared
             .seat_cell(SeatKind::Bypass, seat * INSERTS + bay)
             .is_some_and(|c| c.load(Ordering::Relaxed) != 0)
@@ -12951,7 +12952,7 @@ fn run_rack(
         } else {
             1.0
         };
-        let fades = !p.voice && matches!(&p.backend, Backend::Builtin(u) if !u.keeps_its_delay_when_bypassed());
+        let fades = !p.voice && matches!(&p.backend, Backend::Builtin(u) if u.crosses());
         let from = if fades { rack.wet[bay].unwrap_or(to) } else { to };
         let wet_at = |f: usize| {
             let gone = f as f32 / SWITCH_FRAMES;
@@ -13114,9 +13115,19 @@ fn run_rack(
             let mut arrived = [[0.0f32; MAX_BLOCK as usize]; TAP_CHANNELS];
             let moving = from != to;
             if moving {
-                for (keep, ch) in arrived.iter_mut().zip(planar.iter_mut()) {
-                    for (f, (k, x)) in keep.iter_mut().zip(ch[..frames].iter_mut()).enumerate() {
-                        *k = *x;
+                // As late as the unit's bypass will play it, for one that
+                // keeps a delay.
+                let late = match &mut p.backend {
+                    Backend::Builtin(u) => u.dry_side(planar, frames, out),
+                    _ => false,
+                };
+                for (c, (keep, ch)) in arrived.iter_mut().zip(planar.iter_mut()).enumerate() {
+                    if let Some(dry) = out.get(c).filter(|_| late) {
+                        keep[..frames].copy_from_slice(&dry[..frames]);
+                    } else {
+                        keep[..frames].copy_from_slice(&ch[..frames]);
+                    }
+                    for (f, x) in ch[..frames].iter_mut().enumerate() {
                         *x *= switch_gains(wet_at(f + 1)).0;
                     }
                 }
@@ -13269,7 +13280,7 @@ fn run_rack(
         // tape: seven microseconds at 48 kHz, twenty-five at 192.
         if to < from && wet_at(frames) == to {
             if let Backend::Builtin(u) = &mut p.backend {
-                u.clear();
+                u.leave();
             }
         }
         // **And the dry stem, for a voice only**, taken from `planar` for the
