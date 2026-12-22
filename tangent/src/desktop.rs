@@ -36189,9 +36189,9 @@ mod tests {").expect("the tests module")];
     /// longest callback and gap since the last report. A stream that has not
     /// timed a block claims nothing. The block here is the shape of the
     /// isolated dropouts of December 2026: 6.6 ms in the render, 540 us of it
-    /// on a processor. Revert check: with the old arm back, which judged the
-    /// render by its worst block since the stream opened, the first
-    /// `ends_with` finds no verdict.
+    /// on a processor. Revert check: with the line judging the render by its
+    /// worst block since the stream opened, as it did, the first `contains`
+    /// finds no late block.
     #[test]
     fn a_dropouts_line_says_what_the_render_did() {
         use crate::blockwatch::{Block, LateBlock, Processor, Report, SlowBay, Split};
@@ -36264,6 +36264,26 @@ mod tests {").expect("the tests module")];
         let whole = include_str!("desktop.rs");
         let src = &whole[..whole.find("mod tests {").expect("this module")];
         assert_eq!(src.matches("dropouts_of_the_render(").count(), 2, "the helper and its one caller");
+    }
+
+    /// **What the window thread does for long is marked where it does it**: a
+    /// late block can only name what it was told of. Every state asked of a
+    /// plugin here goes through `saving_state`, which also times it, and each
+    /// of the other things worth naming raises its mark. Revert check: with
+    /// one save asked for bare, it is the one named.
+    #[test]
+    fn the_window_threads_long_jobs_are_marked() {
+        let whole = include_str!("desktop.rs");
+        let src = &whole[..whole.find("mod tests {").expect("this module")];
+        for (at, _) in src.match_indices(".save_insert_state_at(") {
+            let from = src[..at].rmatch_indices('\n').nth(3).map_or(0, |(i, _)| i);
+            let line = src[..at].matches('\n').count() + 1;
+            assert!(src[from..at].contains("blockwatch::saving_state("), "line {line} asks a plugin for its state unmarked");
+        }
+        for (what, sites) in [("DrawingAFrame", 1), ("LoadingAPlugin", 2), ("SavingTheProject", 1), ("OpeningTheEngine", 1), ("ShowingAFilePanel", 1)] {
+            let raised = src.matches(&format!("blockwatch::doing(crate::blockwatch::Doing::{what})")).count();
+            assert_eq!(raised, sites, "marks raised for {what}");
+        }
     }
 
     /// **The overload watch is armed where an engine is BORN, not where one

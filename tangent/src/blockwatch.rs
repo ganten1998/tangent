@@ -530,11 +530,15 @@ pub fn saving_state<T>(who: impl FnOnce() -> String, save: impl FnOnce() -> T) -
         let _mark = doing(Doing::SavingAPluginsState);
         save()
     };
-    let took = ns_of(ticks().saturating_sub(from));
-    if took > SLOW_SAVE_NS {
-        log::info!("plugin state: {} took {} ms to give it", who(), took / 1_000_000);
+    if let Some(slow) = slow_save(who, ns_of(ticks().saturating_sub(from))) {
+        log::info!("{slow}");
     }
     out
+}
+
+/// What the log says of a save that took `took_ns`: nothing of a quick one.
+fn slow_save(who: impl FnOnce() -> String, took_ns: u64) -> Option<String> {
+    (took_ns > SLOW_SAVE_NS).then(|| format!("plugin state: {} took {} ms to give it", who(), took_ns / 1_000_000))
 }
 
 // ───────────────────────────────────────────────────────────────────────────
@@ -1399,7 +1403,8 @@ mod tests {
     }
 
     /// The best lead of the last few seconds is what on time looks like: a
-    /// device whose stamps settle later is not late for ever after.
+    /// device whose stamps settle later is not late for ever after. Revert
+    /// check: with the windows never turned over the last block is 2,200 late.
     #[test]
     fn how_late_is_measured_against_the_last_few_seconds() {
         let mut lead = Lead::NONE;
@@ -1455,7 +1460,8 @@ mod tests {
 
     /// **The slowest bay is one word**, so that lanes run on several threads
     /// can race for it: the longest wins whichever its number is, a quick bay
-    /// leaves nothing, and one that ran on another thread says so.
+    /// leaves nothing, and one that ran on another thread says so. Revert
+    /// check: with the last bay stored over the longest, bay 3 is the slowest.
     #[test]
     fn the_slowest_bay_is_the_slowest_whoever_ran_it() {
         let shared = BlockWatch::default();
@@ -1539,10 +1545,21 @@ mod tests {
         }
     }
 
+    /// **A plugin slow to give its state is named with its seat**, and a quick
+    /// one is not, nor is its name even made. Revert check: with the limit not
+    /// asked the quick save asks for its name.
+    #[test]
+    fn a_slow_save_is_named_with_its_seat() {
+        assert_eq!(slow_save(|| unreachable!("a quick save asked for its name"), 19_000_000), None);
+        let said = slow_save(|| "a unit in Lane(3) rack 0 bay 2".to_owned(), 23_400_000).expect("23 ms is slow");
+        assert_eq!(said, "plugin state: a unit in Lane(3) rack 0 bay 2 took 23 ms to give it");
+    }
+
     /// **The thread's time is split the right way round**: a loop is our own
     /// time and a long read of zeroes is the kernel's, and neither is more
-    /// than the time that passed. Revert check: with the two fields swapped in
-    /// `mac::selfcounts` both halves fail.
+    /// than the time that passed. Revert checks: with the two fields swapped in
+    /// `mac::selfcounts` the loop is the kernel's, and with the kernel's left
+    /// at nought the read is ours.
     #[cfg(target_os = "macos")]
     #[test]
     fn a_loop_is_our_time_and_a_read_is_the_kernels() {
@@ -1568,7 +1585,9 @@ mod tests {
 
     /// **The machine is read, and a dropout is compared with a reading from
     /// before it.** The baseline taken after the dropout is passed over for
-    /// the one before. The faults are the app's, and the line says so.
+    /// the one before. The faults are the app's, and the line says so. Revert
+    /// check: with the newest baseline taken whenever it was read, the first
+    /// comparison is with 20.
     #[test]
     fn the_machine_is_compared_with_a_reading_from_before_the_dropout() {
         let m = Machine::read();
@@ -1636,7 +1655,8 @@ mod tests {
     }
 
     /// Several blocks carry a verdict each and the line ends with them all,
-    /// each once.
+    /// each once. Revert check: with a verdict already said not looked for,
+    /// the line ends with our own work twice.
     #[test]
     fn a_line_of_several_blocks_ends_with_every_verdict_once() {
         let mut waited = late(6_660, on(410, 130));
