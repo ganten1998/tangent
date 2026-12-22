@@ -19101,16 +19101,26 @@ fn preset_shown_name(path: &std::path::Path, name: &str) -> String {
     }
 }
 
-/// **Every preset of `unit`'s in `dir`, in the order its menu has them**: by
-/// the name of the file, and the one a fresh unit opens on over all of them,
-/// whatever it is called by now (`factory::START_LINE`).
+/// **Every preset of `unit`'s in `dir` with the category it is in, in the
+/// order its menu has them**: the one a fresh unit opens on over all of them,
+/// whatever it is called by now (`factory::START_LINE`), then category by
+/// category (`factory::Shelf`), and within one by the name of the file.
 #[cfg(feature = "recorder")]
-fn presets_in(dir: &std::path::Path, unit: &str) -> Vec<(std::path::PathBuf, tangent_ui::preset::Preset)> {
+fn presets_in(
+    dir: &std::path::Path,
+    unit: &str,
+) -> Vec<(std::path::PathBuf, tangent_ui::preset::Preset, String)> {
+    let shelf = crate::factory::Shelf::of(unit);
     let mut all: Vec<_> = preset_files_in(dir)
         .into_iter()
-        .filter_map(|path| preset_file(&path).filter(|p| p.unit == unit).map(|p| (path, p)))
+        .filter_map(|path| {
+            let p = preset_file(&path).filter(|p| p.unit == unit)?;
+            let category = shelf.category(&path, &p);
+            Some((path, p, category))
+        })
         .collect();
-    all.sort_by_key(|(_, p)| p.extra.get(crate::factory::START_LINE) != Some(&true.into()));
+    let start = |p: &tangent_ui::preset::Preset| p.extra.get(crate::factory::START_LINE) == Some(&true.into());
+    all.sort_by_cached_key(|(_, p, category)| (!start(p), shelf.place(category)));
     all
 }
 
@@ -19151,7 +19161,7 @@ pub(crate) fn preset_sounds_in(
 ) -> tangent_ui::ports::PresetSounds {
     tangent_ui::ports::PresetSounds {
         start: crate::factory::start(unit).map(|p| preset_as_loaded(unit, std::path::Path::new(""), &p, here).0),
-        saved: presets_in(dir, unit).iter().map(|(path, p)| preset_as_loaded(unit, path, p, here).0).collect(),
+        saved: presets_in(dir, unit).iter().map(|(path, p, _)| preset_as_loaded(unit, path, p, here).0).collect(),
     }
 }
 
@@ -19168,10 +19178,11 @@ pub(crate) fn preset_sounds_in(
 pub(crate) fn preset_rows_in(dir: &std::path::Path, unit: &str) -> Vec<tangent_ui::ports::PresetRow> {
     presets_in(dir, unit)
         .into_iter()
-        .map(|(path, p)| tangent_ui::ports::PresetRow {
+        .map(|(path, p, category)| tangent_ui::ports::PresetRow {
             name: preset_shown_name(&path, &p.name),
             path: path.to_string_lossy().into_owned(),
             about: preset_about(&p),
+            category,
         })
         .collect()
 }
@@ -19224,6 +19235,12 @@ fn preset_file_for(dir: &std::path::Path, unit: &str, name: &str) -> std::path::
 /// the way, and the file is the one [`preset_file_for`] names. Answers the
 /// file written, or what the disk said when it said no, for the save to
 /// put in front of the person who pressed it.
+///
+/// **A preset saved over goes on being what it was in the menu**: the file's
+/// category and its line about itself are the new one's too, unless that says
+/// its own. That it came from the build, and that a fresh unit opens on it,
+/// are not true of it any more and are not carried. A new name has no
+/// category, which puts it with the user's own.
 #[cfg(feature = "recorder")]
 fn write_unit_preset(
     dir: &std::path::Path,
@@ -19232,8 +19249,15 @@ fn write_unit_preset(
     std::fs::create_dir_all(dir)?;
     let path = preset_file_for(dir, &preset.unit, &preset.name);
     let tmp = path.with_extension("tangentpreset.tmp");
+    let mut whole = preset.clone();
+    let had = preset_file(&path).map(|p| p.extra).unwrap_or_default();
+    for line in [tangent_ui::preset::CATEGORY_LINE, "about"] {
+        if let Some(said) = had.get(line).filter(|_| !whole.extra.contains_key(line)) {
+            whole.extra.insert(line.to_owned(), said.clone());
+        }
+    }
     // A refused write or rename takes its `.tmp` with it: no crash left it.
-    let written = std::fs::write(&tmp, preset.to_json()).and_then(|()| std::fs::rename(&tmp, &path));
+    let written = std::fs::write(&tmp, whole.to_json()).and_then(|()| std::fs::rename(&tmp, &path));
     if let Err(e) = written {
         let _ = std::fs::remove_file(&tmp);
         return Err(e);
@@ -28759,7 +28783,7 @@ mod tests {
             vec![tangent_ui::ports::PresetRow {
                 name: "Warm Throb".to_owned(),
                 path: path.to_string_lossy().into_owned(),
-                about: String::new(),
+                ..Default::default()
             }],
             "the sound's list is not its one preset"
         );
@@ -28888,6 +28912,53 @@ mod tests {
         assert_eq!(said(Some("deep and wide")), "deep and wide");
         assert_eq!(said(Some("  deep\tand\u{7} wide\nand a second line")), "deep and wide");
         assert_eq!(said(Some(&"long ".repeat(400))).chars().count(), 160);
+        let _ = std::fs::remove_dir_all(root.parent().expect("the scratch"));
+    }
+
+    /// **Saving over a preset leaves it where it stood in the menu.** Its
+    /// category and its line about itself stay, the knobs are the new ones,
+    /// and it stops being the build's and stops being the one a fresh unit
+    /// opens on. One whose file never had a category takes the table's by its
+    /// name, and a new name is in none.
+    ///
+    /// Undone (the two lines not carried over), the first row has no line
+    /// about itself and a category of the user's own is gone.
+    #[test]
+    fn saving_over_a_preset_keeps_its_category_and_its_line() {
+        let amp = crate::builtin_fx::AMP_PATH;
+        let root = preset_scratch("save-over");
+        let dir = root.join("Tangent Amp");
+        let mine = |name: &str| tangent_ui::preset::Preset {
+            unit: amp.to_owned(),
+            name: name.to_owned(),
+            values: vec![("volume".to_owned(), 0.5)],
+            ..Default::default()
+        };
+        assert!(crate::factory::seed(amp, &dir) > 0);
+        let row = |name: &str| preset_rows_in(&dir, amp).into_iter().find(|r| r.name == name).expect(name);
+        // One as an older build left it, with no category in the file.
+        let old = write_unit_preset(&dir, &mine("Long Shadows")).expect("saved");
+        let mut p = preset_file(&old).expect("it");
+        assert!(p.extra.remove(tangent_ui::preset::CATEGORY_LINE).is_some());
+        std::fs::write(&old, p.to_json()).expect("written");
+
+        for (name, category) in [("Front Door", "Clean"), ("Outer Loop", "Ambient"), ("Long Shadows", "Driven")] {
+            let was = row(name);
+            let path = write_unit_preset(&dir, &mine(name)).expect("saved over");
+            assert_eq!(path.to_string_lossy(), was.path, "it went to another file");
+            assert_eq!((row(name).category.as_str(), row(name).about), (category, was.about), "{name}");
+            let file = preset_file(&path).expect("a preset");
+            assert_eq!(file.values, [("volume".to_owned(), 0.5)]);
+            assert!(!file.extra.contains_key("factory"), "{name} still says it is the build's");
+            assert!(!file.extra.contains_key(crate::factory::START_LINE), "{name} still heads the menu");
+        }
+        // A category of somebody's own, kept too; and a new name has none.
+        let mut theirs = mine("Theirs");
+        theirs.extra.insert(tangent_ui::preset::CATEGORY_LINE.to_owned(), "Fuzz".into());
+        write_unit_preset(&dir, &theirs).expect("saved");
+        write_unit_preset(&dir, &mine("Theirs")).expect("saved over");
+        write_unit_preset(&dir, &mine("New")).expect("saved");
+        assert_eq!([row("Theirs").category, row("New").category], ["Fuzz", ""]);
         let _ = std::fs::remove_dir_all(root.parent().expect("the scratch"));
     }
 
