@@ -388,8 +388,8 @@ impl Desk {
 /// A pass paints the main window and every window open. With nothing playing,
 /// a face used to ask for sixty of them a second through its whole drag, for
 /// the sake of its meters. Out of the hand it still does. Revert check,
-/// performed: with `refreshed_face` asking whatever the hand is doing, every
-/// face made 61 passes here to Melody's none.
+/// performed: with `refreshed_face` asking whatever the hand is doing, the
+/// Amp's window made 61 passes here to Melody's none.
 #[test]
 fn a_face_in_the_hand_asks_for_no_frames_as_melodys_window_asks_for_none() {
     assert_eq!(melody().settle().passes_a_second(true), 0, "Melody's window");

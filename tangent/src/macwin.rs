@@ -1257,7 +1257,7 @@ fn free_to_go() -> bool {
 /// one that has been let go of is adopted by the look that finds it so, and
 /// one that is off the screen waits for the pass that brings it back.
 fn next_look(carried: &[Carry]) -> Option<std::time::Duration> {
-    carried.iter().any(|c| c.held).then_some(HAND_SETTLES)
+    carried.iter().any(|c| c.held).then_some(LOOK_AGAIN)
 }
 
 /// Asks for the pass that makes the next look, if one is owed. Nothing else
@@ -1415,6 +1415,12 @@ fn guard_child_frames(main: &NSWindow) {
 /// let go of it. The window server carries it, and its last word can arrive
 /// after the release.
 const HAND_SETTLES: std::time::Duration = std::time::Duration::from_millis(200);
+
+/// How soon a window in the hand is looked at again. A little over
+/// [`HAND_SETTLES`]: egui takes a frame of 1/60 s off every wait, and a look
+/// that came just short of it would find the window still held and wait the
+/// whole time over again, floating all the while.
+const LOOK_AGAIN: std::time::Duration = std::time::Duration::from_millis(220);
 
 /// A hand that has taken a window.
 #[derive(Clone, Copy, Default)]
@@ -1661,7 +1667,8 @@ mod frame_guard_tests {
         let mut carried = [Carry::new(1, rect(100.0, 200.0, 640.0, 480.0))];
         let (mut ms, mut looks) = (0, 0);
         while let Some(after) = next_look(&carried) {
-            ms += after.as_millis() as u64;
+            // Less the frame that egui takes off.
+            ms += after.as_millis() as u64 - 17;
             looks += 1;
             assert!(ms < 3000, "never let go");
             // The button is down for one second, and the window is still.
@@ -1669,7 +1676,7 @@ mod frame_guard_tests {
             c.held = c.hand.holds(ms < 1000, false, start + Duration::from_millis(ms));
         }
         assert_eq!(carried[0].stands(), Carried::LetGo, "nothing looked");
-        assert!((1200..=1400).contains(&ms) && looks <= 7, "{looks} looks in {ms} ms");
+        assert!((1200..=1410).contains(&ms) && looks <= 7, "{looks} looks in {ms} ms");
         assert_eq!(next_look(&[]), None, "a desk with nothing in the hand asks for nothing");
     }
 
@@ -1765,7 +1772,7 @@ mod move_hook_tests {
     /// throwaway class with the one method takes the place of winit's delegate
     /// and is patched by the same function, and the run loop is turned by hand.
     /// Revert check, performed: with `did_move` telling winit at once, it was
-    /// told sixty times.
+    /// told sixty times; with `MOVING` never set it failed at that line.
     #[test]
     fn a_drag_is_told_once_when_the_window_stands_still() {
         let name = std::ffi::CString::new(format!("TangentMoveProbe{}", std::process::id())).expect("a class name");
