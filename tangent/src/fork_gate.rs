@@ -538,6 +538,8 @@ pub(crate) mod tests {
     /// take a chunk each in turn, and a seventh of a second of silence in
     /// one of them is nothing either. Undone (one set, emptied every second):
     /// every second made strangers of them and the desk forked for ever.
+    /// Undone (the sets emptied by each lane that comes in): the eight lanes
+    /// that take turns did.
     #[test]
     fn a_lane_that_stays_is_new_once() {
         let mut l = quiet_verse(&SLOTS[..1], 1000);
@@ -663,7 +665,7 @@ pub(crate) mod tests {
     /// **The lanes are held against what the rest of the block leaves
     /// them.** Three tenths of the block fits on one thread, and does not
     /// beside a room and a master that take six. Undone (held against the
-    /// whole deadline): it went back to one thread, at nine tenths.
+    /// whole deadline): they stayed on one thread, at nine tenths.
     #[test]
     fn a_heavy_master_takes_its_part_of_the_deadline() {
         let fresh = || (ForkLoad::new(64), Callback::default());
@@ -681,7 +683,9 @@ pub(crate) mod tests {
 
     /// A callback that was held up for three blocks leaves the lanes a time
     /// they can still be held against, and one nobody was asked about in
-    /// between leaves the figure as it was.
+    /// between leaves the figure as it was. Undone (no least share): lanes
+    /// with no time left them were not shared out. Undone (two callbacks
+    /// taken for one): the rest of the block came to nothing.
     #[test]
     fn a_callback_that_was_held_up_does_not_break_the_figure() {
         let (mut l, mut last) = (ForkLoad::new(64), Callback::default());
@@ -706,8 +710,8 @@ pub(crate) mod tests {
     /// walked, and forked throughout, is the same bits.
     /// Undone (`fork_pool` not asking the gate): the block after the first
     /// second was shared all the same. Undone (`judge_fork` handing over no
-    /// lanes, no strikes and no wrap): each of those three blocks was
-    /// rendered on one thread.
+    /// lanes, no strikes, no wrap and no callback): each of those three
+    /// blocks was rendered on one thread, and no rest was measured.
     #[test]
     fn a_judged_desk_goes_back_to_one_thread_and_moves_no_sample() {
         if std::env::var_os("TANGENT_FANOUT").is_some() {
