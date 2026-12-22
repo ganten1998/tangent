@@ -385,31 +385,54 @@ question it owns, `detached::allowed`.
 
 ## A window under the hand, 2026-12-22 (macOS)
 
-The owner's report: plugin windows lag when dragged, Melody's does not. Both
-kinds go through `shell::surface`, and `tangent-ui/src/app_windrag_tests.rs`
-drives both as real child windows, a step at a time, writing down every
-command and counting every pass. What it showed:
+The owner's report: most plugin windows lag when dragged, Melody's does not.
+Both kinds go through `shell::surface`, and
+`tangent-ui/src/app_windrag_tests.rs` drives both as real child windows, a
+step at a time, writing down every command and counting every pass. What it
+showed, with nothing playing:
 
 | | a face (`dialogs`) | Melody (`detached`) |
 |---|---|---|
 | sent in a drag of sixty steps | one `StartDrag` | one `StartDrag` |
 | sent a step of the corner grip | one `InnerSize` | one `InnerSize` |
 | place, size, level or title said again | never | never |
-| instructions a pass, main window and child | 3.7 M (Comp) to 10.5 M (Amp) | 14.2 M |
+| passes a second asked for in the hand | about sixty | none |
 | place in the window server | a CHILD of the main window | a window of its own |
+| put back by `guard_child_frames` | yes, at the end of a drag | never looked at |
 
-So it is neither what a face is sent nor what it costs to draw. What is left
-is the last row, which `tangent::macwin` does (`adopt_floating`), and the
-guard that goes with it (`guard_child_frames`). Three things follow, all in
-`macwin.rs`:
+What a pass costs does not sort them. In one and the same project, millions of
+instructions for a pass of the main window and the one other window:
 
+| none | Comp | Tape | EQ | Analog | Melody | Amp |
+|---|---|---|---|---|---|---|
+| 9.6 | 11.7 | 12.2 | 13.3 | 13.6 | 14.2 | 18.2 |
+
+The Amp is dearer than Melody by four million and the rest are cheaper, and
+all of them lagged.
+
+**Which of the last three rows is the lag is not proven.** No window may be
+opened by the tests, so none of this was watched on a screen. The passes are a
+measured difference: each paints and presents the main window and every window
+open. The child relation is there, but nothing read in AppKit's drag or in the
+window server's treats a dragged child differently. The guard moved a window
+against the hand, though only at the first look after a release. So all three
+are taken away while a window is in the hand:
+
+- **A face in the hand asks for no frames** (`host::Gesture::carried`,
+  `TangentApp::refreshed_face`). Its meters asked for sixty passes a second
+  for as long as it was open. The playhead and a level that moves ask for
+  their own, and the face is drawn in those, as Melody's window is.
 - **A face in the hand is not a child** (`take_in_hand`). `StartDrag` ends in
   `performWindowDragWithEvent:`, and there, before the window server has the
   window, the main window lets go of it and it floats. The grip's first step
   does the same. `adopt_floating` takes it back once the button is up and it
-  has stood still for `HAND_SETTLES`, whatever its level is by then, and puts
-  a question raised during the drag back in front of it. Only the front child
-  is let go: a face with a question over it keeps its place under it.
+  has stood still for `HAND_SETTLES`, whatever its level is by then; the look
+  that finds it so is asked for (`owe_a_look`), because nothing else may be
+  painting. It comes back on top, and whatever came forward while it was out
+  goes over it again (`sweep`): a question raised in the middle of the drag, a
+  face pressed just after it. While a question is up nothing is let go of: a
+  floating face would stand in front of the question that holds it, so it is
+  dragged under it as a child.
 - **A move is told once, at rest** (`install_move_hook`). winit reports every
   step of a drag as `Moved` and eframe answers each with a pass of the main
   window and of every window it has, though a move changes nothing in any of
@@ -425,15 +448,25 @@ guard that goes with it (`guard_child_frames`). Three things follow, all in
 
 A third-party plugin's window is AppKit's own: titled, dragged by its title
 bar, painted by the plugin. Nothing of ours is sent to it or painted for a
-move of it, so what we pass and paint cannot slow it. It is a child of the
-main window like a face, and the guard was the one thing here that moved it.
-It is let go of for a drag in the same way: a press on a title bar ends in the
-same `performWindowDragWithEvent:`, and `tangent_host::editor` gives these
-windows a class of their own (`TangentEditorWindow`) to hang that on, because
+move of it, so what we pass and paint cannot slow it, but for the passes a
+face open beside it asks for, and those stop too. It is a child of the main
+window like a face, and it is let go of for a drag in the same way, **from the
+press and not from the drag**: AppKit tells the window server where a title
+bar is and the server starts the drag itself, so
+`performWindowDragWithEvent:` is never called for it. `watch_presses` sees
+every press before AppKit does; one above the layout and off the three
+buttons, in a window of a class that is ours, takes the window in hand. `tangent_host::editor` gives these
+windows a class of their own for that (`TangentEditorWindow`), because
 `NSWindow` is shared with the plugins.
 
-By hand, to tell the three apart: `TANGENT_CHILD_WINDOWS=0` leaves every face
-floating and unguarded, `TANGENT_MOVE_HOOK=0` brings the pass a step back.
+By hand, to tell them apart. A build from before this section answers the most:
+
+- `TANGENT_CHILD_WINDOWS=0` leaves every face floating and unguarded. If the
+  faces drag well then, it was the child relation or its guard.
+- Melody's window dragged with a face open beside it. If Melody's window lags
+  then, and not alone, it is the passes.
+- `TANGENT_MOVE_HOOK=0`, from this section on, brings the pass a step back.
 
 On Windows and Linux nothing changed: a face there floats by its window level
-and is nobody's child.
+and is nobody's child, and the hand is not known (`Gesture::mouse_known`), so
+an open face keeps asking for its frames.

@@ -161,14 +161,20 @@ Versions 1.x are the original Python/Qt app; 2.x is the Rust rewrite.
 
 ### Fixed
 
-- **A plugin's window moves under the hand like any other, on macOS.** Most
-  plugin windows lagged behind a drag, where Melody's window did not. A plugin's window is tied to the main window, so that it
-  stays in front of it; it is now let off while you drag it by its bar or
-  size it by its corner, and tied again when it has come to rest. No window
-  is repainted for each step of a drag any more, the main one included, and a
-  window you let go of stays where you let go: the guard that puts a window
-  back when macOS moves it between workspaces could take the end of a quick
-  drag for such a move, most easily on a third-party plugin's own window.
+- **A plugin's window is treated like any other while you drag it, on
+  macOS.** Most plugin windows lag behind a drag, where Melody's window does
+  not. What makes them lag is not confirmed yet; what differed between the
+  two is gone. An open plugin window asked for sixty repaints a second of
+  every window Tangent has, all through its own drag, to keep its meters
+  alive; now it asks for none until you let go. No window is repainted for
+  each step of a drag either, the main one included. And a plugin's window is
+  tied to the main window so that it stays in front of it: it is let off
+  while you drag it by its bar or size it by its corner, a third-party
+  plugin's own window as well, and tied again when it has come to rest.
+- **A plugin's window you let go of stays where you let go.** The guard that
+  puts a window back when macOS moves it between workspaces could take the
+  end of a quick drag for such a move, most easily on a third-party plugin's
+  own window.
 - **The MIDI editor's piano column has white keys on the light skins.** They
   were drawn in the panel's ink, which on a pale panel is near black, so they
   could hardly be told from the black ones; and a drum's name on a sounding
