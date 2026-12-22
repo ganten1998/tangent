@@ -402,6 +402,21 @@ impl Cast {
     }
 }
 
+/// Pixels to the point, from the furthest a 1x window zooms out to the furthest
+/// it zooms in: what every painter of these parts has to survive.
+#[cfg(test)]
+pub(crate) const ZOOMS: [f32; 13] = [0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9, 1.0, 1.25, 2.0, 3.0, 5.0];
+
+/// Where every vertex of every part in a frame was put.
+#[cfg(test)]
+pub(crate) fn vertices(shapes: &[egui::epaint::ClippedShape]) -> Vec<Pos2> {
+    let meshes = shapes.iter().filter_map(|c| match &c.shape {
+        Shape::Mesh(m) => Some(m),
+        _ => None,
+    });
+    meshes.flat_map(|m| m.vertices.iter().map(|v| v.pos)).collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -403,6 +403,8 @@ the numbers live in the code, beside the reason for each.
 upper slopes and shaded on its lower ones, and a face a little lighter at the
 top, over a contact shadow: `moulded.rs`. Every tone is a measured step of
 contrast from the colour it stands on, so all the themes get the same edge.
+Every width has a floor of a device pixel, and the floor wins over the ceiling:
+a window zoomed out has pixels wider than the widest edge a part may have.
 
 ### 16.1 The transport row
 
@@ -436,7 +438,10 @@ One element per view that is on, left to right in the band's own order.
 - **On:** each element in a frame, a rail in the theme's line colour held
   between 2.7:1 and 3.4:1 against the page, two points wide in a 1440-point
   window and never under two device pixels. The gaps between two frames, and
-  between a frame and the band's edge, are one width.
+  between a frame and the band's edge, are one width. The lattice past the
+  Tonnetz's last note is held between 1.4:1 and 2.4:1, under the rail it runs
+  up to. The root's ring is at least 4.0:1 off a dark page and 2.4:1 off a pale
+  one.
 - **Off:** the open view, one page with a hairline between two elements, as it
   was before there were frames. A test holds it to the same painter calls.
 - The elements are one size in the two, and `hit_test` is the inverse of the

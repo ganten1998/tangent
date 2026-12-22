@@ -632,10 +632,15 @@ fn rail_width(frame: Rect, px: f32) -> f32 {
 /// whole frames of it are the loudest thing in the window, in a view that is
 /// about what stands inside them.
 fn rail_tone(line: Color32, bg: Color32) -> Color32 {
-    let c = visible_on(line, bg, RAIL_CONTRAST.0);
+    held_off(line, bg, RAIL_CONTRAST)
+}
+
+/// `c` moved the least that puts its contrast with the page between two bounds.
+fn held_off(c: Color32, bg: Color32, (least, most): (f32, f32)) -> Color32 {
+    let c = visible_on(c, bg, least);
     (0..=30_u8)
         .map(|i| toward(c, bg, f32::from(i) * 0.02))
-        .find(|&c| contrast_ratio(c, bg) <= RAIL_CONTRAST.1)
+        .find(|&c| contrast_ratio(c, bg) <= most)
         .unwrap_or(c)
 }
 
@@ -914,8 +919,27 @@ struct Coins {
     shadow: Color32,
 }
 
-/// The least the root's ring stands off the page.
-const ROOT_FLOOR: f32 = 2.4;
+/// The least the root's ring stands off a dark page, and off a pale one.
+///
+/// Two numbers, because the ring stands beside two different things. On a dark
+/// page the notes at rest are ringed in nearly white, and a ring at 2.4 was the
+/// faintest in the lattice: where a theme is all greys, the root read as a
+/// lesser note and not as the marked one. On a pale page the rings at rest are
+/// nearly black, a bright one is told from them at once, and deepening it any
+/// further only turns it into one of them.
+const ROOT_FLOOR: (f32, f32) = (4.0, 2.4);
+
+/// How far the lit and the shaded half of that ring step from its own colour,
+/// so the half that turns toward the page stands this much nearer to it than
+/// [`ROOT_FLOOR`] says.
+const COLLAR_BEVEL: f32 = 1.20;
+
+/// The root's colour on this page. The theme names one for both of its pages,
+/// and on 19 of the 64 the page had all but swallowed it.
+fn root_tone(root: Color32, bg: Color32) -> Color32 {
+    let dark = crate::recorder_panel::wants_light_ink(bg);
+    visible_on(root, bg, if dark { ROOT_FLOOR.0 } else { ROOT_FLOOR.1 })
+}
 
 impl Coins {
     /// Discs of radius `r` at rest, which is to the OUTSIDE of their edge, and
@@ -928,13 +952,12 @@ impl Coins {
             r,
             swell,
             // Points while there are points to spend, a pixel when there are
-            // not.
-            edge: (r * 0.09).clamp(px.max(1.1), 1.5),
+            // not. The pixel has the last word, so this is no `clamp`: see
+            // `Row::new`.
+            edge: (r * 0.09).min(1.5).max(px.max(1.1)),
             lit: Mat::new(p.lit, moulded::step(p.lit, Color32::BLACK, 1.8), 1.30, 1.10),
             rest: Mat::new(p.bg, p.faint, 1.0, 1.0),
-            // The theme names one root colour for both of its pages, and on 19
-            // of the 64 the page had all but swallowed it.
-            collar: moulded::tones(visible_on(p.root, p.bg, ROOT_FLOOR), 1.20),
+            collar: moulded::tones(root_tone(p.root, p.bg), COLLAR_BEVEL),
             page: p.bg,
             shadow: moulded::shadow_on(p.bg, 1.35),
             cast,
@@ -1237,8 +1260,15 @@ struct Lattice {
 /// How far short of its frame a framed lattice is gone, and over how much it
 /// fades before that, in spacings.
 const LATTICE_FADE: (f32, f32) = (0.12, 0.38);
-/// The least the lattice past the last note stands off the page.
-const LATTICE_FLOOR: f32 = 1.4;
+/// The least and the most the lattice past the last note stands off the page.
+/// The most is well under the least a rail comes to: half of a line that is
+/// nearly white is still as strong as the frame it runs up to.
+const LATTICE_CONTRAST: (f32, f32) = (1.4, 2.4);
+
+/// The lattice past the last note: the theme's line at half its strength.
+fn past_tone(line: Color32, bg: Color32) -> Color32 {
+    held_off(toward(line, bg, 0.5), bg, LATTICE_CONTRAST)
+}
 
 impl Lattice {
     /// The pitch class at (0, 0). See `draw_tonnetz` for why it never moves.
@@ -1349,7 +1379,7 @@ impl Lattice {
     /// crossing a point or two inside it leaves a stub of two lines that meet
     /// nothing, once per row, all the way down the border.
     fn draw_in(&self, painter: &Painter, rect: Rect, field: Rect, p: &Palette) {
-        let past = Stroke::new(1.0_f32, visible_on(toward(p.line, p.bg, 0.5), p.bg, LATTICE_FLOOR));
+        let past = Stroke::new(1.0_f32, past_tone(p.line, p.bg));
         // Lighter than the rings of the notes on it, at every size.
         let line = Stroke::new((self.a * 0.026).clamp(1.0, 1.3), p.line);
         let rows_up = |y: f32| (self.y0 - y) / self.h;
@@ -2796,6 +2826,37 @@ mod tests {
         }
     }
 
+    /// **And at every zoom the window can be put to**, framed and open. See
+    /// `recorder_panel`'s test of the same name: zoomed out, a pixel is wider
+    /// than the edge of a note disc is allowed to be.
+    ///
+    /// Proof it bites: put a disc's edge back in a `clamp` and it panics at
+    /// every scale under 0.67.
+    #[test]
+    fn the_band_draws_at_every_zoom() {
+        let views = Views::all();
+        for scale in moulded::ZOOMS {
+            let ctx = egui::Context::default();
+            fonts::install(&ctx, fonts::FontChoice::default(), None);
+            ctx.set_pixels_per_point(scale);
+            for across in [900.0_f32, 1440.0, 2560.0] {
+                for theory_frames in [true, false] {
+                    let s = Settings { theory_frames, ..Settings::default() };
+                    let w = across / scale;
+                    let rect = Rect::from_min_size(Pos2::ZERO, Vec2::new(w, band_height(w, &views)));
+                    let out = ctx.run(Default::default(), |ctx| {
+                        let painter = ctx.layer_painter(egui::LayerId::background());
+                        draw(&painter, rect, &views, c_major(), &HashSet::new(), None, &s);
+                    });
+                    assert_eq!(out.pixels_per_point, scale, "the test asked for another scale");
+                    let parts = moulded::vertices(&out.shapes);
+                    assert_eq!(parts.is_empty(), !theory_frames, "the wrong view at {scale}");
+                    assert!(parts.iter().all(|v| v.is_finite()), "a part is nowhere at {scale}");
+                }
+            }
+        }
+    }
+
     // ── every arrangement, and where its controls are ──────────────────────
 
     /// **Every ordered subset of the band**, which is what the band can now
@@ -3284,38 +3345,52 @@ mod tests {
     /// **Every theme's frame is seen and none of them shouts.** The rail stands
     /// off its page by no less than [`RAIL_CONTRAST`]'s floor, or it is one more
     /// line in a view full of lines, and by no more than its ceiling, or it is
-    /// the loudest thing in the window. The lattice stays under it and is still
-    /// there, and the root's ring reads on both of its theme's pages.
+    /// the loudest thing in the window. The lattice past the last note is still
+    /// there, and the rail it runs up to is at least 1.3 times as strong. The
+    /// root's ring reads on both of its theme's pages, both halves of it: 3.3:1
+    /// and more on a dark one, 2.0:1 and more on a pale one.
     ///
     /// Proof it bites: hand back the theme's own line and 21 of the 64 pages
     /// are under the floor and 34 over the ceiling; ring the root in the theme's
-    /// own colour and it is lost on 19.
+    /// own colour and it is lost on 24, or give a dark page the pale one's floor
+    /// and it is lost on 9; leave the lattice at half of the theme's line and it
+    /// is lost on 14 and crowds the rail on 7.
     #[test]
     fn every_themes_frame_is_seen_and_none_of_them_shouts() {
         let mut bad = Vec::new();
+        let mut least = [f32::MAX; 4];
         for theme in crate::theme::factory() {
             for dark in [false, true] {
                 let mut s = Settings::default();
                 theme.apply(&mut s);
                 s.dark_mode = dark;
                 let p = palette(&s);
+                let page = format!("{} dark {dark}", theme.name);
                 let rail = contrast_ratio(rail_tone(p.line, p.bg), p.bg);
                 if !(RAIL_CONTRAST.0 - 0.05..=RAIL_CONTRAST.1 + 0.05).contains(&rail) {
-                    bad.push(format!("{} dark {dark}: the rail is {rail:.2}:1", theme.name));
+                    bad.push(format!("{page}: the rail is {rail:.2}:1"));
                 }
+                let past = contrast_ratio(past_tone(p.line, p.bg), p.bg);
+                if past < LATTICE_CONTRAST.0 - 0.01 || rail / past < 1.3 {
+                    bad.push(format!("{page}: the lattice is {past:.2}:1 beside a rail of {rail:.2}:1"));
+                }
+                least = [least[0].min(past), least[1].min(rail / past), least[2], least[3]];
                 let ctx = egui::Context::default();
                 let _ = ctx.run(egui::RawInput::default(), |ctx| {
                     let coins = Coins::new(&ctx.layer_painter(egui::LayerId::background()), &p, 16.0, 0.0);
+                    let floor = if dark { ROOT_FLOOR.0 } else { ROOT_FLOOR.1 } / COLLAR_BEVEL;
                     for c in [coins.collar.0, coins.collar.1] {
                         let ring = contrast_ratio(c, p.bg);
-                        if ring < 1.95 {
-                            bad.push(format!("{} dark {dark}: the root's ring is {ring:.2}:1", theme.name));
+                        least[2 + usize::from(dark)] = least[2 + usize::from(dark)].min(ring);
+                        if ring < floor - 0.05 {
+                            bad.push(format!("{page}: the root's ring is {ring:.2}:1"));
                         }
                     }
                 });
             }
         }
-        assert!(bad.is_empty(), "{}", bad.join("\n"));
+        println!("least: lattice, rail over lattice, root's ring on a pale page and on a dark one: {least:.2?}");
+        assert!(bad.is_empty(), "{} pages\n{}", bad.len(), bad.join("\n"));
     }
 
     /// A rail is never under two device pixels, one lit and one shaded, and is

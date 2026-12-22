@@ -4041,7 +4041,10 @@ impl<'a> Row<'a> {
             // not: a wall half a pixel wide is a grey blur round the part.
             wall: (d * 0.055).max(px),
             chamfer: (d * 0.085).max(px),
-            reach: (d * 0.06).clamp(px.max(0.9), 1.6),
+            // The floor has the last word and this is not a `clamp`: a window
+            // zoomed out has pixels wider than the ceiling, and `clamp` panics
+            // where the two have crossed.
+            reach: (d * 0.06).min(1.6).max(px.max(0.9)),
             shadow: moulded::shadow_on(p.bg, 1.45),
             cast,
         }
@@ -11461,6 +11464,37 @@ mod tests {
             w += 1.0;
         }
         println!("the least clear band between two of them is {least:.1} points");
+    }
+
+    /// **The band draws at every zoom the window can be put to.** Cmd with minus
+    /// and Cmd with plus are egui's own and are live here, from a fifth to five,
+    /// and a window zoomed out has pixels bigger than the points a part is
+    /// measured in. `f32::clamp` panics when its floor passes its ceiling, and
+    /// at 0.6 pixels to the point the floor of a shadow's reach had.
+    ///
+    /// Proof it bites: put that reach back in a `clamp` and it panics at every
+    /// scale under 0.63.
+    #[test]
+    fn the_band_draws_at_every_zoom() {
+        let s = Settings::default();
+        let lit = || RecorderView { playing: true, arr_recording: true, ..furnished_rolling() };
+        for scale in moulded::ZOOMS {
+            let ctx = egui::Context::default();
+            fonts::install(&ctx, fonts::FontChoice::default(), None);
+            ctx.set_pixels_per_point(scale);
+            for across in [900.0_f32, 1440.0, 2560.0] {
+                for view in [furnished(), furnished_rolling(), lit()] {
+                    let out = ctx.run(Default::default(), |ctx| {
+                        let painter = ctx.layer_painter(egui::LayerId::background());
+                        draw(&painter, band(across / scale), &view, &s);
+                    });
+                    assert_eq!(out.pixels_per_point, scale, "the test asked for another scale");
+                    let parts = moulded::vertices(&out.shapes);
+                    assert!(!parts.is_empty(), "no row at {scale}");
+                    assert!(parts.iter().all(|v| v.is_finite()), "a part is nowhere at {scale}");
+                }
+            }
+        }
     }
 
     /// **The row costs what eight signs should**: no more than a quarter over

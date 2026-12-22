@@ -260,10 +260,12 @@ Versions 1.x are the original Python/Qt app; 2.x is the Rust rewrite.
 - **The transport buttons are moulded, like the knobs beside them.** Record,
   play, stop, pause, the cassette, the folder, the gear and TAP were flat
   signs. They are small parts now, standing on the panel under one light,
-  with the same places, sizes and meanings. A button at rest is dimmed; a lit
-  one is brighter, or deeper on the pale skins, by enough to tell without the
-  colour, in every skin. The cassette is a cassette, TAP is a key in the tempo
-  knob's orange, and in a small window the detail goes and the signs stay.
+  with the same places, sizes and meanings. A button at rest is dimmed, and
+  the gear, which used to be the brightest thing in the row, is now dimmed
+  with them; a lit one is brighter, or deeper on the pale skins, by enough to
+  tell without the colour, in every skin. The cassette is a cassette, TAP is a
+  key in the tempo knob's orange, and in a small window the detail goes and
+  the signs stay.
 - **The theory band's elements are framed.** The circle of fifths, the
   Tonnetz, the harmonic triangles and the sheet music each stand in a frame of
   their own, with clear ground between them, in the skin's own line colour.
