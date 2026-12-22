@@ -1443,6 +1443,7 @@ fn draw_tonnetz(painter: &Painter, rect: Rect, page: Option<Rect>, input: Input,
     // Everything below stays inside the pane. The lattice is unbounded by
     // nature, so without this it happily draws over the neighbouring diagram.
     let field = page.map(|q| Rect::from_min_max(Pos2::new(q.left(), rect.top()), q.max));
+    let whole = painter;
     let painter = &painter.with_clip_rect(field.map_or(rect, |f| f.intersect(painter.clip_rect())));
 
     let Some(l) = Lattice::fit(rect) else {
@@ -1496,7 +1497,10 @@ fn draw_tonnetz(painter: &Painter, rect: Rect, page: Option<Rect>, input: Input,
             let pc = tonnetz_pc(u, v, origin);
             coins.put(at(u, v), has(input.pcs, pc), is_root(pc));
         }
-        coins.finish(painter);
+        // Not under the lattice's crop. The top row stands its radius under the
+        // title and no more, and the crop took the top off its edge and its
+        // root's ring.
+        coins.finish(whole);
         for (u, v) in l.nodes(rect) {
             name(u, v);
         }
@@ -3166,6 +3170,36 @@ mod tests {
                 assert!((band.right() - edge - g).abs() <= px, "the last gap is {}, not {g}", band.right() - edge);
             }
         }
+    }
+
+    /// **No part of a framed element is cut off**: a disc, its edge, its shadow
+    /// and its ring are drawn whole wherever the disc stands.
+    ///
+    /// Proof it bites: put the Tonnetz's discs back under the lattice's crop and
+    /// it names the first band whose top row is against the title.
+    #[test]
+    fn nothing_raised_is_cut_by_a_crop() {
+        let ctx = egui::Context::default();
+        fonts::install(&ctx, fonts::FontChoice::default(), None);
+        let s = Settings::default();
+        let mut seen = 0;
+        for (band, views) in framed_bands() {
+            for root in 0..12 {
+                let input = Input { root: Some(root), ..c_major() };
+                let out = ctx.run(egui::RawInput::default(), |ctx| {
+                    let painter = ctx.layer_painter(egui::LayerId::background());
+                    draw(&painter, band, &views, input, &HashSet::new(), None, &s);
+                });
+                for c in &out.shapes {
+                    if let egui::Shape::Mesh(m) = &c.shape {
+                        let (part, crop) = (m.calc_bounds(), c.clip_rect.expand(0.01));
+                        assert!(crop.contains_rect(part), "{:?} in {band:?}, root {root}: {part:?} is cut to {crop:?}", views.keys());
+                        seen += 1;
+                    }
+                }
+            }
+        }
+        assert!(seen > 1000, "only {seen} parts were looked at");
     }
 
     /// **Whatever is drawn answers at the place it is drawn, framed or not.**
