@@ -4361,7 +4361,7 @@ struct WindowFacts {
 /// copied into it, because copies would drift from the pass they came from
 /// the moment one was edited, and would be indistinguishable from notes
 /// somebody meant to write.
-fn midi_clip_notes(
+pub(crate) fn midi_clip_notes(
     clip: &tangent_ui::arrangement::ArrClip,
     rate: f64,
 ) -> Vec<crate::instrument::ClipNote> {
@@ -4458,7 +4458,7 @@ const MAX_EXPANDED_NOTES: usize = 1_000_000;
 /// All this does is move it from song seconds to clip frames. The lift it
 /// states at the clip's end lands on `len`, which the walk never reads: the
 /// engine lets the pedal go there on its own.
-fn midi_clip_pedal(
+pub(crate) fn midi_clip_pedal(
     clip: &tangent_ui::arrangement::ArrClip,
     rate: f64,
 ) -> Vec<crate::instrument::ClipPedal> {

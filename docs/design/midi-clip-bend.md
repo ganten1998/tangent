@@ -193,11 +193,15 @@ Rulings 1 to 6 are built as written, but for these, each chosen by the
 builder where the ruling and the code did not meet:
 
 1. **A movement on a loop's very first instant plays at the start of every
-   pass.** The pedal's own rule drops it on every pass after the first (it
-   carries the value from the end of the pass before and skips whatever
-   falls exactly on the pass's start), so a take begun with the wheel off
+   pass.** The pedal's own rule dropped it on every pass after the first (it
+   carried the value from the end of the pass before and skipped whatever
+   fell exactly on the pass's start), so a take begun with the wheel off
    centre would have opened bent on its first pass only. The pedal was left
-   as it is: changing it moves existing sessions.
+   as it was that day; since 2026-12-21 it keeps the wheel's rule, so a loop
+   recorded with the damper already down is damped at every pass, played,
+   exported, glued and written to `.mid`
+   (`clip_pedal_in_song_time`, `on_the_seam`). A session that holds such a
+   loop sounds different for it.
 2. **A clip that holds no wheel speaks centre** where it started last over
    a bent clip: "from where its own wheel stands", read to the letter.
 3. **The live wheel's ledger is kept in the MIDI drain**, where the

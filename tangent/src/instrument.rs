@@ -68679,6 +68679,80 @@ mod clip_wheel {
         assert!(wrong.is_empty(), "a deleted clip left its instrument holding on:\n{}", wrong.join("\n"));
     }
 
+    /// **A loop recorded with the damper down is damped at every pass**,
+    /// played as exported and as its glued clip plays. Half a second long,
+    /// the damper down on its first instant and up at 0.2 s, one short note
+    /// under it; four passes from one second. On the hosted stand-in, where a
+    /// note let up without the pedal stops dead, each pass's note still
+    /// sounds at 0.15 s. There and on the DX7, playback at three buffer
+    /// sizes with the look-ahead off and on AUTO is the export to the bit,
+    /// and so is the clip glue makes of it.
+    ///
+    /// Revert check, run: `on_the_seam` taken out of
+    /// `clip_pedal_in_song_time` failed "the damper holds the note of each
+    /// pass", `left: [true, false, false, false]`.
+    #[test]
+    #[cfg(feature = "recorder")]
+    fn a_loop_presses_its_pedal_at_every_pass_live_exported_and_glued() {
+        use tangent_ui::arrangement::{clip_notes_in_song_time, lane_pedal_in_song_time, ArrClip, ArrNote, ArrPedal, ClipKind};
+        let looped = |key: u8| ArrClip {
+            kind: ClipKind::Midi,
+            lane: L,
+            id: 1,
+            start_s: 1.0,
+            len_s: 2.0,
+            loop_s: 0.5,
+            notes: vec![ArrNote { at_s: 0.02, dur_s: 0.05, key, vel: 110, muted: false }],
+            pedal: vec![ArrPedal { at_s: 0.0, cc: 64, value: 127 }, ArrPedal { at_s: 0.2, cc: 64, value: 0 }],
+            ..Default::default()
+        };
+        let placed = |c: &ArrClip| PlacedMidi {
+            strip: L,
+            start: (c.start_s * 48_000.0) as u64,
+            len: (c.len_s * 48_000.0) as u64,
+            notes: Arc::new(crate::desktop::midi_clip_notes(c, 48_000.0)),
+            pedal: Arc::new(crate::desktop::midi_clip_pedal(c, 48_000.0)),
+            bend: Arc::new(ClipBends { id: c.id, start_s: c.start_s, edges: Vec::new() }),
+        };
+        let until = 3 * 48_000 + 12_000;
+        for inst in [Inst::Hosted, Inst::Dx7] {
+            let part = looped(key_of(inst));
+            let glued = ArrClip {
+                notes: clip_notes_in_song_time(&part).into_iter().map(|n| ArrNote { at_s: n.at_s - part.start_s, ..n }).collect(),
+                pedal: lane_pedal_in_song_time([&part]).into_iter().map(|e| ArrPedal { at_s: e.at_s - part.start_s, ..e }).collect(),
+                loop_s: 0.0,
+                ..part.clone()
+            };
+            let export = render(engine(inst, vec![placed(&part)]), EXPORT, until, &[]);
+            if inst == Inst::Hosted {
+                let held: Vec<bool> = (0..4u64)
+                    .map(|pass| {
+                        let at = 48_000 + pass * 24_000 + 7_200;
+                        left(&export, 0, at - 480, at + 480).iter().any(|x| x.abs() > 1.0e-3)
+                    })
+                    .collect();
+                assert_eq!(held, [true; 4], "the damper holds the note of each pass");
+            }
+            let one = render(engine(inst, vec![placed(&glued)]), EXPORT, until, &[]);
+            assert_same(&export, &one, 0, 0, until, "the loop against the clip glue makes of it");
+            // From before the loop; and on the stand-in, whose keys start
+            // from nothing, from under the second pass's damper too, held to
+            // the export from the third.
+            let inside = 48_000 + 24_000 + 5_100;
+            let starts = if inst == Inst::Hosted { vec![(47_100, 47_100), (inside, 48_000 + 2 * 24_000)] } else { vec![(47_100, 47_100)] };
+            for (start, from) in starts {
+                for buf in [32, 256, 1024] {
+                    for grain_ms in [0.0, -1.0] {
+                        let how = How { buf, grain_ms, start, listen: false };
+                        let live = render(engine(inst, vec![placed(&part)]), how, until, &[]);
+                        let exported = &export[start as usize * 2..];
+                        assert_same(&live, exported, start, from, until, &format!("{inst:?}, playback at {buf} frames, look-ahead {grain_ms}"));
+                    }
+                }
+            }
+        }
+    }
+
     /// **Overlapping clips play as glue joins them**: two clips on lane `L`
     /// whose wheels overlap render, to the bit, what one clip renders that
     /// holds both their notes and the wheel `lane_bend_in_song_time` joins

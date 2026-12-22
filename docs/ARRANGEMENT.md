@@ -681,6 +681,9 @@ whatever its kind, and plays it through that track's instrument.
   what makes a locate into the middle of a held pedal land held. Outside a
   clip the level is zero, so the end of a clip, a locate past it and a stop
   all release the damper by one rule with no special case for any of them.
+  A movement on a loop's very first instant plays at the start of every
+  pass (`clip_pedal_in_song_time`), so a loop recorded with the damper down
+  is damped at every one.
   The rack is handed that lane's own control list rather than the live one,
   which is what gives a VST3 instrument a door the clip's pedal can reach.
 - **Nor is the pitch wheel** (`docs/design/midi-clip-bend.md`). A MIDI clip

@@ -138,6 +138,12 @@ Versions 1.x are the original Python/Qt app; 2.x is the Rust rewrite.
   auditions on every track; they now sound through that track's
   instrument. Plugin instruments and drum kits on an audio track already
   played their clips, and still do.
+- **A loop recorded with the sustain pedal already down is sustained on
+  every pass.** The press at the very start of the loop was played the
+  first time round and dropped on every repeat, so the part went dry from
+  the second pass on. It now plays on each, and a glue and a `.mid` export
+  hold the same. A song that already has such a loop will sound different:
+  as it was recorded.
 - **Deleting a track's last MIDI clip while it plays leaves nothing
   hanging.** If the clip was holding a bend or the sustain pedal at that
   moment, the Analog, the sampler or a plugin instrument on the track kept
