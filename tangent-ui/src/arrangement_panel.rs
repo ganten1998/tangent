@@ -4906,7 +4906,7 @@ pub fn snowflake(painter: &Painter, c: Pos2, r: f32, ink: Color32) {
 pub fn lane_field(strip: Color32, well: Color32, dark: bool) -> Color32 {
     // **Dark is the darker of the two, on every theme.** The two derivations
     // used to be pinned to the switch: dark lifted the well, light blended it
-    // toward the strip face. On a theme whose strip is dark (27 of the 32)
+    // toward the strip face. On a theme whose strip is dark (29 of the 32)
     // the blend is the DARKER one, so "light" was the darker field there and
     // D read backwards; and Sandstone's well is pale, so its dark field was
     // paler than its light one. Somebody who pressed D until the lanes went
@@ -11515,6 +11515,63 @@ ArrangeView {
             "the arrangement does not hold up:\n  {}",
             bad.join("\n  ")
         );
+    }
+
+    /// **No strip of the newest runs sinks into its own lanes.**
+    ///
+    /// A clip is a filled shape on the lane, and the sixteen skins drawn from
+    /// nature take their lanes and their strips out of one scene. In fifteen
+    /// of them a strip came within 5 of a lane (Meltwater's fifth was 1.5
+    /// from it, Pinewood's eleventh 1.6), and the clip was a hairline with
+    /// notes floating in it. Every strip now stands 8 off the lane and
+    /// off its stripe, in both modes: all four grounds, because a track can
+    /// be dragged to any row and D is one key. `palgen.py`'s `stand_clear`
+    /// does the walking and `desk_errors` holds the same floor.
+    ///
+    /// The runs before 1388 are older than the rule and their bytes are
+    /// frozen, so they are not asked. Undone (the sixteen as they were first
+    /// appended), this names 213 pairs, Moorland's second strip first.
+    #[test]
+    fn no_strip_of_the_newest_runs_sinks_into_its_own_lanes() {
+        const FIRST_HELD: usize = 1388;
+        let rgb = |c: crate::settings::Rgb| (c.r, c.g, c.b);
+        let (mut bad, mut held) = (Vec::new(), 0);
+        for theme in crate::theme::factory() {
+            let mut set = crate::settings::Settings::default();
+            theme.apply(&mut set);
+            let pal = &crate::mixer_panel::PALETTES
+                [set.palette_choice.rem_euclid(crate::mixer_panel::PALETTES.len() as i64) as usize];
+            if pal.base < FIRST_HELD {
+                continue;
+            }
+            held += 1;
+            let clips: Vec<ClipView<'_>> = Vec::new();
+            for dark in [true, false] {
+                let mut v = a_view(&clips);
+                v.dark_mode = dark;
+                v.wood = rgb(set.recorder_bg_color);
+                v.fx_strip = rgb(set.fx_strip_color);
+                v.meter_bg = rgb(set.meter_bg_color);
+                let p = ink(&v);
+                for ch in 0..crate::recorder::PALETTE_SLOTS {
+                    let (r, g, b) = STRIP_COLORS[pal.slot(ch)];
+                    let clip = crate::recorder_panel::legible_surface(Color32::from_rgb(r, g, b));
+                    for (ground, what) in [(p.lane, "lane"), (p.lane_alt, "stripe")] {
+                        let d = crate::recorder_panel::delta_e(clip, ground);
+                        if d < 8.0 {
+                            bad.push(format!(
+                                "{} strip {} is {d:.1} from the {} {what}",
+                                theme.name,
+                                ch + 1,
+                                if dark { "dark" } else { "light" }
+                            ));
+                        }
+                    }
+                }
+            }
+        }
+        assert_eq!(held, 16, "the sixteen nature runs are not the ones past {FIRST_HELD}");
+        assert!(bad.is_empty(), "{} clips lost in their lanes:\n  {}", bad.len(), bad.join("\n  "));
     }
 
     /// **Any swatch a hand can paint a lane carries measured ink here.**

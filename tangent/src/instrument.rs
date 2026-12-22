@@ -314,6 +314,8 @@ const CLIP_BEND_CUES: usize = 1 + 2 * MAX_CONTROLS_PER_BLOCK;
 /// **A lane's wheel as told is not known** (`LaneBody::bend_sent`): outside
 /// the wheel's travel, so the next value is always stated.
 const BEND_UNKNOWN: i16 = i16::MIN;
+/// The same for a pedal (`LaneBody::pedal_sent`): no controller's level.
+const PEDAL_UNKNOWN: u8 = u8::MAX;
 
 /// **What one lane's rack may be told in one span** (`LaneBody::controls`):
 /// the chunk's live controls whole, and its pedals where they stand at the
@@ -478,6 +480,9 @@ pub struct Loaded {
     /// The rate the plugin was set up for, which is always the device's. Nothing
     /// is resampled.
     pub sample_rate: u32,
+    /// **It is an instrument and not an effect** (`Hosted::voice`): notes on
+    /// its track sound through it.
+    pub voice: bool,
 }
 
 /// The open output device.
@@ -715,6 +720,11 @@ fn control_from_midi(status: u8, data1: u8, data2: u8) -> Option<Control> {
         0xE0 => Some(Control::pitch_bend(0, channel, data1, data2)),
         _ => None,
     }
+}
+
+/// A pitch-bend control as its travel from centre, -8192..=8191.
+fn wheel_travel(c: &Control) -> i16 {
+    (i32::from(c.value.min(16_383)) - 8_192) as i16
 }
 
 /// Sustain, sostenuto or soft: the three pedals, which a lane keeps a LEVEL
@@ -4345,7 +4355,7 @@ struct Shared {
 
     // ── the insert tap ──────────────────────────────────────────────────────
     /// **Where the ONE insert tap is aimed**, packed by [`pack_tap`]: the
-    /// rack seat and bay whose audio the open plugin face wants — the EQ's
+    /// rack seat and bay whose audio the plugin face in front wants — the EQ's
     /// analyzer, the imager's vectorscope. Zero is disarmed, and disarmed is
     /// the whole cost: `run_rack` loads this once per call and gets on with
     /// its block.
@@ -6366,17 +6376,21 @@ pub struct ClipPedal {
     pub value: u8,
 }
 
-/// **One MIDI clip's pitch wheel, placed**: its movements and the clip's id.
+/// **One MIDI clip's pitch wheel, placed**: its movements, and the clip's
+/// start and id.
 ///
-/// The id is there for the one rule the wheel does not share with the pedal:
-/// where clips overlap on a lane the one that started last speaks, and two
-/// that start on one frame are told apart by it, the later id speaking
-/// (`Renderer::clip_bend_level`). The pedal joins by the highest level and
-/// needs no such thing.
+/// The two are there for the one rule the wheel does not share with the
+/// pedal: where clips overlap on a lane the one that started last speaks, and
+/// two that start together are told apart by the id
+/// (`tangent_ui::arrangement::wheel_speaks_over`, which glue asks too). The
+/// pedal joins by the highest level and needs no such thing.
 #[derive(Clone, Default)]
 pub struct ClipBends {
     /// The clip's id in the document.
     pub id: u64,
+    /// Where the clip starts in the document, in song seconds: finer than
+    /// the frame it is placed on.
+    pub start_s: f64,
     /// Sorted by `at`, each pass of a loop spelled out, the clip's end
     /// recentring where it was left off centre.
     pub edges: Vec<ClipBend>,
@@ -6419,6 +6433,30 @@ pub(crate) struct Rack {
     /// knows the room has already run the lane's chain this chunk, and
     /// stands past it rather than clock it twice (`mix_pad_lane`).
     told: (u64, u64),
+    /// **How far into circuit each bay's unit is**, 1 in and 0 bypassed, on
+    /// its way from one to the other over [`SWITCH_FRAMES`] when its switch
+    /// is thrown (`run_rack`). `None` until its first block: a unit that
+    /// arrives starts where its switch stands and fades from nothing.
+    wet: [Option<f32>; INSERTS],
+}
+
+/// **How long a unit takes to go into or out of circuit**, in frames: twenty
+/// milliseconds at 48 kHz. A bypass was a cut between two different signals
+/// in the middle of a wave, which clicks under anything that is ringing, and
+/// an amp's preset throws up to seven of them at once.
+///
+/// **In two halves.** Going in, the unit is first fed, its input coming up
+/// while nobody hears it, and then crossed to; going out is the same
+/// backwards. An echo that was crossed to at once began to record in the
+/// middle of a wave, and played that edge back as a click one repeat later.
+const SWITCH_FRAMES: f32 = 960.0;
+
+/// How much of its input a unit is fed, and how much of what it answers is
+/// heard, `wet` of the way into circuit ([`SWITCH_FRAMES`]).
+fn switch_gains(wet: f32) -> (f32, f32) {
+    // Eased at both ends, so the crossing has no corner of its own.
+    let ease = |t: f32| t * t * (3.0 - 2.0 * t);
+    (ease((wet * 2.0).min(1.0)), ease((wet * 2.0 - 1.0).max(0.0)))
 }
 
 impl Rack {
@@ -6491,6 +6529,7 @@ impl Rack {
                 continue;
             };
             let old = std::mem::replace(&mut self.slots[i], next);
+            self.wet[i] = None;
             // Cannot fail: the room was checked one line above and this is the
             // only producer. Still not `unwrap` — a panic here is a panic on
             // the audio thread.
@@ -8948,6 +8987,13 @@ pub(crate) struct LaneBody {
     /// The frame an overflowed block still owes this lane, or `u64::MAX`.
     /// Per lane: one lane's overflow used to change what every other skipped.
     park_from: u64,
+    /// **The live keys this lane's instruments were told and not told the end
+    /// of**, a bit a pitch, and the route they came by. A key's own release
+    /// reaches a lane only while it listens, and only by the route the lane
+    /// has then: disarmed under a held key, or given another keyboard, it is
+    /// this that says which notes are owed an end.
+    live_told: u128,
+    live_told_by: tangent_ui::recorder::MidiRoute,
     /// **Where the three pedals stand on the LIVE input, as a level**,
     /// indexed by [`pedal_slot`]. A block's controls are CHANGES and say
     /// nothing on the blocks a held pedal sends nothing, and the lane has to
@@ -8968,19 +9014,26 @@ pub(crate) struct LaneBody {
     pedal_sent: [u8; 3],
     /// **Where the LIVE wheel stands on this lane**, its travel from centre,
     /// and the MIDI channel it last came on: `live_pedal`'s twin, kept by
-    /// the decide walk from the lane's own routed controls while it listens
-    /// (`Renderer::cue_bend`), so a clip's wheel can be added to it.
+    /// `collect_notes` from every wheel message the lane's route admits,
+    /// whether or not the lane listens. A wheel is a physical position
+    /// (`units::wheel`), so a track armed under a wheel already held up opens
+    /// bent, and one armed after the hand let go does not.
     live_bend: i16,
     bend_chan: i16,
+    /// **Where the live wheel stood before this chunk's messages moved it**,
+    /// its channel, and the chunk that took them: `live_head`'s twin.
+    bend_head: (i16, i16),
+    bend_head_chunk: u64,
     /// **What this lane last told its instruments the wheel stood at**, live
     /// and clip together (`pedal_sent`'s twin), and the CLIPS' part of it.
-    /// While the clips' part is centre and no clip on the lane holds a wheel
-    /// the live messages go through as they always did; the moment either
-    /// is not, every value the instruments hear is the sum, stated where it
-    /// moves. The clips' part falling to centre at a stop, a locate or a
-    /// clip's end is a move like any other, which is what recentres it.
-    /// [`BEND_UNKNOWN`] after something reset an instrument's wheel behind
-    /// the walk's back (`all_notes_off`), so the next value is stated.
+    /// While the clips' part is centre and the live wheel is where it was
+    /// last told, the live messages go through as they always did; the
+    /// moment either is not, every value the instruments hear is the sum,
+    /// stated where it moves. The clips' part falling to centre at a stop, a
+    /// locate or a clip's end is a move like any other, which is what
+    /// recentres it, and so is the live part falling to centre where the
+    /// lane stops listening. [`BEND_UNKNOWN`] after an instrument arrived
+    /// that was never told (`LaneBody::state_again`).
     bend_sent: i16,
     bend_clip: i16,
     /// Where the fader has slewed to, advanced per frame toward its target.
@@ -9005,6 +9058,11 @@ pub(crate) struct LaneBody {
     /// block**, pre-fader: the `sounding` the park rule reads. Written by
     /// the fold, one block behind the decision that reads it.
     loud: bool,
+    /// **Frames its rack still runs for after its last clip went** while it
+    /// was not listening: what its instruments were let go of rings out
+    /// (`mix_channels`), and no longer than an effect's tail is given
+    /// (`RACK_PARK_S`). Zero for every other lane.
+    letting_go: u64,
     /// **What its audition has actually been TOLD**, reconciled against
     /// `Shared::audition` once a block. `None` where nothing was told.
     audition_on: Option<u8>,
@@ -9230,12 +9288,16 @@ impl Lane {
                 told: 0,
                 told_off: [0; 128],
                 park_from: u64::MAX,
+                live_told: 0,
+                live_told_by: tangent_ui::recorder::MidiRoute::EVERYTHING,
                 live_pedal: [0; 3],
                 live_head: [0; 3],
                 live_head_chunk: 0,
                 pedal_sent: [0; 3],
                 live_bend: 0,
                 bend_chan: 0,
+                bend_head: (0, 0),
+                bend_head_chunk: u64::MAX,
                 bend_sent: 0,
                 bend_clip: 0,
                 channel_gain: 1.0,
@@ -9243,6 +9305,7 @@ impl Lane {
                 maps_told: 0,
                 rest_from: u64::MAX,
                 loud: false,
+                letting_go: 0,
                 audition_on: None,
                 audition_rang: false,
                 pads: None,
@@ -9495,10 +9558,19 @@ impl PadBank {
         }
     }
 
-    /// Hard-stop every voice, for a kit swap: see [`PadVoice::silence`].
-    fn silence(&mut self) {
-        for v in &mut self.voices {
-            v.silence();
+    /// Hard-stop the voices of the pads whose sample is another one after a
+    /// kit swap (see [`PadVoice::silence`]). A pad that holds the very sample
+    /// it held is left ringing: a kit is sent whole for one pad's change.
+    fn silence_changed(&mut self, was: &PadKit, is: &PadKit) {
+        for ((v, was), is) in self.voices.iter_mut().zip(&was.pads).zip(&is.pads) {
+            let same = match (was, is) {
+                (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+                (None, None) => true,
+                _ => false,
+            };
+            if !same {
+                v.silence();
+            }
         }
     }
 }
@@ -9542,6 +9614,25 @@ impl Default for PadBank {
     }
 }
 
+impl LaneBody {
+    /// **An instrument arrived on this lane that was told nothing**: a DX7,
+    /// or whatever a rack was handed. The ledgers of what the lane's
+    /// instruments were last told are then not true of all of them, so a
+    /// wheel or a pedal standing off its rest is stated again at the next
+    /// block's head. One at rest is where every new instrument starts, and
+    /// is not stated: an arrival on a desk nobody is touching costs nothing.
+    fn state_again(&mut self) {
+        if self.bend_sent != 0 {
+            self.bend_sent = BEND_UNKNOWN;
+        }
+        for sent in &mut self.pedal_sent {
+            if *sent != 0 {
+                *sent = PEDAL_UNKNOWN;
+            }
+        }
+    }
+}
+
 impl crate::lane_bank::Attach<LanePart> for Lane {
     /// Seat the part, handing back what it displaced. A chain is refused
     /// whole: the lane has exactly two until owner call 1.
@@ -9559,9 +9650,11 @@ impl crate::lane_bank::Attach<LanePart> for Lane {
             }
             LanePart::Kit(kit) => {
                 // The voices index into the samples that are leaving: the
-                // shim's swap silences them for the same reason.
-                if let Some(bank) = b.pads.as_deref_mut() {
-                    bank.silence();
+                // shim's swap silences them for the same reason, and leaves
+                // the pads that keep theirs ringing. A lane with no kit yet
+                // has nothing sounding.
+                if let (Some(bank), Some(was)) = (b.pads.as_deref_mut(), b.kit.as_deref()) {
+                    bank.silence_changed(was, &kit);
                 }
                 b.kit.replace(kit).map(LanePart::Kit)
             }
@@ -12761,10 +12854,30 @@ fn run_rack(
         //
         // One relaxed load per FILLED bay, after the empty-bay early-out
         // above: an empty bay has nothing to bypass and pays nothing.
-        if shared
+        //
+        // **And its switch does not click.** One of our own units that
+        // answers its input at once goes on running for [`SWITCH_FRAMES`]
+        // after it is taken out, faded into what it was handed, and comes in
+        // the same way; at rest either way it is the wire, or the unit, to
+        // the bit. A unit that keeps its delay has its own dry line and its
+        // own arm below, and a hosted plugin's block is not run past the
+        // moment it was switched out.
+        let to = if shared
             .seat_cell(SeatKind::Bypass, seat * INSERTS + bay)
             .is_some_and(|c| c.load(Ordering::Relaxed) != 0)
         {
+            0.0
+        } else {
+            1.0
+        };
+        let fades = !p.voice && matches!(&p.backend, Backend::Builtin(u) if !u.keeps_its_delay_when_bypassed());
+        let from = if fades { rack.wet[bay].unwrap_or(to) } else { to };
+        let wet_at = |f: usize| {
+            let gone = f as f32 / SWITCH_FRAMES;
+            if to > from { (from + gone).min(to) } else { (from - gone).max(to) }
+        };
+        rack.wet[bay] = Some(wet_at(frames));
+        if to == 0.0 && from == 0.0 {
             // **A bypassed bay that keeps its delay keeps it here**
             // (`BuiltinUnit::keeps_its_delay_when_bypassed`): the dry signal,
             // as late as the latency the bay reports, so an A/B against
@@ -12777,6 +12890,7 @@ fn run_rack(
             // delay opts in with one arm in that function, or its lane plays
             // early while it is out, because its figure stays in the graph.
             if let Backend::Builtin(u) = &mut p.backend {
+                u.apply_unheard(params.get(bay).copied().unwrap_or(&[]));
                 if u.keeps_its_delay_when_bypassed() {
                     u.bypassed(planar, frames, out);
                     // And its figure, which only this path works out while
@@ -12910,11 +13024,29 @@ fn run_rack(
                 }
                 continue;
             }
-        } else if p
-            .backend
-            .process_effect(planar, bay_params, host.as_ref(), frames, out, keyed)
-            .is_err()
-        {
+        } else if {
+            // While its switch is moving the unit is fed less than arrived,
+            // and what arrived is kept for the crossing below.
+            let mut arrived = [[0.0f32; MAX_BLOCK as usize]; TAP_CHANNELS];
+            let moving = from != to;
+            if moving {
+                for (keep, ch) in arrived.iter_mut().zip(planar.iter_mut()) {
+                    for (f, (k, x)) in keep.iter_mut().zip(ch[..frames].iter_mut()).enumerate() {
+                        *k = *x;
+                        *x *= switch_gains(wet_at(f + 1)).0;
+                    }
+                }
+            }
+            let refused = p.backend.process_effect(planar, bay_params, host.as_ref(), frames, out, keyed).is_err();
+            if moving {
+                for (keep, ch) in arrived.iter().zip(planar.iter_mut()) {
+                    for (k, x) in keep.iter().zip(ch[..frames].iter_mut()) {
+                        *x = *k;
+                    }
+                }
+            }
+            refused
+        } {
             // A refused block leaves the audio ALONE rather than replacing it
             // with whatever was in the output buffers: a faulted insert is a
             // channel that stops being processed, not one that starts making
@@ -13033,7 +13165,26 @@ fn run_rack(
             let Some(dst) = planar.get_mut(c) else {
                 continue;
             };
-            dst[..frames].copy_from_slice(&src[..frames]);
+            if from == to {
+                dst[..frames].copy_from_slice(&src[..frames]);
+            } else {
+                // Its switch was just thrown: `dst` holds what arrived.
+                for (f, (d, s)) in dst[..frames].iter_mut().zip(&src[..frames]).enumerate() {
+                    *d += switch_gains(wet_at(f + 1)).1 * (s - *d);
+                }
+            }
+        }
+        // **Out of circuit, it lets go of what was in it.** Its block is not
+        // run again until its switch is, so an echo with a chord on its tape
+        // would keep the chord for as long as it stood there and play it the
+        // moment it came back, over silence. The fade is the last anybody
+        // hears of it, so this is where it is emptied, once, its knobs left
+        // where they are. The longest line there is to fill is the echo's
+        // tape: seven microseconds at 48 kHz, twenty-five at 192.
+        if to < from && wet_at(frames) == to {
+            if let Backend::Builtin(u) = &mut p.backend {
+                u.clear();
+            }
         }
         // **And the dry stem, for a voice only**, taken from `planar` for the
         // reason the line below takes its tap there: it is the one buffer
@@ -13639,6 +13790,12 @@ struct Renderer {
     /// and the input's own sends to buses close with the room as its knob
     /// does: a bus processes, so past it nothing could be taken back out.
     input_dry: Vec<f32>,
+    /// What `input_dry` owes to chunks still to come: the subtrahend of an
+    /// input whose folders' racks delay it ([`DryLine`]).
+    dry_line: DryLine,
+    /// The same for the share of it its folders send to the effects bus,
+    /// which `mix_monitor` takes off the bus before the bus runs.
+    aux_dry_line: DryLine,
     /// Whether the room and the take differ this block — in CONTENT, because
     /// monitoring is withholding an input, or in TREATMENT, because a live
     /// input is being played through and the speakers take the chain that does
@@ -14788,9 +14945,14 @@ impl Renderer {
                 continue;
             }
             let b = lane.body_mut();
+            let mut arrived = 0;
             for rack in b.chains.iter_mut().chain(b.board.iter_mut()) {
-                swapped += rack.swap();
+                arrived += rack.swap();
             }
+            if arrived > 0 {
+                b.state_again();
+            }
+            swapped += arrived;
             // **And the pad racks it has been given past the frozen map**
             // (`PadRack`, W7-slot-gaps): its own, in its bank.
             if let Some(bank) = b.pads.as_deref_mut() {
@@ -15094,6 +15256,27 @@ impl Renderer {
                                 }
                                 body.live_pedal[slot] = event.data2 & 0x7F;
                             }
+                        }
+                    }
+                }
+                // **And where the wheel stands**, by the same rule and for the
+                // same reason: a lane's instruments are told the sum of this
+                // and its clips' (`cue_bend`), and a lane that is not
+                // listening now has to know it when it is.
+                if control.controller == Control::PITCH_BEND {
+                    let chunk = self.chunks;
+                    for (ch, lane) in self.spine.lanes.iter_mut().enumerate() {
+                        let Some(lane) = lane.as_deref_mut() else {
+                            continue;
+                        };
+                        if self.spine.ext.midi_routes.get(ch).is_some_and(|r| reach.reaches(*r)) {
+                            let body = lane.body_mut();
+                            if body.bend_head_chunk != chunk {
+                                body.bend_head = (body.live_bend, body.bend_chan);
+                                body.bend_head_chunk = chunk;
+                            }
+                            body.live_bend = wheel_travel(&control);
+                            body.bend_chan = control.channel;
                         }
                     }
                 }
@@ -15493,9 +15676,6 @@ impl Renderer {
                     let b = lane.body_mut();
                     if let Some(d) = b.dx7.as_mut() {
                         d.all_notes_off();
-                        // The DX7's wheel went home with its notes, behind
-                        // the wheel walk's back: the next value is stated.
-                        b.bend_sent = BEND_UNKNOWN;
                     }
                     if let Some(k) = b.keys.as_mut() {
                         k.all_notes_off();
@@ -15689,6 +15869,10 @@ impl Renderer {
             // the input's stretch (`VsNow::steps`).
             self.vs_chunk_from = done;
             self.mix_monitor(n, at, rolling);
+            // What the room's subtrahend owes this chunk from chunks before
+            // it (`DryLine`): after the monitor pass on every road it takes,
+            // and before the bus and the room read either buffer.
+            self.take_dry_lines(n);
             self.mix_preview(n);
             // The drumpad, upstream of the bus return, the room split and
             // the master — so the pads are limited, mastered, heard and
@@ -17086,6 +17270,12 @@ impl Renderer {
         // `Renderer::motor_stage`, whose hold lets go for one): no ring, no
         // player.
         self.room_tracking = false;
+        // The room's subtrahend starts every chunk empty, on every road out
+        // of here: what the lines hold for this chunk is added after
+        // (`take_dry_lines`), ring or no ring.
+        if let Some(dry) = self.input_dry.get_mut(..frames * TAP_CHANNELS) {
+            dry.fill(0.0);
+        }
         // **And no channel's board belongs to the room until this pass says
         // so.** Cleared here rather than beside `board_ran` at the head of
         // the chunk, because this is the only writer: an interface that is
@@ -17609,9 +17799,6 @@ impl Renderer {
         let room_target = if monitoring { 1.0 } else { 0.0 };
         let frames_got = got / ch_in;
         let n = frames.min(frames_got);
-        if let Some(dry) = self.input_dry.get_mut(..frames * TAP_CHANNELS) {
-            dry.fill(0.0);
-        }
         // The room's slew is the room's, not any one channel's: it moves once
         // per frame however many inputs are open, or four inputs would each
         // drag it a quarter of the way and the fade would depend on how many
@@ -18130,14 +18317,18 @@ impl Renderer {
             // sends carry the withheld share on. A desk with no bus keeps the
             // reckoning below, figure for figure.
             let carried = (self.plan_drives() && self.plan.post.buses).then(|| self.carry_held(lane, is_folder, direct));
-            let (held, folder_sent) = match carried {
-                Some(h) => h,
+            let ways = match carried {
+                Some(w) => w,
                 None => {
                     // See `folder_chain_gain`: the room's subtrahend for a
                     // grouped strip is what its folders will make of it, not
                     // the raw input, and for a folder's own strip that starts
                     // with its own fold.
                     let chain = self.folder_chain_gain(lane);
+                    let chain_late = self.folder_chain_latency(lane);
+                    // And what the folders above it send of it - see
+                    // `folder_send_gain`.
+                    let sent = self.folder_send_gain(lane);
                     // **And for a ROUTED strip, what its routes make of it**,
                     // because that is where it reaches the mix instead
                     // (`route_transfer`). Routed away, nothing of it goes
@@ -18148,16 +18339,23 @@ impl Renderer {
                     // out of the room inverted. A folder's own input keeps the
                     // old reckoning.
                     let base = if self.spine.ext.folders[lane] >= 0 { chain } else { [0.0; 2] };
-                    let planned = if !is_folder && self.plan_drives() { self.plan_routed_held(lane, base) } else { None };
+                    let straight = Ways::one(chain_late, base, sent);
+                    let planned = if !is_folder && self.plan_drives() { self.plan_routed_held(lane, straight) } else { None };
                     #[cfg(test)]
                     let planned = planned.or_else(|| {
-                        (!is_folder && !self.plan_drives()).then(|| self.shim_routed_held(lane, base, &mut transfer)).flatten()
+                        (!is_folder && !self.plan_drives())
+                            .then(|| self.shim_routed_held(lane, base, &mut transfer))
+                            .flatten()
+                            .map(|held| Ways::one(chain_late, held, sent))
                     });
-                    // And what the folders above it send of it - see
-                    // `folder_send_gain`.
-                    (planned.unwrap_or(chain), self.folder_send_gain(lane))
+                    planned.unwrap_or_else(|| Ways::one(chain_late, chain, sent))
                 }
             };
+            // **How late each way out makes it, which is how far ahead its
+            // subtrahend is written** (`DryLine`); what the line cannot reach
+            // is said (`Shared::room_residue`) and not followed.
+            let reach = DryLine::reach(frames);
+            let (held, sent) = ways.now();
             for i in 0..n {
                 // The room's own slew, advanced here rather than above: it
                 // moves once per frame however many inputs are open, and
@@ -18221,18 +18419,27 @@ impl Renderer {
                     // folders' sends too**: the fold sends the group's sum,
                     // withheld share and all, so that share is taken off the
                     // bus here, before the bus runs.
+                    // The share its folders send is the group's sum after
+                    // their racks, so it comes off the bus as late as they
+                    // make it, like the subtrahend above.
                     if let Some(a) = self.aux.get_mut(at + c) {
-                        *a += src * send * heard_now - src * keep_out * folder_sent[c.min(1)];
+                        *a += src * send * heard_now - src * keep_out * sent[c.min(1)];
+                    }
+                    for (late, held, sent) in ways.later() {
+                        let late = (*late as usize).min(reach);
+                        self.dry_line.add(late, i, c, src * keep_out * held[c.min(1)]);
+                        self.aux_dry_line.add(late, i, c, src * keep_out * sent[c.min(1)]);
                     }
                 }
             }
             room_to = room;
             self.monitor_fades[input][1] = room_in;
-            // **Kept out, and through a folder rack that delays it**: said,
-            // not mended (`Shared::room_residue`). Asked where the chunk
+            // **Kept out, and later than the line can reach**: said, not
+            // mended (`Shared::room_residue`). Asked where the chunk
             // ends, past the slews, of an input that is on the bus at all.
             if live && 1.0 - room * room_in > 0.5 {
-                residue = residue.max(self.folder_chain_latency(lane));
+                let past = ways.later().map(|w| (w.0 as usize).saturating_sub(reach)).max().unwrap_or(0);
+                residue = residue.max(u32::try_from(past).unwrap_or(u32::MAX));
             }
             // **And the input's share of its strip's sends**: what it put on
             // the bus, post-fader as the line above made it, and before its
@@ -19559,7 +19766,7 @@ impl Renderer {
         }
         // A kit arriving — and the displaced one going BACK, by the racks'
         // own protocol: no room to return it, no swap this block. The voices
-        // are silenced across a swap; see `PadVoice::silence`.
+        // whose sample changed are silenced; see `PadBank::silence_changed`.
         //
         // **Into the LANE's own kit** (design 7.2: a lane's pads live in its
         // box), the one copy every reader asks. A lane with no kit box (a
@@ -19572,11 +19779,14 @@ impl Renderer {
                 match body {
                     Some(LaneBody { kit: Some(kit), pads, .. }) => {
                         std::mem::swap(&mut **kit, &mut next);
-                        // Only THIS lane's voices stop. Another kit on another
+                        // Only THIS lane's voices stop, and of those only the
+                        // pads whose sample changed. Another kit on another
                         // channel is a different instrument and has no reason
-                        // to be interrupted because this one was reloaded.
+                        // to be interrupted because this one was reloaded;
+                        // no more has a crash still ringing beside the pad a
+                        // sample was just dropped on.
                         if let Some(bank) = pads.as_deref_mut() {
-                            bank.silence();
+                            bank.silence_changed(&next, kit);
                         }
                     }
                     _ => {}
@@ -20841,13 +21051,16 @@ impl Renderer {
     /// the clips and a clip's end.
     ///
     /// **Where clips overlap, the one that started last speaks**, ties to the
-    /// higher id, from where its own wheel stands (centre for a clip that
+    /// higher id (`wheel_speaks_over`, glue's rule and the export's, asked of
+    /// the clips' starts in SECONDS: two that start within a frame of each
+    /// other start on one frame here, and still did not start together), from
+    /// where its own wheel stands (centre for a clip that
     /// holds none): the one place the wheel parts from the pedal, whose
     /// clips take the loudest opinion. A wheel has no loudest. The order the
     /// schedule happens to list the clips in moves nothing, for the reason
     /// the pedal's `max` gave.
     fn clip_bend_level(clips: &[PlacedMidi], gens: &[u32], first: Option<&[u32]>, gen: u32, ch: usize, at: u64) -> i16 {
-        let mut speaks: Option<(u64, u64, i16)> = None;
+        let mut speaks: Option<((f64, u64), i16)> = None;
         for i in lane_range(first, ch, clips.len()) {
             let mc = &clips[i];
             if mc.strip != ch || !Schedule::<PlacedMidi>::plays(gens, i, gen) {
@@ -20856,14 +21069,15 @@ impl Renderer {
             if at < mc.start || at >= mc.start.saturating_add(mc.len) {
                 continue;
             }
-            if speaks.is_some_and(|(start, id, _)| (start, id) >= (mc.start, mc.bend.id)) {
+            let this = (mc.bend.start_s, mc.bend.id);
+            if speaks.is_some_and(|(held, _)| !tangent_ui::arrangement::wheel_speaks_over(this, held)) {
                 continue;
             }
             let edges = &mc.bend.edges;
             let end = edges.partition_point(|e| e.at <= at - mc.start);
-            speaks = Some((mc.start, mc.bend.id, end.checked_sub(1).map_or(0, |i| edges[i].value)));
+            speaks = Some((this, end.checked_sub(1).map_or(0, |i| edges[i].value)));
         }
-        speaks.map_or(0, |(_, _, v)| v)
+        speaks.map_or(0, |(_, v)| v)
     }
 
     /// **Where a lane's clips may move its wheel inside a span**: the frames
@@ -20941,15 +21155,21 @@ impl Renderer {
     ///
     /// **The live wheel and the clips' add**, each an offset from centre,
     /// clamped to the wheel's travel. While the clips' part is centre all
-    /// through the span and was centre as last told, the live messages go
-    /// through untouched, exactly as they did before a clip could hold a
-    /// wheel: that is what keeps a lane with no wheel in its clips the bits
-    /// it was. Otherwise the live messages are taken out and the sum is
-    /// stated in their place, at the span's head where it is not what the
-    /// lane last told, and on every frame a live message, a clip's
-    /// movement, or a clip's start or end moves it; a live message keeps its
-    /// own channel, and a clip's move takes the channel the live wheel last
-    /// came on.
+    /// through the span and was centre as last told, and the live wheel
+    /// starts the span where it was last told, the live messages go through
+    /// untouched, exactly as they did before a clip could hold a wheel: that
+    /// is what keeps a lane with no wheel in its clips the bits it was.
+    /// Otherwise the live messages are taken out and the sum is stated in
+    /// their place, at the span's head where it is not what the lane last
+    /// told, and on every frame a live message, a clip's movement, or a
+    /// clip's start or end moves it; a live message keeps its own channel,
+    /// and a clip's move takes the channel the live wheel last came on.
+    ///
+    /// **A lane that does not listen has no live part**, so one disarmed
+    /// under a wheel held up is told centre there and does not play its next
+    /// clip bent, and one armed under it is told where it stands. No
+    /// instrument sends its own wheel home (`units::wheel`): this walk is the
+    /// one hand on it.
     #[allow(clippy::too_many_arguments)]
     fn cue_bend(
         &mut self,
@@ -20964,7 +21184,6 @@ impl Renderer {
         if frames == 0 {
             return;
         }
-        let wheel_of = |c: &Control| (i32::from(c.value.min(16_383)) - 8_192) as i16;
         let first = self.spine.ext.midi_first.table();
         let wheel = Self::lane_holds_wheel(&self.midi_clips, &self.midi_gens, first, gen, ch);
         let clip_at = |t: u32| -> i16 {
@@ -20998,22 +21217,28 @@ impl Renderer {
                 }
             }
         }
-        // **Today's road**, while the clips' part is centre throughout and
-        // was centre as last told: the live messages untouched, and only
-        // the ledgers kept.
-        let rests = lane.bend_clip == 0 && clip_at(0) == 0 && moves.iter().all(|&t| clip_at(t) == 0);
+        // Where the live wheel stood before this chunk's messages, and the
+        // channel it had come on: centre for a lane that does not listen.
+        let (stood, mut chan) =
+            if lane.bend_head_chunk == self.chunks { lane.bend_head } else { (lane.live_bend, lane.bend_chan) };
+        let head_live = if armed { stood } else { 0 };
+        // **The live wheel's own road**, while the clips' part is centre
+        // throughout and was centre as last told, and the live part is what
+        // was last told: the live messages untouched, and only the ledger
+        // kept.
+        let rests = lane.bend_clip == 0
+            && lane.bend_sent == head_live
+            && clip_at(0) == 0
+            && moves.iter().all(|&t| clip_at(t) == 0);
         if rests {
             if armed {
-                for c in controls.iter().filter(|c| c.controller == Control::PITCH_BEND) {
-                    lane.live_bend = wheel_of(c);
-                    lane.bend_chan = c.channel;
-                    lane.bend_sent = lane.live_bend;
+                if let Some(c) = controls.iter().rev().find(|c| c.controller == Control::PITCH_BEND) {
+                    lane.bend_sent = wheel_travel(c);
                 }
             }
             self.pedal_moves = moves;
             return;
         }
-        let head_live = if armed { lane.live_bend } else { 0 };
         if armed {
             for c in controls.iter().filter(|c| c.controller == Control::PITCH_BEND) {
                 if moves.len() < moves.capacity() {
@@ -21026,7 +21251,6 @@ impl Renderer {
         let mut out = std::mem::take(&mut self.bend_out);
         out.clear();
         let mut now = lane.bend_sent;
-        let mut chan = lane.bend_chan;
         let mut clip = clip_at(0);
         let mut say = |at: u32, live: i16, clip: i16, chan: i16, out: &mut Vec<Control>| {
             let sum = (i32::from(live) + i32::from(clip)).clamp(
@@ -21052,7 +21276,7 @@ impl Renderer {
             if armed {
                 for c in controls.iter().filter(|c| c.controller == Control::PITCH_BEND) {
                     if (c.offset.max(0) as u32).min(frames.saturating_sub(1) as u32) == t {
-                        live = wheel_of(c);
+                        live = wheel_travel(c);
                         chan = c.channel;
                     }
                 }
@@ -21062,10 +21286,6 @@ impl Renderer {
         }
         lane.bend_sent = now;
         lane.bend_clip = clip;
-        if armed {
-            lane.live_bend = live;
-            lane.bend_chan = chan;
-        }
         // The live wheel's messages out, the sum in: `retain` keeps the
         // other controls in their order and allocates nothing.
         controls.retain(|c| c.controller != Control::PITCH_BEND);
@@ -22588,7 +22808,9 @@ impl Renderer {
             // holds no lane: never dropped here.
             match self.spine.lanes.get_mut(lane).and_then(Option::as_deref_mut) {
                 Some(l) => {
-                    let old = std::mem::replace(&mut l.body_mut().dx7, next);
+                    let b = l.body_mut();
+                    let old = std::mem::replace(&mut b.dx7, next);
+                    b.state_again();
                     let _ = self.dx7_retiring.push((lane, old));
                 }
                 None => {
@@ -23059,6 +23281,25 @@ impl Renderer {
                 // below may move. A held note's off the walk lists first, and
                 // a live key let up that was not struck earlier in the buffer.
                 let mut struck_before = [0u64; (MAX_EVENTS_PER_BLOCK * 2).div_ceil(64)];
+                // **A lane that stops listening lets its live keys go**, and
+                // so does one given another keyboard: the hand's own release
+                // will not reach it, so a key held down across a disarm rang
+                // for good on any track its clips kept running, through a stop
+                // too. All but a pitch a clip is holding, which ends with the
+                // clip's own note.
+                let route = self.spine.ext.midi_routes[ch];
+                let mut live_let_go = false;
+                if lane.live_told != 0 && (!armed || route != lane.live_told_by) {
+                    let mut owed = lane.live_told & !lane.told;
+                    live_let_go = owed != 0;
+                    while owed != 0 {
+                        let pitch = owed.trailing_zeros();
+                        owed &= owed - 1;
+                        lane_notes.push(Note { offset: 0, pitch: pitch as i16, velocity: 0.0, on: false });
+                    }
+                    lane.live_told = 0;
+                }
+                let stranded = lane_notes.len();
                 if armed {
                     // **This lane's OWN live notes**, not the block's. `armed`
                     // says whether the lane is listening; `note_lanes` says
@@ -23067,23 +23308,27 @@ impl Renderer {
                     // event in `collect_notes`. Copying the whole list here is
                     // what made two keyboards impossible: every armed lane heard
                     // every note, whatever its input chip claimed.
-                    let route = self.spine.ext.midi_routes[ch];
                     for (n, m) in self.notes.iter().zip(&self.note_lanes) {
                         if m.reaches(route) {
                             lane_notes.push(*n);
                         }
                     }
+                    lane.live_told_by = route;
                     // In the order they were played: a key let up that was
                     // not struck before it in the buffer was struck in an
                     // earlier one.
                     let mut struck = 0u128;
-                    for (i, n) in lane_notes.iter().enumerate() {
+                    for (i, n) in lane_notes.iter().enumerate().skip(stranded) {
                         let Some(key) = usize::try_from(n.pitch).ok().filter(|k| *k < 128) else {
                             continue;
                         };
                         if n.on {
+                            lane.live_told |= 1u128 << key;
                             struck |= 1u128 << key;
-                        } else if struck & (1u128 << key) == 0 {
+                            continue;
+                        }
+                        lane.live_told &= !(1u128 << key);
+                        if struck & (1u128 << key) == 0 {
                             if let Some(w) = struck_before.get_mut(i / 64) {
                                 *w |= 1u64 << (i % 64);
                             }
@@ -23348,6 +23593,37 @@ impl Renderer {
                     }
                 }
 
+                // **A lane whose last clip went lets its instruments go
+                // before it stops running them.** With no clip on it and
+                // nobody listening nothing feeds its rack, so an instrument
+                // seated there (the Analog, the sampler, a plugin) never
+                // heard what the clip still owed it: the end of its held
+                // notes, its pedal coming up, its wheel going home. It was
+                // stood down holding all three, and the next thing played on
+                // the lane found them there. So it is told now, as a stop
+                // tells it: every note it was told ends here (the live keys
+                // were let go above), the pedal and the wheel are in its
+                // controls already (`cue_pedals`, `cue_bend`), and its rack
+                // goes on running until it has rung out. The DX7 and the keyboard
+                // are told in the decide walk itself and need none of this.
+                let rack_voice = lane.chains[CHAIN_OWN].holds_a_voice() || lane.chains[CHAIN_EXTRA].holds_a_voice();
+                if rack_voice && !armed && !lane_has_clips && (lane.told != 0 || live_let_go || !lane_controls.is_empty()) {
+                    let mut held = lane.told;
+                    while held != 0 && lane_notes.len() < lane_notes.capacity() {
+                        let pitch = held.trailing_zeros();
+                        held &= held - 1;
+                        lane_notes.push(Note { offset: 0, pitch: pitch as i16, velocity: 0.0, on: false });
+                        lane.told &= !(1u128 << pitch);
+                    }
+                    lane.letting_go = (RACK_PARK_S * self.rate).round() as u64;
+                } else if lane.letting_go > 0 {
+                    lane.letting_go = if lane.loud && !armed && !lane_has_clips {
+                        lane.letting_go.saturating_sub(frames as u64)
+                    } else {
+                        0
+                    };
+                }
+
                 // ── the AUDITION, reconciled ────────────────────────────────
                 //
                 // `Shared::audition` is a LEVEL — it says what this lane is being
@@ -23594,8 +23870,6 @@ impl Renderer {
                             && d.active()
                         {
                             d.all_notes_off();
-                            // Its wheel went home too (`LaneBody::bend_sent`).
-                            lane.bend_sent = BEND_UNKNOWN;
                         }
                     }
                 }
@@ -23667,7 +23941,9 @@ impl Renderer {
                     || has_audio
                     || !lane_notes.is_empty()
                     || auditioning
-                    || hosted_live;
+                    || hosted_live
+                    // Its last clip went, and what it held is ringing out.
+                    || lane.letting_go > 0;
                 // ── **the PARK**: a stopped desk stops running its effects ────
                 //
                 // Racks run for any lane that has a rack at all, every block,
@@ -26704,11 +26980,12 @@ impl Renderer {
         self.spine.ext.transfer = out;
     }
 
-    /// **What a routed live input's arrivals make at the master**, per side,
-    /// on top of `base` (what its folders fold): the room's subtrahend for a
-    /// strip routed away (see `mix_monitor`), from the plan's transfer.
-    /// `None` for a strip with no route out.
-    fn plan_routed_held(&mut self, lane: usize, base: [f32; 2]) -> Option<[f32; 2]> {
+    /// **What a routed live input's arrivals make at the master**, per side
+    /// and by how late each route is, on top of `ways` (what its folders
+    /// fold): the room's subtrahend for a strip routed away (see
+    /// `mix_monitor`), from the plan's transfer. `None` for a strip with no
+    /// route out.
+    fn plan_routed_held(&mut self, lane: usize, mut ways: Ways) -> Option<Ways> {
         let rank = self.plan.rank_of(Slot(u32::try_from(lane).ok()?))? as usize;
         if !self.plan.routes.routed.contains(rank) {
             return None;
@@ -26716,7 +26993,6 @@ impl Renderer {
         self.plan_transfer();
         // Added onto what its folders fold, in the order the room's walk
         // always added them.
-        let mut held = base;
         for e in self.plan.routes.edges.iter() {
             let crate::desk_plan::RouteTo::Lane(to) = e.to else { continue };
             if e.from as usize != rank || !e.live {
@@ -26727,10 +27003,36 @@ impl Renderer {
                 continue;
             }
             let t = self.spine.ext.transfer.get(to as usize).copied().unwrap_or([0.0; 2]);
-            held[0] += gain * t[0];
-            held[1] += gain * t[1];
+            ways.add(self.arrival_pay(to), [gain * t[0], gain * t[1]], [0.0; 2]);
         }
-        Some(held)
+        Some(ways)
+    }
+
+    /// **How late what is routed into a node is made**, in frames: a bus or a
+    /// folder charges what it charges the desk's own compensation
+    /// (`node_pay`). A plain track that another is routed into charges its
+    /// OWN first rack, the one its arrivals go through (`run_node`), and what
+    /// its own routes on charge, the longest of them: it is no part of the
+    /// compensation, so it is walked here, as far as the plan has lanes.
+    fn arrival_pay(&self, rank: u32) -> u32 {
+        use crate::desk_plan::{NodeKind, RouteTo};
+        let (mut at, mut late) = (rank, 0u32);
+        for _ in 0..self.plan.lanes.len() {
+            if self.plan.post.route.get(at as usize).copied().flatten() != Some(NodeKind::Dest) {
+                return late.saturating_add(self.node_pay(at));
+            }
+            let Some(l) = self.plan.lanes.get(at as usize) else { break };
+            late = late.saturating_add(Rack::latency(&self.shared, &self.spine.ext.desk.frozen, lane_seat(l.slot.0 as usize, CHAIN_OWN)));
+            let next = self.plan.routes.edges.iter().find_map(|e| match e.to {
+                RouteTo::Lane(t) if e.live && e.from == at && sane_route_gain(self.plan.gain(e.gain)) > 0.0 => Some(t),
+                _ => None,
+            });
+            match next {
+                Some(t) => at = t,
+                None => break,
+            }
+        }
+        late
     }
 
     /// **The bus-aware transfer's figures for this chunk**, into
@@ -26779,46 +27081,66 @@ impl Renderer {
     /// by its figure (`fill_carry`). A folder's own input lands in its own
     /// gather and passes what its row gate passes. The strip's OWN sends are
     /// not here: they are closed with the room where they are made.
-    fn carry_held(&mut self, lane: usize, is_folder: bool, direct: f32) -> ([f32; 2], [f32; 2]) {
+    ///
+    /// Each way with how late it is: a node charges what it charges the
+    /// desk's own compensation (`node_pay`, `arrival_pay`).
+    fn carry_held(&mut self, lane: usize, is_folder: bool, direct: f32) -> Ways {
         use crate::desk_plan::{carry_at, RouteTo};
         let Some(rank) = u32::try_from(lane).ok().and_then(|s| self.plan.rank_of(Slot(s))) else {
-            return ([direct; 2], [0.0; 2]);
+            return Ways::one(0, [direct; 2], [0.0; 2]);
         };
         self.fill_carry();
         let fig = |r: u32| {
             let fold = self.plan.post.fold.contains(r as usize);
             self.spine.ext.carry.get(carry_at(r, fold)).copied().unwrap_or([0.0; 4])
         };
-        let mut held = [[0.0f32; 2]; 2];
-        let mut add = |g: f32, v: [f32; 4]| {
-            held[0][0] += g * v[0];
-            held[0][1] += g * v[1];
-            held[1][0] += g * v[2];
-            held[1][1] += g * v[3];
+        let mut ways = Ways::new();
+        let mut add = |late: u32, g: f32, v: [f32; 4]| {
+            ways.add(late, [g * v[0], g * v[1]], [g * v[2], g * v[3]]);
         };
         if is_folder {
             let gate = self.spine.lanes.get(lane).and_then(Option::as_deref).map_or(1.0, |l| l.peek().row_gate);
-            add(gate, fig(rank));
+            add(self.node_pay(rank), gate, fig(rank));
         } else {
-            add(1.0, [direct, direct, 0.0, 0.0]);
+            add(0, 1.0, [direct, direct, 0.0, 0.0]);
             if let Some(p) = self.plan.lanes.get(rank as usize).and_then(|l| l.parent) {
-                add(1.0, fig(p));
+                add(self.node_pay(p), 1.0, fig(p));
             }
             for e in self.plan.routes.edges.iter() {
                 let (RouteTo::Lane(t), true) = (e.to, e.live) else { continue };
                 if e.from == rank {
                     let gain = sane_route_gain(self.plan.gain(e.gain));
                     let v = self.spine.ext.carry.get(carry_at(t, false)).copied().unwrap_or([0.0; 4]);
-                    add(gain, v);
+                    add(self.arrival_pay(t), gain, v);
                 }
             }
         }
-        (held[0], held[1])
+        ways
     }
 
     /// Where lane `ch`'s fader has slewed to, unity for a slot with no lane.
     fn fader_now(&self, ch: usize) -> f32 {
         self.spine.lanes.get(ch).and_then(Option::as_deref).map_or(1.0, |l| l.peek().channel_gain)
+    }
+
+    /// **What has come due of the room's delayed subtrahend**
+    /// ([`DryLine`]): into `input_dry`, and off the effects bus, for the
+    /// chunk's `frames`. Run once a chunk straight after `mix_monitor`,
+    /// whichever road that took out, so a line is emptied for the frames
+    /// after its input went away as well.
+    fn take_dry_lines(&mut self, frames: usize) {
+        let dry = &mut self.input_dry;
+        self.dry_line.take(frames, |i, c, v| {
+            if let Some(d) = dry.get_mut(i * TAP_CHANNELS + c) {
+                *d += v;
+            }
+        });
+        let aux = &mut self.aux;
+        self.aux_dry_line.take(frames, |i, c, v| {
+            if let Some(a) = aux.get_mut(i * TAP_CHANNELS + c) {
+                *a -= v;
+            }
+        });
     }
 
     /// **How late the folders above a lane make its audio**, in frames: the
@@ -27759,6 +28081,7 @@ fn new_rack() -> (Rack, [Handoff; INSERTS]) {
         incoming: std::array::from_fn(|_| inc.next().expect("one per insert")),
         retiring: std::array::from_fn(|_| ret.next().expect("one per insert")),
         told: (u64::MAX, 0),
+        wet: [None; INSERTS],
     };
     (rack, std::array::from_fn(|_| ends.next().expect("one per insert")))
 }
@@ -27909,6 +28232,133 @@ const STEM_TAPS: usize = 8;
 /// the device's block in flight beside it, as the scratch has always been
 /// (`widest * 4096`).
 const MONITOR_SCRATCH_FRAMES: usize = 4096;
+
+/// **The ways a withheld input leaves its strip, by how late each one is**:
+/// the frames the racks on it take, and what a unit of the input becomes at
+/// the master and in the effects bus by it, per side, through gains.
+///
+/// The room takes the input out once per way, each at the moment that way
+/// delivers it ([`DryLine`]). Ways that are equally late are one. A strip
+/// has more than [`Self::MOST`] different ones only on a desk built to; what
+/// does not fit goes with the last.
+#[derive(Clone, Copy, Debug)]
+struct Ways {
+    n: usize,
+    at: [(u32, [f32; 2], [f32; 2]); Self::MOST],
+}
+
+impl Ways {
+    const MOST: usize = 8;
+
+    fn new() -> Self {
+        Self { n: 0, at: [(0, [0.0; 2], [0.0; 2]); Self::MOST] }
+    }
+
+    fn one(late: u32, held: [f32; 2], sent: [f32; 2]) -> Self {
+        let mut w = Self::new();
+        w.add(late, held, sent);
+        w
+    }
+
+    fn add(&mut self, late: u32, held: [f32; 2], sent: [f32; 2]) {
+        let at = match self.at[..self.n].iter().position(|w| w.0 == late) {
+            Some(i) => i,
+            None if self.n < Self::MOST => {
+                self.at[self.n].0 = late;
+                self.n += 1;
+                self.n - 1
+            }
+            None => Self::MOST - 1,
+        };
+        for c in 0..2 {
+            self.at[at].1[c] += held[c];
+            self.at[at].2[c] += sent[c];
+        }
+    }
+
+    /// What arrives with no delay at all, and the rest.
+    fn now(&self) -> ([f32; 2], [f32; 2]) {
+        self.at[..self.n].iter().find(|w| w.0 == 0).map_or(([0.0; 2], [0.0; 2]), |w| (w.1, w.2))
+    }
+
+    fn later(&self) -> impl Iterator<Item = &(u32, [f32; 2], [f32; 2])> {
+        self.at[..self.n].iter().filter(|w| w.0 != 0)
+    }
+}
+
+/// **The room's subtrahend, written ahead of time.**
+///
+/// The room keeps an input out by taking it off the mix
+/// (`Renderer::input_dry`), and what it takes off is the input as it ENTERS
+/// the desk. Under a folder whose rack delays, the mix holds that input
+/// late by the rack's latency, so the two did not meet: the speakers played
+/// the input against itself, a comb up to 6 dB louder than the input let in
+/// (`docs/design/withheld-folder-residue.md`, the measurement). So an
+/// input under such a chain writes its subtrahend into this line as many
+/// frames ahead as the chain is late, and each chunk takes out of the line
+/// what has come due: the dry input leaves the mix at the moment the
+/// rack's output of it arrives.
+///
+/// Exact for a rack that only delays. For one that also changes the sound
+/// the room is left with what it changed, in time, which is what a rack
+/// that does not delay has always left.
+///
+/// A ring of [`DRY_LINE`] frames, interleaved like the mix. A chain later
+/// than the ring can reach is written at the ring's reach and the rest is
+/// reported (`Shared::room_residue`). Built with the renderer; the callback
+/// adds, takes and moves an index.
+struct DryLine {
+    buf: Vec<f32>,
+    /// The ring's frame for the first frame of the chunk being made.
+    at: usize,
+    /// How many frames from `at` hold something: a line nobody writes costs
+    /// the chunk an index and nothing else.
+    ahead: usize,
+}
+
+/// The ring's length in frames, a power of two: 0.68 s at 48 kHz, which is
+/// past any latency a rack on this desk reports.
+const DRY_LINE: usize = 1 << 15;
+
+impl DryLine {
+    fn new() -> Self {
+        Self { buf: vec![0.0; DRY_LINE * TAP_CHANNELS], at: 0, ahead: 0 }
+    }
+
+    /// The furthest ahead a chunk of `frames` may write.
+    fn reach(frames: usize) -> usize {
+        DRY_LINE.saturating_sub(frames.max(1))
+    }
+
+    /// Add `v` to channel `c` of the frame `late` frames after the chunk's
+    /// frame `i`. `late + i` must be under [`DRY_LINE`] (see `reach`).
+    #[inline]
+    fn add(&mut self, late: usize, i: usize, c: usize, v: f32) {
+        let frame = (self.at + late + i) & (DRY_LINE - 1);
+        if let Some(cell) = self.buf.get_mut(frame * TAP_CHANNELS + c) {
+            *cell += v;
+        }
+        self.ahead = self.ahead.max(late + i + 1);
+    }
+
+    /// Hand over what has come due in a chunk of `frames`, as `(frame,
+    /// channel, value)`, and move on by the chunk.
+    fn take(&mut self, frames: usize, mut out: impl FnMut(usize, usize, f32)) {
+        for i in 0..frames.min(self.ahead) {
+            let frame = (self.at + i) & (DRY_LINE - 1);
+            for c in 0..TAP_CHANNELS {
+                if let Some(cell) = self.buf.get_mut(frame * TAP_CHANNELS + c) {
+                    let v = std::mem::take(cell);
+                    if v != 0.0 {
+                        out(i, c, v);
+                    }
+                }
+            }
+        }
+        self.at = (self.at + frames) & (DRY_LINE - 1);
+        self.ahead = self.ahead.saturating_sub(frames);
+    }
+}
 
 /// **The monitor ring's way down to rest**: the block it was handed late,
 /// let go of once a second of reads has shown that nothing needed it.
@@ -29357,6 +29807,7 @@ impl Engine {
                 incoming: std::array::from_fn(|_| inc.next().expect("one per insert")),
                 retiring: std::array::from_fn(|_| ret.next().expect("one per insert")),
                 told: (u64::MAX, 0),
+                wet: [None; INSERTS],
             }
         }).collect();
         let mut rack_ends = rack_ends.into_iter();
@@ -29567,6 +30018,8 @@ impl Engine {
             room_effects: crate::effects::Effects::new_live(rate as f32),
             room: vec![0.0; MAX_BLOCK as usize * TAP_CHANNELS],
             input_dry: vec![0.0; MAX_BLOCK as usize * TAP_CHANNELS],
+            dry_line: DryLine::new(),
+            aux_dry_line: DryLine::new(),
             room_live: false,
             room_withholds: false,
             room_road: RoomRoad::OneMix,
@@ -29970,6 +30423,7 @@ impl Engine {
                 vendor: module.vendor().to_owned(),
                 channels: u16::try_from(channels).unwrap_or(u16::MAX),
                 sample_rate: self.output.sample_rate,
+                voice,
             };
         // Asked while the instance is still on this thread — the bus layout
         // crosses to the audio side with it and is never reachable again. A
@@ -30098,6 +30552,7 @@ impl Engine {
                     .to_owned(),
                 channels: u16::try_from(channels).unwrap_or(u16::MAX),
                 sample_rate: self.output.sample_rate,
+                voice,
             },
             editor_handle: None,
             lv2_bay: Some(bay),
@@ -30176,6 +30631,7 @@ impl Engine {
                 vendor: "built in".to_owned(),
                 channels: TAP_CHANNELS as u16,
                 sample_rate: self.output.sample_rate,
+                voice: spec.voice,
             },
             editor_handle: None,
             #[cfg(any(target_os = "linux", target_os = "freebsd"))]
@@ -32989,8 +33445,9 @@ impl Engine {
 
     /// Aim the ONE insert tap at a rack seat's bay — `Some((seat, bay))` in
     /// the engine's own terms, the ones `load_insert` speaks — or disarm it
-    /// with `None`. Only one plugin face is ever open, so one tap is the
-    /// whole need; the last aim wins.
+    /// with `None`. Several plugin faces may be open at once and share this
+    /// one: it follows the face in front, and the others' analyzers rest
+    /// where they stood until they are in front again. The last aim wins.
     ///
     /// A wild seat or bay is stored and simply never matches anything, which
     /// is the no-op the house rule asks for. Whatever the OLD aim left in
@@ -35049,6 +35506,72 @@ impl SleepHold {
     }
 }
 
+/// **How soon a dead output is opened again, when opening it has not helped.**
+///
+/// A rebuild is right once and probably twice. After that the device is not
+/// coming back by being asked, and each ask costs every plugin on the desk:
+/// the log of 2026-12-12 holds five hours of it, a Mac shut in a bag with its
+/// interface left at home, the speakers opened about three hundred times and
+/// gone quiet two seconds later each time ([`SleepHold`] is there for that,
+/// and the display had not said it was asleep).
+///
+/// So the first [`Self::FREE`] rebuilds in a row come at once, as they always
+/// did, and from there each one waits twice as long as the last, from
+/// [`Self::FIRST`] up to [`Self::MOST`]. An engine that lived past
+/// [`Self::LIVED`] was a real one, and the count starts over. **So does a
+/// press or a key**: somebody is at the machine and wants sound now, and the
+/// waiting is only for a machine nobody is at.
+///
+/// Pure: fed the times, so it is tested without a device.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct RebuildPace {
+    /// When the engine that is up, or the last one, was opened.
+    born: Option<Instant>,
+    /// Engines in a row that died young.
+    short: u32,
+    /// No rebuild before this.
+    until: Option<Instant>,
+}
+
+impl RebuildPace {
+    pub const FREE: u32 = 2;
+    pub const FIRST: Duration = Duration::from_secs(10);
+    pub const MOST: Duration = Duration::from_secs(300);
+    /// Longer than the restarts take to give up on an output that never
+    /// played (`StallRecovery::TRIES` at `STALL_AFTER`, and the first stall).
+    pub const LIVED: Duration = Duration::from_secs(60);
+
+    pub fn opened(&mut self, now: Instant) {
+        self.born = Some(now);
+        self.until = None;
+    }
+
+    /// The engine went quiet and was let go. Answers how long the next open
+    /// is put off, for the log: `None` is at once.
+    pub fn died(&mut self, now: Instant) -> Option<Duration> {
+        let lived = self.born.is_none_or(|b| now.saturating_duration_since(b) >= Self::LIVED);
+        self.short = if lived { 1 } else { self.short.saturating_add(1) };
+        let wait = self
+            .short
+            .checked_sub(Self::FREE + 1)
+            .map(|n| (Self::FIRST * (1 << n.min(8))).min(Self::MOST));
+        self.until = wait.map(|w| now + w);
+        wait
+    }
+
+    /// Somebody is at the machine: the next open is not put off, and the ones
+    /// after it start from the beginning.
+    pub fn somebody(&mut self) {
+        self.short = 0;
+        self.until = None;
+    }
+
+    /// How much of the wait is left; `None` when an open may go ahead.
+    pub fn left(&self, now: Instant) -> Option<Duration> {
+        self.until.map(|u| u.saturating_duration_since(now)).filter(|d| !d.is_zero())
+    }
+}
+
 /// How long the callback count may sit still, while the stream claims to run,
 /// before the output is declared dead.
 ///
@@ -35400,6 +35923,53 @@ mod tests {
         // Awake, a stall is a stall, as it always was.
         let mut hold = SleepHold::default();
         assert_eq!(hold.judge(true, ask(false)), Wake::Stalled);
+    }
+
+    /// **An output that will not play is asked less and less often, until
+    /// somebody is there.** The afternoon of 2026-12-12: a rebuild every
+    /// eighteen seconds for five hours. Five hours of the same afternoon now
+    /// cost a rebuild every five minutes.
+    ///
+    /// Revert check, run: with no wait ever given, every one of the nine is 0.
+    #[test]
+    fn a_dead_output_is_opened_again_less_and_less_often() {
+        // What the restarts take to give up on an output that never plays.
+        let gives_up = STALL_AFTER * (u32::from(StallRecovery::TRIES) + 1);
+        assert!(gives_up < RebuildPace::LIVED);
+        let t0 = Instant::now();
+        let mut now = t0;
+        let mut pace = RebuildPace::default();
+        let mut opens = 0;
+        let mut waits = Vec::new();
+        while now < t0 + Duration::from_secs(5 * 3600) {
+            pace.opened(now);
+            opens += 1;
+            assert_eq!(pace.left(now), None);
+            now += gives_up;
+            waits.push(pace.died(now).map_or(0, |d| d.as_secs()));
+            now += pace.left(now).unwrap_or(Duration::ZERO);
+            assert_eq!(pace.left(now), None, "the wait never ends");
+        }
+        assert_eq!(waits[..9], [0, 0, 10, 20, 40, 80, 160, 300, 300]);
+        assert!(opens < 70, "{opens} opens in five hours; it was about three hundred");
+
+        // A key pressed: at once, and patient again after it.
+        pace.opened(now);
+        now += gives_up;
+        assert!(pace.died(now).is_some());
+        pace.somebody();
+        assert_eq!(pace.left(now), None);
+        pace.opened(now);
+        assert_eq!(pace.died(now + gives_up), None);
+        // An engine that played for a while and then died is a new story.
+        for _ in 0..5 {
+            pace.opened(now);
+            now += gives_up;
+            pace.died(now);
+        }
+        assert!(pace.left(now).is_some());
+        pace.opened(now);
+        assert_eq!(pace.died(now + RebuildPace::LIVED), None);
     }
 
     #[test]
@@ -36979,6 +37549,7 @@ mod tests {
             incoming: std::array::from_fn(|_| inc.next().expect("one per insert")),
             retiring: std::array::from_fn(|_| ret.next().expect("one per insert")),
             told: (u64::MAX, 0),
+            wet: [None; INSERTS],
         }
     }
 
@@ -37011,6 +37582,7 @@ mod tests {
                 incoming: std::array::from_fn(|_| inc.next().expect("one per insert")),
                 retiring: std::array::from_fn(|_| ret.next().expect("one per insert")),
                 told: (u64::MAX, 0),
+                wet: [None; INSERTS],
             }
         }).collect();
         let (racks, spine) = spine_from_bank(racks, LEGACY_GEN);
@@ -37123,6 +37695,8 @@ mod tests {
             room_effects: crate::effects::Effects::new_live(RATE as f32),
             room: vec![0.0; MAX_BLOCK as usize * TAP_CHANNELS],
             input_dry: vec![0.0; MAX_BLOCK as usize * TAP_CHANNELS],
+            dry_line: DryLine::new(),
+            aux_dry_line: DryLine::new(),
             room_live: false,
             room_withholds: false,
             room_road: RoomRoad::OneMix,
@@ -37855,6 +38429,7 @@ mod tests {
             incoming: std::array::from_fn(|_| inc.next().expect("one per insert")),
             retiring: std::array::from_fn(|_| ret.next().expect("one per insert")),
             told: (u64::MAX, 0),
+            wet: [None; INSERTS],
         };
 
         // Bay 0's retiring ring is full — the UI thread timed out and never
@@ -37918,6 +38493,7 @@ mod tests {
             incoming: std::array::from_fn(|_| inc.next().expect("one per insert")),
             retiring: std::array::from_fn(|_| ret.next().expect("one per insert")),
             told: (u64::MAX, 0),
+            wet: [None; INSERTS],
         };
         rack.retiring[0]
             .push(PluginBox(None))
@@ -40091,6 +40667,9 @@ mod tests {
             e.published_max_latency_for_test()
         };
         let pedal_seat = tangent_ui::desk_legacy::amp_pedal_seat(6, 3);
+        // The amp's own delay, its oversampler's, is on the lane as well.
+        let amp = crate::units::amp::Amp::new(48_000.0).latency();
+        assert!(amp > 0, "the amp reports no delay of its own");
         // A lookahead pedal behind a seated amp: the lane pays it.
         let with_amp = render(&|e| {
             e.load_insert(6, 0, Some(Path::new(crate::builtin_fx::AMP_PATH)), None)
@@ -40098,7 +40677,7 @@ mod tests {
                 .expect("seated");
             e.set_seat_latency_for_test(pedal_seat, 0, 64);
         });
-        assert_eq!(with_amp, 64, "an amp lane's pedal latency went uncounted");
+        assert_eq!(with_amp, 64 + amp, "an amp lane's pedal latency went uncounted");
         // The same figure on the same seat with NO amp is a rack that
         // never runs, and counting it would hold the whole desk late.
         let without_amp = render(&|e| {
@@ -40125,7 +40704,7 @@ mod tests {
                 .expect("seated");
             e.set_seat_latency_for_test(pedal_seat, 0, 64);
         });
-        assert_eq!(group_first, 64, "a group's board went uncounted");
+        assert_eq!(group_first, 64 + amp, "a group's board went uncounted");
         // An amp in the group's SECOND rack — bays 3..5, seated past every
         // pad block — arms the same board and costs the same.
         let group_extra = grouped(&|e| {
@@ -40140,7 +40719,7 @@ mod tests {
             e.set_seat_latency_for_test(pedal_seat, 0, 64);
         });
         assert_eq!(
-            group_extra, 64,
+            group_extra, 64 + amp,
             "an amp in a group's bays 3..5 paid nothing for the board it wears"
         );
         // And a group with NO amp in either rack pays nothing, exactly as a
@@ -40247,10 +40826,10 @@ mod tests {
     fn every_suite_unit_loads_into_a_bay_and_answers_its_lanes() {
         use crate::builtin_fx::{
             AMP_PATH, BITCRUSH_PATH, CHORUS_PATH, COMP_PATH, DENOISE_PATH, DRIVE_PATH, ECHO_PATH,
-            EQ_PATH, HWINSERT_PATH, IMAGER_PATH, IR_PATH, PLATE_PATH, TAPE_PATH, TREM_PATH, WAH_PATH,
+            EQ_PATH, HWINSERT_PATH, IMAGER_PATH, IR_PATH, MELODY_PATH, PLATE_PATH, TAPE_PATH, TREM_PATH, WAH_PATH,
         };
         let mut e = Engine::offline(48_000, Timebase::new()).expect("offline");
-        let cases: [(&str, &str, usize); 15] = [
+        let cases: [(&str, &str, usize); 16] = [
             // Five bands of five knobs. Was 15 when the face showed three;
             // the two extra bands were APPENDED at ids 15..25, so this number
             // going UP is the whole change and this number going DOWN would
@@ -40260,7 +40839,9 @@ mod tests {
             (TAPE_PATH, "Tangent Tape", 13),
             (COMP_PATH, "Tangent Comp", 7),
             (DENOISE_PATH, "Tangent Denoise", 9),
-            (AMP_PATH, "Tangent Amp", 9),
+            // Nine until the spring, the cabinet, the microphone's two and
+            // the output were appended.
+            (AMP_PATH, "Tangent Amp", 14),
             (DRIVE_PATH, "Tangent Drive", 4),
             (TREM_PATH, "Tangent Trem", 3),
             (CHORUS_PATH, "Tangent Chorus", 5),
@@ -40272,6 +40853,8 @@ mod tests {
             // Two trims, the mix and the polarity; the jacks are state, not
             // lanes.
             (HWINSERT_PATH, "Tangent Insert", 4),
+            // Its macros are the document's, not lanes.
+            (MELODY_PATH, "Tangent Melody", 0),
         ];
         for (i, (path, class, lanes)) in cases.iter().enumerate() {
             // One per seat, bay 0 — four different racks holding the whole
@@ -40313,6 +40896,22 @@ mod tests {
         assert_eq!(flat.len(), through.len());
         for (i, (a, b)) in flat.iter().zip(&through).enumerate() {
             assert_eq!(a.to_bits(), b.to_bits(), "sample {i}: {a} flat, {b} through the EQ");
+        }
+    }
+
+    /// **Tangent Melody's bay is a wire through the real rack**, whatever its
+    /// track's macros say: what it changes is the audio the clips are placed
+    /// with. No latency, so seating one moves nothing else on the desk.
+    #[test]
+    fn a_melody_is_a_null_through_the_master_rack() {
+        use crate::builtin_fx::{spec_for, MELODY_PATH};
+        assert_eq!(spec_for(MELODY_PATH).expect("a unit").create(48_000.0, &[]).latency(), 0);
+        let flat = drums_through_master_bay(None);
+        let through = drums_through_master_bay(Some((MELODY_PATH, None)));
+        assert!(flat.iter().any(|s| s.abs() > 0.001), "the fixture made no sound");
+        assert_eq!(flat.len(), through.len());
+        for (i, (a, b)) in flat.iter().zip(&through).enumerate() {
+            assert_eq!(a.to_bits(), b.to_bits(), "sample {i}: {a} flat, {b} through the Melody");
         }
     }
 
@@ -41499,6 +42098,218 @@ mod tests {
             bypassed, bare,
             "a bypassed bay altered the audio it was supposed to walk past"
         );
+    }
+
+    /// **Throwing a unit's switch under a sound that is standing does not
+    /// step it**, in or out: the level crosses over [`SWITCH_FRAMES`], and
+    /// once it has, a bypassed bay is the empty bay's audio to the bit
+    /// again. A constant 0.9 through a deep compressor, so the only thing
+    /// that can move the output is the switch. With the switch a cut, as it
+    /// was, the frame after it jumped the whole way, 0.87, in one step.
+    #[test]
+    fn a_bypass_thrown_under_a_standing_sound_does_not_step_it() {
+        let seat = MASTER_SEAT;
+        let run = |load: bool| {
+            let mut e = Engine::offline(48_000, Timebase::new()).expect("offline");
+            if load {
+                e.load_insert(seat, 0, Some(Path::new(crate::builtin_fx::COMP_PATH)), Some(&fast_deep_comp_state()))
+                    .expect("the comp loads")
+                    .expect("the bay reports it");
+            }
+            let play = |e: &mut Engine, blocks: usize| {
+                let mut got = Vec::new();
+                for _ in 0..blocks {
+                    let mut out = vec![0.0f32; 256 * 2];
+                    e.render_offline(&mut out);
+                    got.extend(out.chunks_exact(2).map(|f| f[0]));
+                }
+                got
+            };
+            play(&mut e, 8);
+            e.set_clips(vec![flat_clip(2, 0.9)]);
+            e.set_transport(1, 0);
+            e.set_rolling(true);
+            play(&mut e, 40);
+            let standing = play(&mut e, 1);
+            e.set_insert_bypass(&[(seat, 0)]);
+            let out = play(&mut e, 6);
+            e.set_insert_bypass(&[]);
+            let back = play(&mut e, 6);
+            (standing, out, back)
+        };
+        let ((_, dry, _), (standing, out, back)) = (run(false), run(true));
+        let moved = (standing[255] - out[out.len() - 1]).abs();
+        assert!(moved > 0.1, "the switch changed nothing, so nothing here means anything: {moved}");
+        let all: Vec<f32> = [standing, out.clone(), back].concat();
+        let step = all.windows(2).map(|w| (w[1] - w[0]).abs()).fold(0.0f32, f32::max);
+        assert!(step < moved / 200.0, "the switch stepped the sound by {step} of the {moved} it moved it");
+        assert_eq!(out[1024..], dry[1024..], "a bypassed bay is not a wire once its switch has settled");
+    }
+
+    /// **A knob turned on a bypassed unit is where it was left when the unit
+    /// comes back.** The edit rides a ring once, and a bypassed bay dropped
+    /// it: the panel showed the new setting and the old one played, which an
+    /// amp's preset would meet on every pedal it switches in. With the edit
+    /// dropped, the comp came back at 0.03, the level it left with.
+    #[test]
+    fn a_knob_turned_on_a_bypassed_unit_is_there_when_it_comes_back() {
+        let seat = MASTER_SEAT;
+        let mut e = Engine::offline(48_000, Timebase::new()).expect("offline");
+        e.load_insert(seat, 0, Some(Path::new(crate::builtin_fx::COMP_PATH)), Some(&fast_deep_comp_state()))
+            .expect("the comp loads")
+            .expect("the bay reports it");
+        let play = |e: &mut Engine, blocks: usize| {
+            let mut out = vec![0.0f32; 256 * 2];
+            for _ in 0..blocks {
+                e.render_offline(&mut out);
+            }
+            out[510]
+        };
+        play(&mut e, 8);
+        e.set_clips(vec![flat_clip(2, 0.9)]);
+        e.set_transport(1, 0);
+        e.set_rolling(true);
+        let squashed = play(&mut e, 40);
+        e.set_insert_bypass(&[(seat, 0)]);
+        let dry = play(&mut e, 20);
+        assert!(dry - squashed > 0.1, "the comp did nothing, so nothing here means anything");
+        // Threshold all the way up: the comp has nothing left to do.
+        assert!(e.set_insert_param(seat, 0, 0, 1.0));
+        play(&mut e, 4);
+        e.set_insert_bypass(&[]);
+        let back = play(&mut e, 25);
+        assert!((back - squashed).abs() > 0.1, "the comp came back at the setting it left with: {back}");
+    }
+
+    /// The amp on the first track with its seven pedals in their places, and
+    /// `sound` (stereo, interleaved) playing through them from the first
+    /// frame: the engine, and the eight seats from the amp on.
+    fn amp_and_pedals_playing(sound: Vec<f32>) -> (Engine, Vec<usize>) {
+        use crate::builtin_fx as fx;
+        let mut e = Engine::offline(48_000, Timebase::new()).expect("offline");
+        let seats: Vec<usize> =
+            std::iter::once(0).chain((0..7).map(|p| tangent_ui::desk_legacy::amp_pedal_seat(0, p))).collect();
+        let paths = [
+            fx::AMP_PATH, fx::COMP_PATH, fx::WAH_PATH, fx::DRIVE_PATH, fx::CHORUS_PATH, fx::TREM_PATH, fx::ECHO_PATH, fx::PLATE_PATH,
+        ];
+        for (seat, path) in seats.iter().zip(paths) {
+            e.load_insert(*seat, 0, Some(Path::new(path)), None).expect("it loads").expect("the bay reports it");
+        }
+        let mut clip = flat_clip(0, 0.0);
+        clip.len = sound.len() as u64 / 2;
+        clip.clip = Arc::new(tangent_record::decode::Clip { samples: sound, rate: 48_000, source: PathBuf::from("chord.wav") });
+        e.set_clips(vec![clip]);
+        e.set_transport(1, 0);
+        e.set_rolling(true);
+        (e, seats)
+    }
+
+    /// One of the amp's presets onto [`amp_and_pedals_playing`]'s seats, as
+    /// the desk sends it: every knob, then every footswitch at once.
+    fn load_amp_preset(e: &mut Engine, seats: &[usize], s: &crate::factory::Sound) {
+        let board = crate::board::preset_board(&s.state, |_| false).expect("a board").0;
+        let spelled = std::iter::once(&s.values).chain(board.iter().map(|p| &p.values));
+        for (seat, values) in seats.iter().zip(spelled) {
+            let spec = e.builtin_insert(*seat, 0).expect("a unit").0;
+            for (symbol, v) in values {
+                let id = spec.params.iter().find(|p| p.symbol == symbol).expect("its knob").id;
+                assert!(e.set_insert_param(*seat, 0, id, *v as f32));
+            }
+        }
+        let off: Vec<(usize, usize)> =
+            seats[1..].iter().zip(&board).filter(|(_, p)| !p.on).map(|(seat, _)| (*seat, 0)).collect();
+        e.set_insert_bypass(&off);
+    }
+
+    /// **Going down the amp's presets under a held chord does not tick**:
+    /// every knob of the amp and its seven pedals and every footswitch, all
+    /// at once, on what is sounding, seventeen times. Around each change the
+    /// sharpest corner in the wave is of the size of the ones the two tones
+    /// make anyway.
+    ///
+    /// Measured: six times at the most. Seen to fail with the pedals' knobs
+    /// and the switches stepping, as they did (86 times, loading Ticket Gate),
+    /// and with a unit crossed to without being fed first (42 times: Parking
+    /// Level Two's echo playing back where it began to record).
+    #[test]
+    fn going_down_the_amps_presets_under_a_held_chord_does_not_tick() {
+        const HOLD: usize = 24_000;
+        let sounds = crate::factory::amp_sounds();
+        let chord = (0..2 * HOLD * (sounds.len() + 2))
+            .map(|i| {
+                // Both sides of a frame alike.
+                let t = (i / 2) as f64 / 48_000.0;
+                [110.0, 165.0, 277.0].iter().map(|hz| 0.07 * (std::f64::consts::TAU * hz * t).sin() as f32).sum::<f32>()
+            })
+            .collect::<Vec<f32>>();
+        let (mut e, seats) = amp_and_pedals_playing(chord);
+        let mut got: Vec<f32> = Vec::new();
+        let mut hops = Vec::new();
+        for s in &sounds {
+            load_amp_preset(&mut e, &seats, s);
+            hops.push(got.len());
+            let end = got.len() + HOLD;
+            while got.len() < end {
+                let mut out = vec![0.0f32; 160 * 2];
+                e.render_offline(&mut out);
+                got.extend(out.chunks_exact(2).map(|f| f[0]));
+            }
+        }
+        let corner = |r: std::ops::Range<usize>| {
+            got[r].windows(3).map(|w| (w[0] - 2.0 * w[1] + w[2]).abs()).fold(0.0f32, f32::max)
+        };
+        let mut worst = (0.0f32, "");
+        for (at, s) in hops.iter().zip(&sounds).skip(1) {
+            let rest = corner(at - 6_000..at - 8).max(corner(at + HOLD - 6_000..at + HOLD - 8));
+            assert!(rest > 1.0e-5, "nothing was sounding before {}", s.name);
+            let there = corner(at - 8..at + HOLD - 6_000) / rest;
+            println!("to {:<20} {there:.2}", s.name);
+            if there > worst.0 {
+                worst = (there, s.name);
+            }
+        }
+        assert!(worst.0 < 8.0, "loading {} ticked: {:.1} times the chord's own corner", worst.1, worst.0);
+    }
+
+    /// **A preset comes back empty.** A chord on it, a dry preset, silence,
+    /// and the first one again with nothing played: nothing is heard but the
+    /// echo's own hiss. Its pedals stood switched out in between, and an echo
+    /// that is not run keeps what is on its tape.
+    ///
+    /// Measured: Outer Loop -102 dBFS and Hillside Drive -110, the others
+    /// nothing. Seen to fail with the unit left as its switch found it: Outer
+    /// Loop came back at -22 dBFS with nothing playing.
+    #[test]
+    fn an_amps_preset_comes_back_without_the_last_chord_played_on_it() {
+        const RATE: usize = 48_000;
+        let sounds = crate::factory::amp_sounds();
+        let named = |name: &str| sounds.iter().find(|s| s.name == name).expect("a preset");
+        for name in ["Outer Loop", "Hillside Drive", "Cabin Lights", "Seventeenth Floor"] {
+            let chord = (0..2 * 9 * RATE)
+                .map(|i| {
+                    let t = (i / 2) as f64 / RATE as f64;
+                    let level = if t < 1.0 { 0.1 } else { 0.0 };
+                    [196.0, 247.0, 294.0].iter().map(|hz| level * (std::f64::consts::TAU * hz * t).sin() as f32).sum::<f32>()
+                })
+                .collect();
+            let (mut e, seats) = amp_and_pedals_playing(chord);
+            let mut top = |s: &crate::factory::Sound, secs: usize| {
+                load_amp_preset(&mut e, &seats, s);
+                let mut got: Vec<f32> = Vec::new();
+                while got.len() < 2 * secs * RATE {
+                    let mut out = vec![0.0f32; 256 * 2];
+                    e.render_offline(&mut out);
+                    got.extend(out);
+                }
+                20.0 * got.iter().fold(1.0e-9f32, |m, v| m.max(v.abs())).log10()
+            };
+            let played = top(named(name), 1);
+            assert!(played > -30.0, "{name} was not heard at all: {played:.1} dBFS");
+            top(named("Room Twelve"), 5);
+            let back = top(named(name), 2);
+            println!("{name:<20} played {played:.1} dBFS, back with nothing playing {back:.1}");
+            assert!(back < -90.0, "{name} came back with the last chord in it: {back:.1} dBFS");
+        }
     }
 
     // ── the clip and its lane's rack ───────────────────────────────────────
@@ -43347,6 +44158,49 @@ mod tests {
         // The lane comes back with it, and it is the one that was sent.
         assert_eq!(old.0, 0, "the retired kit came back on the wrong lane");
         assert!(old.1.pads[36].is_some(), "the wrong kit was returned");
+    }
+
+    /// **A sample dropped on one pad leaves the others ringing.** The host
+    /// sends the whole kit for any change, the unchanged pads by the same
+    /// `Arc`, and every voice was stopped for it: a crash was cut by loading a
+    /// clap beside it. The ringing pad plays on to the bit; the pad that was
+    /// changed under its own sound stops.
+    ///
+    /// Revert check, run: with every voice stopped the crash is gone at the
+    /// swap.
+    #[test]
+    fn a_sample_dropped_on_one_pad_leaves_the_others_ringing() {
+        // What is heard after a swap that puts `into` in the kit, pad 36
+        // ringing with a sample no two frames of which are alike.
+        let ring = |into: Option<usize>| -> Vec<f32> {
+            let ramp = Arc::new(tangent_record::decode::Clip {
+                samples: (0..200_000).map(|i| ((i / 2) as f32 * 0.013).sin() * 0.5).collect(),
+                rate: RATE as u32,
+                source: PathBuf::new(),
+            });
+            let mut kit = PadKit::default();
+            kit.pads[36] = Some(ramp);
+            let (mut r, mut tx, _shared) = renderer_with_midi(2);
+            let mut out = vec![0.0_f32; 2 * 2048];
+            let mut next = PadKit { pads: std::array::from_fn(|p| kit.pads[p].clone()) };
+            *r.lane_body_mut(0).kit.as_deref_mut().expect("a legacy lane carries a kit") = kit;
+            queue(&mut tx, 0, [0x99, 36, 100]);
+            r.render(&mut out, 0, 0);
+            let (mut to, incoming) = RingBuffer::<(usize, PadKit)>::new(2);
+            let (retiring, _from) = RingBuffer::<(usize, PadKit)>::new(2);
+            r.pad_incoming = incoming;
+            r.pad_retiring = retiring;
+            if let Some(pad) = into {
+                next.pads[pad] = test_kit(&[1], 4800, 0.25).pads[1].clone();
+                to.push((0, next)).expect("room for the kit");
+            }
+            r.render(&mut out, 0, 0);
+            out
+        };
+        let alone = ring(None);
+        assert!(alone.iter().any(|s| s.abs() > 0.1), "the pad was not ringing, so nothing was proved");
+        assert_eq!(ring(Some(39)), alone, "a sample dropped on pad 39 was heard in pad 36's ring");
+        assert!(ring(Some(36)).iter().all(|s| s.abs() < 1.0e-4), "a voice played on into another sample");
     }
 
     /// **A hardware route puts a channel on its own jacks, and does not take
@@ -60047,6 +60901,7 @@ mod sampler_road {
             incoming: std::array::from_fn(|_| inc.next().expect("one per insert")),
             retiring: std::array::from_fn(|_| ret.next().expect("one per insert")),
             told: (u64::MAX, 0),
+            wet: [None; INSERTS],
         }
     }
 
@@ -62607,7 +63462,7 @@ mod rolling_from_a_standstill {
                 .collect(),
             ..Default::default()
         });
-        let (_, midi, unread) = crate::desktop::export_clip_placement(&doc, &[], RATE, |rel: &str| PathBuf::from(rel));
+        let (_, midi, unread) = crate::desktop::export_clip_placement(&doc, &[], RATE, &Default::default(), |rel: &str| PathBuf::from(rel));
         assert!(unread.is_empty(), "{unread:?}");
         assert_eq!(midi.len(), 1, "the item was not scheduled");
         midi
@@ -64888,6 +65743,91 @@ mod tape_motor {
         assert!(grained(&mut e, &mut t, 40) > 30, "the grains did not come back once the tape was at speed");
     }
 
+    /// **A stopped transport and a stems take stand the grain render aside
+    /// too, and neither plays what the rings held.** The tone's lane at a
+    /// 512-frame grain beside the same desk with none, the motor off: rolled
+    /// for forty passes, stopped for twenty, started again from three
+    /// seconds, a stems tap armed for forty passes in the middle of that roll
+    /// and taken down again. Every pass of the speakers is the chunked desk's
+    /// to the bit, and so is every frame of the stem; while it is stopped and
+    /// while the tap is armed the lane is never served from its grain nor
+    /// rendered ahead; and either side of each it is.
+    ///
+    /// Revert checks, run: `plan_grains`' clear asked nothing of a stopped
+    /// transport failed "the stop, pass 0: the grained desk's speakers are
+    /// not the chunked one's"; asked nothing of a stems take, "a lane whose
+    /// stem is being taken was served from its grain", `left: 39`.
+    #[test]
+    fn a_stopped_transport_and_a_stems_take_empty_the_grains() {
+        let mut desks = [512.0f64, 0.0].map(|grain| {
+            let e = tone_desk(RATE, 500.0, 12.0);
+            e.set_tape_motor(false, 0.1, 0.1);
+            e.set_grain_ms(1000.0 * grain / f64::from(RATE));
+            let mut t = Transport::new();
+            t.locate(1.0);
+            t.toggle_play();
+            (e, t)
+        });
+        // One stretch of passes on both desks, the same to the bit; how many
+        // of the grained one's were ahead of the tape, and how many of the
+        // passes its lane was awake for were not the chunk's own span: from
+        // where the transport stood when the pass began, and no longer.
+        let stretch = |desks: &mut [(Engine, Transport); 2], n: usize, what: &str| -> (usize, usize, f32) {
+            let (mut ahead, mut astray, mut loudest) = (0, 0, 0.0f32);
+            for k in 0..n {
+                let [grained, chunked] = desks.each_mut().map(|(e, t)| one(e, t, PASS));
+                let r = desks[0].0.offline.as_ref().expect("an offline renderer");
+                let own = r.spine.ext.resting.contains(LANE)
+                    || r.spine.lanes[LANE].as_deref().map(Lane::peek).is_some_and(|l| {
+                        let from = if r.rest_seen.rolling { r.pos - PASS as u64 } else { r.pos };
+                        !l.skip && l.at == from && l.len == PASS
+                    });
+                astray += usize::from(!own);
+                let first = grained.out.iter().zip(&chunked.out).position(|(a, b)| a.to_bits() != b.to_bits());
+                assert_eq!(first, None, "{what}, pass {k}: the grained desk's speakers are not the chunked one's");
+                loudest = loudest.max(peak(&grained.out));
+                ahead += usize::from(grain_seen(&desks[0].0).is_some_and(|(_, a, _)| a));
+            }
+            (ahead, astray, loudest)
+        };
+        let (ahead, _, loudest) = stretch(&mut desks, 40, "rolling");
+        assert!(ahead > 30 && loudest > 0.01, "the lane was not served from its grain, or not heard, so nothing was proved");
+        for (_, t) in &mut desks {
+            t.toggle_play();
+        }
+        // The press pass itself still rolls out its fade.
+        let _ = stretch(&mut desks, 2, "the stop");
+        let (_, astray, loudest) = stretch(&mut desks, 20, "stopped");
+        assert_eq!(astray, 0, "a stopped lane was served from its grain");
+        assert_eq!(loudest, 0.0, "a stopped transport played");
+        for (_, t) in &mut desks {
+            t.locate(3.0);
+            t.toggle_play();
+        }
+        let (ahead, ..) = stretch(&mut desks, 40, "started again");
+        assert!(ahead > 30, "the grains did not come back after the stop");
+        for (e, _) in &desks {
+            e.arm_stems(&[Slot(LANE as u32)]);
+        }
+        let _ = stretch(&mut desks, 1, "the tap arming");
+        let (_, astray, _) = stretch(&mut desks, 39, "a stems take");
+        assert_eq!(astray, 0, "a lane whose stem is being taken was served from its grain");
+        let [grained, chunked] = desks.each_mut().map(|(e, _)| {
+            let mut stem = Vec::new();
+            e.drain_stems(&mut stem);
+            stem
+        });
+        assert!(peak(&chunked) > 0.01 && chunked.len() >= 39 * PASS * TAP_CHANNELS, "the stem holds nothing, so nothing was proved");
+        assert_eq!(grained.len(), chunked.len(), "the stems are not one length");
+        let first = grained.iter().zip(&chunked).position(|(a, b)| a.to_bits() != b.to_bits());
+        assert_eq!(first, None, "the grained desk's stem is not the chunked one's");
+        for (e, _) in &desks {
+            e.set_stems(false);
+        }
+        let (ahead, ..) = stretch(&mut desks, 40, "after the stems take");
+        assert!(ahead > 30, "the grains did not come back after the stems take");
+    }
+
     /// How many lanes, how many frames of look-ahead and how long a pass the
     /// way back's tests play: eight phases of a 512-frame grain at 64, two
     /// lanes to a phase, so lanes are still being brought level when the
@@ -65565,16 +66505,16 @@ mod tape_motor {
     }
 
     /// **The engine says when the room is playing a kept-out input against
-    /// itself, and only then.** The owner's desk in miniature (an armed
-    /// input on a track inside a folder): with the denoiser on the folder's
-    /// rack, its lookahead up, and monitoring off, `Engine::room_residue`
-    /// answers the rack's own delay, 3 ms of frames. With monitoring on, with
-    /// no rack, and with the same rack on another lane, it answers 0: those
-    /// are the three desks the measurement below finds silent. The host
-    /// writes the change into the log (`desktop.rs`, beside the rest's
-    /// line), which is the whole use of it. Revert check, performed: with
-    /// the store at the foot of `mix_monitor` taken out, the first assertion
-    /// fails at 0 frames.
+    /// itself, and a delay it follows is not that.** The owner's desk in
+    /// miniature (an armed input on a track inside a folder), the denoiser
+    /// on the folder's rack with its lookahead up, monitoring off: this
+    /// answered the rack's 3 ms of frames while the room played the input
+    /// combed. The subtrahend is written that far ahead now (`DryLine`), the
+    /// room is silent (the tests below), and `Engine::room_residue` answers
+    /// 0 there as it does with monitoring on, with no rack and with the rack
+    /// on another lane. What it still reports is a chain later than the line
+    /// can reach, which `the_dry_line_holds_what_it_is_given_until_it_is_due`
+    /// pins from the line's side.
     #[test]
     fn the_engine_says_when_the_room_plays_a_kept_out_input_against_itself() {
         const FOLDER: usize = 4;
@@ -65633,11 +66573,337 @@ mod tape_motor {
             }
             e.room_residue()
         };
-        let three_ms = RATE * 3 / 1000;
-        assert_eq!(said(false, Some(FOLDER)), three_ms, "an input kept out under a delaying folder rack was not reported");
+        assert_eq!(said(false, Some(FOLDER)), 0, "a delay the room's subtrahend follows was reported as a fault");
         assert_eq!(said(true, Some(FOLDER)), 0, "an input the room hears was reported as played against itself");
         assert_eq!(said(false, None), 0, "an input kept out under no rack was reported");
         assert_eq!(said(false, Some(LANE)), 0, "a delaying rack on another lane was reported");
+    }
+
+    /// **The owner's desk in miniature, for the room's delayed subtrahend**
+    /// (`DryLine`): an armed input on [`TRACK`], built-in units in bay 0 of
+    /// the lanes `racks` names, the folders `parents` gives as (child,
+    /// parent), a 500 Hz clip on `clip_on` with the song rolling, and an
+    /// input sine of `input` (hertz, level). `run` plays it and answers the
+    /// last second of what the speakers got and of what the take got, left
+    /// side.
+    struct KeptOut {
+        monitor: bool,
+        racks: Vec<(usize, &'static str, Option<Vec<u8>>)>,
+        parents: Vec<(usize, usize)>,
+        /// The lanes that are buses, and the routes as (from, into).
+        buses: Vec<usize>,
+        routes: Vec<(usize, usize)>,
+        clip_on: Option<usize>,
+        input: (f64, f64),
+    }
+
+    impl KeptOut {
+        fn run(&self) -> (Vec<f32>, Vec<f32>) {
+            use crate::desk_plan::{InLane, LaneFlags};
+            use crate::engine_bridge::{InputRow, InputStream, LaneAt, PickTable};
+            use tangent_record::audio::{ChannelPick, Picks};
+            use tangent_ui::desk_id::TrackId;
+            let mut e = Engine::offline(RATE, Timebase::new()).expect("an offline engine needs no device");
+            e.settle_offline();
+            let parent_of = |s: usize| self.parents.iter().find(|(c, _)| *c == s).map(|(_, p)| Slot(*p as u32));
+            let lanes: Vec<InLane> = (0..LEGACY_LANES)
+                .map(|s| InLane {
+                    slot: Slot(s as u32),
+                    gen: e.lane_gen(Slot(s as u32)).expect("a lane at every slot"),
+                    flags: if s == TRACK {
+                        LaneFlags::ARMED | LaneFlags::MIDI_OFF
+                    } else if self.buses.contains(&s) {
+                        LaneFlags::BUS | LaneFlags::MIDI_OFF
+                    } else {
+                        LaneFlags::MIDI_OFF
+                    },
+                    parent: parent_of(s),
+                    punch: None,
+                    midi: tangent_ui::recorder::MidiRoute::EVERYTHING,
+                    pick: None,
+                })
+                .collect();
+            let routes = self
+                .routes
+                .iter()
+                .map(|(from, to)| crate::desk_plan::InRoute {
+                    from: Slot(*from as u32),
+                    to: crate::desk_plan::RouteEnd::Lane(Slot(*to as u32)),
+                    gain: 1.0,
+                })
+                .collect();
+            e.publish_plan(&PlanInputs { lanes, routes, ..PlanInputs::default() }).expect("the plan goes");
+            e.settle_offline();
+            if let Some(lane) = self.clip_on {
+                let clip = tone(500.0, 12.0, RATE);
+                let len = clip.frames() as u64;
+                e.set_clips(vec![Placed { clip, strip: lane, start: 0, offset: 0, len, fade_in: 0, fade_out: 0, gain: 1.0 }]);
+            }
+            for (seat, path, state) in &self.racks {
+                e.load_insert(*seat, 0, Some(Path::new(path)), state.as_deref())
+                    .expect("the unit loads")
+                    .expect("and is seated");
+            }
+            let rows: Vec<InputRow> = (0..LEGACY_LANES)
+                .map(|i| InputRow {
+                    id: TrackId(i as u32),
+                    audio: i == TRACK,
+                    spec: (i == TRACK).then_some(ChannelPick::Mono(0)),
+                    armed: i == TRACK,
+                })
+                .collect();
+            let stream = InputStream { device_channels: Some(1), picks: Picks::EVERYTHING };
+            let mut table = PickTable::default();
+            table.bind(&rows, &stream);
+            e.set_monitor_on(self.monitor);
+            let mut tap = e.take_recorder_tap().expect("a take tap");
+            let (mut tx, rx) = RingBuffer::<f32>::new(RATE as usize);
+            e.set_monitor(Some((rx, 1, vec![1u8].into_boxed_slice(), PASS as u32, Picks::EVERYTHING)));
+            let lane_of = |id: TrackId| {
+                let slot = Slot(id.0);
+                e.lane_gen(slot).map(|gen| LaneAt { slot, gen })
+            };
+            let monitor_table = table.monitor(lane_of);
+            e.set_monitor_inputs(&monitor_table, &Picks::EVERYTHING);
+            let mut t = Transport::new();
+            if self.clip_on.is_some() {
+                t.toggle_play();
+            }
+            let (hz, level) = self.input;
+            let (mut fed, mut room, mut take, mut taped) = (0usize, Vec::new(), Vec::new(), Vec::new());
+            let passes = 3 * RATE as usize / PASS;
+            for pass in 0..passes {
+                for _ in 0..PASS {
+                    let v = (std::f64::consts::TAU * hz * fed as f64 / f64::from(RATE)).sin() * level;
+                    let _ = tx.push(v as f32);
+                    fed += 1;
+                }
+                let p = one(&mut e, &mut t, PASS);
+                taped.clear();
+                tap.drain(&mut taped);
+                // The last second, long past every fade and every unit's
+                // own settling.
+                if pass >= passes - RATE as usize / PASS {
+                    room.extend(p.out.chunks_exact(2).map(|f| f[0]));
+                    take.extend(taped.chunks_exact(2).map(|f| f[0]));
+                }
+            }
+            (room, take)
+        }
+    }
+
+    fn rms_of(x: &[f32]) -> f64 {
+        (x.iter().map(|v| f64::from(*v) * f64::from(*v)).sum::<f64>() / x.len().max(1) as f64).sqrt()
+    }
+
+    fn db_of(x: f64, against: f64) -> f64 {
+        20.0 * (x.max(1e-12) / against.max(1e-12)).log10()
+    }
+
+    /// **An input the room is told to leave out is out of the room, through
+    /// a folder rack that delays it.** The fault of
+    /// `docs/design/withheld-folder-residue.md`, closed: with the denoiser on
+    /// the folder's rack, its lookahead up (3 ms), and monitoring off, the
+    /// speakers played the input against itself, +6.0 dB of its monitored
+    /// level at 167, 500 and 2,500 Hz. With the subtrahend written as far
+    /// ahead as the rack is late (`DryLine`) each tone is at least 80 dB
+    /// under the same room with monitoring on. Then two more desks: the
+    /// folder inside a second folder with a denoiser of its own (the
+    /// latencies add), and a Tape holding 1,200 frames on another lane (the
+    /// desk's alignment target moves and the live road does not).
+    /// Revert check, performed: with `late` held at 0 in `mix_monitor` the
+    /// first tone fails at +6.0 dB.
+    #[test]
+    fn a_kept_out_input_under_a_delaying_folder_rack_is_out_of_the_room() {
+        use crate::builtin_fx::{spec_for, state_text, DENOISE_PATH, TAPE_PATH};
+        const FOLDER: usize = 4;
+        const OUTER: usize = 3;
+        let still_tape = {
+            let spec = spec_for(TAPE_PATH).expect("a built-in");
+            let mut v = spec.defaults();
+            for (i, x) in [(0, 0.0), (3, 0.0), (4, 0.0), (7, 0.0), (9, 1.0)] {
+                v[i] = x;
+            }
+            state_text(spec, &v, &[]).into_bytes()
+        };
+        let desks: [(&str, Vec<(usize, &'static str, Option<Vec<u8>>)>, Vec<(usize, usize)>); 3] = [
+            ("one folder", vec![(FOLDER, DENOISE_PATH, None)], vec![(TRACK, FOLDER)]),
+            (
+                "a folder in a folder",
+                vec![(FOLDER, DENOISE_PATH, None), (OUTER, DENOISE_PATH, None)],
+                vec![(TRACK, FOLDER), (FOLDER, OUTER)],
+            ),
+            (
+                "one folder, a Tape on another lane",
+                vec![(FOLDER, DENOISE_PATH, None), (LANE, TAPE_PATH, Some(still_tape))],
+                vec![(TRACK, FOLDER)],
+            ),
+        ];
+        for (name, racks, parents) in desks {
+            for hz in [167.0, 330.0, 500.0, 1_000.0, 2_500.0] {
+                let desk = |monitor: bool| KeptOut { monitor, racks: racks.clone(), parents: parents.clone(), buses: vec![], routes: vec![], clip_on: None, input: (hz, 0.1) };
+                let heard = rms_of(&desk(true).run().0);
+                let kept_out = rms_of(&desk(false).run().0);
+                assert!(heard > 1e-3, "{name}, {hz} Hz: the input was not heard with monitoring on ({heard}), so nothing was proved");
+                let db = db_of(kept_out, heard);
+                assert!(
+                    db <= -80.0,
+                    "{name}, {hz} Hz: with monitoring off the speakers play the input at {db:+.1} dB of its monitored level"
+                );
+            }
+        }
+    }
+
+    /// **And through a track or a bus it is routed into.** The same fault by
+    /// another road: the line followed folders only, so a microphone routed
+    /// into a bus with the denoiser on it was played against itself with
+    /// monitoring off, up to 6 dB louder than let in. Each way out of the
+    /// strip is taken out at the moment that way delivers it (`Ways`): a
+    /// bus, a bus in a folder, a bus into a bus, a plain track another is
+    /// routed into, and two routes of which one is late.
+    /// Revert check, run: with every route charged nothing, a bus and a plain
+    /// track play the input at +3.0 dB of its monitored level at 250 Hz, and
+    /// a bus into a bus at +6.0.
+    #[test]
+    fn a_kept_out_input_routed_into_a_delaying_rack_is_out_of_the_room() {
+        use crate::builtin_fx::DENOISE_PATH;
+        const INTO: usize = 2;
+        const ON: usize = 3;
+        const FOLDER: usize = 4;
+        type Desk = (&'static str, Vec<usize>, Vec<usize>, Vec<(usize, usize)>, Vec<(usize, usize)>);
+        let desks: [Desk; 7] = [
+            ("a bus", vec![INTO], vec![INTO], vec![], vec![(TRACK, INTO)]),
+            ("a bus in a folder", vec![INTO, FOLDER], vec![INTO], vec![(INTO, FOLDER)], vec![(TRACK, INTO)]),
+            ("a bus into a bus", vec![INTO, ON], vec![INTO, ON], vec![], vec![(TRACK, INTO), (INTO, ON)]),
+            ("two buses, one of them late", vec![INTO], vec![INTO, ON], vec![], vec![(TRACK, INTO), (TRACK, ON)]),
+            ("a plain track", vec![INTO], vec![], vec![], vec![(TRACK, INTO)]),
+            ("a plain track into another", vec![INTO, ON], vec![], vec![], vec![(TRACK, INTO), (INTO, ON)]),
+            ("two plain tracks, one of them late", vec![INTO], vec![], vec![], vec![(TRACK, INTO), (TRACK, ON)]),
+        ];
+        let mut wrong = Vec::new();
+        for (name, late, buses, parents, routes) in desks {
+            // Not at 167 or 500 Hz, where two ways 3 ms apart cancel each
+            // other and there is nothing to hear with monitoring on either.
+            for hz in [250.0, 330.0] {
+                let desk = |monitor: bool| KeptOut {
+                    monitor,
+                    racks: late.iter().map(|l| (*l, DENOISE_PATH, None)).collect(),
+                    parents: parents.clone(),
+                    buses: buses.clone(),
+                    routes: routes.clone(),
+                    clip_on: None,
+                    input: (hz, 0.1),
+                };
+                let heard = rms_of(&desk(true).run().0);
+                let kept_out = rms_of(&desk(false).run().0);
+                assert!(heard > 1e-3, "{name}, {hz} Hz: the input was not heard with monitoring on ({heard}), so nothing was proved");
+                let db = db_of(kept_out, heard);
+                if db > -80.0 {
+                    wrong.push(format!("{name}, {hz} Hz: {db:+.1} dB of its monitored level"));
+                }
+            }
+        }
+        assert!(wrong.is_empty(), "with monitoring off the speakers play the input:\n{}", wrong.join("\n"));
+    }
+
+    /// **A clip beside a kept-out input is heard as if the input were not
+    /// there.** An overdub: the folder holds a track playing a 500 Hz clip
+    /// and the armed track, its rack the denoiser with its lookahead up,
+    /// monitoring off. The rack runs on the two together, and the room
+    /// takes the input back out in time: what the speakers play with the
+    /// input sounding and with it silent differ by under -80 dB of the
+    /// input's monitored level, and the clip is there in both. Revert check,
+    /// performed: with `late` held at 0 the difference is -24.0 dB, the
+    /// 3 ms comb's level at this input's 330 Hz.
+    #[test]
+    fn a_clip_beside_a_kept_out_input_is_heard_as_if_the_input_were_not_there() {
+        use crate::builtin_fx::DENOISE_PATH;
+        const FOLDER: usize = 0;
+        let desk = |monitor: bool, clip: bool, level: f64| KeptOut {
+            monitor,
+            racks: vec![(FOLDER, DENOISE_PATH, None)],
+            parents: vec![(LANE, FOLDER), (TRACK, FOLDER)],
+            buses: vec![],
+            routes: vec![],
+            clip_on: clip.then_some(LANE),
+            input: (330.0, level),
+        };
+        let with_input = desk(false, true, 0.1).run().0;
+        let without = desk(false, true, 0.0).run().0;
+        let heard = rms_of(&desk(true, false, 0.1).run().0);
+        assert!(heard > 1e-3, "the input was not heard with monitoring on ({heard}), so nothing was proved");
+        assert!(rms_of(&without) > 1e-3, "the clip was not heard ({}), so nothing was proved", rms_of(&without));
+        let left: Vec<f32> = with_input.iter().zip(&without).map(|(a, b)| a - b).collect();
+        let db = db_of(rms_of(&left), heard);
+        assert!(db <= -80.0, "beside a clip, the kept-out input is in the speakers at {db:+.1} dB of its monitored level");
+    }
+
+    /// **What is recorded does not depend on what the room is told.** The
+    /// take of the same desk with monitoring off and with it on: the input
+    /// under its folder's rack is in both, the same to within rounding
+    /// (the room's road takes the subtrahend out of the mix and puts the
+    /// same buffer back). A pin, true before the subtrahend was delayed and
+    /// after: mute decides the take, monitoring decides only the room.
+    #[test]
+    fn the_take_holds_a_kept_out_input_as_it_holds_a_heard_one() {
+        use crate::builtin_fx::DENOISE_PATH;
+        const FOLDER: usize = 4;
+        let desk = |monitor: bool| KeptOut {
+            monitor,
+            racks: vec![(FOLDER, DENOISE_PATH, None)],
+            parents: vec![(TRACK, FOLDER)],
+            buses: vec![],
+            routes: vec![],
+            clip_on: None,
+            input: (330.0, 0.1),
+        };
+        let (off, on) = (desk(false).run().1, desk(true).run().1);
+        assert!(rms_of(&on) > 1e-3, "the take holds no input ({}), so nothing was proved", rms_of(&on));
+        let differ: Vec<f32> = off.iter().zip(&on).map(|(a, b)| a - b).collect();
+        let db = db_of(rms_of(&differ), rms_of(&on));
+        assert!(db <= -100.0, "the take with monitoring off differs from the take with it on by {db:+.1} dB");
+    }
+
+    /// **The line holds what it is given until it is due, and no longer**
+    /// (`DryLine`): a value written `late` frames ahead of a chunk's frame
+    /// comes out in the chunk that reaches it, at the frame it was written
+    /// for, once, across the ring's wrap, and a line nobody wrote hands
+    /// over nothing. A chunk can reach its own length short of the ring.
+    #[test]
+    fn the_dry_line_holds_what_it_is_given_until_it_is_due() {
+        let mut line = DryLine::new();
+        let mut got: Vec<(usize, usize, f32)> = Vec::new();
+        line.take(64, |i, c, v| got.push((i, c, v)));
+        assert!(got.is_empty(), "an empty line handed something over");
+        // Ten frames ahead of frames 0..4 of this chunk, both sides.
+        for i in 0..4 {
+            line.add(10, i, 0, 1.0 + i as f32);
+            line.add(10, i, 1, -(1.0 + i as f32));
+        }
+        line.take(8, |i, c, v| got.push((i, c, v)));
+        assert!(got.is_empty(), "the line handed over frames that were not due: {got:?}");
+        line.take(8, |i, c, v| got.push((i, c, v)));
+        let want: Vec<(usize, usize, f32)> = (0..4).flat_map(|k| [(2 + k, 0, 1.0 + k as f32), (2 + k, 1, -(1.0 + k as f32))]).collect();
+        assert_eq!(got, want, "the line did not hand over what it was given, where it was due");
+        got.clear();
+        line.take(64, |i, c, v| got.push((i, c, v)));
+        assert!(got.is_empty(), "the line handed the same frames over twice: {got:?}");
+        // Across the wrap: march to within a chunk of the ring's end.
+        let mut at = 16 + 64;
+        while at + 256 < DRY_LINE {
+            line.take(256, |_, _, _| panic!("an empty line handed something over"));
+            at += 256;
+        }
+        let late = DryLine::reach(256);
+        assert_eq!(late, DRY_LINE - 256, "a chunk cannot reach its own length short of the ring");
+        line.add(late, 255, 0, 0.5);
+        let mut seen = None;
+        let mut frames = 0usize;
+        while seen.is_none() && frames < 2 * DRY_LINE {
+            line.take(256, |i, c, v| seen = Some((frames + i, c, v)));
+            frames += 256;
+        }
+        assert_eq!(seen, Some((late + 255, 0, 0.5)), "a value written at the line's reach came out elsewhere");
     }
 
     /// **What the speakers play of a microphone they were told to leave
@@ -67135,6 +68401,12 @@ mod strikes {
     /// cut at the pedal's two moves. The sampler's and the kit's did not
     /// move: the sampler's burst has died by the release, and a kit takes no
     /// pedal. aarch64 macOS only, like the goldens.
+    ///
+    /// The Analog's four were pinned again on 2026-12-21 for the reason and
+    /// by the measure given at `clip_wheel_pin`: they were d96f2f13a441db10,
+    /// a338621cb9e5ddd9, d753c8d99b76b84c and d0151dd86973d3a8.
+    /// Level and every third-octave band within 0.005 dB of what they were,
+    /// the samples apart by at most -39 dB re peak.
     #[test]
     #[cfg_attr(
         not(all(target_arch = "aarch64", target_os = "macos")),
@@ -67142,10 +68414,10 @@ mod strikes {
     )]
     fn the_analog_the_sampler_and_the_kit_render_what_they_did() {
         let takes: [(Other, &str, usize, f64, u64, bool, Option<(usize, u8)>, &str); 12] = [
-            (Other::Analog, "export", 1024, 0.0, 0, false, None, "d96f2f13a441db10"),
-            (Other::Analog, "playback 256 AUTO from 15,100", 256, -1.0, 15_100, false, None, "a338621cb9e5ddd9"),
-            (Other::Analog, "playback 64 off from 1,100", 64, 0.0, 1_100, false, None, "d753c8d99b76b84c"),
-            (Other::Analog, "listening 256, a live key 100 frames into call 30", 256, -1.0, 15_100, true, Some((30, 100)), "d0151dd86973d3a8"),
+            (Other::Analog, "export", 1024, 0.0, 0, false, None, "ea6f691532911e53"),
+            (Other::Analog, "playback 256 AUTO from 15,100", 256, -1.0, 15_100, false, None, "ca097b42d1e40429"),
+            (Other::Analog, "playback 64 off from 1,100", 64, 0.0, 1_100, false, None, "2796fb0132c74dc5"),
+            (Other::Analog, "listening 256, a live key 100 frames into call 30", 256, -1.0, 15_100, true, Some((30, 100)), "a05a41b0a572f6fc"),
             (Other::Sampler, "export", 1024, 0.0, 0, false, None, "f0516660fc2a84d7"),
             (Other::Sampler, "playback 256 AUTO from 15,100", 256, -1.0, 15_100, false, None, "ef21339aa62b43da"),
             (Other::Sampler, "playback 64 off from 1,100", 64, 0.0, 1_100, false, None, "c33f946434cbacb8"),
@@ -67572,7 +68844,7 @@ mod clip_wheel {
             len,
             notes: Arc::new(notes.iter().map(|&(at, dur, key)| ClipNote { at, dur, key, vel: 110 }).collect()),
             pedal: Arc::new(Vec::new()),
-            bend: Arc::new(ClipBends { id, edges: bend.iter().map(|&(at, value)| ClipBend { at, value }).collect() }),
+            bend: Arc::new(ClipBends { id, start_s: start as f64 / 48_000.0, edges: bend.iter().map(|&(at, value)| ClipBend { at, value }).collect() }),
         }
     }
 
@@ -67891,6 +69163,458 @@ mod clip_wheel {
         }
     }
 
+    /// One of the three built-in instruments, on its own.
+    enum Kernel {
+        Dx7(Box<crate::dx7::Dx7>),
+        Analog(Box<crate::analog::Analog>),
+        Sampler(Box<crate::units::sampler::Sampler>, Vec<f32>),
+    }
+
+    /// What a hand does to a [`Kernel`].
+    #[derive(Clone, Copy, Debug)]
+    enum Hand {
+        On,
+        Off,
+        Wheel(f32),
+        AllOff,
+    }
+
+    impl Kernel {
+        /// Each with a release of a few milliseconds, and the Analog on one
+        /// oscillator with no drift, so its pitch is the key's.
+        fn all() -> Vec<(Inst, Self)> {
+            use crate::analog as an;
+            use crate::units::sampler as sm;
+            let mut a = an::Analog::new(48_000.0);
+            for (id, v) in [(an::P_A_RELEASE, 0.0), (an::P_DRIFT, 0.0), (an::P_OSC_DRIFT, 0.0), (an::P_MIX_O2, 0.0), (an::P_MIX_O3, 0.0)] {
+                a.set_param(id as u32, v);
+            }
+            a.clear();
+            let mut s = sm::Sampler::new(48_000.0);
+            s.set_param(sm::P_RELEASE, 0.0);
+            vec![
+                (Inst::Dx7, Kernel::Dx7(Box::new(crate::dx7::Dx7::new(48_000.0)))),
+                (Inst::Analog, Kernel::Analog(Box::new(a))),
+                (Inst::Sampler, Kernel::Sampler(Box::new(s), steady().samples.clone())),
+            ]
+        }
+
+        /// `frames` of the left channel, with each of `script` done on its
+        /// frame (in order), the calls cut there.
+        fn play(&mut self, script: &[(usize, Hand)], frames: usize) -> Vec<f32> {
+            use crate::analog::Event as An;
+            use crate::units::sampler::Event as Sm;
+            let mut out = vec![0.0f32; frames * 2];
+            let mut at = 0usize;
+            let mut next = 0usize;
+            while at < frames {
+                let (mut an, mut sm) = (Vec::new(), Vec::new());
+                while let Some(&(f, hand)) = script.get(next).filter(|e| e.0 <= at) {
+                    debug_assert_eq!(f, at);
+                    next += 1;
+                    if let Kernel::Dx7(d) = self {
+                        match hand {
+                            Hand::On => d.note_on(60, 0.9),
+                            Hand::Off => d.note_off(60),
+                            Hand::Wheel(w) => d.set_bend(w),
+                            Hand::AllOff => d.all_notes_off(),
+                        }
+                    }
+                    an.push(match hand {
+                        Hand::On => An::NoteOn { at: 0, key: 60, vel: 0.9 },
+                        Hand::Off => An::NoteOff { at: 0, key: 60 },
+                        Hand::Wheel(amount) => An::Bend { at: 0, amount },
+                        Hand::AllOff => An::AllNotesOff { at: 0 },
+                    });
+                    sm.push(match hand {
+                        Hand::On => Sm::NoteOn { at: 0, key: SAMPLER_ROOT_KEY, vel: 0.9 },
+                        Hand::Off => Sm::NoteOff { at: 0, key: SAMPLER_ROOT_KEY },
+                        Hand::Wheel(amount) => Sm::Bend { at: 0, amount },
+                        Hand::AllOff => Sm::AllNotesOff { at: 0 },
+                    });
+                }
+                let end = script.get(next).map_or(frames, |e| e.0).min(frames);
+                let buf = &mut out[at * 2..end * 2];
+                match self {
+                    Kernel::Dx7(d) => d.render(buf, end - at, 2),
+                    Kernel::Analog(a) => a.render(buf, end - at, 2, &an, Default::default()),
+                    Kernel::Sampler(s, tone) => {
+                        let file = crate::units::sampler::SampleRef { data: tone, channels: 2, rate: 48_000.0, root_key: SAMPLER_ROOT_KEY };
+                        s.render(buf, end - at, 2, &sm, Some(file));
+                    }
+                }
+                at = end;
+            }
+            out.chunks_exact(2).map(|f| f[0]).collect()
+        }
+    }
+
+    /// **The three built-in wheels agree at the edges** (`units::wheel`): a
+    /// wheel stands where it was put until something moves it. On the DX7,
+    /// the Analog and the sampler alike, a key struck at 24,000 frames is two
+    /// semitones up over its first 1,024:
+    ///
+    /// * after a wheel put full up 200 frames into the release of the note
+    ///   before, so the silence cut the glide short: the next key does not
+    ///   play the rest of it;
+    /// * after a wheel put up under a silence, and one told on the key's own
+    ///   frame, after it;
+    /// * after a wheel put up under a held note and all notes off: the hand
+    ///   still has it;
+    ///
+    /// and at its own pitch once the wheel has been told centre under that
+    /// same silence. Each against the same key with the wheel never touched.
+    ///
+    /// Revert checks, run: the DX7's glide stepped whether or not anything
+    /// sounded, which froze it through a silence, failed "Dx7, a glide the
+    /// silence cut short: +188.259 cents, not +200"; its wheel sent home on
+    /// all notes off failed "Dx7, all notes off under a held wheel: +0.000
+    /// cents, not +200".
+    #[test]
+    fn the_three_wheels_agree_at_the_edges() {
+        const KEY: usize = 24_000;
+        // The DX7 ends a run on a line of 512 frames from the key that woke
+        // it: this release ends just short of one, so little of the glide is
+        // carried on.
+        const OFF: usize = 19 * 512 - 300;
+        let up = Hand::Wheel(1.0);
+        let cases: [(&str, f64, Vec<(usize, Hand)>); 5] = [
+            ("a glide the silence cut short", 200.0, vec![(0, Hand::On), (OFF, Hand::Off), (OFF + 200, up), (KEY, Hand::On)]),
+            ("a wheel put up under a silence", 200.0, vec![(0, Hand::On), (OFF, Hand::Off), (20_000, up), (KEY, Hand::On)]),
+            ("a wheel told after the key on its frame", 200.0, vec![(0, Hand::On), (OFF, Hand::Off), (KEY, Hand::On), (KEY, up)]),
+            ("all notes off under a held wheel", 200.0, vec![(0, Hand::On), (4_000, up), (OFF, Hand::AllOff), (KEY, Hand::On)]),
+            (
+                "a wheel let go under the silence",
+                0.0,
+                vec![(0, Hand::On), (4_000, up), (OFF, Hand::AllOff), (20_000, Hand::Wheel(0.0)), (KEY, Hand::On)],
+            ),
+        ];
+        let mut wrong = Vec::new();
+        for (i, (what, want, script)) in cases.iter().enumerate() {
+            for (inst, mut kernel) in Kernel::all() {
+                let base = if inst == Inst::Sampler { 220.0 } else { c4(0.0) };
+                let struck = |k: &mut Kernel, script: &[(usize, Hand)]| -> f64 {
+                    let heard = k.play(script, KEY + 1_024);
+                    let quiet = heard[KEY - 2_000..KEY].iter().fold(0.0f32, |m, x| m.max(x.abs()));
+                    assert!(quiet < 1.0e-4, "{inst:?}, {what}: {quiet:.2e} still sounding before the key, so nothing was silent");
+                    pitch(&heard[KEY..], base * (want / 1_200.0).exp2())
+                };
+                let (_, mut plain) = Kernel::all().swap_remove(match inst {
+                    Inst::Dx7 => 0,
+                    Inst::Analog => 1,
+                    _ => 2,
+                });
+                let at_rest: Vec<(usize, Hand)> = script.iter().copied().filter(|e| !matches!(e.1, Hand::Wheel(_))).collect();
+                let rest = plain.play(&at_rest, KEY + 1_024);
+                let got = cents(pitch(&rest[KEY..], base), struck(&mut kernel, script));
+                eprintln!("{i} {inst:?}, {what}: {got:+.3} cents");
+                // Not `> 3.0`: a silent stretch has no pitch, and is wrong.
+                if !((got - want).abs() <= 3.0) {
+                    wrong.push(format!("{inst:?}, {what}: {got:+.3} cents, not {want:+.0}"));
+                }
+            }
+        }
+        assert!(wrong.is_empty(), "the wheels do not agree:\n{}", wrong.join("\n"));
+    }
+
+    /// **A held wheel stands through a stop, and goes home where the track
+    /// stops listening**, on the DX7, the Analog and the sampler alike: the
+    /// engine's half of the rule the kernels keep (`units::wheel`). Full up
+    /// from the fifth call under a live key and a clip's note, the transport
+    /// stopped at the seventeenth: a key struck live at the 61st is still
+    /// two semitones up. And with the track disarmed under the held wheel,
+    /// its clip's note at 30,000 plays as written; armed again under it, the
+    /// note at 48,000 is two semitones up; and after a hand that let go while
+    /// the track was not listening, the note at 72,000 plays as written.
+    ///
+    /// Revert checks, run: the live part never compared with what was last
+    /// told (`bend_sent == head_live` dropped from `rests`) failed "a clip's
+    /// note on a track disarmed under the wheel" on all three, +200.288,
+    /// +199.997 and +200.199 cents where it is written at 0.
+    /// And `collect_notes` keeping the wheel for a listening lane only
+    /// failed "one after the hand let go of it unheard" on all three, by the
+    /// same 200.
+    #[test]
+    fn a_held_wheel_stands_through_a_stop_and_goes_home_where_a_track_stops_listening() {
+        const ALL: u64 = u64::MAX;
+        let mut wrong = Vec::new();
+        for inst in [Inst::Dx7, Inst::Analog, Inst::Sampler] {
+            let key = key_of(inst);
+            let base = if inst == Inst::Sampler { 220.0 } else { c4(0.0) };
+            let mut check = |what: &str, want: f64, bent: &[f32], plain: &[f32], from: usize| {
+                let of = |v: &[f32], guess: f64| {
+                    let x: Vec<f32> = v.chunks_exact(2).skip(from).take(4_096).map(|f| f[0]).collect();
+                    pitch(&x, guess)
+                };
+                let got = cents(of(plain, base), of(bent, base * (want / 1_200.0).exp2()));
+                eprintln!("{inst:?}, {what}: {got:+.3} cents");
+                // Not `> 3.0`: a silent stretch has no pitch, and is wrong.
+                if !((got - want).abs() <= 3.0) {
+                    wrong.push(format!("{inst:?}, {what}: {got:+.3} cents, not {want:+.0}"));
+                }
+            };
+            let stop = |wheel: bool| {
+                move |e: &mut Engine, call: usize| match call {
+                    4 => {
+                        if wheel {
+                            e.send_midi(0, &[0xE0, 0x7F, 0x7F]);
+                        }
+                        e.send_midi(0, &[0x90, key, 100]);
+                    }
+                    16 => e.set_rolling(false),
+                    20 => e.send_midi(0, &[0x80, key, 0]),
+                    60 => e.send_midi(0, &[0x90, key, 100]),
+                    _ => {}
+                }
+            };
+            let part = || vec![clip(0, 120_000, &[(1_000, 100_000, key)], &[], 1)];
+            let (bent, _) = listened(inst, part(), 90, &stop(true));
+            let (plain, _) = listened(inst, part(), 90, &stop(false));
+            check("a live key after a stop", 200.0, &bent, &plain, 60 * 256 + 1_024);
+            let arms = |wheel: bool| {
+                move |e: &mut Engine, call: usize| match call {
+                    4 if wheel => e.send_midi(0, &[0xE0, 0x7F, 0x7F]),
+                    8 | 180 => e.set_midi_off(ALL),
+                    100 => e.set_midi_off(ALL & !(1u64 << L)),
+                    190 if wheel => e.send_midi(0, &[0xE0, 0x00, 0x40]),
+                    200 => e.set_midi_off(ALL & !(1u64 << L)),
+                    _ => {}
+                }
+            };
+            let part = || vec![clip(0, 120_000, &[(30_000, 7_000, key), (48_000, 7_000, key), (72_000, 7_000, key)], &[], 1)];
+            let (bent, _) = listened(inst, part(), 250, &arms(true));
+            let (plain, _) = listened(inst, part(), 250, &arms(false));
+            for (what, want, at) in [
+                ("a clip's note on a track disarmed under the wheel", 0.0, 30_000),
+                ("one on a track armed under it", 200.0, 48_000),
+                ("one after the hand let go of it unheard", 0.0, 72_000),
+            ] {
+                check(what, want, &bent, &plain, at - PLAY as usize + 1_024);
+            }
+        }
+        assert!(wrong.is_empty(), "the engine's wheel is not where the hand has it:\n{}", wrong.join("\n"));
+    }
+
+    /// **A key held across a disarm is let go there**, on all four
+    /// instruments, on a track with a clip still ahead of it and on one with
+    /// none. The hand's own release comes four calls later, to a track that
+    /// no longer listens. Two seconds on the lane is silent, stopped or
+    /// rolling, and silent again when it is armed once more with nothing
+    /// played. A pitch a clip is holding too is the clip's, and goes on to
+    /// where its note ends.
+    ///
+    /// Revert check, run: the letting go in the walk switched off left the key
+    /// sounding on every one of the four, through the stop as well: "Analog, a
+    /// clip ahead, stopped true: 0.048 still sounding, two seconds after the
+    /// disarm", "Sampler, no clip, stopped true: 0.197 still sounding, armed
+    /// again", "Dx7: 0.110 still sounding after the track was given another
+    /// keyboard".
+    #[test]
+    fn a_key_held_across_a_disarm_is_let_go() {
+        const ALL: u64 = u64::MAX;
+        let mut wrong = Vec::new();
+        for inst in [Inst::Dx7, Inst::Analog, Inst::Sampler, Inst::Hosted] {
+            let key = key_of(inst);
+            // Two calls past the last one measured, so the track has a clip
+            // all through and nothing of the clip's is ever heard.
+            let ahead = PLAY + 1_202 * 256;
+            for (clips, part) in [("a clip ahead", vec![clip(ahead, 48_000, &[(0, 40_000, key)], &[], 1)]), ("no clip", Vec::new())] {
+                for stops in [false, true] {
+                    let (heard, _) = listened(inst, part.clone(), 1_200, &|e: &mut Engine, call: usize| match call {
+                        4 => e.send_midi(0, &[0x90, key, 100]),
+                        24 => e.set_midi_off(ALL),
+                        28 => e.send_midi(0, &[0x80, key, 0]),
+                        400 if stops => e.set_rolling(false),
+                        1_000 => e.set_midi_off(ALL & !(1u64 << L)),
+                        _ => {}
+                    });
+                    let loudest = |from: usize, to: usize| {
+                        heard[from * 512..to * 512].iter().fold(0.0f32, |m, x| m.max(x.abs()))
+                    };
+                    assert!(loudest(8, 24) > 1.0e-3, "{inst:?}, {clips}: the key was never heard, so nothing was held");
+                    for (when, from, to) in [("two seconds after the disarm", 400, 1_000), ("armed again", 1_000, 1_200)] {
+                        let left = loudest(from, to);
+                        if left > 1.0e-3 {
+                            wrong.push(format!("{inst:?}, {clips}, stopped {stops}: {left:.3} still sounding, {when}"));
+                        }
+                    }
+                }
+            }
+            // The clip holds the key the hand is on, and holds it on past
+            // the disarm.
+            let under = vec![clip(0, 200_000, &[(PLAY + 500, 100_000, key)], &[], 1)];
+            let (heard, _) = listened(inst, under, 300, &|e: &mut Engine, call: usize| match call {
+                4 => e.send_midi(0, &[0x90, key, 100]),
+                24 => e.set_midi_off(ALL),
+                _ => {}
+            });
+            let held = heard[60 * 512..120 * 512].iter().fold(0.0f32, |m, x| m.max(x.abs()));
+            if held < 1.0e-3 {
+                wrong.push(format!("{inst:?}: the disarm cut the note the clip was holding"));
+            }
+            // Another keyboard chosen for the track, under a key held on the
+            // one it had: that key's release comes from a keyboard the track
+            // no longer hears.
+            let hw = RefCell::new(None);
+            let from_device = |e: &mut Engine, status: u8, vel: u8| {
+                let mut hw = hw.borrow_mut();
+                let tx = hw.get_or_insert_with(|| e.take_hw_midi().expect("the hardware ring"));
+                let _ = tx.push(MidiEvent { stamp: 0, src: 0, status, data1: key, data2: vel });
+            };
+            let (heard, _) = listened(inst, Vec::new(), 1_000, &|e: &mut Engine, call: usize| match call {
+                4 => from_device(e, 0x90, 100),
+                24 => {
+                    let other = tangent_ui::recorder::MidiRoute { src: 0b10, ..tangent_ui::recorder::MidiRoute::EVERYTHING };
+                    e.set_midi_routes(&[other; LEGACY_LANES]);
+                }
+                28 => from_device(e, 0x80, 0),
+                _ => {}
+            });
+            let loudest = |from: usize, to: usize| heard[from * 512..to * 512].iter().fold(0.0f32, |m, x| m.max(x.abs()));
+            assert!(loudest(8, 24) > 1.0e-3, "{inst:?}: the keyboard's key was never heard");
+            if loudest(400, 1_000) > 1.0e-3 {
+                wrong.push(format!("{inst:?}: {:.3} still sounding after the track was given another keyboard", loudest(400, 1_000)));
+            }
+        }
+        assert!(wrong.is_empty(), "a disarm under a held key:\n{}", wrong.join("\n"));
+    }
+
+    /// **A lane whose last clip is deleted lets its instruments go before it
+    /// stands down.** A clip holding a key, its damper down and its wheel
+    /// full up is taken off lane `L` at its fortieth call, on the DX7, the
+    /// Analog, the sampler and a hosted instrument's stand-in, with the
+    /// look-ahead off and on AUTO and the lane not listening. What it held
+    /// rings out within three seconds, and a second clip placed once the lane
+    /// has stood down plays its note as written and lets it go where it
+    /// ends: not bent by the clip that is gone, nor held by its pedal.
+    ///
+    /// Revert check, run: the letting go taken out of the decide walk failed
+    /// on every instrument in a rack: the Analog "0.057 still sounding three
+    /// seconds after its clip went", "the next clip's note is +200.1 cents
+    /// off" and still sounding a second and a half after it ended, the
+    /// sampler the same at 0.217 and +200.0, the stand-in still sounding at
+    /// 0.087. (The DX7 is told in the decide walk itself, and passed.)
+    #[test]
+    fn a_lane_whose_last_clip_is_deleted_lets_its_instruments_go() {
+        const BUF: usize = 512;
+        // The second clip starts on this frame, eleven seconds on: past the
+        // three it rings for and the eight a rack is kept running after.
+        const AGAIN: u64 = 1_100 * 512;
+        let mut wrong = Vec::new();
+        for inst in [Inst::Dx7, Inst::Analog, Inst::Sampler, Inst::Hosted] {
+            let key = key_of(inst);
+            let base = if inst == Inst::Sampler { 220.0 } else { c4(0.0) };
+            for grain_ms in [0.0, -1.0] {
+                let mut held = clip(0, 400_000, &[(1_000, 390_000, key)], &[(8_000, UP)], 1);
+                held.pedal = Arc::new(vec![ClipPedal { at: 2_000, cc: 64, value: 127 }]);
+                let mut e = engine(inst, vec![held]);
+                prepare(&mut e, How { buf: BUF, grain_ms, start: 0, listen: false });
+                let mut out = vec![0.0f32; BUF * 2];
+                let mut heard = Vec::new();
+                for call in 0..(AGAIN as usize + 96_000) / BUF {
+                    if call == 40 {
+                        e.set_midi_clips(Vec::new());
+                    }
+                    if call == 1_000 {
+                        e.set_midi_clips(vec![clip(AGAIN, 90_000, &[(0, 12_000, key)], &[], 2)]);
+                    }
+                    out.fill(0.0);
+                    e.render_offline(&mut out);
+                    heard.extend_from_slice(&out);
+                }
+                let loudest = |from: u64, to: u64| left(&heard, 0, from, to).iter().fold(0.0f32, |m, x| m.max(x.abs()));
+                assert!(loudest(16_000, 20_000) > 1.0e-3, "{inst:?}: the first clip is not heard, so nothing was held");
+                let rest = loudest(20_480 + 3 * 48_000, AGAIN);
+                if rest > 1.0e-3 {
+                    wrong.push(format!("{inst:?}, look-ahead {grain_ms}: {rest:.3} still sounding three seconds after its clip went"));
+                }
+                let off = cents(base, pitch(&left(&heard, 0, AGAIN + 2_000, AGAIN + 10_000), base));
+                if !(off.abs() <= 12.0) {
+                    wrong.push(format!("{inst:?}, look-ahead {grain_ms}: the next clip's note is {off:+.1} cents off"));
+                }
+                let tail = loudest(AGAIN + 84_000, AGAIN + 90_000);
+                if tail > 1.0e-3 {
+                    wrong.push(format!("{inst:?}, look-ahead {grain_ms}: {tail:.3} still sounding a second and a half after the next clip's note ended"));
+                }
+            }
+        }
+        assert!(wrong.is_empty(), "a deleted clip left its instrument holding on:\n{}", wrong.join("\n"));
+    }
+
+    /// **A loop recorded with the damper down is damped at every pass**,
+    /// played as exported and as its glued clip plays. Half a second long,
+    /// the damper down on its first instant and up at 0.2 s, one short note
+    /// under it; four passes from one second. On the hosted stand-in, where a
+    /// note let up without the pedal stops dead, each pass's note still
+    /// sounds at 0.15 s. There and on the DX7, playback at three buffer
+    /// sizes with the look-ahead off and on AUTO is the export to the bit,
+    /// and so is the clip glue makes of it.
+    ///
+    /// Revert check, run: `on_the_seam` taken out of
+    /// `clip_pedal_in_song_time` failed "the damper holds the note of each
+    /// pass", `left: [true, false, false, false]`.
+    #[test]
+    #[cfg(feature = "recorder")]
+    fn a_loop_presses_its_pedal_at_every_pass_live_exported_and_glued() {
+        use tangent_ui::arrangement::{clip_notes_in_song_time, lane_pedal_in_song_time, ArrClip, ArrNote, ArrPedal, ClipKind};
+        let looped = |key: u8| ArrClip {
+            kind: ClipKind::Midi,
+            lane: L,
+            id: 1,
+            start_s: 1.0,
+            len_s: 2.0,
+            loop_s: 0.5,
+            notes: vec![ArrNote { at_s: 0.02, dur_s: 0.05, key, vel: 110, muted: false }],
+            pedal: vec![ArrPedal { at_s: 0.0, cc: 64, value: 127 }, ArrPedal { at_s: 0.2, cc: 64, value: 0 }],
+            ..Default::default()
+        };
+        let placed = |c: &ArrClip| PlacedMidi {
+            strip: L,
+            start: (c.start_s * 48_000.0) as u64,
+            len: (c.len_s * 48_000.0) as u64,
+            notes: Arc::new(crate::desktop::midi_clip_notes(c, 48_000.0)),
+            pedal: Arc::new(crate::desktop::midi_clip_pedal(c, 48_000.0)),
+            bend: Arc::new(ClipBends { id: c.id, start_s: c.start_s, edges: Vec::new() }),
+        };
+        let until = 3 * 48_000 + 12_000;
+        for inst in [Inst::Hosted, Inst::Dx7] {
+            let part = looped(key_of(inst));
+            let glued = ArrClip {
+                notes: clip_notes_in_song_time(&part).into_iter().map(|n| ArrNote { at_s: n.at_s - part.start_s, ..n }).collect(),
+                pedal: lane_pedal_in_song_time([&part]).into_iter().map(|e| ArrPedal { at_s: e.at_s - part.start_s, ..e }).collect(),
+                loop_s: 0.0,
+                ..part.clone()
+            };
+            let export = render(engine(inst, vec![placed(&part)]), EXPORT, until, &[]);
+            if inst == Inst::Hosted {
+                let held: Vec<bool> = (0..4u64)
+                    .map(|pass| {
+                        let at = 48_000 + pass * 24_000 + 7_200;
+                        left(&export, 0, at - 480, at + 480).iter().any(|x| x.abs() > 1.0e-3)
+                    })
+                    .collect();
+                assert_eq!(held, [true; 4], "the damper holds the note of each pass");
+            }
+            let one = render(engine(inst, vec![placed(&glued)]), EXPORT, until, &[]);
+            assert_same(&export, &one, 0, 0, until, "the loop against the clip glue makes of it");
+            // From before the loop; and on the stand-in, whose keys start
+            // from nothing, from under the second pass's damper too, held to
+            // the export from the third.
+            let inside = 48_000 + 24_000 + 5_100;
+            let starts = if inst == Inst::Hosted { vec![(47_100, 47_100), (inside, 48_000 + 2 * 24_000)] } else { vec![(47_100, 47_100)] };
+            for (start, from) in starts {
+                for buf in [32, 256, 1024] {
+                    for grain_ms in [0.0, -1.0] {
+                        let how = How { buf, grain_ms, start, listen: false };
+                        let live = render(engine(inst, vec![placed(&part)]), how, until, &[]);
+                        let exported = &export[start as usize * 2..];
+                        assert_same(&live, exported, start, from, until, &format!("{inst:?}, playback at {buf} frames, look-ahead {grain_ms}"));
+                    }
+                }
+            }
+        }
+    }
+
     /// **Overlapping clips play as glue joins them**: two clips on lane `L`
     /// whose wheels overlap render, to the bit, what one clip renders that
     /// holds both their notes and the wheel `lane_bend_in_song_time` joins
@@ -67898,20 +69622,23 @@ mod clip_wheel {
     /// started last speaks for as long as it lasts, and the one under it
     /// speaks again from where its own wheel stands when it ends. And two
     /// that start on one frame, listed either way round: the higher id
-    /// speaks.
+    /// speaks when they start together, and the later one, whatever its id,
+    /// when a third of a frame parts them.
     ///
     /// Revert check, run: the speaker chosen as the clip that started first
     /// (`clip_bend_level`'s comparison turned round) failed "two
     /// overlapping clips against the one glue makes of them: first differs
     /// at frame 24001", the frame after the second clip's start, where the
-    /// DX7's glide first moves.
+    /// DX7's glide first moves. And the speaker chosen by the clips' start
+    /// FRAMES (`(mc.start as f64, mc.bend.id)`), as it was, failed "two clips
+    /// a third of a frame apart against the one glue makes of them".
     #[test]
     fn overlapping_clips_play_as_they_glue() {
         use tangent_ui::arrangement::{lane_bend_in_song_time, ArrBend, ArrClip, ClipKind};
         let s = |f: u64| f as f64 / 48_000.0;
         let arr = |p: &PlacedMidi| ArrClip {
             kind: ClipKind::Midi,
-            start_s: s(p.start),
+            start_s: p.bend.start_s,
             len_s: s(p.len),
             id: p.bend.id,
             bend: p.bend.edges.iter().map(|e| ArrBend { at_s: s(e.at), value: e.value }).collect(),
@@ -67947,6 +69674,18 @@ mod clip_wheel {
             let both = render(engine(Inst::Dx7, parts.clone()), EXPORT, until, &[]);
             let one = render(engine(Inst::Dx7, vec![glued(&parts)]), EXPORT, until, &[]);
             assert_same(&both, &one, 0, 0, until, "two clips from one frame against the one glue makes of them");
+        }
+        // Two from one frame that did not start together: the later speaks,
+        // though its id is the lower.
+        let late = |p: &PlacedMidi, id: u64, by: f64| PlacedMidi {
+            bend: Arc::new(ClipBends { id, start_s: p.bend.start_s + by, edges: p.bend.edges.clone() }),
+            ..p.clone()
+        };
+        let (early, later) = (late(&low, 4, 0.0), late(&high, 3, 1.0 / 144_000.0));
+        for parts in [vec![early.clone(), later.clone()], vec![later.clone(), early.clone()]] {
+            let both = render(engine(Inst::Dx7, parts.clone()), EXPORT, until, &[]);
+            let one = render(engine(Inst::Dx7, vec![glued(&parts)]), EXPORT, until, &[]);
+            assert_same(&both, &one, 0, 0, until, "two clips a third of a frame apart against the one glue makes of them");
         }
     }
 
@@ -68095,13 +69834,23 @@ mod clip_wheel_pin {
     ///
     /// **The Analog's listening take is pinned a commit later than the
     /// rest.** The Analog's wheel began to glide on main while this was
-    /// being built (`analog::BEND_GLIDE_SECS`), and a swept live wheel under
+    /// being built (`units::wheel`), and a swept live wheel under
     /// a live key is the one take here that hears it: e0c7dddc739eb8c5 on
     /// the commit this branch began on, e6c30c50e85eb871 with the glide.
     /// The second is the pin, computed from these lines (less the empty
     /// wheel) on main as it stood with the glide and before a clip could
     /// hold a wheel (7d46975f), where the other seven came out as they are
     /// below.
+    ///
+    /// **The Analog's four were pinned again on 2026-12-21**, when its wander
+    /// stepped on its own 32-frame grid and a voice ended on its own frame
+    /// (`analog`'s `the_same_phrase_renders_the_same_however_its_calls_fall`).
+    /// They were 5da9cf242af06334, b25a5b4f8d5c9a74, 4c6ed46478059297 and
+    /// e6c30c50e85eb871, and the engine as it is now, with the Analog as it
+    /// was, renders those four. Measured, each new take against its old:
+    /// level and every third-octave band within 0.005 dB, the samples
+    /// apart by at most -41 dB re peak, from where the wander first stood
+    /// somewhere else.
     ///
     /// Revert check, run: today's road made to state a centre at the head of
     /// every listening span failed both listening takes: "Dx7, listening
@@ -68119,10 +69868,10 @@ mod clip_wheel_pin {
             ("Dx7, playback 256 AUTO from 15,100", "73dfbd1172b2409d"),
             ("Dx7, playback 64 off from 1,100", "6ad9747708958095"),
             ("Dx7, listening 256, the live wheel swept under a live key", "26eb7d027608c601"),
-            ("Analog, export", "5da9cf242af06334"),
-            ("Analog, playback 256 AUTO from 15,100", "b25a5b4f8d5c9a74"),
-            ("Analog, playback 64 off from 1,100", "4c6ed46478059297"),
-            ("Analog, listening 256, the live wheel swept under a live key", "e6c30c50e85eb871"),
+            ("Analog, export", "8930e8ae5320db48"),
+            ("Analog, playback 256 AUTO from 15,100", "02ac8211aefcc2ff"),
+            ("Analog, playback 64 off from 1,100", "be240e528c9e2923"),
+            ("Analog, listening 256, the live wheel swept under a live key", "9a585f4319f7bfdd"),
         ];
         let got = takes();
         assert_eq!(got.len(), want.len());

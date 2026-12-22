@@ -1,0 +1,28 @@
+{
+  "name": "Sodium",
+  "white_key": "#0e0a16",
+  "black_key": "#060409",
+  "key_active": "#ff9a2a",
+  "sustain": "#e85ad0",
+  "key_separator": "#2c1e44",
+  "text": "#f0c890",
+  "theory_line": "#4a3a6a",
+  "interval_text": "#e8a0e0",
+  "recorder_bg": "#241b4f",
+  "fx_knob": "#6ad8c8",
+  "master_knob": "#ff5040",
+  "varispeed": "#f0c890",
+  "velocity_loud": "#e57c20",
+  "velocity_quiet": "#c17be5",
+  "meter_bg": "#060409",
+  "scope_draw": "#ff9a2a",
+  "fx_strip": "#1a1440",
+  "background": "#0e0a16",
+  "input_chip": "#d070e0",
+  "fretboard": "#060409",
+  "string": "#7a6a90",
+  "channel_palette": 22,
+  "dark": {
+    "background": "#060409"
+  }
+}

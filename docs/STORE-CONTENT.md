@@ -154,10 +154,11 @@ The order that keeps this honest, and the one that was got wrong twice:
 One more gate, same spirit: the post-purchase block below tells buyers the
 source for the bundled tangent-ffmpeg is published as two releases,
 `third-party-src-ffmpeg-n8.1.3-btbn-2026-09-22` and
-`third-party-src-ffmpeg-8.1.3-tangent-linux`. That sentence becomes true only once
-`scripts/publish-third-party-src.sh` has created both (LICENSING.md, "The
-source it is owed") and `scripts/check-store-links.sh` finds them. Do not
-paste it to Gumroad before then.
+`third-party-src-ffmpeg-8.1.3-tangent-linux`. Both have been public since
+2026-10-12, so the sentence is true. When a pin moves it stops being true
+until `scripts/publish-third-party-src.sh` has made the new one (LICENSING.md,
+"The source it is owed") and `scripts/check-store-links.sh` finds it: do not
+paste the block to Gumroad in between.
 
 ## Post-purchase page
 
@@ -227,8 +228,10 @@ run tangent.exe.
 
 Linux: extract the archive and run ./install.sh, which needs no root;
 ./install.sh --uninstall removes it again. You can also run ./tangent
-straight from the folder. Tangent needs glibc 2.30 or newer and ALSA's
-libasound.so.2, which almost every desktop already has.
+straight from the folder. Tangent needs glibc 2.30 or newer, ALSA's
+libasound.so.2, which almost every desktop already has, and liblilv-0.so.0,
+which some do not: on Debian and Ubuntu it is sudo apt install liblilv-0-0.
+install.sh says so if it is missing.
 
 FreeBSD 15: take the .pkg from the release page and run pkg install on it
 (pkg install ./tangent-...-freebsd-FreeBSD-15-amd64.pkg). On a machine

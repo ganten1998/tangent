@@ -1,6 +1,10 @@
 # A withheld input under a folder rack: what the room plays, and what to do
 
-Written 2026-11-09. A decision for the owner; nothing here is built.
+Written 2026-11-09. **Choice E is built (2026-11-10) and merged
+(2026-12-21).** It was held for six weeks while the owner watched for the
+doubled microphone to come back by itself; the log named the condition at most
+launches in that time, and the owner ended the watch. What E changed and what
+it left is at the foot.
 
 ## The fault, measured
 
@@ -83,16 +87,68 @@ rack under an overdub ever matters; C is the wrong trade.
 
 ## What a build has to prove
 
+Written before E was built; kept as written, with what happened to each.
+
 1. The table above reads silent in the second column's sense for a rack
    that only delays (E): each tone at least 80 dB under heard.
-2. With a rack that changes the sound (the denoiser with a noise print
-   learned) and a clip playing on a sibling track, the room's residue of the
-   withheld input is at least 30 dB under heard (E), and the clip is heard
-   at its own level to within 0.1 dB.
+   **Met**: digital silence at all five tones
+   (`a_kept_out_input_under_a_delaying_folder_rack_is_out_of_the_room`).
+2. With a rack that changes the sound and a clip playing on a sibling
+   track, the room's residue of the withheld input is at least 30 dB under
+   heard (E), and the clip is heard at its own level to within 0.1 dB.
+   **Met for a rack that only delays, beside a clip**: under -80 dB, the
+   clip unchanged
+   (`a_clip_beside_a_kept_out_input_is_heard_as_if_the_input_were_not_there`).
+   A rack that changes the sound was not put in a test: what it leaves is
+   what it changed, by construction, and no built-in changes a sine by a
+   known small amount without being taught a noise print first.
 3. A microphone alone in a racked folder, any rack, is at least 80 dB under
-   heard (B).
-4. The take is bit-identical before and after, monitoring on and off: none
-   of this may touch what is recorded.
-5. Nested racked folders: the latencies add, and (1) holds through two.
-6. The rebuild hold (`armed_racks_pending`) plays nothing of a held input
-   through a folder rack that is already seated.
+   heard (B). **Not built.** E leaves what the rack changed.
+4. The take is bit-identical before and after, monitoring on and off.
+   **Wrong as written.** The room's road takes the subtrahend out of the
+   mix and puts the same buffer back, which is a rounding apart from never
+   touching it, before E as after. What holds, and is pinned
+   (`the_take_holds_a_kept_out_input_as_it_holds_a_heard_one`): with nothing
+   on the master, the take with monitoring off is the take with it on to
+   under -100 dB. With units on the master, a kept-out input reaches the
+   take beside them and not through them, as it did (the owner's ruling of
+   2026-10-20), now in time with its folder's rack where it was 3 ms early.
+5. Nested racked folders: the latencies add. **Met** (the same test, a
+   folder in a folder).
+6. The rebuild hold plays nothing of a held input through a folder rack
+   that is already seated. **Follows from E** for a rack that only delays
+   (the hold is the same subtraction); not tested by itself.
+
+## What E is, and what it leaves
+
+`instrument::DryLine`: a ring the subtrahend is written into as many frames
+ahead as the racks of the folders above the input are late
+(`Renderer::folder_chain_latency`), taken out chunk by chunk as it comes
+due, for the mix and for the share the folders send to the effects bus.
+An input under no delaying folder is subtracted as it always was.
+
+**Routes too, since 2026-12-21** (`instrument::Ways`). A route into a bus, or
+into a plain track, whose rack delays was the same fault by another road: +3
+to +6 dB of the monitored level at 250 Hz. A strip's ways out are now taken
+one by one, its own, its folder's and each route's, each with the gains it
+passes and the racks it pays, and each is subtracted at the moment it arrives.
+A bus and a folder charge what they charge the desk's compensation
+(`node_pay`); a plain track that is routed into, which is no part of that,
+charges its own first rack and whatever it is routed into in turn
+(`arrival_pay`).
+
+Left as it was:
+
+- **A way that splits further on**, in a bus with two ways out of its own of
+  different length, is taken out at the longer one's time. A bus that sends to
+  another holds the two together, so this wants a plain track with two routes.
+- **A rack that changes the sound** leaves what it changed in the room
+  (choice B would close it for a folder holding nothing else).
+- **A folder's pedalboard** is not counted in the chain's latency; no pedal
+  looks ahead today.
+- **A chain later than 0.68 s at 48 kHz** is followed as far as the line
+  reaches; the rest is said in the log, which is the only case the log
+  line fires for once this is in.
+- **Switching monitoring ON** drops what the line still owes (the room
+  changes road), so the speakers get up to one rack-latency of the input
+  from before the switch, 3 ms here, under the road's own crossfade.

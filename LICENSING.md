@@ -111,7 +111,7 @@ The Linux tarballs and the Windows artifact ship a **GPL** ffmpeg as
   5.0.0-beta.13 and the 5.0.0-dev builds handed to testers in that span,
   the last of them 576d1b7, bundled **n8.1.2-44-g7c533d0f86** from
   `autobuild-2026-08-17-13-05` (already gone upstream).
-* Once Windows signing is configured, the shipped `tangent-ffmpeg.exe`
+* Since Windows signing began (2026-09-24) the shipped `tangent-ffmpeg.exe`
   carries Tangent's Authenticode signature, because Smart App Control
   blocks unsigned programs. The program is still BtbN's build byte for
   byte, apart from the appended signature and the header fields signing
@@ -211,9 +211,8 @@ never become the Latest release the download links resolve against.
 * The Windows builds made from 78d17aa up to 6b340e1 (4.4.1 through
   5.0.0-beta.13) bundled n8.1.2-44-g7c533d0f86 from
   `autobuild-2026-08-17-13-05`. No source release is staged for it: the
-  plan is to stop offering those binaries by deleting the old GitHub
-  releases once 5.0.0 is Latest (docs/release/next/CHECKLIST.md, section
-  J). The source is owed for as long as anyone was given those binaries
+  old GitHub releases that carried them were deleted once 5.0.0 was Latest
+  (docs/release/5.0.0/CHECKLIST.md, section J). The source is owed for as long as anyone was given those binaries
   under 6(d), so if that is judged to reach past the deletion, the same
   fetcher can stage it from BtbN's commit for that day.
 * Never delete these source releases while the binaries are offered: the
@@ -227,10 +226,11 @@ or never-created source release fails the same gate, and each artifact's
 the hosted release for its pin, the "clear directions next to the object
 code" GPLv3 section 6(d) asks for.
 
-**The uploads are an owner action**: they need release credentials and the
-repository public (the script refuses a private one). Until both releases
-exist with their assets, distribution of the Linux and Windows artifacts is
-out of compliance on this point. A Linux artifact that still carries the
+**Both releases have been public since 2026-10-12**, so the Linux and Windows
+artifacts are in compliance on this point. A new ffmpeg pin owes a new one
+before its binary ships, and the upload is an owner action: it needs release
+credentials and the repository public (the script refuses a private one). A
+Linux artifact that still carries the
 7.0.2 build stays out of compliance until it is withdrawn or rebuilt.
 
 ## Trademarks, which are separate from all of the above

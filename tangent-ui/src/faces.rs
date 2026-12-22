@@ -26,7 +26,7 @@ use crate::ports::{BuiltinFace, BuiltinFaceParam, PresetRow};
 /// panel, and the line under it. The engine's `builtin_fx::UNITS` is the
 /// same list; the PATH is the contract between them, exactly as
 /// `KEYS_PATCH_NAMES` documents for the keyboard.
-pub const SUITE_UNITS: [(&str, &str, &str); 15] = [
+pub const SUITE_UNITS: [(&str, &str, &str); 16] = [
     ("@tangent-eq", "Tangent EQ", "5 bands - no more, no less"),
     (
         "@tangent-imager",
@@ -56,7 +56,7 @@ pub const SUITE_UNITS: [(&str, &str, &str); 15] = [
     (
         "@tangent-amp",
         "Tangent Amp",
-        "warm and clean, solved from the blackface schematic",
+        "a clean tube combo, with a speaker in it and a mic in front",
     ),
     (
         "@tangent-drive",
@@ -114,6 +114,9 @@ pub const SUITE_UNITS: [(&str, &str, &str); 15] = [
         crate::faces_hwinsert::HWINSERT_NAME,
         crate::faces_hwinsert::HWINSERT_ABOUT,
     ),
+    // The pitch editor. Its chip opens the Melody window, not a face; the row
+    // is what puts it on the shelf and names it.
+    (crate::melody::UNIT, "Tangent Melody", "moves the notes somebody sang, one at a time or all at once"),
 ];
 
 /// **The built-in VOICES with a face of their own** — the sibling of
@@ -341,6 +344,15 @@ pub struct FaceLive {
     /// lives and nothing about its state. Appended at the END, this struct's
     /// law.
     pub start_stop: Option<crate::motor::StartStop>,
+    /// **What stands in each of the seven seats, by its stored path**, empty
+    /// for an empty one, beside [`pedals`](Self::pedals)' short labels and
+    /// indexed as they are. A label is ten characters with the prefix gone,
+    /// so it cannot say whether "comp" is ours or somebody's bundle, and it
+    /// has already thrown away the name a pedal has room to print. Pushed by
+    /// the app for the amp and for no other face; a face nobody pushed it to
+    /// draws the labels on neutral boxes. Appended at the END, this struct's
+    /// law.
+    pub pedal_paths: [String; crate::recorder::AMP_PEDALS],
 }
 
 /// One row of the IR browser: a folder to walk into, or an impulse to load.
@@ -406,6 +418,7 @@ pub fn is_ir_file(name: &str) -> bool {
 
 /// What a face asked for. `Set` speaks the unit's own stable ids; the
 /// preset wishes carry only names and paths — the app owns every request.
+#[derive(Debug, Clone, PartialEq)]
 pub enum FaceAction {
     Set { id: u32, value: f32 },
     SavePreset { name: String },
@@ -554,6 +567,11 @@ pub enum FaceAction {
     /// desk's, per project, under the varispeed dial's range; the face owns
     /// nothing of it and asks to be taken there.
     OpenStartStop,
+    /// **A pedal was dragged along the board and let go over another seat.**
+    /// Appended at the END, this enum's law. The app answers with the verb a
+    /// rack's own bays trade by: a move onto an empty seat, a swap with the
+    /// pedal standing in it.
+    MovePedal { from: usize, to: usize },
 }
 
 /// What a slider row asked for, as the action the face raises: a value is
@@ -761,9 +779,15 @@ pub(crate) fn preset_bar(
             .width((combo_w - icon - pad).max(24.0));
         picked.show_ui(ui, |ui| {
             for row_ in rows {
+                // **What the preset is, on hover**, when its file says: a
+                // name is all the row has room for, and a list of factory
+                // sounds is only a list of names until one of them is
+                // loaded. Words on hover and nothing on the row, so the
+                // menu is the width, the ink and the target it was.
                 let load = |ui: &mut egui::Ui| {
-                    ui.selectable_label(false, egui::RichText::new(&row_.name).font(bold(10.0)))
-                        .clicked()
+                    let row = ui.selectable_label(false, egui::RichText::new(&row_.name).font(bold(10.0)));
+                    let row = if row_.about.is_empty() { row } else { row.on_hover_text(&row_.about) };
+                    row.clicked()
                 };
                 if !verbs.delete {
                     if load(ui) {
@@ -1013,8 +1037,8 @@ pub(crate) fn preset_foot_height_of(ui: &egui::Ui, verbs: StripVerbs) -> f32 {
 /// The two footer rows are appended HERE rather than drawn by each panel,
 /// which is what makes them promises rather than habits: a face added
 /// tomorrow gets both without being told, and the one panel that has to
-/// RESERVE room for them (`faces_amp::amp_floor_cost`) has one place to
-/// read. [`draws_its_own_bypass`] names the two exceptions and why.
+/// RESERVE room for them has one place to read ([`preset_foot_height`]).
+/// [`draws_its_own_bypass`] names the two exceptions and why.
 pub fn draw(ui: &mut egui::Ui, st: &FaceStyle, live: &mut FaceLive) -> Option<FaceAction> {
     let path = live.face.path.clone();
     let mut action = match path.as_str() {
@@ -1070,16 +1094,11 @@ pub fn draw(ui: &mut egui::Ui, st: &FaceStyle, live: &mut FaceLive) -> Option<Fa
 /// the first face to have one and the rect is part of `IrLayout`. Adding a
 /// second would be two switches onto one flag on one panel.
 ///
-/// The AMP is out on room. Its panel is a measured budget — nine rows,
-/// three captions, a board and the preset strip under them — and at the 540
-/// by 360 window `dialogs::FACE_SIZES` opens it at, on JetBrains Mono,
-/// `the_amp_is_whole_at_its_own_window_on_every_font` measures ONE point of
-/// headroom. A row here would push the save strip off the bottom of the
-/// window, where the desktop path puts no scroll area under it, which is
-/// exactly the fault that test exists to catch. The amp's own bypass is
-/// where it has always been: shift-click its bay in the mixer, or in the
-/// arrangement's header chips. The seven pedals in front of it — the units
-/// this row was actually asked for — each get one on their own face.
+/// The AMP's is its pilot lamp, at the far end of its control panel: lit
+/// while the amp is in circuit, and pressing it is the switch
+/// (`faces_amp`). It had none for as long as its panel was rows with a point
+/// of room to spare; now the thing that says the state is the thing that
+/// changes it, and a row under the pedals would be the second switch again.
 fn draws_its_own_bypass(path: &str) -> bool {
     matches!(path, "@tangent-ir" | crate::faces_amp::AMP_PATH)
 }
@@ -1722,7 +1741,7 @@ const IR_STACKED_CONTROLS: f32 = 48.0;
 /// `faint` is a ratio of ink to ground, held at 4.5:1 against the panel it
 /// was derived from — and a highlighted row is not that ground. `raised` and
 /// `hover` are steps AWAY from the panel in the direction the ink came from,
-/// so every step costs `faint` contrast: on Mono, Aurora and Moss it lands
+/// so every step costs `faint` contrast: on Ember and Causeway it lands
 /// at 2.95:1, under the floor a caption has to clear, and the duration at
 /// the right of the loaded impulse's own row — the one row a person is most
 /// likely to be reading — is the thing that goes blind.
@@ -2200,7 +2219,7 @@ fn draw_ir_browser(
     //
     // The dead chip loses its raised ground rather than dimming its word,
     // and that is the theme law rather than a preference: `faint` on
-    // `raised` measures 2.95:1 on Mono, Aurora and Moss, which is under the
+    // `raised` measures 2.95:1 on Ember and Causeway, which is under the
     // floor a caption has to clear. When the ink cannot clear the surface
     // the SURFACE moves — so it does, onto the well, where the same word
     // reads. It is also the drumpad's own idiom for the same idea: an empty
@@ -2587,7 +2606,7 @@ fn draw_ir_browser(
 /// `hover`, and a DEAD row's word takes [`row_faint`] against whichever of
 /// the two it is actually on — the same walk the browser's own durations
 /// take, and for the same reason: `faint` measures 2.95:1 on `raised` on
-/// Mono, Aurora and Moss, which is under the floor a caption has to clear.
+/// Ember and Causeway, which is under the floor a caption has to clear.
 fn draw_ir_menu(
     ui: &mut egui::Ui,
     st: &FaceStyle,
@@ -2713,6 +2732,23 @@ fn draw_ir_menu(
 
 // ── the analyzer ────────────────────────────────────────────────────────────
 
+/// Where the analyzer rests.
+const FLOOR_DB: f32 = -90.0;
+
+/// The analyzer with nothing to hear: every point a frame's fall nearer the
+/// floor. All of it, for a face the tap is not on, and the first half of
+/// [`analyzer_tick`] for the one it is.
+pub fn analyzer_fall(held_db: &mut Vec<f32>, dt: f32) {
+    if held_db.len() != face::CURVE_POINTS {
+        held_db.clear();
+        held_db.resize(face::CURVE_POINTS, FLOOR_DB);
+    }
+    let decay = 20.0 * dt.clamp(0.0, 0.25);
+    for v in held_db.iter_mut() {
+        *v = (*v - decay).max(FLOOR_DB);
+    }
+}
+
 /// Update a peak-held spectrum from the tap ring, on the kit's log grid.
 ///
 /// A ~43 Hz-resolution Hann window at 48 k: coarse under 100 Hz and honest
@@ -2726,15 +2762,7 @@ pub fn analyzer_tick(
     dt: f32,
 ) {
     const N: usize = 2048;
-    const FLOOR_DB: f32 = -90.0;
-    if held_db.len() != face::CURVE_POINTS {
-        held_db.clear();
-        held_db.resize(face::CURVE_POINTS, FLOOR_DB);
-    }
-    let decay = 20.0 * dt.clamp(0.0, 0.25);
-    for v in held_db.iter_mut() {
-        *v = (*v - decay).max(FLOOR_DB);
-    }
+    analyzer_fall(held_db, dt);
     if ring.frames() < N {
         return;
     }
@@ -3018,6 +3046,7 @@ mod tests {
             preset_rows: vec![PresetRow {
                 name: "a saved sound".to_owned(),
                 path: "/p/a.tanfx".to_owned(),
+                ..Default::default()
             }],
             preset_name: "typed".to_owned(),
             ir_root: "/m/IRs".to_owned(),
@@ -3153,7 +3182,7 @@ mod tests {
             ("@tangent-eq", 15usize),
             ("@tangent-imager", 3),
             ("@tangent-comp", 7),
-            ("@tangent-amp", 9),
+            ("@tangent-amp", crate::faces_amp::ID_CEILING),
             ("@tangent-ir", 2),
             (crate::faces_tape::TAPE_PATH, crate::faces_tape::ID_CEILING),
             // The generic rows, on a sentinel no unit is, so the renderer
@@ -4613,6 +4642,7 @@ mod tests {
         let saved = vec![PresetRow {
             name: "Warm Felt".to_owned(),
             path: "/Presets/Tangent Keys/Warm Felt.tangentpreset".to_owned(),
+            ..Default::default()
         }];
         let mut bad: Vec<String> = Vec::new();
         let mut wrapped = 0;
@@ -4720,6 +4750,7 @@ mod tests {
             .map(|name| PresetRow {
                 name: (*name).to_owned(),
                 path: format!("/Presets/Tangent Keys/{name}.tangentpreset"),
+                ..Default::default()
             })
             .collect();
         let ink_of = |t: &egui::epaint::TextShape| {
@@ -4833,6 +4864,108 @@ mod tests {
         }
         bad.dedup();
         assert!(bad.is_empty(), "the preset menu is not dressed as its strip:\n  {}", bad.join("\n  "));
+    }
+
+    /// **A preset says what it is when the pointer rests on its row**, on a
+    /// face's strip and on the Keys window's, and the menu is otherwise the
+    /// menu it was: a preset whose file says nothing shows nothing, resting
+    /// on a row asks for nothing, the rows do not move while the words are
+    /// up, and a press through them still loads.
+    ///
+    /// The menu is opened by a real press and release and read off the
+    /// shape stream. Undone (the row drawn without its hover), it fails with
+    /// "resting on Night Harbour says nothing".
+    #[test]
+    fn a_preset_row_says_what_it_is_on_hover_and_loads_as_before() {
+        let line = "the two speakers trading every chord";
+        let rows = vec![
+            PresetRow { name: "Night Harbour".to_owned(), path: "/p/night".to_owned(), about: line.to_owned() },
+            PresetRow { name: "My Own".to_owned(), path: "/p/own".to_owned(), ..Default::default() },
+        ];
+        for verbs in [FACE_VERBS, KEYS_VERBS] {
+            let ctx = a_test_ctx();
+            ctx.style_mut(|s| {
+                s.animation_time = 0.0;
+                s.interaction.tooltip_delay = 0.0;
+                s.interaction.show_tooltips_only_when_still = false;
+            });
+            let st = a_test_style();
+            let mut name = String::new();
+            let mut clock = 0.0;
+            let mut frame = |events: Vec<egui::Event>| {
+                clock += 0.1;
+                let mut ask = None;
+                let out = ctx.run(
+                    egui::RawInput {
+                        screen_rect: Some(Rect::from_min_size(egui::pos2(0.0, 0.0), Vec2::new(520.0, 400.0))),
+                        time: Some(clock),
+                        events,
+                        ..Default::default()
+                    },
+                    |ctx| {
+                        egui::CentralPanel::default().frame(egui::Frame::NONE).show(ctx, |ui| {
+                            ask = preset_bar(ui, &st.s, &rows, &mut name, verbs);
+                        });
+                    },
+                );
+                let words: Vec<(String, Rect)> = out
+                    .shapes
+                    .iter()
+                    .filter_map(|cs| match &cs.shape {
+                        egui::Shape::Text(t) => {
+                            Some((t.galley.text().to_owned(), Rect::from_min_size(t.pos, t.galley.rect.size())))
+                        }
+                        _ => None,
+                    })
+                    .collect();
+                (ask, words)
+            };
+            let find = |words: &[(String, Rect)], text: &str| {
+                words.iter().find(|(w, _)| w == text).map(|(_, r)| *r)
+            };
+            let press = |pos: egui::Pos2, pressed: bool| {
+                vec![
+                    egui::Event::PointerMoved(pos),
+                    egui::Event::PointerButton {
+                        pos,
+                        button: egui::PointerButton::Primary,
+                        pressed,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ]
+            };
+            let (_, shut) = frame(Vec::new());
+            let menu = find(&shut, "load\u{2026}").expect("the strip has no menu").center();
+            let _ = frame(press(menu, true));
+            let _ = frame(press(menu, false));
+            let _ = frame(Vec::new());
+            let (_, open) = frame(Vec::new());
+            let [first, second] = ["Night Harbour", "My Own"].map(|n| find(&open, n).expect("the menu did not open"));
+
+            let mut rest = |at: egui::Pos2| {
+                let mut last = (None, Vec::new());
+                for _ in 0..4 {
+                    last = frame(vec![egui::Event::PointerMoved(at)]);
+                    assert!(last.0.is_none(), "resting on a row asked for something");
+                }
+                last.1
+            };
+            let over = rest(first.center());
+            assert!(find(&over, line).is_some(), "resting on Night Harbour says nothing: {over:?}");
+            assert_eq!(find(&over, "Night Harbour"), Some(first), "the row moved under its own words");
+            assert_eq!(find(&over, "My Own"), Some(second), "the row below moved");
+            let over = rest(second.center());
+            assert!(find(&over, line).is_none(), "one preset's words stand over another");
+            assert_eq!(over.len(), open.len(), "a preset that says nothing shows something: {over:?}");
+
+            let _ = rest(first.center());
+            let (down, _) = frame(press(first.center(), true));
+            let (up, _) = frame(press(first.center(), false));
+            assert!(
+                matches!(down.or(up), Some(PresetAsk::Load(path)) if path == "/p/night"),
+                "a press on a row with its words up did not load it"
+            );
+        }
     }
 
     /// **The list does not flinch when it is pressed.**

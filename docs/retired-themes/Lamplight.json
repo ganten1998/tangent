@@ -1,0 +1,28 @@
+{
+  "name": "Lamplight",
+  "white_key": "#0a120e",
+  "black_key": "#050806",
+  "key_active": "#ffe6a8",
+  "sustain": "#6fcf9a",
+  "key_separator": "#1a3426",
+  "text": "#f0e2c0",
+  "theory_line": "#2a4a36",
+  "interval_text": "#e8c070",
+  "recorder_bg": "#00461f",
+  "fx_knob": "#d0705a",
+  "master_knob": "#ff5a6a",
+  "varispeed": "#f0d8a0",
+  "velocity_loud": "#fe7256",
+  "velocity_quiet": "#19b366",
+  "meter_bg": "#050806",
+  "scope_draw": "#e8c070",
+  "fx_strip": "#003416",
+  "background": "#0a120e",
+  "input_chip": "#d0705a",
+  "fretboard": "#050806",
+  "string": "#8a9a80",
+  "channel_palette": 30,
+  "dark": {
+    "background": "#050806"
+  }
+}

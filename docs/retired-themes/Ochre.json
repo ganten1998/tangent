@@ -1,0 +1,28 @@
+{
+  "name": "Ochre",
+  "white_key": "#f1ede2",
+  "black_key": "#1e1a12",
+  "key_active": "#8ab0d8",
+  "sustain": "#2e3a7a",
+  "key_separator": "#8a7030",
+  "text": "#f4ecd6",
+  "theory_line": "#a89460",
+  "interval_text": "#f0d080",
+  "recorder_bg": "#5a4111",
+  "fx_knob": "#ecdcb0",
+  "master_knob": "#ff7a6a",
+  "varispeed": "#8ab0d8",
+  "velocity_loud": "#fe7d3d",
+  "velocity_quiet": "#709ffe",
+  "meter_bg": "#241c0e",
+  "scope_draw": "#f0b830",
+  "fx_strip": "#4a3510",
+  "background": "#f1ede2",
+  "input_chip": "#8ab0d8",
+  "fretboard": "#241c0e",
+  "string": "#c8b070",
+  "channel_palette": 5,
+  "dark": {
+    "background": "#1e1a12"
+  }
+}

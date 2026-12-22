@@ -235,6 +235,9 @@ struct Recorder {
     /// **A quiet output on a sleeping machine is waited on, not rebuilt**
     /// (`instrument::SleepHold`, asked where `engine_watch` is read).
     sleep_hold: crate::instrument::SleepHold,
+    /// **An output that keeps going quiet is opened again less and less
+    /// often**, until somebody touches the app (`instrument::RebuildPace`).
+    rebuild_pace: crate::instrument::RebuildPace,
     /// **Whether the chosen audio system opens and then serves nothing.**
     /// See `DeadOnArrival`: a driver that says yes and does nothing is not an
     /// error anywhere, so without this the app oscillates between silence and
@@ -513,22 +516,18 @@ struct Recorder {
     /// The red button is DOWN: armed lanes are being recorded into the
     /// arrangement. `None` the rest of the time.
     arr_rec: Option<ArrRec>,
-    /// **Where the three pedals stand RIGHT NOW**, kept whether or not a
-    /// record is running, by the always-on MIDI tap.
+    /// **Where every hand and foot stands RIGHT NOW**: the three pedals and
+    /// the pitch wheel of each keyboard, kept whether or not a record is
+    /// running, by the always-on MIDI tap.
     ///
     /// This is `tangent_record::smf`'s rule 8 for the arrangement: the pedal
     /// may already be down when the red button is pressed, and a clip that
     /// only holds the edges that arrived AFTER T0 opens with the damper up
     /// and then lifts it in bar three for no reason anybody can see. A take
-    /// begins by restating whatever this says. Indexed by
-    /// `ArrRec::pedal_slot`.
-    pedal_live: [u8; 3],
-    /// **Where the pitch wheel stands RIGHT NOW**, its travel from centre,
-    /// kept beside `pedal_live` by the same tap and for the same reason: a
-    /// wheel already off centre at the press opens the take bent, and a
-    /// clip that holds only what moved after T0 would open straight and
-    /// then jump (`wheel_at_press`).
-    bend_live: i16,
+    /// begins by restating whatever this says of the keyboards its track
+    /// listens to (`LiveStands::on`), and the wheel by the same rule: one
+    /// already off centre at the press opens the take bent.
+    stands: Box<LiveStands>,
     /// **The always-on MIDI tap's last second**, three-byte messages with
     /// their stamps: what a record begun on a count's go was played since
     /// the go, before the frame that saw the go made the record. The tap
@@ -1185,6 +1184,48 @@ struct Bounce {
 #[cfg(feature = "recorder")]
 const DEV_EDITOR_DELAY: std::time::Duration = std::time::Duration::from_secs(10);
 
+/// **How long the end of a record waits for its last device block**
+/// (`ArrRec::last_block`): two of them and a little, since the first may have
+/// been under way when the record ended, and never past
+/// [`TeeWait::MOST`] whatever the buffer, because it is the UI thread that
+/// waits. A device that has stopped calling costs that once and no more, and
+/// an offline engine, which nothing calls but its owner, is not waited for.
+#[cfg(feature = "recorder")]
+struct TeeWait {
+    until: Option<std::time::Instant>,
+}
+
+#[cfg(feature = "recorder")]
+impl TeeWait {
+    /// Two blocks of the largest buffer on offer at 44.1 kHz, so no buffer
+    /// leaves any of a take's tail behind. It was 42 ms, which two blocks of
+    /// 1,024 frames already passed. A tenth of a second of the window's time
+    /// is what somebody on a 2,048 frame buffer is waiting anyway; at 256 the
+    /// wait is 13 ms.
+    const MOST: std::time::Duration = std::time::Duration::from_millis(100);
+
+    /// How long two device blocks and a little are, never past [`Self::MOST`].
+    fn span(frames: u32, rate: u32) -> std::time::Duration {
+        let blocks = 2.0 * f64::from(frames) / f64::from(rate.max(1));
+        std::time::Duration::from_secs_f64(blocks + 0.002).min(Self::MOST)
+    }
+
+    fn new(e: &crate::instrument::Engine) -> Self {
+        let out = e.output();
+        let wait = Self::span(out.buffer_frames.unwrap_or(256), out.sample_rate);
+        Self { until: (!e.is_offline()).then(|| std::time::Instant::now() + wait) }
+    }
+
+    /// A millisecond passes; whether any of the wait is left.
+    fn nap(&self) -> bool {
+        let left = self.until.is_some_and(|t| std::time::Instant::now() < t);
+        if left {
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        left
+    }
+}
+
 /// One press of the red button: what has been collected since, and where it
 /// lands. `finish_arr_record` is the only way out that keeps it, and it hands
 /// the clips to whatever document is open WHEN it runs - so every road that
@@ -1379,13 +1420,33 @@ impl ArrRec {
         }
     }
 
-    /// **The tee closed**: every flag down, what was in flight drained, and
-    /// the picks the desk's again (a track that named one may give it to
-    /// another now that nothing records through it). The block the device is
-    /// filling right now is not here yet and is let go: a tail a buffer
-    /// short, not a file that arrives late.
+    /// **The block the device was filling when the record ended**, waited
+    /// for: what was played since its last one is in there and nowhere else,
+    /// so a take closed without it lost up to a buffer of its tail. Every
+    /// ring that has been handing over gets one more device block, or `nap`
+    /// says the wait is over. `nap` lets a little time pass and answers
+    /// whether there is any left ([`TeeWait`]).
+    ///
+    /// A ring that never handed anything over (a dead input) is not waited
+    /// for, and nor is one whose input was lost: neither has a last block.
+    fn last_block(&mut self, e: &mut crate::instrument::Engine, nap: &mut dyn FnMut(&mut crate::instrument::Engine) -> bool) {
+        self.drain_tee(e);
+        let block = e.output().buffer_frames.unwrap_or(256).max(1) as usize * 2;
+        let want: Vec<Option<usize>> =
+            self.audio.iter().map(|a| (!a.deaf && !a.frames.is_empty()).then(|| a.frames.len() + block)).collect();
+        while self.audio.iter().zip(&want).any(|(a, w)| w.is_some_and(|w| a.frames.len() < w)) && nap(e) {
+            self.drain_tee(e);
+        }
+    }
+
+    /// **The tee closed**: the block under way waited for
+    /// ([`Self::last_block`]), every flag down, what was in flight drained,
+    /// and the picks the desk's again (a track that named one may give it to
+    /// another now that nothing records through it).
     fn close_tee(&mut self, bridge: &mut crate::engine_bridge::Bridge, e: Option<&mut crate::instrument::Engine>) {
         if let Some(e) = e {
+            let wait = TeeWait::new(e);
+            self.last_block(e, &mut |_| wait.nap());
             e.set_capturing(&[]);
             self.drain_tee(e);
         }
@@ -1469,8 +1530,116 @@ impl ArrRec {
 #[cfg(feature = "recorder")]
 const RECENT_MIDI_NS: i64 = 1_000_000_000;
 
+/// **Where the pedals and the wheel of every keyboard stand**, by the input
+/// each came in on: the port's source slot and the wire channel, the two a
+/// track's route admits by (`MidiRoute`). See `Recorder::stands`.
+///
+/// It was one set of levels for the whole room, so a wheel held up on one
+/// keyboard was stated at the head of a take on a track that listens to
+/// another, which its player never touched and which had nothing to bring it
+/// home.
+#[cfg(feature = "recorder")]
+struct LiveStands {
+    /// By source slot, the app's own last, then by wire channel.
+    inputs: Vec<[InputStands; 16]>,
+    /// Messages heard, which is what "last" is counted in.
+    clock: u64,
+}
+
+/// One input's three pedals (in `ArrRec::pedal_slot`'s order) and its wheel,
+/// each with when it last moved (`LiveStands::clock`), zero for never.
+#[cfg(feature = "recorder")]
+#[derive(Clone, Copy, Default)]
+struct InputStands {
+    pedal: [(u64, u8); 3],
+    bend: (u64, i16),
+}
+
+#[cfg(feature = "recorder")]
+impl Default for LiveStands {
+    fn default() -> Self {
+        Self { inputs: vec![Default::default(); tangent_ui::recorder::MIDI_SOURCES + 1], clock: 0 }
+    }
+}
+
+#[cfg(feature = "recorder")]
+impl LiveStands {
+    /// One message off the tap.
+    fn hear(&mut self, src: u8, bytes: &[u8]) {
+        use tangent_ui::recorder::{MIDI_SOURCES, MIDI_SRC_APP};
+        let [status, data1, data2] = *bytes else {
+            return;
+        };
+        // The slot a route's own mask is asked about (`MidiRoute::admits`).
+        let slot = if src == MIDI_SRC_APP { MIDI_SOURCES } else { usize::from(src).min(MIDI_SOURCES - 1) };
+        let Some(input) = self.inputs.get_mut(slot).map(|s| &mut s[usize::from(status & 0x0F)]) else {
+            return;
+        };
+        self.clock += 1;
+        match status & 0xF0 {
+            0xB0 => {
+                if let Some(slot) = ArrRec::pedal_slot(data1 & 0x7F) {
+                    input.pedal[slot] = (self.clock, data2 & 0x7F);
+                }
+            }
+            0xE0 => input.bend = (self.clock, ArrRec::wheel_value(data1, data2)),
+            _ => {}
+        }
+    }
+
+    /// **Where the pedals and the wheel stand for a track listening through
+    /// `route`**: of the inputs it admits, the one that moved last, which is
+    /// what the engine has the same track at (`LaneBody::live_pedal`,
+    /// `live_bend`).
+    fn on(&self, route: tangent_ui::recorder::MidiRoute) -> ([u8; 3], i16) {
+        use tangent_ui::recorder::{MIDI_SOURCES, MIDI_SRC_APP};
+        let mut last = InputStands::default();
+        for (slot, chans) in self.inputs.iter().enumerate() {
+            let src = if slot == MIDI_SOURCES { MIDI_SRC_APP } else { slot as u8 };
+            for (chan, input) in chans.iter().enumerate() {
+                if !route.admits(src, chan as u8) {
+                    continue;
+                }
+                for (best, here) in last.pedal.iter_mut().zip(input.pedal) {
+                    if here.0 > best.0 {
+                        *best = here;
+                    }
+                }
+                if input.bend.0 > last.bend.0 {
+                    last.bend = input.bend;
+                }
+            }
+        }
+        (last.pedal.map(|p| p.1), last.bend.1)
+    }
+}
+
 #[cfg(feature = "recorder")]
 impl ArrRecLane {
+    /// **A track's part of a take, as the red button goes down**: nothing
+    /// played yet, and what the hands and feet on ITS keyboards were already
+    /// doing, restated at the take's own zero. Rule 8: without it a pedal
+    /// held from before the press is released, in the clip, by an edge with
+    /// no cause, and a wheel held up opens the clip straight.
+    fn pressed(id: tangent_ui::desk_id::TrackId, route: tangent_ui::recorder::MidiRoute, stands: &LiveStands) -> Self {
+        let (pedal_at, bend_at) = stands.on(route);
+        Self {
+            route,
+            id,
+            notes: Vec::new(),
+            pedal: [64_u8, 66, 67]
+                .into_iter()
+                .zip(pedal_at)
+                .filter(|&(_, value)| value > 0)
+                .map(|(cc, value)| tangent_ui::arrangement::ArrPedal { at_s: 0.0, cc, value })
+                .collect(),
+            pedal_at,
+            bend: ArrRec::wheel_at_press(bend_at),
+            bend_at,
+            open: std::collections::HashMap::new(),
+        }
+    }
+
     /// One message this lane has already agreed to hear, at clip-relative
     /// `rel` seconds.
     fn note_event(&mut self, rel: f64, status: u8, data1: u8, data2: u8) {
@@ -1932,6 +2101,11 @@ pub struct DesktopApp {
     /// wherever the set is.
     #[cfg(feature = "recorder")]
     refused_why: std::collections::HashMap<std::path::PathBuf, String>,
+    /// The least that has been free where a decode unpacks since one was
+    /// refused for want of room, and when that was last looked at. `None`
+    /// when no refusal standing is about room. See `retry_refusals_for_room`.
+    #[cfg(feature = "recorder")]
+    no_room: Option<(u64, std::time::Instant)>,
     /// Warp and stretch renders, by [`StretchKey`] - see there for the two
     /// shapes.
     ///
@@ -1980,6 +2154,11 @@ pub struct DesktopApp {
     /// each reload, cleared with the caches.
     #[cfg(feature = "recorder")]
     stretch_seen: std::collections::HashMap<u64, StretchKey>,
+    /// What the clips under a Tangent Melody play. Its renders stand in
+    /// `stretch_cache` with the others; what it has listened to is its own.
+    /// See `melody_host`.
+    #[cfg(feature = "recorder")]
+    melody: crate::melody_host::MelodyHost,
     /// The scope drain's reusable buffer.
     scope_buf: Vec<f32>,
     /// The INSERT tap drain's reusable buffer, and where the tap is aimed —
@@ -2701,6 +2880,64 @@ fn effect_defaults() -> tangent_ui::ports::EffectDefaults {
     }
 }
 
+/// **The strips with something to play that the mix does not hear**: what a
+/// take under way is going to miss, by row.
+///
+/// `input_names` is the open inputs, by the audio rows' order, and `hosted`
+/// answers whether a row's racks hold a hosted instrument, which only the
+/// engine knows of a plugin.
+#[cfg(feature = "recorder")]
+pub(crate) fn muted_sources(
+    app: &TangentApp,
+    input_names: &[String],
+    hosted: &dyn Fn(usize) -> bool,
+) -> Vec<tangent_ui::recorder::Strip> {
+    use tangent_ui::recorder::{ChannelKind, Strip, StripRef};
+    // One of the house's instruments in any bay: a second instrument on a
+    // track plays, so one standing in its third bay is a loss too.
+    let house = |ch: usize| {
+        [
+            tangent_ui::dialogs::BUILTIN_PATH,
+            tangent_ui::dialogs::KEYS_PATH,
+            tangent_ui::dialogs::DRUMPAD_PATH,
+            crate::builtin_fx::ANALOG_PATH,
+            crate::builtin_fx::SAMPLER_PATH,
+        ]
+        .into_iter()
+        .any(|path| app.row_holds(ch, path))
+    };
+    // Every channel with something ON it, by name: a MIDI channel with an
+    // instrument, an AUDIO channel whose pick is open. An unused channel is
+    // not a loss; a piano that is loaded and muted is.
+    (0..app.desk_extent())
+        .filter(|&ch| match app.channel_kind(ch) {
+            // A plugin in its first bay, or a house instrument in any.
+            Some(ChannelKind::Midi) => crate::engine_bridge::row_instrument(app, ch).is_some() || house(ch),
+            // **Its input, or the part it plays.** An audio track plays no
+            // keyboard, but a MIDI clip on it sounds through the instrument
+            // it holds (`docs/design/arrangement-route-drag-and-any-clip.md`),
+            // so with both on it it is a source as a MIDI track is. Its
+            // first bay is as likely an effect, so the plugin there has to
+            // be an instrument, and with no clip it plays nothing.
+            Some(ChannelKind::Audio) => {
+                app.audio_ordinal(ch).and_then(|k| input_names.get(k)).is_some_and(|n| !n.is_empty())
+                    || (app
+                        .arrangement()
+                        .clips
+                        .iter()
+                        .any(|c| c.lane == ch && c.kind == tangent_ui::arrangement::ClipKind::Midi)
+                        && (house(ch) || hosted(ch)))
+            }
+            // A bus is no source: what it plays is other strips'.
+            Some(ChannelKind::Bus) | None => false,
+        })
+        // Heard by what the strip is (`TangentApp::strip_heard`): its own
+        // mute, its folder's, and the desk's solos.
+        .filter(|&ch| !app.strip_heard(StripRef::Row(ch)))
+        .map(Strip::Channel)
+        .collect()
+}
+
 /// Whether a bay's sentinel names one of the three built-in INSTRUMENTS,
 /// which the engine renders by mask in `mix_channels` and whose bay is
 /// therefore handed nothing.
@@ -3266,6 +3503,47 @@ fn cartridge_info(
         voices: cart.names(),
         error: error.to_owned(),
         on_default,
+    }
+}
+
+/// Whether a disk that was full has room worth trying again with: a quarter
+/// of a gigabyte more than the least it had. A decode unpacks to float stereo
+/// first, and with less than that found the same file would fail the same way
+/// and be tried every few seconds.
+#[cfg(feature = "recorder")]
+fn room_came_back(was: u64, free: u64) -> bool {
+    free >= was.saturating_add(256 << 20)
+}
+
+/// Forget every refusal that was about room and none that was about the file.
+/// Answers how many.
+#[cfg(feature = "recorder")]
+fn forget_no_room(
+    refused: &mut std::collections::HashSet<std::path::PathBuf>,
+    why: &mut std::collections::HashMap<std::path::PathBuf, String>,
+) -> usize {
+    let before = why.len();
+    why.retain(|path, said| {
+        let about_the_file = !tangent_record::decode::is_no_room(said);
+        if !about_the_file {
+            refused.remove(path);
+        }
+        about_the_file
+    });
+    before - why.len()
+}
+
+/// **A refusal is said in the log**, once, with the file and the reason: the
+/// day every import failed there was nothing in it to read. One that was about
+/// the disk also leaves how much was free in `no_room`, for
+/// `retry_refusals_for_room`. A free function because one of the two roads is
+/// inside a walk of the document.
+#[cfg(feature = "recorder")]
+fn note_refusal(no_room: &mut Option<(u64, std::time::Instant)>, path: &std::path::Path, why: &str) {
+    log::warn!("decode: {} was refused: {why}", path.display());
+    if tangent_record::decode::is_no_room(why) {
+        let free = crate::record::available_bytes(&std::env::temp_dir()).unwrap_or(0);
+        *no_room = Some((free, std::time::Instant::now()));
     }
 }
 
@@ -4361,7 +4639,7 @@ struct WindowFacts {
 /// copied into it, because copies would drift from the pass they came from
 /// the moment one was edited, and would be indistinguishable from notes
 /// somebody meant to write.
-fn midi_clip_notes(
+pub(crate) fn midi_clip_notes(
     clip: &tangent_ui::arrangement::ArrClip,
     rate: f64,
 ) -> Vec<crate::instrument::ClipNote> {
@@ -4458,7 +4736,7 @@ const MAX_EXPANDED_NOTES: usize = 1_000_000;
 /// All this does is move it from song seconds to clip frames. The lift it
 /// states at the clip's end lands on `len`, which the walk never reads: the
 /// engine lets the pedal go there on its own.
-fn midi_clip_pedal(
+pub(crate) fn midi_clip_pedal(
     clip: &tangent_ui::arrangement::ArrClip,
     rate: f64,
 ) -> Vec<crate::instrument::ClipPedal> {
@@ -4486,7 +4764,8 @@ fn midi_clip_pedal(
 
 #[cfg(feature = "recorder")]
 /// **A MIDI clip's wheel, with its loop spelled out**, in clip-relative
-/// frames, and the clip's id the engine breaks an overlap's tie by.
+/// frames, and the clip's start and id, which the engine tells overlapping
+/// clips apart by (`tangent_ui::arrangement::wheel_speaks_over`).
 ///
 /// [`midi_clip_pedal`]'s twin for the same two customers, playback and the
 /// offline bounce, and it writes no expansion of its own either: that is
@@ -4505,7 +4784,7 @@ fn midi_clip_bend(clip: &tangent_ui::arrangement::ArrClip, rate: f64) -> crate::
     // `clip_bend_level` binary-searches this; stable, so two movements that
     // round onto one frame keep their order and the later one stands.
     edges.sort_by_key(|e| e.at);
-    crate::instrument::ClipBends { id: clip.id, edges }
+    crate::instrument::ClipBends { id: clip.id, start_s: clip.start_s, edges }
 }
 
 #[cfg(feature = "recorder")]
@@ -4524,7 +4803,7 @@ fn midi_clip_bend(clip: &tangent_ui::arrangement::ArrClip, rate: f64) -> crate::
 /// span played again, not the file continuing. The fades belong to the clip
 /// rather than to a pass, so the head fade is on the first and the tail fade
 /// on the last; a fade on every repeat would be a tremolo nobody asked for.
-fn audio_clip_passes(
+pub(crate) fn audio_clip_passes(
     clip: &tangent_ui::arrangement::ArrClip,
     decoded: &Arc<tangent_record::decode::Clip>,
     rate: f64,
@@ -4588,13 +4867,36 @@ fn audio_clip_passes(
 /// under the key, as `reload_clips` plays such a clip (see
 /// [`stretch_over_ceiling`]). The export, glue and normalize used to render
 /// it anyway: the allocation playback refuses, and a stretch nobody heard.
+///
+/// **`sung` is the clip's Tangent Melody edit**, `None` for a clip without
+/// one, and no caller may leave it out: this is the one chain a sung clip is
+/// rendered through, live (`melody_host`'s crew runs this very function) and
+/// in every file. Its pitch stage stands in front of the warp and its moves
+/// in time are part of the warp's own map.
 #[cfg(feature = "recorder")]
-fn stretched_clip_audio(
+pub(crate) fn stretched_clip_audio(
     clip: &tangent_ui::arrangement::ArrClip,
     decoded: Arc<tangent_record::decode::Clip>,
     path: &std::path::Path,
     cache: &mut std::collections::HashMap<StretchKey, Arc<tangent_record::decode::Clip>>,
+    sung: Option<&crate::melody_host::Sung>,
 ) -> Arc<tangent_record::decode::Clip> {
+    if let Some(done) = crate::melody_host::finished(sung, clip, &decoded, path, cache) {
+        return done;
+    }
+    let (rate, frames) = (decoded.rate, decoded.frames());
+    let heard = sung.map(|s| s.clip(clip, rate, frames));
+    let clip = heard.as_deref().unwrap_or(clip);
+    let tag = sung.map_or(String::new(), |s| s.tag(rate));
+    let decoded = match sung {
+        Some(s) => s.pitched(decoded, path, cache),
+        None => decoded,
+    };
+    // Only the crew calls a render off, and it throws this answer away: the
+    // stages below are seconds of a long take that nobody is waiting for.
+    if sung.is_some_and(crate::melody_host::Sung::called_off) {
+        return decoded;
+    }
     // **The WARP comes first, and it is a separate cache entry.**
     //
     // A warp is a set of per-segment ratios and a stretch is one ratio over
@@ -4603,10 +4905,11 @@ fn stretched_clip_audio(
     // stretch then carries the whole result to the song's, which is what
     // somebody who quantized a take and then changed the tempo means. The
     // other order would quantize against a grid that no longer exists.
-    let decoded = warped_clip_audio(clip, decoded, path, cache);
+    let decoded = warped_clip_audio(clip, decoded, path, cache, &tag);
     let Some((key, mode)) = stretch_key(clip, path) else {
         return decoded;
     };
+    let key = crate::melody_host::tagged(key, &tag);
     match cache.get(&key) {
         Some(c) => Arc::clone(c),
         None => {
@@ -4673,11 +4976,15 @@ fn frozen_lane_clip(z: &tangent_ui::arrangement::FrozenLane) -> tangent_ui::arra
 /// without its file. A frozen file that cannot be read leaves its lane
 /// silent, as it does live, and its sentence is answered with the
 /// placement: the placed audio, the placed MIDI, and what could not be read.
+///
+/// `book` holds the Tangent Melody edits the desk is playing
+/// (`MelodyHost::songbook`): a clip with one is placed as it is heard.
 #[cfg(feature = "recorder")]
 pub(crate) fn export_clip_placement(
     doc: &tangent_ui::arrangement::Arrangement,
     frozen: &[tangent_ui::arrangement::FrozenLane],
     rate: u32,
+    book: &crate::melody_host::Songbook,
     resolve: impl Fn(&str) -> std::path::PathBuf,
 ) -> (Vec<crate::instrument::Placed>, Vec<crate::instrument::PlacedMidi>, Vec<String>) {
     let is_frozen = |lane: usize| frozen.iter().any(|z| z.lane == lane);
@@ -4734,7 +5041,7 @@ pub(crate) fn export_clip_placement(
         // cache is per-export and at the EXPORT rate; the live
         // `self.stretch_cache` holds live-rate audio and must not
         // feed a file at another rate.
-        let decoded = stretched_clip_audio(clip, decoded, &path, &mut stretch_cache);
+        let decoded = stretched_clip_audio(clip, decoded, &path, &mut stretch_cache, book.of(clip.id));
         // **The clip's own gain, which the export used to drop.**
         // It read `1.0` here while playback read `clip.gain`, so a
         // clip pulled down on the timeline came back at full level
@@ -4788,8 +5095,9 @@ fn played_peak(
     decoded: Arc<tangent_record::decode::Clip>,
     path: &std::path::Path,
     renders: &mut std::collections::HashMap<StretchKey, Arc<tangent_record::decode::Clip>>,
+    sung: Option<&crate::melody_host::Sung>,
 ) -> f32 {
-    let audio = stretched_clip_audio(clip, decoded, path, renders);
+    let audio = stretched_clip_audio(clip, decoded, path, renders, sung);
     // Every pass reads from the same trim, the first for longest: one span.
     let passes = audio_clip_passes(clip, &audio, f64::from(audio.rate.max(1)), 1.0);
     let Some(from) = passes.first().map(|p| p.offset) else {
@@ -4820,17 +5128,20 @@ fn played_peak(
 /// quantize's gets the map rescaled to it (see [`warp_anchors`]).
 /// The cache is the caller's: fresh per export, seeded from the live one by
 /// glue. An entry it holds under a key the clip still names IS the clip's
-/// render.
+/// render. `tag` is what Tangent Melody did to `decoded` before it got here,
+/// empty for nothing: see `melody_host::tagged`.
 #[cfg(feature = "recorder")]
 fn warped_clip_audio(
     clip: &tangent_ui::arrangement::ArrClip,
     decoded: Arc<tangent_record::decode::Clip>,
     path: &std::path::Path,
     cache: &mut std::collections::HashMap<StretchKey, Arc<tangent_record::decode::Clip>>,
+    tag: &str,
 ) -> Arc<tangent_record::decode::Clip> {
     let Some((key, anchors, mode, fit)) = warp_plan(clip, path, decoded.rate) else {
         return decoded;
     };
+    let key = crate::melody_host::tagged(key, tag);
     if let Some(c) = cache.get(&key) {
         return Arc::clone(c);
     }
@@ -5063,7 +5374,7 @@ fn warp_anchors(clip: &tangent_ui::arrangement::ArrClip, rate: u32) -> Vec<crate
 /// cache, the live one included, can hand a render made at one rate to a
 /// decode at another.
 #[cfg(feature = "recorder")]
-fn warp_plan(
+pub(crate) fn warp_plan(
     clip: &tangent_ui::arrangement::ArrClip,
     path: &std::path::Path,
     rate: u32,
@@ -5089,7 +5400,7 @@ fn warp_plan(
 /// inserted — the doc on the live path used to warn the sweep to keep up
 /// with it by hand.
 #[cfg(feature = "recorder")]
-fn stretch_key(
+pub(crate) fn stretch_key(
     clip: &tangent_ui::arrangement::ArrClip,
     path: &std::path::Path,
 ) -> Option<(StretchKey, crate::stretch::Mode)> {
@@ -5671,15 +5982,12 @@ impl DesktopApp {
             }
             // **And when the speakers are playing an armed input against
             // itself, the log says so, and says why it is kept out.** The
-            // room keeps an input out by subtraction, which cancels only
-            // through gains: under a folder rack that delays, the dry input
-            // comes off now and the rack's output arrives late, and what is
-            // left is the input combed against itself, up to 6 dB louder
-            // than if it had been let in (measured; `docs/design/
-            // withheld-folder-residue.md`). Not mended here. Written down,
-            // because the owner's report was a microphone that "sometimes"
-            // sounds doubled, and a fault that comes and goes is settled by
-            // reading what state the desk was in when it was heard.
+            // room keeps an input out by subtraction. Under a folder rack
+            // that delays, the subtrahend is written as far ahead as the
+            // rack is late (`instrument::DryLine`), so the two meet; what
+            // is reported here is only a chain later than that line can
+            // reach, where the speakers would be left with the input combed
+            // against itself (`docs/design/withheld-folder-residue.md`).
             let residue = engine.room_residue();
             if residue != self.recorder.residue_seen {
                 if residue > 0 {
@@ -5693,8 +6001,8 @@ impl DesktopApp {
                     let rate = f64::from(engine.output().sample_rate.max(1));
                     log::warn!(
                         "monitor: the speakers are playing an armed input against itself - it is \
-                         kept out of the room ({why}) while its folder's rack delays it {residue} \
-                         frames ({:.1} ms), and the two do not cancel",
+                         kept out of the room ({why}) while its folders' racks delay it {residue} \
+                         frames ({:.1} ms) more than the room can follow, and the two do not cancel",
                         f64::from(residue) * 1000.0 / rate,
                     );
                 } else {
@@ -5815,7 +6123,14 @@ impl DesktopApp {
                              audio) - will reopen when the device is back"
                         .to_owned(),
                 };
-                log::warn!("{why}");
+                match self.recorder.rebuild_pace.died(std::time::Instant::now()) {
+                    None => log::warn!("{why}"),
+                    Some(wait) => log::warn!(
+                        "{why}; it has kept doing that, so not before {} s from now, or a \
+                         press in the window",
+                        wait.as_secs()
+                    ),
+                }
                 self.retire_engine();
                 self.recorder.engine_error = Some(why);
                 // **No timed retries here — the reprobe thread owns recovery.**
@@ -5945,6 +6260,10 @@ impl DesktopApp {
             // the same breath as the open that ended the wait. The tester
             // read it as the wait restarting.
             && self.chore.is_none()
+            // **Nor while a dead output is being left alone.** The probe is
+            // what opens it again, so no probe is no open; the frame that
+            // ends the wait is asked for here.
+            && !self.leave_the_output_alone(ctx)
         {
             // By the SETTING, not the process-global system: on the fallback
             // the global says "platform default" while the interface being
@@ -6745,38 +7064,23 @@ impl DesktopApp {
         // here, at frame rate — exactly as fresh as the old mirror was.
         self.midi_lane.set_pads_live(self.app.drumpad_live());
         let mut arr = self.recorder.arr_rec.as_mut();
-        // Read out, mutated in the closure, written back: `arr` already holds
-        // a mutable borrow of `self.recorder`, and three bytes copied twice a
-        // frame is cheaper than restructuring the drain around it.
-        let mut pedal_live = self.recorder.pedal_live;
-        let mut bend_live = self.recorder.bend_live;
+        let stands = &mut self.recorder.stands;
         let recent = &mut self.recorder.recent_midi;
         self.recorder.session.pump_midi(|src, t, bytes| {
             // The last second of it, for a record begun on a count's go.
             if let [status, data1, data2] = *bytes {
                 recent.push_back((src, t, [status, data1, data2]));
             }
-            // Where the pedals stand, kept whether or not a take is running —
-            // so the NEXT press knows what it inherits. See `pedal_live`.
-            if let [status, data1, data2] = *bytes {
-                if status & 0xF0 == 0xB0 {
-                    if let Some(slot) = ArrRec::pedal_slot(data1 & 0x7F) {
-                        pedal_live[slot] = data2 & 0x7F;
-                    }
-                }
-                // And where the wheel stands, for the same next press.
-                if status & 0xF0 == 0xE0 {
-                    bend_live = ArrRec::wheel_value(data1, data2);
-                }
-            }
+            // Where the pedals and the wheel stand, kept whether or not a
+            // take is running, so the NEXT press knows what it inherits. See
+            // `Recorder::stands`.
+            stands.hear(src, bytes);
             // The arrangement's own collection: raw note edges, stamped
             // against the record's T0, on the clock the engine hears.
             if let Some(rec) = arr.as_deref_mut() {
                 rec.note_event(src, t, bytes);
             }
         });
-        self.recorder.pedal_live = pedal_live;
-        self.recorder.bend_live = bend_live;
         if let Some(newest) = self.recorder.recent_midi.back().map(|e| e.1) {
             while self.recorder.recent_midi.front().is_some_and(|e| e.1 < newest - RECENT_MIDI_NS) {
                 self.recorder.recent_midi.pop_front();
@@ -7162,6 +7466,18 @@ impl DesktopApp {
                 }
             }
         }
+        // **An amp preset's settings, or its undo's**, before the reconcile
+        // too: what is playing is turned here, and what the reconcile is
+        // about to seat finds them on the shelf (`board::land_settings`).
+        let settings = self.app.take_bay_settings();
+        if !settings.is_empty() {
+            let engine = self.recorder.engine.as_mut();
+            let again =
+                crate::board::land_settings(&mut self.app, &self.bridge, engine, &mut self.displaced_states, settings);
+            for at in again.into_iter().filter_map(|sb| self.bridge.engine_bay(sb)) {
+                self.recorder.inserts_loaded.insert(at, RELOAD.to_owned());
+            }
+        }
         if let Some((from, to)) = self.app.take_insert_state_copy_ids() {
             use tangent_ui::desk_id::{slot_key, Node};
             // **All SIX slots, through the display-slot resolver.** A
@@ -7415,9 +7731,20 @@ impl DesktopApp {
         if std::mem::take(&mut self.recorder.sampler_retry) {
             self.sampler_owed = true;
         }
+        // **What the Melodies finished, and a knob or a tempo that moved
+        // under one.** Before the reload, so a render is placed in the frame
+        // it landed in.
+        if self.melody.tick(&self.app, &mut self.stretch_cache, std::time::Instant::now()) {
+            self.clips_owed = true;
+        }
         // **And neither runs until its files are already decoded.** See
         // `run_warm`, which is where both of those flags are answered.
         self.run_warm(ctx);
+        // A note still under the hand is looked at again when it has rested,
+        // whether or not anything else brings a frame.
+        if let Some(after) = self.melody.looks_again() {
+            ctx.request_repaint_after(after);
+        }
 
         // **The click's sound, on the same bargain.** Decoded here, off the
         // audio thread, and handed over on the engine's own ring.
@@ -7836,7 +8163,16 @@ impl DesktopApp {
                         e.clear_clip();
                     }
                 }
-                R::NormalizeClips(ids) => self.normalize_clips(&ids),
+                // At once, the way a quantize with its attacks known is: the
+                // renders are there and a peak is a walk of each. Behind the
+                // cover when a Melody still has a clip to listen to or to
+                // render, which this thread would then do itself: seconds of
+                // a long take, with nothing on screen to say so.
+                R::NormalizeClips(ids) if self.melody.ready(&self.app, &ids) => self.normalize_clips(&ids),
+                R::NormalizeClips(ids) => {
+                    let detail = format!("{} clip(s)", ids.len());
+                    self.announce(ctx, "Normalising clips", Some(detail), Chore::NormalizeClips(ids));
+                }
                 // Behind the cover: a weld decodes, can render a pending warp
                 // or stretch, mixes and writes a file, all on this thread.
                 R::GlueAudio(ids) => {
@@ -8759,16 +9095,12 @@ impl DesktopApp {
     /// which files it leaves off.
     fn push_preset_rows(&mut self, unit: &str) {
         let dir = self.unit_preset_dir(unit);
-        // **The analog's factory sounds arrive as ordinary files, once.**
-        // The first time its folder is asked for and is not there, it is
-        // made and the twenty-four are written into it; from then on they
-        // are the user's — renamed, deleted, saved over — and a deleted
-        // file stays deleted, because the rule is "folder absent", not "file
-        // absent", which is what lets it need no settings key and no
-        // marker. Delete the whole folder and the set comes back.
-        if unit == crate::builtin_fx::ANALOG_PATH && !dir.exists() {
-            seed_factory_presets(unit, &dir);
-        }
+        // **A unit's factory presets arrive as ordinary files, once each**,
+        // before the scan, so the first list anybody sees holds them. From
+        // then on they are the user's: renamed, deleted, saved over, and a
+        // deleted one stays deleted (`factory`). Delete the whole folder,
+        // its stamp with it, and the set comes back.
+        crate::factory::seed(unit, &dir);
         self.app.set_preset_rows(unit.to_owned(), preset_rows_in(&dir, unit));
     }
 
@@ -8790,6 +9122,10 @@ impl DesktopApp {
         values: &[(String, f64)],
         state: &[(String, String)],
     ) {
+        // Before the folder can be made by this save: one the Presets folder
+        // has just been moved away from would then look like a folder that
+        // had its factory presets before stamps were kept.
+        crate::factory::seed(unit, &self.unit_preset_dir(unit));
         let preset = tangent_ui::preset::Preset {
             version: tangent_ui::preset::PRESET_VERSION,
             unit: unit.to_owned(),
@@ -8828,12 +9164,23 @@ impl DesktopApp {
             }
         };
         let values = crate::builtin_fx::preset_values(unit, &p.values).unwrap_or(p.values);
+        // An amp's preset stands its pedals too (`crate::board`).
+        let board = (unit == crate::builtin_fx::AMP_PATH)
+            .then(|| crate::board::preset_board(&p.state, |b| self.app.has_plugin(b) && std::path::Path::new(b).exists()))
+            .flatten()
+            .map(|(board, missing)| {
+                if let Some(line) = crate::board::missing_line(&preset_shown_name(path, &p.name), &missing) {
+                    self.app.notify(Kind::Error, line);
+                }
+                board
+            });
         self.app.set_preset_loaded(tangent_ui::ports::PresetLoaded {
             unit: unit.to_owned(),
             name: preset_shown_name(path, &p.name),
             values,
             sample: preset_sample(unit, &p.state),
             impulse: preset_impulse(unit, &p.state),
+            board,
         });
     }
 
@@ -10405,6 +10752,7 @@ impl DesktopApp {
         // And the displaced-state shelf goes with the session it was filled
         // in - New's reason, for Reset Template, which comes this way.
         self.displaced_states.clear();
+        self.app.set_melody_heard(self.melody.forget());
     }
 
     /// What to do with a chosen folder, whichever picker chose it.
@@ -11145,29 +11493,13 @@ impl DesktopApp {
             self.recorder.transport.toggle_play();
             self.recorder.motor_hold = true;
         }
-        // **What the foot was already doing at T0**, restated at the take's
-        // own zero. Rule 8: without it a pedal held from before the press is
-        // released, in the clip, by an edge with no cause.
-        let pedal_at = self.recorder.pedal_live;
-        let pedal: Vec<tangent_ui::arrangement::ArrPedal> = [64_u8, 66, 67]
-            .into_iter()
-            .enumerate()
-            .filter(|&(slot, _)| pedal_at[slot] > 0)
-            .map(|(slot, cc)| tangent_ui::arrangement::ArrPedal {
-                at_s: 0.0,
-                cc,
-                value: pedal_at[slot],
-            })
-            .collect();
         // **The routes, snapshotted at the press**, exactly as the arm mask
         // is: what a take records must not change under it because somebody
         // opened the MIDI Inputs dialog halfway through. The SAME function
         // the live path pushes into the engine, so a note that sounded on
         // this track is a note recorded on it.
         let routes = self.app.midi_routes();
-        // And the wheel, by the same rule (`wheel_at_press`).
-        let bend_at = self.recorder.bend_live;
-        let bend = ArrRec::wheel_at_press(bend_at);
+        let stands = &self.recorder.stands;
         let mut rec = ArrRec {
             start_s,
             start_ns,
@@ -11175,18 +11507,12 @@ impl DesktopApp {
             hold,
             midi: midi_lanes
                 .into_iter()
-                .map(|(id, row)| ArrRecLane {
-                    route: routes
+                .map(|(id, row)| {
+                    let route = routes
                         .get(row)
                         .copied()
-                        .unwrap_or(tangent_ui::recorder::MidiRoute::EVERYTHING),
-                    id,
-                    notes: Vec::new(),
-                    pedal: pedal.clone(),
-                    pedal_at,
-                    bend: bend.clone(),
-                    bend_at,
-                    open: std::collections::HashMap::new(),
+                        .unwrap_or(tangent_ui::recorder::MidiRoute::EVERYTHING);
+                    ArrRecLane::pressed(id, route, stands)
                 })
                 .collect(),
             audio,
@@ -11219,7 +11545,9 @@ impl DesktopApp {
             .engine
             .as_ref()
             .map_or(48_000.0, |e| f64::from(e.output().sample_rate).max(1.0));
-        rec.close_tee(&mut self.bridge, self.recorder.engine.as_mut());
+        // **Where it ended, read before the tee is closed**: closing it waits
+        // for the device's block under way (`ArrRec::last_block`), and the
+        // take ends at the press and not when that arrives.
         let end_s = self
             .recorder
             .transport
@@ -11230,6 +11558,7 @@ impl DesktopApp {
             Some(e) => (e.record_anchor(rec.anchor), Some(e.timebase().now())),
             None => (None, None),
         };
+        rec.close_tee(&mut self.bridge, self.recorder.engine.as_mut());
         let span = midi_take_span(MidiTake {
             start_s: rec.start_s,
             end_s,
@@ -11607,6 +11936,12 @@ impl DesktopApp {
         }
         if let Some(why) = crate::engine_bridge::no_stems_refusal(&self.app, &delivery) {
             self.app.notify(Kind::Error, why);
+            refuse!();
+        }
+        // **A real pass records what plays**, and a clip whose Melody render
+        // is still on its way plays its last one.
+        if self.melody.owes() {
+            self.app.notify(Kind::Info, "Melody is still working on a clip - export again in a moment.");
             refuse!();
         }
         // The same span the full-speed pass renders (`export_bounds`), and
@@ -12169,9 +12504,13 @@ impl DesktopApp {
             .into_iter()
             .map(|ch| (ch, self.voice_for_strip(ch)))
             .collect();
+        // The Melody edits as the desk hears them, at the desk's rate
+        // whatever rate the file is: see `MelodyHost::songbook`.
+        let book = self.melody_book(None);
         let mut furnish = crate::engine_bridge::Furnish {
             live: self.recorder.engine.as_ref().map(|e| (e, &self.bridge)),
             dx7,
+            melody: Some(book),
             ..Default::default()
         };
         let made = crate::engine_bridge::full_build_with(
@@ -13222,6 +13561,9 @@ impl DesktopApp {
                 // Whatever the crew is still decoding belongs to the old
                 // project; so does whatever is queued for it.
                 self.pool.invalidate();
+                // So does everything Melody kept, by clip ids that start at 1
+                // again here.
+                self.app.set_melody_heard(self.melody.forget());
                 self.warm.clear();
                 self.stretch_seen.clear();
                 self.clips_owed = true;
@@ -13683,7 +14025,14 @@ impl DesktopApp {
         // volume was away at the launch that should have paid it comes back
         // with the knobs its last save wrote down, not the ones before them.
         log_owed_payment(&crate::shelf::pay_kept_mirrors(&crate::shelf::global_dir()));
+        let left = self.app.project_doc().map(std::path::Path::to_path_buf);
         self.app.open_project(doc);
+        // **What Melody kept is that session's, by clip id**, and ids start at
+        // 1 in every document. A project that was refused left the session
+        // where it was, tuned clips and all.
+        if self.app.project_doc() != left.as_deref() {
+            self.app.set_melody_heard(self.melody.forget());
+        }
         // **The shelf belongs to the session it was filled in.** A bay
         // holding the same bundle in the NEW project would otherwise be
         // seated with the old project's knobs. See `displaced_states`.
@@ -13705,6 +14054,32 @@ impl DesktopApp {
             // one; the flag says so, and the states follow the desk.
             self.copy_states_from_project();
             self.force_insert_reload();
+        }
+    }
+
+    /// **Files refused for want of room are asked for again when there is
+    /// some.** A refusal is an answer and stands until the project is left,
+    /// which is right for a file that is not audio and wrong for a disk that
+    /// was full: the clip stayed silent after the space was found. Looks
+    /// every [`DISK_RECHECK`] and only while such a refusal stands;
+    /// everything else refused stays refused.
+    fn retry_refusals_for_room(&mut self) {
+        let Some((was, looked)) = self.no_room else { return };
+        if looked.elapsed() < DISK_RECHECK {
+            return;
+        }
+        let free = crate::record::available_bytes(&std::env::temp_dir()).unwrap_or(0);
+        if !room_came_back(was, free) {
+            self.no_room = Some((was.min(free), std::time::Instant::now()));
+            return;
+        }
+        self.no_room = None;
+        let again = forget_no_room(&mut self.warm_refused, &mut self.refused_why);
+        if again > 0 {
+            log::info!("decode: the disk has room again, asking for {again} refused file(s)");
+            self.clips_owed = true;
+            self.pads_owed = true;
+            self.sampler_owed = true;
         }
     }
 
@@ -13742,6 +14117,7 @@ impl DesktopApp {
         if let Some(e) = self.recorder.engine.as_mut() {
             e.retire_tick();
         }
+        self.retry_refusals_for_room();
         // What the crew finished since last frame goes into the caches
         // first; a landed clip is a schedule the engine has not heard.
         if self.land_decodes(ctx) {
@@ -14037,6 +14413,7 @@ impl DesktopApp {
                 // folder that did not exist spawned seventeen children a
                 // pass on the UI thread until the window starved.
                 (Warm::Clip(path) | Warm::Pad(path) | Warm::Sampler(path), Err(why)) => {
+                    note_refusal(&mut self.no_room, &path, &why);
                     self.refused_why.insert(path.clone(), why);
                     self.warm_refused.insert(path);
                 }
@@ -14187,6 +14564,7 @@ impl DesktopApp {
             std::collections::HashSet::new();
         let mut stretched_ids: Vec<u64> = Vec::new();
         let mut notes: Vec<String> = Vec::new();
+        let mut sung = self.melody.open(&self.app, ctx, std::time::Instant::now());
         for clip in &self.app.arrangement().clips {
             // A MIDI item is a schedule of its own: notes in frames from
             // the clip's drawn left edge — the trim (`offset_s`) already
@@ -14242,6 +14620,7 @@ impl DesktopApp {
                         .get(&path)
                         .cloned()
                         .unwrap_or_else(|| "that file would not decode".to_owned());
+                    sung.refuse(clip.id, &error);
                     continue;
                 }
                 None if decode == Decode::CachedOnly => {
@@ -14261,8 +14640,10 @@ impl DesktopApp {
                         // Remembered like the warm-up's refusals, and for the
                         // same reason: an answer that is not written down is
                         // asked for again next frame.
+                        note_refusal(&mut self.no_room, &path, &e);
                         self.refused_why.insert(path.clone(), e.clone());
                         self.warm_refused.insert(path.clone());
+                        sung.refuse(clip.id, &e);
                         error = e;
                         continue;
                     }
@@ -14360,6 +14741,7 @@ impl DesktopApp {
             }
             // **A pending warp holds the stretch back**, which `clip_audio`
             // has already done: `stretch` is `None` while the warp is out.
+            let source = Arc::clone(&decoded.clip);
             let (decoded, stand_in) = match stretch {
                 None => (audio, stand_in),
                 Some((key, mode)) => {
@@ -14397,10 +14779,21 @@ impl DesktopApp {
                     }
                 }
             };
+            // **Tangent Melody, over what the clip plays without it.** All
+            // of the above is resolved for a sung clip too: it is what a
+            // bypass plays that instant, and what an edited clip is heard as
+            // until its first render lands. The render itself is the whole
+            // chain over again with the moved voice at the head of it, made
+            // by `stretched_clip_audio` on Melody's own crew - see
+            // `MelodyHost::play`. A clip under no Melody comes back as it
+            // went in.
+            let plain = crate::melody_host::Played { audio: decoded, stand_in, settled: stand_in.is_none() };
+            let crate::melody_host::Played { audio: decoded, stand_in, settled } =
+                self.melody.play(&mut sung, clip, &path, &source, plain, &self.stretch_cache);
             let file_s = decoded.clip.seconds() * stand_in.unwrap_or(1.0);
             // A pending clip's length is written down when the render has
             // measured it, not from the stand-in's arithmetic.
-            if clip.len_s == 0.0 && stand_in.is_none() {
+            if clip.len_s == 0.0 && settled {
                 fill_len.push((clip.id, (file_s - clip.offset_s).max(0.0)));
             }
             let len_s = clip.play_len_s(file_s);
@@ -14455,6 +14848,12 @@ impl DesktopApp {
                 placed.extend(audio_clip_passes(&whole, &decoded.clip, f64::from(rate), 1.0));
             }
         }
+        let heard = self.melody.close(sung, doc_path.is_some().then_some(&live_files), &mut live_stretches);
+        let told = heard.is_some();
+        if let Some(heard) = heard {
+            self.app.set_melody_heard(heard);
+        }
+        late_change(ctx, told);
         self.stretch_seen.retain(|id, _| stretched_ids.contains(id));
         for note in notes {
             self.app.notify(Kind::Error, note);
@@ -14605,13 +15004,12 @@ impl DesktopApp {
                 // stand-ins while either is owed - so a view move redraws a
                 // quantized take as it plays. See `clip_audio`.
                 let resolved = clip_audio(clip, &path, decoded, &self.stretch_cache);
-                clip_infos.push(clip_picture(
-                    clip,
-                    &resolved.audio,
-                    rate,
-                    Some(wave_view),
-                    resolved.stand_in,
-                ));
+                // And what a Melody made of it, if it was placed with that.
+                let (audio, stand_in) = match self.melody.shown(clip, &path, &decoded.clip) {
+                    Some(sung) => (sung, None),
+                    None => (resolved.audio, resolved.stand_in),
+                };
+                clip_infos.push(clip_picture(clip, &audio, rate, Some(wave_view), stand_in));
             }
         }
         self.app.set_clip_infos(clip_infos);
@@ -15209,6 +15607,7 @@ impl DesktopApp {
             // Heard seconds per second of the warp's render. See `heard_ratio`.
             let r = heard_ratio(&a.clip);
             let found = self.attacks_of(&path, &decoded, ask.sensitivity, &files);
+            let found = self.melody.where_moved(&a.clip, &path, &decoded, found);
             let map = quantize_map(&found, decoded.rate, decoded.seconds(), &a.clip, &q);
             // **An attack is FOUND in the file and DRAWN over what the clip
             // plays**, and those are two different timelines the moment a
@@ -15299,6 +15698,7 @@ impl DesktopApp {
         };
         let files = self.asked_files(ask);
         let found = self.attacks_of(&path, &decoded, ask.sensitivity, &files);
+        let found = self.melody.where_moved(&clip, &path, &decoded, found);
         let map = quantize_map(&found, decoded.rate, decoded.seconds(), &clip, &q);
         // What the receipt counts: the attacks the clip PLAYS, not every
         // one in its file. See `played_attacks`.
@@ -15316,6 +15716,14 @@ impl DesktopApp {
         // it (`warp_anchors`) rather than applying it to other audio.
         self.app.set_clip_warp_with_fit(id, map, ask.fit.clone(), decoded.rate);
         (moved, played)
+    }
+
+    /// **The Melody edits of these clips, or of every clip**, as the desk
+    /// plays them. A clip not listened to yet is listened to first.
+    #[cfg(feature = "recorder")]
+    fn melody_book(&mut self, only: Option<&[u64]>) -> crate::melody_host::Songbook {
+        let rate = self.recorder.engine.as_ref().map_or(48_000, |e| e.output().sample_rate);
+        self.melody.songbook(&self.app, only, &self.track_cache, rate)
     }
 
     /// Bring each clip up so its loudest point sits just under full scale.
@@ -15342,6 +15750,7 @@ impl DesktopApp {
             .iter()
             .map(|(k, d)| (k.clone(), Arc::clone(&d.clip)))
             .collect();
+        let book = self.melody_book(Some(ids));
         let mut done = 0usize;
         let mut silent = 0usize;
         for clip in doc.clips.iter().filter(|c| ids.contains(&c.id)) {
@@ -15352,7 +15761,7 @@ impl DesktopApp {
             let Some(decoded) = self.track_cache.get(&path).map(|d| Arc::clone(&d.clip)) else {
                 continue;
             };
-            let peak = played_peak(clip, decoded, &path, &mut renders);
+            let peak = played_peak(clip, decoded, &path, &mut renders, book.of(clip.id));
             // **Silence has no peak to normalise to.** Dividing by it is an
             // infinite gain on a clip that would still be silent, and the
             // honest answer is to say so rather than to multiply nothing by
@@ -15475,6 +15884,7 @@ impl DesktopApp {
         // clips are still in the template - and the weld goes into this
         // project's own `media/`, below, once the door has made it real.
         let clip_doc = self.app.clip_doc().unwrap_or_else(|| doc_path.clone());
+        let book = self.melody_book(Some(ids));
         for clip in &picked {
             let path = tangent_ui::arrangement::Arrangement::resolve(&clip_doc, &clip.path);
             let decoded = match self.track_cache.get(&path) {
@@ -15495,7 +15905,7 @@ impl DesktopApp {
                     }
                 },
             };
-            let audio = stretched_clip_audio(clip, decoded, &path, &mut renders);
+            let audio = stretched_clip_audio(clip, decoded, &path, &mut renders, book.of(clip.id));
             placed.extend(audio_clip_passes(clip, &audio, f64::from(rate), clip.gain as f32));
         }
         // The earliest clip's head is the file's first frame; the last pass's
@@ -15562,6 +15972,9 @@ impl DesktopApp {
                 start_s,
                 len_s: (to - from) as f64 / f64::from(rate),
                 name: format!("{} glued", first.name),
+                // The weld holds what Melody did to its sources, and the
+                // track's own settings may not do it a second time.
+                melody: crate::melody_host::baked(&picked, &book, rate),
             },
         );
         self.app.notify(
@@ -16263,6 +16676,26 @@ impl DesktopApp {
         self.app.set_device_send_status(status);
     }
 
+    /// **A dead output that opening has not helped is being left alone**
+    /// (see `instrument::RebuildPace`). A press or a key ends the wait; the
+    /// rest of it is slept through and the frame after it asked for.
+    #[cfg(feature = "recorder")]
+    fn leave_the_output_alone(&mut self, ctx: &egui::Context) -> bool {
+        let Some(left) = self.recorder.rebuild_pace.left(std::time::Instant::now()) else {
+            return false;
+        };
+        let somebody = ctx.input(|i| {
+            i.pointer.any_pressed()
+                || i.events.iter().any(|e| matches!(e, egui::Event::Key { pressed: true, .. }))
+        });
+        if somebody {
+            self.recorder.rebuild_pace.somebody();
+            return false;
+        }
+        ctx.request_repaint_after(left);
+        true
+    }
+
     /// **Reopen the audio path when the INTERFACE moved, not when Tangent
     /// did.**
     ///
@@ -16734,6 +17167,7 @@ impl DesktopApp {
                 self.recorder.engine_retry = None;
                 self.recorder.engine_watch = crate::instrument::StallWatch::new();
                 self.recorder.stall_recovery = crate::instrument::StallRecovery::new();
+                self.recorder.rebuild_pace.opened(std::time::Instant::now());
                 // The old sender's tap came from the engine just replaced;
                 // drop it so `reconcile_reastream` takes a fresh one from this
                 // engine. Its thread stops when the socket and consumer drop.
@@ -16900,6 +17334,8 @@ impl DesktopApp {
                 self.refused_why.clear();
                 // Anything the crew is still decoding is at the OLD rate.
                 self.pool.invalidate();
+                // And what Melody's crew is listening to is the old decodes.
+                self.melody.stop_listening();
                 self.warm.clear();
                 self.stretch_seen.clear();
                 // **Owed, not done here.** Both caches were just emptied, so
@@ -17457,43 +17893,17 @@ impl DesktopApp {
         if !self.recorder.session.is_recording() {
             return None;
         }
-        use tangent_ui::recorder::Strip;
-        let mut lost: Vec<Strip> = Vec::new();
-        // Every channel with something ON it, by name: a MIDI channel with an
-        // instrument in bay 1, an AUDIO channel whose pick is open. An unused
-        // channel is not a loss; a piano that is loaded and muted is.
-        for ch in 0..self.app.desk_extent() {
-            let strip = Strip::Channel(ch);
-            let live = match self.app.channel_kind(ch) {
-                // A plugin in its first bay, or one of the house's
-                // instruments in any bay: a second instrument on a track
-                // plays, so one standing in its third bay is a loss too.
-                Some(tangent_ui::recorder::ChannelKind::Midi) => {
-                    crate::engine_bridge::row_instrument(&self.app, ch).is_some()
-                        || [
-                            tangent_ui::dialogs::BUILTIN_PATH,
-                            tangent_ui::dialogs::KEYS_PATH,
-                            tangent_ui::dialogs::DRUMPAD_PATH,
-                            crate::builtin_fx::ANALOG_PATH,
-                            crate::builtin_fx::SAMPLER_PATH,
-                        ]
-                        .into_iter()
-                        .any(|path| self.app.row_holds(ch, path))
-                }
-                Some(tangent_ui::recorder::ChannelKind::Audio) => self
-                    .app
-                    .audio_ordinal(ch)
-                    .and_then(|k| self.recorder.input_names.get(k))
-                    .is_some_and(|n| !n.is_empty()),
-                // A bus is no source: what it plays is other strips'.
-                Some(tangent_ui::recorder::ChannelKind::Bus) | None => false,
+        let engine = self.recorder.engine.as_ref();
+        let hosted = |ch: usize| {
+            let (Some(e), Some(id)) = (engine, self.app.track_at(ch)) else {
+                return false;
             };
-            // Heard by what the strip is (`TangentApp::strip_heard`): its
-            // own mute, its folder's, and the desk's solos.
-            if live && !self.app.strip_heard(tangent_ui::recorder::StripRef::Row(ch)) {
-                lost.push(strip);
-            }
-        }
+            tangent_ui::desk_id::chain_bays().any(|(rack, bay)| {
+                let sb = tangent_ui::desk_id::SeatBay::new(tangent_ui::desk_id::Node::Track(id), rack, bay);
+                self.bridge.engine_bay(sb).and_then(|(rack, bay)| e.insert_at(rack, bay)).is_some_and(|l| l.voice)
+            })
+        };
+        let lost = muted_sources(&self.app, &self.recorder.input_names, &hosted);
         // The backing track has no strip to mute since v13 retired BACKING —
         // it plays whenever it is loaded, so it can never be "lost".
         tangent_ui::recorder::missing_from_take(&lost)
@@ -17777,9 +18187,16 @@ impl DesktopApp {
 /// that tells such a wake from somebody sitting down: Core Graphics answers
 /// without a server round trip, and a display that is merely dimmed, or a
 /// lid shut on a desk with an external screen awake, reads as awake.
+///
+/// **Asleep, or not there to draw on.** With the lid shut and no other screen
+/// the built-in display is not dimmed, it is gone, and a display that is gone
+/// does not say it is asleep: on the afternoon of 2026-12-12 this answered
+/// "awake" for five hours and the speakers were opened three hundred times.
+/// Active is Core Graphics' word for connected, awake and drawable.
 #[cfg(all(feature = "recorder", target_os = "macos"))]
 fn machine_asleep() -> bool {
-    core_graphics::display::CGDisplay::main().is_asleep()
+    let d = core_graphics::display::CGDisplay::main();
+    d.is_asleep() || !d.is_active()
 }
 
 /// Off macOS nothing here can tell, and nothing has needed to: the stall
@@ -18337,50 +18754,6 @@ enum PanelDir {
 /// for — a newer build's unit — still gets a stable folder of its own: the
 /// sanitized identity, `@` shed. Never raw user text: everything joined
 /// onto the root here has been through a table lookup or the sanitizer.
-/// **Write the analog's factory presets into `dir`**, one file each, in the
-/// same format a save from the face writes, with a `factory` line so a
-/// reader (or a person with `head`) can tell them from the user's own.
-/// Every value of every dial goes in, by symbol — a preset is a whole
-/// sound, and `Factory::values` fills in the defaults. A file that already
-/// exists is left alone, so this is safe to call on a folder that is only
-/// half seeded. Quiet on failure: a preset folder that cannot be written is
-/// a folder with no factory sounds in it, which the panel shows honestly as
-/// an empty list, and the save road will say the same thing louder.
-#[cfg(feature = "recorder")]
-fn seed_factory_presets(unit: &str, dir: &std::path::Path) {
-    if std::fs::create_dir_all(dir).is_err() {
-        return;
-    }
-    for f in &crate::analog::presets::FACTORY {
-        let stem = tangent_ui::preset::safe_stem(f.name);
-        let path = dir.join(format!("{stem}.{}", tangent_ui::preset::PRESET_EXT));
-        if path.exists() {
-            continue;
-        }
-        let mut extra = serde_json::Map::new();
-        extra.insert("factory".to_owned(), serde_json::Value::from(true));
-        extra.insert("about".to_owned(), serde_json::Value::from(f.about));
-        let preset = tangent_ui::preset::Preset {
-            version: tangent_ui::preset::PRESET_VERSION,
-            unit: unit.to_owned(),
-            name: f.name.to_owned(),
-            // A shipped preset carries knobs only; nothing factory-made
-            // names a file on this disk.
-            state: Vec::new(),
-            values: f
-                .values()
-                .into_iter()
-                .map(|(s, v)| (s.to_owned(), f64::from(v)))
-                .collect(),
-            extra,
-        };
-        let tmp = path.with_extension("tmp");
-        if std::fs::write(&tmp, preset.to_json()).is_ok() {
-            let _ = std::fs::rename(&tmp, &path);
-        }
-    }
-}
-
 #[cfg(feature = "recorder")]
 fn preset_subfolder(unit: &str) -> String {
     if unit == "keys" || unit.starts_with("keys:") {
@@ -18449,6 +18822,27 @@ fn preset_file(path: &std::path::Path) -> Option<tangent_ui::preset::Preset> {
     tangent_ui::preset::Preset::from_json(&text).ok()
 }
 
+/// Every preset in `dir`, as whose it is and what the menu calls it.
+#[cfg(feature = "recorder")]
+pub(crate) fn presets_named_in(dir: &std::path::Path) -> Vec<(String, String)> {
+    preset_files_in(dir)
+        .into_iter()
+        .filter_map(|path| preset_file(&path).map(|p| (p.unit, preset_shown_name(&path, &p.name))))
+        .collect()
+}
+
+/// **What a preset says about itself**, for the menu to show on hover: the
+/// `about` line a factory preset carries, or one somebody wrote into a file
+/// by hand, and nothing for a preset that has none. One line of it, and a
+/// line's length: a preset can come from anybody.
+#[cfg(feature = "recorder")]
+fn preset_about(p: &tangent_ui::preset::Preset) -> String {
+    const LONGEST: usize = 160;
+    let about = p.extra.get("about").and_then(serde_json::Value::as_str).unwrap_or_default();
+    let line = about.trim().lines().next().unwrap_or_default().replace(char::is_control, " ");
+    line.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(LONGEST).collect()
+}
+
 /// **What a preset is called**: the name inside the file, or the file's
 /// stem when it gives none, the fallback a renamed theme gets. One rule for
 /// the list, the load and the save, because a save that read a nameless
@@ -18475,7 +18869,7 @@ fn preset_shown_name(path: &std::path::Path, name: &str) -> String {
 /// presets under another's, and requiring the match here is what lets a
 /// delete know, from the file alone, whose list to refresh.
 #[cfg(feature = "recorder")]
-fn preset_rows_in(dir: &std::path::Path, unit: &str) -> Vec<tangent_ui::ports::PresetRow> {
+pub(crate) fn preset_rows_in(dir: &std::path::Path, unit: &str) -> Vec<tangent_ui::ports::PresetRow> {
     preset_files_in(dir)
         .into_iter()
         .filter_map(|path| {
@@ -18483,6 +18877,7 @@ fn preset_rows_in(dir: &std::path::Path, unit: &str) -> Vec<tangent_ui::ports::P
             Some(tangent_ui::ports::PresetRow {
                 name: preset_shown_name(&path, &p.name),
                 path: path.to_string_lossy().into_owned(),
+                about: preset_about(&p),
             })
         })
         .collect()
@@ -18625,7 +19020,7 @@ fn preset_sample(unit: &str, state: &[(String, String)]) -> String {
 /// first is kept to state the rule as a rule, as `ir_bindable` keeps it.
 /// Empty for any other unit.
 #[cfg(feature = "recorder")]
-fn preset_impulse(unit: &str, state: &[(String, String)]) -> String {
+pub(crate) fn preset_impulse(unit: &str, state: &[(String, String)]) -> String {
     if unit != crate::builtin_fx::IR_PATH {
         return String::new();
     }
@@ -21886,8 +22281,7 @@ impl DesktopApp {
                 pending_monitor: None,
                 input_names: Vec::new(),
                 arr_rec: None,
-            pedal_live: [0; 3],
-            bend_live: 0,
+                stands: Box::default(),
                 recent_midi: std::collections::VecDeque::new(),
                 count_tee: None,
                 bounce: None,
@@ -21907,6 +22301,7 @@ impl DesktopApp {
                 engine_error: None,
                 engine_watch: crate::instrument::StallWatch::new(),
                 sleep_hold: crate::instrument::SleepHold::default(),
+                rebuild_pace: crate::instrument::RebuildPace::default(),
                 doa: crate::instrument::DeadOnArrival::new(),
                 stall_recovery: crate::instrument::StallRecovery::new(),
                 reprobe: None,
@@ -22093,6 +22488,8 @@ impl DesktopApp {
             #[cfg(feature = "recorder")]
             refused_why: std::collections::HashMap::new(),
             #[cfg(feature = "recorder")]
+            no_room: None,
+            #[cfg(feature = "recorder")]
             stretch_cache: std::collections::HashMap::new(),
             #[cfg(feature = "recorder")]
             pad_cache: std::collections::HashMap::new(),
@@ -22104,6 +22501,8 @@ impl DesktopApp {
             pool: DecodePool::new(),
             #[cfg(feature = "recorder")]
             stretch_seen: std::collections::HashMap::new(),
+            #[cfg(feature = "recorder")]
+            melody: crate::melody_host::MelodyHost::default(),
             scope_buf: Vec::new(),
             tap_buf: Vec::new(),
             #[cfg(feature = "recorder")]
@@ -23800,6 +24199,9 @@ enum Chore {
     /// Weld audio clips into one - see `glue_audio_clips`. A decode, perhaps
     /// a warp or stretch render, a mix and a file write, all on this thread.
     GlueAudio(Vec<u64>),
+    /// Measure clips a Melody is still working on, which listens to them and
+    /// renders them first. See `normalize_clips`.
+    NormalizeClips(Vec<u64>),
     /// The realtime pass landed: copy it out, run the format pass, say where.
     /// `landed` is where each of its stems is now (`land_stems`), and
     /// `delivery` the pass's own (`Bounce::delivery`).
@@ -23957,12 +24359,22 @@ pub(crate) struct Decoded {
 impl Decoded {
     /// Wrap a fresh decode and build its picture: a pass over the samples,
     /// which is the worker's job — or the inline fallback's, once.
-    fn of(clip: tangent_record::decode::Clip) -> Self {
+    pub(crate) fn of(clip: tangent_record::decode::Clip) -> Self {
         let peaks = tangent_ui::peaks::Peaks::build(&clip.samples, 2, clip.rate).shared();
         Decoded {
             clip: Arc::new(clip),
             peaks,
         }
+    }
+
+    /// The same, around a render that is already shared.
+    pub(crate) fn around(clip: Arc<tangent_record::decode::Clip>) -> Self {
+        let peaks = tangent_ui::peaks::Peaks::build(&clip.samples, 2, clip.rate).shared();
+        Decoded { clip, peaks }
+    }
+
+    pub(crate) fn audio(&self) -> &Arc<tangent_record::decode::Clip> {
+        &self.clip
     }
 }
 
@@ -23972,9 +24384,11 @@ impl Decoded {
 /// the decode's rate)` - see [`warp_plan`], whose third field starts `warp:`
 /// and so can never equal a mode key. `warped_clip_audio` takes its key from
 /// `warp_plan`, so there is one spelling of it, and `warp_sig` and the
-/// decode's rate between them name every input of the render.
+/// decode's rate between them name every input of the render. A render of a
+/// voice Tangent Melody has moved says so at the end of the third field, and
+/// the pitch stage alone is `(file, -1, that)` - see `melody_host::tagged`.
 #[cfg(feature = "recorder")]
-type StretchKey = (std::path::PathBuf, i64, String);
+pub(crate) type StretchKey = (std::path::PathBuf, i64, String);
 
 /// The decoder the pool runs, `(path, rate) -> Clip`. Injectable so the
 /// pool's tests need neither a file nor a child.
@@ -24677,6 +25091,7 @@ impl DesktopApp {
             }
             Chore::WriteExport => self.write_export(),
             Chore::GlueAudio(ids) => self.glue_audio_clips(&ids),
+            Chore::NormalizeClips(ids) => self.normalize_clips(&ids),
             Chore::FinishFreeze => self.finish_freeze(),
             Chore::RescanPlugins => self.rescan_plugins(),
             Chore::SaveCopy(path) => {
@@ -26678,6 +27093,54 @@ mod tests {
         );
     }
 
+    /// **A file refused because the disk was full is asked for again when
+    /// there is room, and a file refused for itself is not.** Every import
+    /// failed on 2026-12-16 with the disk full, and stayed failed after the
+    /// space was found, because a refusal stands until the project is left.
+    #[test]
+    fn a_full_disk_is_forgiven_when_there_is_room_and_a_bad_file_is_not() {
+        use std::path::PathBuf;
+        let (full, bad) = (PathBuf::from("/t/long.flac"), PathBuf::from("/t/notes.txt"));
+        let mut refused: std::collections::HashSet<_> = [full.clone(), bad.clone()].into();
+        let mut why: std::collections::HashMap<_, _> = [
+            (full.clone(), tangent_record::decode::NO_ROOM.to_owned()),
+            (bad.clone(), "that file is not audio this can read".to_owned()),
+        ]
+        .into();
+        assert_eq!(forget_no_room(&mut refused, &mut why), 1);
+        assert!(!refused.contains(&full) && !why.contains_key(&full));
+        assert!(refused.contains(&bad) && why.contains_key(&bad), "the bad file is asked again");
+        assert_eq!(forget_no_room(&mut refused, &mut why), 0);
+
+        // Half a gigabyte free is where it failed: the same again, or a few
+        // megabytes more, must not set the decoder off every five seconds.
+        let was = 563 << 20;
+        assert!(!room_came_back(was, was));
+        assert!(!room_came_back(was, was + (50 << 20)));
+        assert!(room_came_back(was, was + (256 << 20)));
+        assert!(!room_came_back(u64::MAX, u64::MAX - 1), "no overflow");
+    }
+
+    /// **Both roads a refusal arrives by say it in the log and mind the
+    /// disk, and the retry runs every frame the app does**, whether or not
+    /// the band is open. A source scan: `DesktopApp` cannot be built here.
+    #[test]
+    fn every_refusal_is_noted_and_the_retry_is_on_the_frame() {
+        let src = include_str!("desktop.rs");
+        let body = &src[..src.find("mod tests {").expect("the test module")];
+        for (noted, kept) in [
+            ("note_refusal(&mut self.no_room, &path, &why);", "self.warm_refused.insert(path);"),
+            ("note_refusal(&mut self.no_room, &path, &e);", "self.warm_refused.insert(path.clone());"),
+        ] {
+            let at = body.find(kept).expect(kept);
+            assert!(body[..at].trim_end().lines().rev().take(3).any(|l| l.trim() == noted), "{noted}");
+        }
+        assert_eq!(body.matches("self.warm_refused.insert(").count(), 2, "a third road notes nothing");
+        let warm = &body[body.find("fn run_warm(").expect("run_warm")..];
+        let retry = warm.find("self.retry_refusals_for_room();").expect("the retry");
+        assert!(retry < warm.find("return;").expect("the early out"), "nothing owed must not stop it");
+    }
+
     /// **A device change forgets every refusal**, or one bad decode is
     /// permanent.
     ///
@@ -27337,7 +27800,7 @@ mod tests {
             ..Default::default()
         };
         let mut renders = std::collections::HashMap::new();
-        let out = stretched_clip_audio(&nan, Arc::clone(&short), std::path::Path::new("short.wav"), &mut renders);
+        let out = stretched_clip_audio(&nan, Arc::clone(&short), std::path::Path::new("short.wav"), &mut renders, None);
         assert!(Arc::ptr_eq(&out, &short), "a stretch that is not a number was rendered, not refused");
         let frames = tangent_record::decode::MAX_FRAMES / 4 + 1;
         let decoded = Arc::new(tangent_record::decode::Clip {
@@ -27355,7 +27818,7 @@ mod tests {
         let path = std::path::Path::new("long.wav");
         assert!(stretch_over_ceiling(frames, clip.stretch), "the fixture is under the ceiling");
         let mut cache = std::collections::HashMap::new();
-        let out = stretched_clip_audio(&clip, Arc::clone(&decoded), path, &mut cache);
+        let out = stretched_clip_audio(&clip, Arc::clone(&decoded), path, &mut cache, None);
         assert!(
             Arc::ptr_eq(&out, &decoded),
             "the export and glue stretched past the ceiling that playback refuses"
@@ -27960,6 +28423,7 @@ mod tests {
             vec![tangent_ui::ports::PresetRow {
                 name: "Warm Throb".to_owned(),
                 path: path.to_string_lossy().into_owned(),
+                about: String::new(),
             }],
             "the sound's list is not its one preset"
         );
@@ -28066,6 +28530,31 @@ mod tests {
         let _ = std::fs::remove_dir_all(root.parent().expect("the scratch"));
     }
 
+    /// **A row carries the file's own line about itself, and one line of
+    /// it.** A preset can come from anybody, and its `about` is drawn over
+    /// the panel on hover, so what is not text is a space and a page of it
+    /// is cut to a line's length. A preset with none has an empty one.
+    ///
+    /// Seen to fail with the text handed over as the file has it.
+    #[test]
+    fn a_preset_row_carries_one_line_of_what_its_file_says() {
+        let root = preset_scratch("about-line");
+        let dir = root.join("Tangent Keys");
+        let said = |about: Option<&str>| {
+            let mut p = keys_preset(3, "Night Harbour", &[0.5; 8]);
+            if let Some(about) = about {
+                p.extra.insert("about".to_owned(), about.into());
+            }
+            write_unit_preset(&dir, &p).expect("written");
+            preset_rows_in(&dir, "keys:3").remove(0).about
+        };
+        assert_eq!(said(None), "");
+        assert_eq!(said(Some("deep and wide")), "deep and wide");
+        assert_eq!(said(Some("  deep\tand\u{7} wide\nand a second line")), "deep and wide");
+        assert_eq!(said(Some(&"long ".repeat(400))).chars().count(), 160);
+        let _ = std::fs::remove_dir_all(root.parent().expect("the scratch"));
+    }
+
     /// **The host's preset roads go through the functions held above**, and
     /// the Keys window's list request is answered with a scan. A
     /// `DesktopApp` cannot be built to show it, so this reads the source:
@@ -28098,6 +28587,22 @@ mod tests {
             body("fn push_preset_rows(").contains("preset_rows_in(&dir, unit)"),
             "the list no longer scans through preset_rows_in"
         );
+        // The factory presets are handed over before the scan, or the first
+        // list somebody sees is one without them; and before a save can make
+        // the folder, which without its stamp reads as one from before
+        // stamps were kept.
+        let push = body("fn push_preset_rows(");
+        let comes_first = |body: &str, seed: &str, then: &str| {
+            matches!((body.find(seed), body.find(then)), (Some(a), Some(b)) if a < b)
+        };
+        let mut late = Vec::new();
+        if !comes_first(push, "crate::factory::seed(unit, &dir)", "preset_rows_in(&dir, unit)") {
+            late.push("a unit's list is read");
+        }
+        if !comes_first(save, "crate::factory::seed(", "write_unit_preset(") {
+            late.push("a save can make its folder");
+        }
+        assert!(late.is_empty(), "the factory presets are not handed over before {}", late.join(" and before "));
         assert!(
             body("fn load_unit_preset(").contains("read_unit_preset(unit, path)"),
             "the load no longer reads through read_unit_preset"
@@ -28334,49 +28839,6 @@ mod tests {
                 );
             }
         }
-    }
-
-    /// **The suite's two tables are one list.** The UI's `SUITE_UNITS`
-    /// routes faces and fills the picker; the engine's `UNITS` seats the
-    /// sound. A path in one and not the other is a face over an empty bay
-    /// or a bay no picker can reach — both silent, both fatal to the whole
-    /// idea, so the build refuses instead.
-    /// **The factory sounds seed as real preset files, once, whole, and
-    /// never over a user's.** Twenty-four files that parse as presets for
-    /// the analog with every dial spelled by symbol; a second seeding
-    /// changes nothing; a user's edit to one of them survives it.
-    #[test]
-    fn the_analogs_factory_presets_seed_into_an_empty_folder_and_stay_the_users() {
-        let dir = std::env::temp_dir().join(format!("tangent-analog-seed-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        seed_factory_presets(crate::builtin_fx::ANALOG_PATH, &dir);
-        let mut files: Vec<std::path::PathBuf> = std::fs::read_dir(&dir)
-            .expect("the folder was made")
-            .filter_map(|e| e.ok().map(|e| e.path()))
-            .filter(|p| p.extension().and_then(|e| e.to_str()) == Some(tangent_ui::preset::PRESET_EXT))
-            .collect();
-        files.sort();
-        assert_eq!(files.len(), crate::analog::presets::FACTORY.len(), "{files:?}");
-        let spec = crate::builtin_fx::spec_for(crate::builtin_fx::ANALOG_PATH).unwrap();
-        for path in &files {
-            let text = std::fs::read_to_string(path).unwrap();
-            let p = tangent_ui::preset::Preset::from_json(&text).expect("a preset");
-            assert_eq!(p.unit, crate::builtin_fx::ANALOG_PATH);
-            assert!(crate::analog::presets::FACTORY.iter().any(|f| f.name == p.name), "{} is not a factory name", p.name);
-            assert_eq!(p.values.len(), spec.params.len(), "{}: not every dial is spelled", p.name);
-            for (s, _) in &p.values {
-                assert!(spec.params.iter().any(|q| q.symbol == s), "{}: {s} is not a dial", p.name);
-            }
-            assert_eq!(p.extra.get("factory"), Some(&serde_json::Value::from(true)));
-        }
-        // A user's edit survives a second seeding.
-        let mine = &files[0];
-        std::fs::write(mine, "not a preset any more").unwrap();
-        seed_factory_presets(crate::builtin_fx::ANALOG_PATH, &dir);
-        assert_eq!(std::fs::read_to_string(mine).unwrap(), "not a preset any more");
-        let again = std::fs::read_dir(&dir).unwrap().count();
-        assert_eq!(again, files.len(), "a second seeding added files");
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// **A sampler preset names its sample by an absolute path, so it plays
@@ -29134,7 +29596,7 @@ mod tests {
         });
         let frozen = vec![FrozenLane { lane: LANE, path: "media/frozen-03.wav".to_owned(), len_s: 0.5 }];
         let at = |rel: &str| Arrangement::resolve(&doc_path, rel);
-        let (placed, midi, unread) = export_clip_placement(&doc, &frozen, RATE, at);
+        let (placed, midi, unread) = export_clip_placement(&doc, &frozen, RATE, &Default::default(), at);
 
         // Rendered as the export renders it, the mask as `publish_routes` gives it.
         let mut e = Engine::offline(RATE, Timebase::new()).expect("offline");
@@ -29167,7 +29629,7 @@ mod tests {
 
         // A frozen file that cannot be read: the lane is silent, as live.
         let gone = vec![FrozenLane { lane: LANE, path: "media/gone.wav".to_owned(), len_s: 0.5 }];
-        let (placed, _, unread) = export_clip_placement(&doc, &gone, RATE, at);
+        let (placed, _, unread) = export_clip_placement(&doc, &gone, RATE, &Default::default(), at);
         let _ = std::fs::remove_dir_all(&dir);
         assert!(!placed.iter().any(|p| p.strip == LANE), "a lane whose frozen file is gone played its own clips");
         assert!(unread.iter().any(|w| w.contains("frozen file")), "a frozen file that is gone said nothing");
@@ -29194,7 +29656,7 @@ mod tests {
         let at = bridge.find("pub fn full_build_with(").expect("full_build_with");
         let render = &bridge[at..at + bridge[at..].find("\n}\n").expect("its end")];
         assert!(
-            render.contains("export_clip_placement(app.arrangement(), &app.frozen_lanes(), rate, |rel| {"),
+            render.contains("export_clip_placement(app.arrangement(), &app.frozen_lanes(), rate, &book, |rel| {"),
             "the export does not place its clips through `export_clip_placement`, frozen lanes and all"
         );
         let at = bridge.find("fn plan_inputs(").expect("plan_inputs");
@@ -29291,6 +29753,11 @@ mod tests {
         );
     }
 
+    /// **The suite's two tables are one list.** The UI's `SUITE_UNITS`
+    /// routes faces and fills the picker; the engine's `UNITS` seats the
+    /// sound. A path in one and not the other is a face over an empty bay
+    /// or a bay no picker can reach — both silent, both fatal to the whole
+    /// idea, so the build refuses instead.
     #[test]
     fn the_suite_faces_and_the_suite_units_are_the_same_list() {
         for (path, name, about) in tangent_ui::faces::SUITE_UNITS {
@@ -30057,7 +30524,7 @@ mod tests {
         let body = &src[at..at + src[at..].find("\n    }\n").expect("its end")];
         for road in [
             "self.track_cache.get(&path)",
-            "stretched_clip_audio(clip, decoded, &path, &mut renders)",
+            "stretched_clip_audio(clip, decoded, &path, &mut renders, book.of(clip.id))",
             "audio_clip_passes(clip, &audio, f64::from(rate), clip.gain as f32)",
             "render_placed_span(&placed, lane, from, to,",
             "format: tangent_record::wav::SampleFormat::Float32",
@@ -31285,7 +31752,7 @@ mod tests {
             Arc::new(tangent_record::decode::Clip { samples: s, rate, source: path.clone() })
         };
         let peak = |clip: &tangent_ui::arrangement::ArrClip, hit_s: f64| {
-            played_peak(clip, file(hit_s), &path, &mut std::collections::HashMap::new())
+            played_peak(clip, file(hit_s), &path, &mut std::collections::HashMap::new(), None)
         };
         let take = tangent_ui::arrangement::ArrClip {
             kind: tangent_ui::arrangement::ClipKind::Audio,
@@ -32568,7 +33035,7 @@ mod tests {
         };
         for rate in [48_000u32, 44_100, 96_000] {
             let mut cache = std::collections::HashMap::new();
-            let out = warped_clip_audio(&clip, clicks(rate), std::path::Path::new("t.wav"), &mut cache);
+            let out = warped_clip_audio(&clip, clicks(rate), std::path::Path::new("t.wav"), &mut cache, "");
             let got = hits(&*out);
             assert_eq!(got.len(), 3, "at {rate} Hz the render holds {got:?}");
             for (want, at) in [0.5f64, 1.05, 1.5].iter().zip(&got) {
@@ -32705,6 +33172,7 @@ mod tests {
             Arc::clone(&decoded),
             std::path::Path::new("a.wav"),
             &mut cache,
+            None,
         );
         assert!(
             (got.seconds() - 4.0).abs() < 1.0e-9,
@@ -32726,6 +33194,7 @@ mod tests {
             Arc::clone(&decoded),
             std::path::Path::new("a.wav"),
             &mut cache,
+            None,
         );
         assert!(Arc::ptr_eq(&got, &again), "the cache did not hold the copy");
         // And an unstretched clip passes through untouched.
@@ -32739,6 +33208,7 @@ mod tests {
             Arc::clone(&decoded),
             std::path::Path::new("a.wav"),
             &mut cache,
+            None,
         );
         assert!(Arc::ptr_eq(&decoded, &through));
     }
@@ -40987,6 +41457,44 @@ mod arr_pedal {
         assert_eq!(only(&r).notes.len(), 1);
         assert!((only(&r).notes[0].dur_s - 1.25).abs() < 1e-9);
     }
+
+    /// **The press restates what ITS OWN keyboards are doing.** Two
+    /// keyboards, the first with its wheel up and its damper down, the second
+    /// untouched but for a wheel channel two sent home: a track listening to
+    /// the first opens bent and pedalled, one listening to the second opens
+    /// with neither, one on the first's other channel likewise, and one that
+    /// hears the whole room is where the last hand to move left it, which is
+    /// where the engine has it.
+    ///
+    /// Revert check, run: the route not asked (`LiveStands::on` reading
+    /// every input's), which is the one stand for the whole room there was,
+    /// failed "the second keyboard's track", `left: (1, 1)`, `right: (0, 0)`.
+    #[test]
+    fn a_press_restates_what_this_tracks_own_keyboards_are_doing() {
+        use tangent_ui::recorder::MidiRoute;
+        let mut stands = LiveStands::default();
+        stands.hear(0, &[0xE0, 0x00, 0x60]);
+        stands.hear(0, &[0xB0, 64, 127]);
+        let id = rec().midi[0].id;
+        let take = |stands: &LiveStands, src: u32, chan: u32| ArrRecLane::pressed(id, MidiRoute { src, chan }, stands);
+        let told = |l: &ArrRecLane| (l.pedal.len(), l.bend.len());
+        let first = take(&stands, 1 << 0, u32::MAX);
+        assert_eq!(told(&first), (1, 1), "the first keyboard's track");
+        assert_eq!((first.pedal[0].cc, first.pedal[0].value, first.bend[0].value), (64, 127, 4096));
+        assert_eq!((first.pedal_at, first.bend_at), ([127, 0, 0], 4096), "the ledgers a restatement is judged by");
+        assert_eq!(told(&take(&stands, 1 << 1, u32::MAX)), (0, 0), "the second keyboard's track");
+        assert_eq!(told(&take(&stands, 1 << 0, 1 << 1)), (0, 0), "the first keyboard's second channel");
+        assert_eq!(told(&take(&stands, u32::MAX, u32::MAX)), (1, 1), "a track that hears the room");
+        // The second keyboard's wheel moves and comes home: the room's last
+        // word on the wheel is home, and the first keyboard's is as it was.
+        stands.hear(1, &[0xE1, 0x00, 0x30]);
+        stands.hear(1, &[0xE1, 0x00, 0x40]);
+        assert_eq!(told(&take(&stands, u32::MAX, u32::MAX)), (1, 0), "a track that hears the room, after the second's wheel");
+        assert_eq!(told(&take(&stands, 1 << 0, u32::MAX)), (1, 1), "the first keyboard's track, after the second's wheel");
+        // The app's own notes reach every track, and so does its pedal.
+        stands.hear(tangent_ui::recorder::MIDI_SRC_APP, &[0xB0, 66, 127]);
+        assert_eq!(take(&stands, 1 << 1, u32::MAX).pedal_at, [0, 127, 0], "the app's own");
+    }
 }
 
 // ───────────────────────────────────────────────────────────────────────────
@@ -41248,6 +41756,112 @@ mod arr_identity {
         assert_eq!(e.capture_dropped(), 0, "the tee dropped frames");
         assert!(rec.audio[0].frames == want, "the take is not input 40, sample for sample");
         assert_eq!(landed(&app, &rec), Some(3), "the take does not land on its track");
+    }
+
+    /// **An armed audio track takes its input and never the notes, with the
+    /// MIDI editor open on it or not.** Since 2026-12-21 the keyboard plays
+    /// that track's instrument while the editor is open on its clip, which is
+    /// an audition: the press must not make a take of it.
+    ///
+    /// Revert check, performed: with `press_takes` giving the editor's lane a
+    /// note take beside the MIDI tracks', this fails on "the editor's audio
+    /// track took the notes".
+    #[test]
+    fn an_audio_track_under_the_midi_editor_records_its_input_and_no_notes() {
+        let dir = std::env::temp_dir().join(format!("tangent-audition-take-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("a scratch folder");
+        // One note, middle C for a beat: header, one track, end of track.
+        let mid = dir.join("part.mid");
+        let track: &[u8] = &[0, 0x90, 60, 100, 0x60, 0x80, 60, 0, 0, 0xFF, 0x2F, 0];
+        let mut file = b"MThd\0\0\0\x06\0\0\0\x01\0\x60MTrk".to_vec();
+        file.extend((track.len() as u32).to_be_bytes());
+        file.extend(track);
+        std::fs::write(&mid, file).expect("the .mid");
+        let (mut app, bridge, _e, _tx, _) = rig(desk(&[(1, "0", true)]), 2);
+        app.bootstrap_project(&dir.join("Projects"));
+        app.import_midi_at(&mid, 1, 0.0).expect("the clip");
+        let clip = app.arrangement().clips.first().expect("a clip").id;
+        for editor in [false, true] {
+            if editor {
+                app.open_midi_editor_for_test(clip);
+                assert_eq!(app.midi_editor_lane(), Some(1), "fixture: the editor is not on the audio track");
+            }
+            let takes = ArrRec::press_takes(&app, &bridge);
+            assert!(takes.midi.is_empty(), "the editor's audio track took the notes (editor open: {editor})");
+            assert_eq!(takes.audio.len(), 1, "the armed audio track has no take of its input (editor open: {editor})");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// **A record that ends inside a device block waits for that block**,
+    /// and for no more than it: what was played since the last one is in
+    /// there. The block arrives on the third nap and is in the take, sample
+    /// for sample, and no fourth nap is asked for. A device that has stopped
+    /// calling is given up on when the nap says the time is gone, with the
+    /// take as it stood; an input that never handed anything over is not
+    /// waited for at all; and the wait itself is never past
+    /// [`TeeWait::MOST`], nor there for an engine no device calls.
+    ///
+    /// Revert check, run: `last_block` not waiting, as closing the tee did
+    /// not, failed "the wait did not end with the block it was for", `left:
+    /// 0`, `right: 3`.
+    #[test]
+    fn a_record_that_ends_inside_a_block_waits_for_it() {
+        const DEV: usize = 2;
+        let take = |blocks: usize| {
+            let (app, mut bridge, mut e, mut tx, _) = rig(desk(&[(3, "0", true)]), DEV);
+            let takes = ArrRec::press_takes(&app, &bridge);
+            ArrRec::open_tee(&takes.audio, &mut bridge, Some(&mut e));
+            let rec = ArrRec { start_s: 0.0, start_ns: 0, anchor: 0, hold: 0, midi: Vec::new(), audio: takes.audio };
+            let mut out = vec![0.0f32; BLOCK * 2];
+            for b in 0..blocks {
+                let _ = tx.write_chunk_uninit(BLOCK * DEV).map(|c| c.fill_from_iter(ramp_block(DEV, 0, b * BLOCK, BLOCK)));
+                e.render_offline(&mut out);
+            }
+            (rec, e, tx, bridge)
+        };
+        let ramp = |blocks: usize| -> Vec<f32> {
+            (0..blocks * BLOCK).flat_map(|f| [(f % 65_536) as f32 / 65_536.0; 2]).collect()
+        };
+        // The fifth block is under way when the record ends.
+        let (mut rec, mut e, mut tx, _) = take(4);
+        let mut naps = 0;
+        rec.last_block(&mut e, &mut |e| {
+            naps += 1;
+            if naps == 3 {
+                let _ = tx.write_chunk_uninit(BLOCK * DEV).map(|c| c.fill_from_iter(ramp_block(DEV, 0, 4 * BLOCK, BLOCK)));
+                e.render_offline(&mut vec![0.0f32; BLOCK * 2]);
+            }
+            naps < 50
+        });
+        assert_eq!(naps, 3, "the wait did not end with the block it was for");
+        assert!(rec.audio[0].frames == ramp(5), "the take does not hold the block that was under way when it ended");
+        // The device has stopped calling.
+        let (mut rec, mut e, _tx, mut bridge) = take(4);
+        let mut naps = 0;
+        rec.last_block(&mut e, &mut |_| {
+            naps += 1;
+            naps < 20
+        });
+        assert_eq!(naps, 20, "a device that has stopped calling was not given up on when the time was gone");
+        assert!(rec.audio[0].frames == ramp(4), "the take is not what the device had handed over");
+        assert!(!TeeWait::new(&e).nap(), "an engine no device calls was waited for");
+        // Every buffer on offer is waited out whole, at either rate.
+        for frames in tangent_ui::recorder::BUFFER_CHOICES {
+            for rate in [44_100, 48_000] {
+                let two = f64::from(2 * frames) / f64::from(rate);
+                assert!(TeeWait::span(frames, rate).as_secs_f64() >= two, "two blocks of {frames} at {rate} are not waited for");
+            }
+        }
+        rec.close_tee(&mut bridge, Some(&mut e));
+        // An input that never handed anything over.
+        let (mut rec, mut e, _tx, _) = take(0);
+        rec.last_block(&mut e, &mut |_| panic!("a dead input was waited for"));
+        let long = TeeWait { until: Some(std::time::Instant::now() + TeeWait::MOST) };
+        let t = std::time::Instant::now();
+        while long.nap() {}
+        assert!(t.elapsed() >= TeeWait::MOST, "the wait ended before its time");
     }
 
     /// **A record captures through a permuted, grown and shrunk desk, and

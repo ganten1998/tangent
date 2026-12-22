@@ -193,18 +193,26 @@ Rulings 1 to 6 are built as written, but for these, each chosen by the
 builder where the ruling and the code did not meet:
 
 1. **A movement on a loop's very first instant plays at the start of every
-   pass.** The pedal's own rule drops it on every pass after the first (it
-   carries the value from the end of the pass before and skips whatever
-   falls exactly on the pass's start), so a take begun with the wheel off
+   pass.** The pedal's own rule dropped it on every pass after the first (it
+   carried the value from the end of the pass before and skipped whatever
+   fell exactly on the pass's start), so a take begun with the wheel off
    centre would have opened bent on its first pass only. The pedal was left
-   as it is: changing it moves existing sessions.
+   as it was that day; since 2026-12-21 it keeps the wheel's rule, so a loop
+   recorded with the damper already down is damped at every pass, played,
+   exported, glued and written to `.mid`
+   (`clip_pedal_in_song_time`, `on_the_seam`). A session that holds such a
+   loop sounds different for it.
 2. **A clip that holds no wheel speaks centre** where it started last over
    a bent clip: "from where its own wheel stands", read to the letter.
-3. **The live wheel's ledger is kept in the decide walk**, from the lane's
-   own routed controls while it listens, and not in the MIDI drain where
-   the pedal's is: the drain walks every lane for every message, and a
-   wheel's messages are dense. A wheel moved while its track is not
-   listening is not known until its next message.
+3. **The live wheel's ledger is kept in the MIDI drain**, where the
+   pedal's is, from every message a lane's route admits (since 2026-12-21;
+   it was kept in the decide walk, and only while the lane listened, so a
+   wheel moved under a track that was not listening was not known until its
+   next message). The live part counts only while the lane listens: a track
+   disarmed under a held wheel is told centre there, and one armed under it
+   is told where it stands. `units/wheel.rs` is the rule the three built-in
+   instruments share: glided while they sound, taken at once after a
+   silence, and moved by nothing but being told, all notes off included.
 4. **A clip's movements go out on the channel the live wheel last came
    on**, 0 if it never did, where the pedal always uses channel 0: an
    instrument that keeps a wheel per channel hears one wheel.

@@ -1,0 +1,28 @@
+{
+  "name": "Zinc",
+  "white_key": "#e8e4ee",
+  "black_key": "#1a1622",
+  "key_active": "#b9a8e0",
+  "sustain": "#b08430",
+  "key_separator": "#4a4060",
+  "text": "#e8e4ee",
+  "theory_line": "#6a5f80",
+  "interval_text": "#c9b8e8",
+  "recorder_bg": "#332a45",
+  "fx_knob": "#bfb0e0",
+  "master_knob": "#ff5a6a",
+  "varispeed": "#78c8d8",
+  "velocity_loud": "#ff7088",
+  "velocity_quiet": "#19b394",
+  "meter_bg": "#1a1622",
+  "scope_draw": "#cbb8f0",
+  "fx_strip": "#282036",
+  "background": "#e8e4ee",
+  "input_chip": "#8f7fb8",
+  "fretboard": "#1a1622",
+  "string": "#a09ab0",
+  "channel_palette": 9,
+  "dark": {
+    "background": "#1a1622"
+  }
+}

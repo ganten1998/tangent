@@ -20,7 +20,7 @@
 //! The pitch wheel is here (`Dx7::set_bend`): two semitones either way, the
 //! range the Analog and the sampler ship with, every operator moved by the
 //! same ratio so a bent note is the patch at another pitch and not another
-//! patch, and glided rather than stepped (`BEND_GLIDE_SECS`). The range is
+//! patch, and glided rather than stepped (`units::wheel`). The range is
 //! the house's and not a per-patch setting, because on the hardware it is a
 //! function setting of the instrument and not part of a voice.
 //!
@@ -41,6 +41,8 @@
 
 use super::algorithms::{DEST, FEEDBACK_OP, OUT};
 use super::voice::Voice;
+
+use crate::units::wheel::PitchWheel;
 
 /// How many notes can sound at once.
 ///
@@ -109,23 +111,6 @@ const RUN_GRID: usize = 512;
 /// same interval. The DX7 keeps its own range as a function setting of the
 /// instrument rather than in a voice, so no cartridge carries one to honour.
 const BEND_SEMIS: f32 = 2.0;
-
-/// **The wheel's glide: the one-pole time constant, in seconds.**
-///
-/// A wheel arrives as a stream of messages, a millisecond or more apart and
-/// each a small step, and a keyboard that sends seven bits steps by a
-/// hundred and twenty-eighth of the travel. Taken as they come, a sweep is a
-/// staircase of pitches. Five milliseconds is long against the gap between
-/// messages, so the steps fuse into one glide, and short against anything a
-/// hand does with a wheel: a six hertz vibrato on it keeps 98 percent of its
-/// depth.
-const BEND_GLIDE_SECS: f32 = 0.005;
-
-/// **Where the glide lands**: within this many semitones of the wheel (a
-/// hundredth of a cent) it is the wheel, exactly. A one-pole only ever
-/// approaches, and a wheel back at centre has to be centre to the bit, so
-/// the note is the patch at rest again rather than a hair off it forever.
-const BEND_LANDS: f32 = 1.0e-4;
 
 // ── the parts of a voice ────────────────────────────────────────────────────
 
@@ -380,14 +365,13 @@ pub struct Dx7 {
     /// call or the all-notes-off that ended the last run, to the note that
     /// wakes the next.
     still: bool,
-    /// **Where the wheel is, in semitones** (`set_bend`), and where the
-    /// glide toward it has reached: the pitch every operator of every note
-    /// is moved by. Both zero until a wheel moves, and back at zero to the
-    /// bit once it is home (`BEND_LANDS`).
-    bend_to: f32,
-    bend_at: f32,
-    /// The glide's one-pole step per frame (`BEND_GLIDE_SECS`).
-    bend_coef: f32,
+    /// **The pitch wheel** (`set_bend`), over [`BEND_SEMIS`], gliding a
+    /// frame at a time by the rule the three built-in instruments share:
+    /// what every operator of every note is moved by.
+    bend: PitchWheel,
+    /// **A note played on the last frame of this run.** While none did, the
+    /// wheel is taken at once rather than glided (`PitchWheel::step`).
+    sounded: bool,
     feedback_gain: f32,
     feedback_op: usize,
 }
@@ -408,13 +392,11 @@ impl Dx7 {
             lfo_rng: 0x1234_5678,
             run_at: 0,
             still: true,
-            bend_to: 0.0,
-            bend_at: 0.0,
-            bend_coef: 0.0,
+            bend: PitchWheel::new(sample_rate.max(8_000.0)),
+            sounded: false,
             feedback_gain: 0.0,
             feedback_op: 5,
         };
-        d.bend_coef = 1.0 - (-1.0 / (BEND_GLIDE_SECS * d.sample_rate)).exp();
         d.set_voice(Voice::default());
         d
     }
@@ -639,36 +621,22 @@ impl Dx7 {
     /// the sampler are handed it, and [`BEND_SEMIS`] is what full travel
     /// bends.
     ///
-    /// **Glided, not stepped, while the instrument sounds**: the pitch
-    /// follows the wheel through a one-pole (`BEND_GLIDE_SECS`), advanced
-    /// frame by frame in `render` as the LFO is, so a stream of small
-    /// messages is one glide and the same frames render the same however
-    /// the calls fall. **Taken at once while it is still** (no run, see
-    /// `RUN_GRID`): nothing is sounding to hear a step, and a key struck
-    /// with the wheel already up has to start at the bent pitch rather than
-    /// scoop up to it.
+    /// **Glided, not stepped, while the instrument sounds**, advanced frame
+    /// by frame in `render` as the LFO is, and taken at once after a silence
+    /// (`PitchWheel::step`).
     pub fn set_bend(&mut self, amount: f32) {
-        // A wheel that is not a number is a wheel at rest, as the sampler
-        // reads one: a NaN here would be a NaN in every phase.
-        let amount = if amount.is_finite() { amount.clamp(-1.0, 1.0) } else { 0.0 };
-        self.bend_to = amount * BEND_SEMIS;
-        if self.still {
-            self.bend_at = self.bend_to;
-        }
+        self.bend.set(amount);
     }
 
     pub fn all_notes_off(&mut self) {
         self.notes = [Note::SILENT; VOICES];
         self.sounding = 0;
         self.pedal = false;
-        // The wheel goes home with the pedal. The engine calls this where a
-        // lane stops listening (a disarm while it sounds) and on a flush, and
-        // a lane that has stopped listening cannot hear the wheel come back
-        // to centre: kept, the next note on it would sound bent for good.
-        self.bend_to = 0.0;
-        self.bend_at = 0.0;
-        // The run ends where it stands, as the LFO always stopped here.
+        // The run ends where it stands, as the LFO always stopped here. The
+        // wheel stays where it is put (`units::wheel`): a hand holding it up
+        // still does, and the engine says so when a lane stops listening.
         self.still = true;
+        self.sounded = false;
     }
 
     fn next_random(&mut self) -> f32 {
@@ -710,7 +678,8 @@ impl Dx7 {
                 break;
             }
             self.advance_lfo();
-            self.advance_bend();
+            let bend = self.bend.step(BEND_SEMIS, self.sounded);
+            self.sounded = false;
             // Pitch modulation is in semitones, and seven is the most a DX7
             // will bend with the wheel wide open.
             let pitch_lfo = self.lfo_value * pmd * pms * 7.0;
@@ -718,17 +687,18 @@ impl Dx7 {
             // **The wheel rides the LFO's multiplier**, so it reaches every
             // operator of every note by one ratio, carriers and modulators
             // alike, and the bent note is the same patch at another pitch.
-            // At rest it is exactly the instrument it was: `bend_at` is
+            // At rest it is exactly the instrument it was: `bend` is
             // zero, adding zero gives back the same float (or turns a
             // negative zero positive, and two to either zero is one), and
             // it costs no second `powf`.
-            let pitch_mul = 2.0_f32.powf((pitch_lfo + self.bend_at) / 12.0);
+            let pitch_mul = 2.0_f32.powf((pitch_lfo + bend) / 12.0);
 
             let mut sum = 0.0_f32;
             for note in &mut self.notes {
                 if note.eg[0].finished() && note.eg.iter().all(Eg::finished) {
                     continue;
                 }
+                self.sounded = true;
                 // Each operator's output this sample, indexed by operator
                 // number so a destination can read it directly.
                 let mut outs = [0.0_f32; 7];
@@ -783,6 +753,7 @@ impl Dx7 {
             if self.run_at == RUN_GRID {
                 self.run_at = 0;
                 self.still = self.notes.iter().all(Note::through);
+                self.sounded &= !self.still;
             }
         }
 
@@ -800,29 +771,13 @@ impl Dx7 {
         if self.sounding == 0 && !self.still {
             for _ in self.run_at..RUN_GRID {
                 self.advance_lfo();
-                // The glide runs on with the LFO: called whole, these frames
-                // went by inside the loop above and moved it.
-                self.advance_bend();
             }
             self.run_at = 0;
             self.still = true;
+            // The wheel needs no carrying on: the next frame of either road
+            // follows one on which nothing played, and takes it at once.
+            self.sounded = false;
         }
-    }
-
-    /// One frame of the wheel's glide toward where the wheel is
-    /// (`set_bend`), landing on it exactly once within `BEND_LANDS` or once
-    /// a step no longer moves the float.
-    #[inline]
-    fn advance_bend(&mut self) {
-        if self.bend_at == self.bend_to {
-            return;
-        }
-        let next = self.bend_at + self.bend_coef * (self.bend_to - self.bend_at);
-        self.bend_at = if next == self.bend_at || (self.bend_to - next).abs() <= BEND_LANDS {
-            self.bend_to
-        } else {
-            next
-        };
     }
 
     fn advance_lfo(&mut self) {
@@ -2403,10 +2358,10 @@ mod tests {
     /// The glide moves frame by frame inside the render, so where the calls
     /// fall must not reach it: not inside a sweep, not when the wheel is
     /// told on a key's frame, not when it is told in a silence (where it is
-    /// taken at once), and not when the last voice retires mid-glide and
-    /// the run is carried on to its line (`RUN_GRID`), where the glide has
-    /// to run on with the LFO or the next phrase after the silence starts
-    /// at another pitch.
+    /// taken at once), and not when the last voice retires mid-glide, called
+    /// whole or with the run carried on to its line (`RUN_GRID`): the glide
+    /// is over there on either road, and the next phrase starts where the
+    /// wheel stands.
     ///
     /// Two scripts: the three phrases with the wheel swept, parked, told in
     /// the silences and on a strike, on every voice of both LFO sets; and a
@@ -2417,11 +2372,11 @@ mod tests {
     /// calls: the same to the bit. And the wheel is heard: every render
     /// differs from the same script without it.
     ///
-    /// Revert check performed: the glide left out of the carry to the
-    /// run's line failed on the sine let go mid-glide at five of the seven
-    /// cuts (from frame 30001, the second note, up to -0.4 dB re peak) and
-    /// on two factory voices from frame 117014, the third phrase; put back,
-    /// it passes.
+    /// Revert check, run: the glide stepped whether or not anything sounded,
+    /// so that a silence froze it part way, failed on the sine let go
+    /// mid-glide at five of the seven cuts (from frame 30001, the second
+    /// note, up to -0.4 dB re peak) and on two factory voices from the
+    /// second phrase or the third.
     #[test]
     fn a_bend_renders_the_same_called_whole_or_cut_anywhere() {
         let (phrases, wakes, frames) = three_phrases();

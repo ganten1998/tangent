@@ -14,15 +14,31 @@
 //!   cargo run --release -- pin          one FNV per first-strike render, so a
 //!                                       change meant for restrikes can PROVE it
 //!                                       left a first strike alone
+//!   cargo run --release -- presets [dir]  every factory preset and every sound
+//!                                       as it ships to a WAV on a part made for
+//!                                       it, with loudness, tone, decay, throb
+//!                                       and how far each is from its nearest
+//!   cargo run --release -- touch        what each does struck soft, even, hard
+//!   cargo run --release -- <patch> knobs      what each knob of a sound does
+//!   cargo run --release -- <patch> try "Mute=0.8,Tone=0.9" ...
+//!                                       settings, against the sound as it ships
 
 // Relative to THIS FILE, which is how `#[path]` resolves: the bench lives
 // in tools/keysrig and reaches over to the one true copy of the DSP.
 #[path = "../../../tangent/src/keys/mod.rs"]
 mod keys;
+/// The phrases a preset is played with and the numbers it is read for, and
+/// the loudness meter they lean on: the same two files the app's tests use.
+#[path = "../../../tangent/src/audition.rs"]
+mod audition;
+#[path = "../../../tangent/src/loudness.rs"]
+#[allow(dead_code)]
+mod loudness;
 mod analyze;
 mod wav;
 
 mod dx7;
+mod units;
 
 use keys::{Keys, Patch};
 
@@ -205,6 +221,167 @@ fn render(patch: Patch, score: &Score) -> (Vec<f32>, std::time::Duration) {
         frame += BLOCK;
     }
     (out, t0.elapsed())
+}
+
+// ── the factory presets, auditioned ─────────────────────────────────────────
+
+/// A phrase through `patch` with its knobs at `knobs`, interleaved stereo.
+fn play(patch: Patch, knobs: &[f32; keys::MAX_PARAMS], score: &audition::Score) -> Vec<f32> {
+    let mut synth = Keys::new(RATE);
+    synth.set_patch(patch);
+    for (i, v) in knobs.iter().enumerate() {
+        synth.set_param(i, *v);
+    }
+    score.render(|events, block| {
+        for (_, ev) in events {
+            match *ev {
+                audition::Ev::On(p, v) => synth.note_on(p, f32::from(v) / 127.0),
+                audition::Ev::Off(p) => synth.note_off(p),
+                audition::Ev::Pedal(d) => synth.set_pedal(d),
+            }
+        }
+        synth.render(block, BLOCK, 2);
+    })
+}
+
+/// The part every preset of a sound is compared on.
+fn common(patch: Patch) -> audition::Phrase {
+    let slot = Patch::ALL.iter().position(|p| *p == patch).unwrap_or(0);
+    audition::KEYS_COMMON[slot]
+}
+
+/// The columns [`read`] prints.
+const COLUMNS: &str = "  LUFS   peak  centre  >2k   attack   1 s   throb  apart";
+
+/// One setting's numbers: the phrase's loudness, peak, centroid and top; a
+/// held C4's attack, fall over a second and throb; and how far the phrase is
+/// from `beside`, the sound as it ships.
+fn read(patch: Patch, knobs: &[f32; keys::MAX_PARAMS], out: &[f32], beside: &audition::Picture) -> String {
+    let m = audition::mono(out);
+    let c4 = play(patch, knobs, &audition::held(60, 90, 3.0));
+    let left: Vec<f32> = c4.chunks_exact(2).map(|f| f[0]).collect();
+    let c = audition::mono(&c4);
+    format!(
+        "{:6.1} {:6.1} {:7.0} {:5.1} {:6.0} ms {:5.1} {:7.1} {:6.1}",
+        audition::loudness(out),
+        audition::db(audition::peak(out)),
+        audition::centroid(&m),
+        audition::top_share(&m),
+        audition::attack_ms(&c),
+        audition::fall_db(&c, 1.0),
+        audition::throb_db(&left),
+        audition::apart_db(&audition::picture(out), beside),
+    )
+}
+
+/// **What each knob of a sound does**, on the sound's own part: one knob
+/// moved at a time, the rest as they ship. What a preset is voiced from.
+fn knobs(patch: Patch) {
+    let score = common(patch).score();
+    let home = patch.defaults();
+    let ships = play(patch, &home, &score);
+    let base = audition::picture(&ships);
+    println!("{:<22} {COLUMNS}", format!("{patch:?}"));
+    println!("{:<22} {}", "as it ships", read(patch, &home, &ships, &base));
+    for (i, spec) in patch.params().iter().enumerate() {
+        for v in [0.0_f32, 0.25, 0.75, 1.0] {
+            let mut k = home;
+            k[i] = v;
+            let out = play(patch, &k, &score);
+            println!("{:<22} {}", format!("{} {v:.2}", spec.name), read(patch, &k, &out, &base));
+        }
+    }
+}
+
+/// Settings tried by hand, on the sound's common part: each argument one of
+/// them, `Voicing=0.2,Bark=1`, the knobs by the panel's names.
+fn tries(patch: Patch, settings: &[String]) {
+    let score = common(patch).score();
+    let home = patch.defaults();
+    let ships = play(patch, &home, &score);
+    let base = audition::picture(&ships);
+    println!("{COLUMNS}   (touch: C3 at 45, 85, 118: centre, growl)");
+    println!("{}   {}  as it ships", read(patch, &home, &ships, &base), touch(patch, &home));
+    for setting in settings {
+        let mut k = home;
+        for (name, v) in setting.split(',').filter_map(|p| p.split_once('=')) {
+            let i = patch.params().iter().position(|s| s.name.eq_ignore_ascii_case(name.trim()));
+            match (i, v.trim().parse::<f32>()) {
+                (Some(i), Ok(v)) => k[i] = v,
+                _ => panic!("{patch:?} has no knob {name}, or {v} is no number"),
+            }
+        }
+        let out = play(patch, &k, &score);
+        println!("{}   {}  {setting}", read(patch, &k, &out, &base), touch(patch, &k));
+    }
+}
+
+/// **What the touch does to a setting**: a C3 struck softly, evenly and
+/// hard, each one's centroid, and its harmonics against its fundamental. A
+/// line that says a sound barks when it is leaned on is about these.
+fn touch(patch: Patch, knobs: &[f32; keys::MAX_PARAMS]) -> String {
+    let c3 = 130.813;
+    [45u8, 85, 118]
+        .iter()
+        .map(|&v| {
+            let m = audition::mono(&play(patch, knobs, &audition::held(48, v, 0.8)));
+            format!("{:6.0} {:6.1}  ", audition::centroid(&m), audition::growl_db(&m, c3))
+        })
+        .collect()
+}
+
+/// **Every factory preset, auditioned.** Under each sound, the sound as it
+/// ships and then its presets, all on the sound's common part, with each
+/// preset's least distance from another of the same sound; and each preset on
+/// its own part, written to `dir` as a 16-bit WAV under its name.
+fn presets(dir: &str) {
+    let _ = std::fs::create_dir_all(dir);
+    println!("{:<20} {COLUMNS}  nearest           own part: LUFS   peak", "");
+    for patch in Patch::ALL {
+        let score = common(patch).score();
+        let home = patch.defaults();
+        let ships = play(patch, &home, &score);
+        let base = audition::picture(&ships);
+        println!("{:<20} {}", format!("{patch:?}"), read(patch, &home, &ships, &base));
+        let stem = format!("{dir}/{patch:?}, as it ships.wav");
+        wav::write16(stem, RATE as u32, 2, &ships).expect("write wav");
+        let set: Vec<_> = keys::presets::FACTORY
+            .iter()
+            .filter(|f| f.patch == patch)
+            .map(|f| {
+                let out = play(patch, &f.knobs(), &score);
+                let seen = audition::picture(&out);
+                (f, out, seen)
+            })
+            .collect();
+        for (f, out, seen) in &set {
+            let near = set
+                .iter()
+                .filter(|(g, ..)| g.name != f.name)
+                .map(|(g, _, x)| (audition::apart_db(seen, x), g.name))
+                .min_by(|a, b| a.0.total_cmp(&b.0));
+            let own = play(patch, &f.knobs(), &audition::part(&audition::KEYS_PARTS, f.name).unwrap_or(common(patch)).score());
+            wav::write16(format!("{dir}/{patch:?}, {}.wav", f.name), RATE as u32, 2, &own).expect("write wav");
+            println!(
+                "  {:<18} {}  {:<20} {:6.1} {:6.1}",
+                f.name,
+                read(patch, &f.knobs(), out, &base),
+                near.map_or_else(String::new, |(d, n)| format!("{d:.1} {n}")),
+                audition::loudness(&own),
+                audition::db(audition::peak(&own)),
+            );
+        }
+    }
+}
+
+fn touches() {
+    println!("{:<20} C3 at 45: centre, growl  at 85          at 118", "");
+    for patch in Patch::ALL {
+        println!("{:<20} {}", format!("{patch:?}"), touch(patch, &patch.defaults()));
+        for f in keys::presets::FACTORY.iter().filter(|f| f.patch == patch) {
+            println!("  {:<18} {}", f.name, touch(patch, &f.knobs()));
+        }
+    }
 }
 
 /// One struck string, unison collapsed, held for `secs` — straight off the
@@ -1409,6 +1586,14 @@ fn main() {
             report_pin();
             return;
         }
+        Some("touch") => {
+            touches();
+            return;
+        }
+        Some("presets") => {
+            presets(args.get(2).map_or("presets", String::as_str));
+            return;
+        }
         _ => {}
     }
     let patch = match args.get(1).map(String::as_str) {
@@ -1424,6 +1609,15 @@ fn main() {
         _ => Patch::Piano1,
     };
     let perf = args.get(2).cloned().unwrap_or_else(|| "single".into());
+
+    if perf == "knobs" {
+        knobs(patch);
+        return;
+    }
+    if perf == "try" {
+        tries(patch, args.get(3..).unwrap_or_default());
+        return;
+    }
 
     if perf == "report" {
         report_velocity(patch);

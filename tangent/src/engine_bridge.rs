@@ -138,6 +138,10 @@ pub struct Furnish<'a> {
     pub refused: Vec<String>,
     /// The clips and frozen files that could not be read, each a sentence.
     pub unread: Vec<String>,
+    /// The clips' Tangent Melody edits, as the desk is playing them
+    /// (`MelodyHost::songbook`). `None` works them out here, from the app and
+    /// the files, so no road can build an engine that forgets them.
+    pub melody: Option<crate::melody_host::Songbook>,
 }
 
 /// **An offline engine and the bridge that furnished it.** The bridge is the
@@ -417,8 +421,11 @@ pub fn full_build_with(
     }
     // ── the clips, at the EXPORT rate - see `export_clip_placement` ──
     if let Some(doc_path) = app.clip_doc() {
+        let book = ctx.melody.take().unwrap_or_else(|| {
+            crate::melody_host::MelodyHost::default().songbook(app, None, &std::collections::HashMap::new(), rate)
+        });
         let (placed, midi_placed, unread) =
-            export_clip_placement(app.arrangement(), &app.frozen_lanes(), rate, |rel| {
+            export_clip_placement(app.arrangement(), &app.frozen_lanes(), rate, &book, |rel| {
                 tangent_ui::arrangement::Arrangement::resolve(&doc_path, rel)
             });
         ctx.unread.extend(unread);
@@ -1660,15 +1667,13 @@ impl Bridge {
                 flags,
                 parent,
                 punch: if live_rule { self.punches.get(row).copied().flatten() } else { None },
-                // The open editor's lane, when it is not a MIDI channel,
-                // hears the app's own notes and no device's: see
-                // `recorder::live_midi_route`.
+                // Which devices reach the row, once `MIDI_OFF` has let it
+                // listen at all. An open editor's lane is let listen whatever
+                // its kind, so a keyboard auditions through an audio track's
+                // instrument while its clip is being edited, and only then
+                // (rule 3 of `recorder::live_midi_off`).
                 midi: if live_rule {
-                    tangent_ui::recorder::live_midi_route(
-                        routes_midi.get(row).copied().unwrap_or(MidiRoute::EVERYTHING),
-                        app.channel_kind(row),
-                        editor == Some(row),
-                    )
+                    routes_midi.get(row).copied().unwrap_or(MidiRoute::EVERYTHING)
                 } else {
                     MidiRoute::EVERYTHING
                 },
@@ -3906,7 +3911,9 @@ mod tests {
         bays: &[SeatBay],
     ) {
         let relabels = app.take_bay_relabels();
-        let rebuild = land(carry_relabels(app, p, Some(e), displaced, &relabels, shelf), displaced);
+        let mut rebuild = land(carry_relabels(app, p, Some(e), displaced, &relabels, shelf), displaced);
+        let settings = app.take_bay_settings();
+        rebuild.extend(crate::board::land_settings(app, p, Some(e), displaced, settings));
         reconcile(e, p, app, displaced, shelf, bays, &rebuild);
     }
 
@@ -4097,6 +4104,96 @@ mod tests {
         host_frame(&mut app, &p, &mut e, &mut displaced, &shelf, &[a, b]);
         assert_eq!(e.save_insert_state_at(at_b.0, at_b.1), Some(dial), "the redo lost the comp's dial");
         assert_eq!(e.save_insert_state_at(at_a.0, at_a.1), Some(eq_live), "the redo lost the EQ's settings");
+        let _ = std::fs::remove_dir_all(shelf.parent().expect("the scratch"));
+    }
+
+    /// **An amp preset puts its settings on every pedal that is playing, and
+    /// one Cmd+Z puts all of them back**, through the app and the engine.
+    ///
+    /// The board goes comp, chorus, comp across two presets and back, with a
+    /// knob turned by hand at each stop, because the displaced shelf keeps
+    /// one state per bay and plugin: the comp that comes back for the second
+    /// undo is not the one that left last. With `land_settings` shelving
+    /// nothing, the first preset's chorus came up at its defaults.
+    #[test]
+    fn an_amp_presets_undo_puts_back_the_settings_of_the_amp_and_every_pedal() {
+        use crate::builtin_fx::AMP_PATH;
+        use tangent_ui::ports::{PresetLoaded, SeatLoaded};
+        let shelf = scratch("board").join("state");
+        let mut s = blank();
+        kind(&mut s, &[0], ChannelKind::Audio);
+        let track = row(&s, 0);
+        let amp = SeatBay::new(track, Rack::Chain(0), 0);
+        let pedal = |n: u8| SeatBay::new(track, Rack::Pedal(n), 0);
+        let bays = [amp, pedal(0), pedal(1)];
+        s.plugins.insert(amp, AMP_PATH.to_owned());
+        s.plugins.insert(pedal(0), COMP_PATH.to_owned());
+        s.plugins.insert(pedal(1), COMP_PATH.to_owned());
+        let mut app = app_with(s);
+        let mut e = Engine::offline(RATE, Timebase::new()).expect("an offline engine");
+        let mut p = Bridge::new();
+        p.sync(&app, &mut e);
+        let at = |sb: SeatBay| p.engine_bay(sb).expect("a bay with a lane");
+        let mut displaced = crate::shelf::DisplacedShelf::new();
+        for (sb, path, knobs) in
+            [(amp, AMP_PATH, [(1, 0.8), (2, 0.3)]), (pedal(0), COMP_PATH, [(0, 0.2), (1, 0.9)]), (pedal(1), COMP_PATH, [(0, 0.6), (1, 0.1)])]
+        {
+            let (rack, bay) = at(sb);
+            e.load_insert_at(rack, bay, Some(Path::new(path)), Some(dialled(path, &knobs).as_slice())).expect("it loads");
+            crate::desktop::push_builtin_faces(&mut app, &e, (sb.seat, rack));
+        }
+        take_handoffs(&mut e);
+        let playing = |e: &Engine| {
+            bays.map(|sb| e.save_insert_state_at(at(sb).0, at(sb).1).and_then(|s| String::from_utf8(s).ok()).unwrap_or_default())
+        };
+        let turn = |app: &mut TangentApp, e: &mut Engine, sb: SeatBay, v: f32| {
+            assert!(e.set_insert_param_at(at(sb).0, at(sb).1, 0, v), "a knob");
+            crate::desktop::push_builtin_faces(app, e, (sb.seat, at(sb).0));
+        };
+        key(&mut app, egui::Key::F24, egui::Modifiers::NONE);
+        key(&mut app, egui::Key::Escape, egui::Modifiers::NONE);
+        app.commit_undo_moment();
+        let _ = (app.take_bay_relabels(), app.take_bay_settings());
+
+        let preset = |volume: f64, second: &str, knob: (&str, f64)| {
+            let whole = |path: &str, set: (&str, f64)| {
+                crate::builtin_fx::preset_values(path, &[(set.0.to_owned(), set.1)]).expect("a built-in")
+            };
+            let seat = |path: &str, set: (&str, f64)| SeatLoaded { path: path.to_owned(), on: true, values: whole(path, set), extra: Vec::new() };
+            let mut board = vec![SeatLoaded::default(); tangent_ui::recorder::AMP_PEDALS];
+            board[0] = seat(COMP_PATH, ("threshold", 0.5));
+            board[1] = seat(second, knob);
+            PresetLoaded { unit: AMP_PATH.to_owned(), values: whole(AMP_PATH, ("volume", volume)), board: Some(board), ..Default::default() }
+        };
+        app.open_bay_face(amp);
+        let mut stops = vec![playing(&e)];
+        let seats = [(0.4, CHORUS_PATH, ("rate", 0.9)), (0.6, COMP_PATH, ("ratio", 0.75))];
+        for (volume, second, knob) in seats {
+            app.set_preset_loaded(preset(volume, second, knob));
+            key(&mut app, egui::Key::F24, egui::Modifiers::NONE);
+            host_frame(&mut app, &p, &mut e, &mut displaced, &shelf, &bays);
+            assert_eq!(app.plugin(pedal(1)), Some(second), "fixture: the preset did not stand its pedal");
+            let (spec, now) = e.builtin_insert_at(at(amp).0, at(amp).1).expect("the amp");
+            assert_eq!(now[spec.params.iter().position(|q| q.symbol == "volume").expect("volume")], volume as f32);
+            let (spec, now) = e.builtin_insert_at(at(pedal(1)).0, at(pedal(1)).1).expect("the pedal");
+            assert_eq!(now[spec.params.iter().position(|q| q.symbol == knob.0).expect("a knob")], knob.1 as f32);
+            // A hand on it afterwards.
+            turn(&mut app, &mut e, pedal(1), 0.35);
+            turn(&mut app, &mut e, amp, 1.0);
+            stops.push(playing(&e));
+        }
+        // The harness pushes no face for a plugin it seats, as the host has
+        // pushed none yet when a second Cmd+Z follows the first at once.
+        for back in [1, 0] {
+            key(&mut app, egui::Key::Z, egui::Modifiers::COMMAND);
+            host_frame(&mut app, &p, &mut e, &mut displaced, &shelf, &bays);
+            assert_eq!(playing(&e), stops[back], "the undo did not come back to stop {back}");
+        }
+        for on in [1, 2] {
+            key(&mut app, egui::Key::Z, egui::Modifiers::COMMAND | egui::Modifiers::SHIFT);
+            host_frame(&mut app, &p, &mut e, &mut displaced, &shelf, &bays);
+            assert_eq!(playing(&e), stops[on], "the redo did not come forward to stop {on}");
+        }
         let _ = std::fs::remove_dir_all(shelf.parent().expect("the scratch"));
     }
 
@@ -4833,7 +4930,7 @@ mod tests {
         let mut b = Bridge::new();
         b.sync(&app, &mut e);
         let doc_path = app.clip_doc().expect("the clips' document");
-        let (placed, midi, _) = export_clip_placement(app.arrangement(), &app.frozen_lanes(), RATE, |rel| {
+        let (placed, midi, _) = export_clip_placement(app.arrangement(), &app.frozen_lanes(), RATE, &Default::default(), |rel| {
             Arrangement::resolve(&doc_path, rel)
         });
         e.set_clips_slotted(b.slot_clips(placed));
@@ -5019,7 +5116,7 @@ mod tests {
             let mut b = Bridge::new();
             b.sync(&app, &mut e);
             let doc_path = app.clip_doc().expect("the clips' document");
-            let (placed, midi, _) = export_clip_placement(app.arrangement(), &app.frozen_lanes(), RATE, |rel| {
+            let (placed, midi, _) = export_clip_placement(app.arrangement(), &app.frozen_lanes(), RATE, &Default::default(), |rel| {
                 Arrangement::resolve(&doc_path, rel)
             });
             e.set_clips_slotted(b.slot_clips(placed));
@@ -5072,6 +5169,11 @@ mod tests {
     /// sound ("an audio channel just doesn't sound them"), which an export
     /// sounded all along.
     fn instrument_on_an_audio_track(unit: &str, tag: &str, edit: impl FnOnce(&mut Settings)) -> (PathBuf, TangentApp) {
+        audio_track_holding(unit, tag, true, edit)
+    }
+
+    /// [`instrument_on_an_audio_track`], its MIDI clip there or not.
+    fn audio_track_holding(unit: &str, tag: &str, clip: bool, edit: impl FnOnce(&mut Settings)) -> (PathBuf, TangentApp) {
         let mut s = blank();
         kind(&mut s, &[0], ChannelKind::Audio);
         bay(&mut s, 0, 0, unit);
@@ -5080,11 +5182,42 @@ mod tests {
         s.rows[0].keys.patch = 2;
         edit(&mut s);
         let mut doc = Arrangement::default();
-        doc.add_clip(midi(0, &[(0.0, 60), (0.4, 64), (0.8, 67)]));
+        if clip {
+            doc.add_clip(midi(0, &[(0.0, 60), (0.4, 64), (0.8, 67)]));
+        }
         let c = Corpus { name: "audio-track-instrument", settings: s, doc, live: vec![], kits: vec![], freeze: vec![] };
         let dir = scratch(tag);
         let app = open(&c, &dir);
         (dir, app)
+    }
+
+    /// **A muted audio track that plays a part is named as a loss**, as a
+    /// muted MIDI track is: one holding an instrument and a MIDI clip, with
+    /// no input open on it. Not one whose clip has no instrument to sound
+    /// through, nor one whose instrument has no clip, nor one that is heard.
+    /// A hosted plugin counts when the engine says it is an instrument.
+    ///
+    /// Revert check, run: the audio arm of `desktop::muted_sources` asking
+    /// its input alone failed "the DX7 and a clip", `left: []`.
+    #[test]
+    fn a_muted_audio_track_that_plays_a_part_is_named_as_a_loss() {
+        use crate::desktop::muted_sources;
+        use tangent_ui::recorder::Strip;
+        let eq = EQ_PATH;
+        let lost = |tag: &str, unit: &str, hosted: bool, inputs: &[String], clip: bool, mute: bool| {
+            let (dir, app) = audio_track_holding(unit, tag, clip, |s| s.rows[0].mute = mute);
+            let out = muted_sources(&app, inputs, &|_| hosted);
+            let _ = std::fs::remove_dir_all(&dir);
+            out
+        };
+        let row = vec![Strip::Channel(0)];
+        assert_eq!(lost("loss-dx7", tangent_ui::dialogs::BUILTIN_PATH, false, &[], true, true), row, "the DX7 and a clip");
+        assert_eq!(lost("loss-analog", crate::builtin_fx::ANALOG_PATH, false, &[], true, true), row, "the Analog and a clip");
+        assert_eq!(lost("loss-hosted", eq, true, &[], true, true), row, "a hosted instrument and a clip");
+        assert_eq!(lost("loss-effect", eq, false, &[], true, true), vec![], "a clip with only an effect to sound through");
+        assert_eq!(lost("loss-empty", tangent_ui::dialogs::BUILTIN_PATH, false, &[], false, true), vec![], "an instrument with no clip");
+        assert_eq!(lost("loss-heard", tangent_ui::dialogs::BUILTIN_PATH, false, &[], true, false), vec![], "a track that is heard");
+        assert_eq!(lost("loss-input", eq, false, &["In 1".to_owned()], false, true), row, "an open input, as before");
     }
 
     /// **The live engine for `app`, as the host drives it**: the bridge's
@@ -5099,7 +5232,7 @@ mod tests {
             e.set_builtin_voice(slot, factory_voice(app, row));
         }
         let doc_path = app.clip_doc().expect("the clips' document");
-        let (placed, midi, unread) = export_clip_placement(app.arrangement(), &app.frozen_lanes(), RATE, |rel| {
+        let (placed, midi, unread) = export_clip_placement(app.arrangement(), &app.frozen_lanes(), RATE, &Default::default(), |rel| {
             Arrangement::resolve(&doc_path, rel)
         });
         assert!(unread.is_empty(), "the live engine could not read {unread:?}");
@@ -5290,19 +5423,18 @@ mod tests {
     /// `recorder::tests::an_editor_on_an_audio_track_auditions_through_its_instrument`).
     /// For the DX7 and for Keys in an audio track's first bay, beside an
     /// armed MIDI track holding a DX7, with the editor open on the audio
-    /// track's clip: a device's note sounds nowhere (rule 1 keeps the
-    /// keyboard off the audio track, rule 3 shuts the armed one), and the
+    /// track's clip: a device's note (the keyboard, ruled 2026-12-21) and the
     /// app's own note, what the editor's audition sends (`Engine::send_midi`,
-    /// as the desktop's `RecorderRequest::Audition` does), sounds on the
-    /// audio track and not on the armed one. With no editor open the same
-    /// audition reaches the armed MIDI track and not the audio one, as it
-    /// always has.
+    /// as the desktop's `RecorderRequest::Audition` does), each sound on the
+    /// audio track and not on the armed one, which rule 3 shuts. With no
+    /// editor open both reach the armed MIDI track and neither the audio one,
+    /// as they always have.
     ///
     /// Revert checks, performed: with rule 3 answering to rule 1 again, and
-    /// separately on the bridge as it was, the audition peaked at 0 on the
-    /// audio track; with the editor's audio lane given back its compiled
-    /// route (`live_midi_route` passing it through), the device's note
-    /// played the audio track's DX7 at 0.16.
+    /// separately on the bridge as it was before 2026-11-11, the audition
+    /// peaked at 0 on the audio track; with the lane under the editor given a
+    /// route that admits no device (as it was until 2026-12-21), the
+    /// keyboard's note peaked at 0 there.
     #[test]
     fn an_audition_in_an_editor_on_an_audio_track_sounds_through_its_instrument() {
         use tangent_ui::recorder::AUDITION_VELOCITY;
@@ -5320,24 +5452,33 @@ mod tests {
             let (audio, armed) = (b.lane(0).expect("row 0's lane").slot, b.lane(1).expect("row 1's lane").slot);
             let mut hw = e.take_hw_midi().expect("the hardware ring");
             device_note(&mut hw, true, 60);
-            let ([on_audio, on_armed], master) = hear(&mut e, [audio, armed], 24);
-            assert_eq!(
-                (on_audio, on_armed, master),
-                (0.0, 0.0, 0.0),
-                "{unit}: a device's note sounded with the editor on the audio track"
-            );
+            let ([on_audio, on_armed], _) = hear(&mut e, [audio, armed], 24);
+            assert!(on_audio > 0.01, "{unit}: the keyboard did not play the audio track the editor is open on ({on_audio})");
+            assert_eq!(on_armed, 0.0, "{unit}: the keyboard reached the armed MIDI track past the open editor");
+            // Let go and left to die away, so what sounds next is the
+            // audition's alone.
             device_note(&mut hw, false, 60);
+            let _ = hear(&mut e, [audio, armed], 600);
+            let ([rest, _], _) = hear(&mut e, [audio, armed], 1);
+            assert!(rest < 0.001, "fixture: {unit}'s keyboard note is still sounding ({rest})");
             e.send_midi(0, &[0x90, 64, AUDITION_VELOCITY]);
             let ([on_audio, on_armed], _) = hear(&mut e, [audio, armed], 24);
             assert!(on_audio > 0.01, "{unit}: the editor's audition did not sound through the audio track's instrument ({on_audio})");
             assert_eq!(on_armed, 0.0, "{unit}: the editor's audition reached the armed MIDI track too");
             let _ = std::fs::remove_dir_all(&dir);
 
-            // No editor: the armed MIDI track hears the audition, the audio
-            // track does not.
+            // No editor: the armed MIDI track hears the audition and the
+            // keyboard, the audio track neither, armed or not
+            // (`the_keyboard_does_not_play_an_audio_track_that_holds_an_instrument`).
             let (dir, app) = instrument_on_an_audio_track(unit, &format!("audition-closed-{i}"), beside);
             let (mut e, b) = live_with_clips(&app);
             let (audio, armed) = (b.lane(0).expect("row 0's lane").slot, b.lane(1).expect("row 1's lane").slot);
+            let mut hw = e.take_hw_midi().expect("the hardware ring");
+            device_note(&mut hw, true, 60);
+            let ([on_audio, on_armed], _) = hear(&mut e, [audio, armed], 24);
+            assert_eq!(on_audio, 0.0, "{unit}: the keyboard played an audio track with no editor open");
+            assert!(on_armed > 0.01, "{unit}: the keyboard did not play the armed MIDI track ({on_armed})");
+            device_note(&mut hw, false, 60);
             e.send_midi(0, &[0x90, 64, AUDITION_VELOCITY]);
             let ([on_audio, on_armed], _) = hear(&mut e, [audio, armed], 24);
             assert_eq!(on_audio, 0.0, "{unit}: an audition with no editor open sounded on the audio track");

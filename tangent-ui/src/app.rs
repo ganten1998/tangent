@@ -41,6 +41,9 @@ use std::collections::{HashMap, HashSet};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
+#[path = "app_board.rs"]
+mod board;
+
 /// **The velocity a note is written at**, and the one a double-click on a
 /// velocity head puts it back to.
 ///
@@ -118,6 +121,8 @@ const GEOMETRY_SAVE_DELAY: Duration = Duration::from_millis(700);
 /// **The drumpad's window**, by the name the detached helper knows it under
 /// (`detached::surface_id` makes the surface id from it).
 const DRUMPAD_WINDOW: &str = "drumpad";
+/// And the MIDI editor's.
+const MIDI_EDITOR_WINDOW: &str = "midi-editor";
 /// How long a keytoggle SELECTION click is guaranteed to sound.
 ///
 /// Selecting a note is a click, and a click is short — shorter than any
@@ -678,6 +683,10 @@ pub struct TangentApp {
     /// against a host name, and captured once at construction so a frame
     /// cannot be half-drawn under one set of rules and half under another.
     caps: Caps,
+    /// **Whether the host gives child windows at all**, as it said when the
+    /// app was made. Reader mode takes `caps.child_windows` for as long as it
+    /// is on, and this is what it gives back.
+    host_child_windows: bool,
     /// Which lanes have their automation row open, and which parameter each
     /// is showing.
     ///
@@ -1153,8 +1162,42 @@ pub struct TangentApp {
     media_drag: Option<usize>,
     /// The MIDI editor popup, while one is open.
     midi_edit: Option<MidiEdit>,
-    /// Where it drew last frame, for the input to hit against.
+    /// Where it drew last frame, for the input to hit against. The CANVAS
+    /// panel's alone, as `drumpad_rect` is the drumpad's.
     midi_edit_rect: Option<Rect>,
+    /// **Whether the MIDI editor is in a window of its own THIS frame**, on
+    /// the drumpad's terms (`drumpad_windowed`): decided once, before either
+    /// surface draws or reads anything (`settle_midi_editor_surface`).
+    midi_edit_windowed: bool,
+    /// Whether a window is allowed this frame; the WIN chip is drawn only
+    /// while it is.
+    midi_edit_window_allowed: bool,
+    /// **The editor's home is a window it may not have right now, and the
+    /// canvas is not showing the timeline it would hang over.** It is open
+    /// and drawn nowhere until one of the two changes, and until then it
+    /// owns nothing: see `settle_midi_editor_surface`.
+    midi_edit_waiting: bool,
+    /// Which surface it stood on last frame: `Some(true)` its window,
+    /// `Some(false)` the canvas, `None` closed.
+    midi_edit_was_windowed: Option<bool>,
+    /// Where the window's body drew last frame, in the window's own points.
+    midi_edit_window_rect: Option<Rect>,
+    /// The window's own click pair, as `drumpad_click_anchor` is.
+    midi_edit_click_anchor: Option<(f64, Pos2)>,
+    /// Bring the window to the front on its next pass: a clip was
+    /// double-clicked in the main window while it stood behind.
+    midi_edit_raise: bool,
+    /// The clip as the window's last pass left it (`me_clip_mark`): which
+    /// one, where it starts, and its notes as one number while any are
+    /// selected. The timeline is live beside the window, so the clip can be
+    /// moved there and its notes split or glued, and the view and the
+    /// selection are measured against both.
+    midi_edit_seen: Option<(u64, f64, Option<u64>)>,
+    /// **The quantize window was raised from the MIDI editor**, so it works
+    /// on notes. While the editor covers the timeline that is the only place
+    /// it can be raised from; with the editor in a window of its own the
+    /// timeline's Q means the timeline's audio.
+    quantize_notes: bool,
     /// The drumpad popup is showing, floating over whichever view is open.
     /// Session state, like the mixer: a popup that reopened itself every
     /// launch would be a surprise.
@@ -1289,6 +1332,16 @@ pub struct TangentApp {
     /// like `relabels_since_moment`, for the commit that keeps them in
     /// `Moment::rows_closed`. Filled by `close_auto_rows`.
     rows_closed_since_moment: ClosedRows,
+    /// **Settings waiting for the HOST** (`take_bay_settings`): what an amp
+    /// preset, its undo or its redo turns, by the bay.
+    bay_settings: Vec<crate::ports::BaySettings>,
+    /// The same since the standing moment, before and after, for the commit
+    /// that keeps them in `Moment::settings`.
+    settings_since_moment: Option<board::SettingsMove>,
+    /// The settings of a plugin on its way into a bay, until the host's push
+    /// of its face says where it stands: a second undo pressed before then
+    /// reads them here (`settings_now`).
+    settings_coming: HashMap<crate::desk_id::SeatBay, crate::ports::BaySettings>,
     /// The marquee'd SET of clips, beside the single selection — the
     /// right-drag band fills it, Delete empties it with the clips.
     arr_multi: Vec<u64>,
@@ -1497,6 +1550,11 @@ pub struct TangentApp {
     /// Per-clip pictures the host pushed after decoding: the PLAYED span's
     /// wave and the file's length in seconds, by clip id.
     clip_infos: HashMap<u64, crate::ports::ClipInfo>,
+    /// What the host heard in each clip a Melody reaches, by clip id. Never
+    /// saved: the document holds the edits, and the notes are heard again.
+    melody_heard: HashMap<u64, crate::melody::Heard>,
+    /// The Melody window: `app_melody.rs`.
+    melody_ui: app_melody::MelodyUi,
     /// **Where the quantize window's detector says the attacks are, and
     /// where they would land** - per clip, source-relative seconds, pushed
     /// by the host while that window is open and empty the rest of the
@@ -2188,6 +2246,22 @@ pub struct TangentApp {
     /// See [`PedalStack`] for the invariant that makes a second dialog slot
     /// safe in an app that writes the first one in seventy places.
     pedal_stack: Option<PedalStack>,
+    /// **The plugin faces open beside the one being worked in**, each in a
+    /// window of its own, oldest first. See [`ParkedFace`].
+    parked_faces: Vec<ParkedFace>,
+    /// Whether faces may have windows of their own this frame
+    /// (`detached::allowed`). Where they may not there is one face at a time,
+    /// in the dialog slot, as there always was, and the parked ones wait.
+    face_windows_allowed: bool,
+    /// Which window each open face is in: its bay, the window's number and
+    /// its step from the usual place (`dialogs::FaceWindow`).
+    face_windows: Vec<(crate::desk_id::SeatBay, u64, u8)>,
+    /// The next window's number. Never used twice, so a face closed and
+    /// opened again is a new window and not the old one's leftovers.
+    face_window_next: u64,
+    /// The face the dialog slot held when the last frame was done, if its bay
+    /// held a unit. What `settle_parked_faces` reads the slot against.
+    face_in_slot: Option<crate::desk_id::SeatBay>,
     /// **The DX7 patch row this app currently has SOUNDING, and the strip it
     /// is sounding on.** Appended at the END, this struct's law.
     ///
@@ -2239,6 +2313,36 @@ struct PedalStack {
     /// is handed to say the window closed; between frames it is always
     /// `Some`, and the frame tail drops the whole stack when it is not.
     dialog: Option<Dialog>,
+}
+
+/// **A plugin face open beside the one in the dialog slot**, in a window of
+/// its own, with the pedal window that stood over it if it is an amp's.
+///
+/// The slot's one face was the only one there could be: opening a second
+/// closed the first, so two plugins could not be compared or played against
+/// each other. A face is parked when another is opened or something else
+/// takes the slot, and goes back into the slot when it is focused, so
+/// everything that asks "the open face" goes on asking the slot. By the
+/// bay's identity, like the slot's own.
+struct ParkedFace {
+    /// An `InsertFace`; `None` only inside the call that draws it, whose way
+    /// of saying the window closed that is.
+    dialog: Option<Dialog>,
+    stack: Option<PedalStack>,
+}
+
+impl ParkedFace {
+    fn bay(&self) -> Option<crate::desk_id::SeatBay> {
+        match &self.dialog {
+            Some(Dialog::InsertFace { bay, .. }) => Some(*bay),
+            _ => None,
+        }
+    }
+
+    /// Its windows' contents: the face, and the pedal's over it.
+    fn dialogs(&self) -> impl Iterator<Item = &Dialog> {
+        self.dialog.iter().chain(self.stack.iter().filter_map(|st| st.dialog.as_ref()))
+    }
 }
 
 /// Pixels of wheel intent, spent in whole STEPS - the arrange lane
@@ -2797,6 +2901,11 @@ struct Moment {
     /// gesture takes (`ClosedRows::takes`), one opened since the undo
     /// included, and keeps what it shut here, for the next undo to open.
     rows_closed: Option<std::sync::Arc<ClosedRows>>,
+    /// **The settings an amp preset turned to make this moment**, before and
+    /// after. The words name a pedal and whether it is in circuit, never
+    /// where its knobs are, so a preset that only turns knobs is a moment
+    /// with the same words as the one before it: kept for these.
+    settings: Option<std::sync::Arc<board::SettingsMove>>,
 }
 
 impl Moment {
@@ -2940,6 +3049,9 @@ struct TrackCopy {
     input: String,
     inserts: Vec<String>,
     clips: Vec<crate::arrangement::ArrClip>,
+    /// **Its Melody's macros**, which the song keeps by track and not in the
+    /// clips: a paste without them plays the copied clips at other notes.
+    melody: tangent_melody::model::TrackMacros,
     /// **The drum kit, when the track has one**, so the paste makes a full
     /// instance rather than a lane that merely looks like one.
     ///
@@ -3606,6 +3718,16 @@ fn copy_kit_samples(
     for slot in kits.values().flat_map(|k| k.pads.iter()) {
         copy_named_file(&slot.path, src, dst);
     }
+}
+
+/// **Whether a button went down in the MAIN window this frame**, asked of its
+/// own pass: what a panel in a window of its own takes as a press outside.
+///
+/// The desktop delivers a press to the window it landed on and no other. A
+/// context that draws its windows inside itself shares one input between
+/// them, and there the focus is all that says whose press it is.
+fn pressed_in_the_main_window(ctx: &egui::Context) -> bool {
+    ctx.input(|i| i.pointer.any_pressed()) && (!ctx.embed_viewports() || ctx.input(|i| i.focused))
 }
 
 /// **Whether this frame's click closes a pair** against `anchor`, which it
@@ -4574,6 +4696,10 @@ impl TangentApp {
         // dialog a reader cannot see; with `child_windows` off it is drawn
         // inline instead. See `Settings::screen_reader_mode`.
         let mut caps = caps;
+        // Kept before the reader takes it: turning reader mode off gives back
+        // what the HOST allows, which on a host without child windows is
+        // none (`apply_menu_action`).
+        let host_child_windows = caps.child_windows;
         if settings.screen_reader_mode {
             caps.child_windows = false;
         }
@@ -4641,6 +4767,7 @@ impl TangentApp {
             audio_setup: None,
             cameras: None,
             caps,
+            host_child_windows,
             pending_reset: None,
             pending_undo_reset: None,
             scratch_warning: None,
@@ -4736,6 +4863,15 @@ impl TangentApp {
             media_drag: None,
             midi_edit: None,
             midi_edit_rect: None,
+            midi_edit_windowed: false,
+            midi_edit_window_allowed: false,
+            midi_edit_waiting: false,
+            midi_edit_was_windowed: None,
+            midi_edit_window_rect: None,
+            midi_edit_click_anchor: None,
+            midi_edit_raise: false,
+            midi_edit_seen: None,
+            quantize_notes: false,
             drumpad_open: false,
             drumpad_rect: None,
             drumpad_pos: None,
@@ -4777,6 +4913,9 @@ impl TangentApp {
             relabels_since_moment: Vec::new(),
             click_moment: None,
             rows_closed_since_moment: ClosedRows::default(),
+            bay_settings: Vec::new(),
+            settings_since_moment: None,
+            settings_coming: HashMap::new(),
             arr_multi: Vec::new(),
             arr_sel_seen: (None, Vec::new()),
             arr_band: None,
@@ -4821,6 +4960,8 @@ impl TangentApp {
             arr_pending: None,
             arrangement_rect: None,
             clip_infos: HashMap::new(),
+            melody_heard: HashMap::new(),
+            melody_ui: app_melody::MelodyUi::default(),
             clip_marks: HashMap::new(),
             arr_wave_at: None,
             open_insert_on_load: None,
@@ -4979,6 +5120,11 @@ impl TangentApp {
             gesture_until: None,
             inner_size_sends: 0,
             pedal_stack: None,
+            parked_faces: Vec::new(),
+            face_windows_allowed: false,
+            face_windows: Vec::new(),
+            face_window_next: 0,
+            face_in_slot: None,
             patch_audition: None,
         };
         // The panels draw from the rendered labels, so a session that loads
@@ -6068,7 +6214,7 @@ impl TangentApp {
     /// The staff is one of the theory band's cells, so this asks the theory
     /// panel where that cell is rather than working it out again.
     fn staff_note_at(&self, band: Rect, pos: Pos2) -> Option<u8> {
-        let (_, cell) = theory_panel::cells(band, &self.settings.theory_views())
+        let (_, cell) = theory_panel::cells(band, &self.settings.theory_views(), self.settings.theory_frames)
             .into_iter()
             .find(|(v, _)| *v == theory_panel::View::Staff)?;
         // The same shrink the panel applies before handing the cell to the
@@ -8280,6 +8426,7 @@ impl TangentApp {
             fretboard_on: self.settings.show_fretboard,
             theory: self.settings.theory_views(),
             theory_follows_midi: self.settings.theory_follow_midi,
+            theory_frames: self.settings.theory_frames,
             wood: self.settings.fretboard_wood().key(),
             recorder_on: self.settings.show_recorder,
             camera_pane_on: self.settings.show_camera_pane,
@@ -8398,6 +8545,17 @@ impl TangentApp {
         self.menu_state = Some(MenuState::open(ctx, view, at + origin, self.menu_screen()));
     }
 
+    /// [`Self::open_global_menu_at`] from inside a panel's own window, whose
+    /// points start at that window's corner and not the main window's.
+    fn open_global_menu_from_window(&mut self, ctx: &egui::Context, at: Pos2) {
+        let origin = ctx
+            .input(|i| i.viewport().inner_rect)
+            .map_or_else(|| self.surface_frame().0, |r| r.min.to_vec2());
+        let mut view = self.menu_view();
+        view.global_only = true;
+        self.menu_state = Some(MenuState::open(ctx, view, at + origin, self.menu_screen()));
+    }
+
     /// The screen a menu opened at `at` should be clamped to, or `None`
     /// when nothing honest can be said. The host's answer where there is
     /// one; otherwise the size-only box egui names, which `menu::place`
@@ -8413,31 +8571,29 @@ impl TangentApp {
         self.monitor_rect = rect;
     }
 
-    /// **The heart's outline, by theme.** Measured against the fill
-    /// everywhere — see `recorder_panel::heart_border` — except on
-    /// Centennial, where the owner asked for "a dark either gray or black or
-    /// charcoal border around the heart always": the measured pick goes
-    /// white on that theme's reds, and white is the one thing the heart on
-    /// that particular panel must not wear. Charcoal rather than black so it
-    /// reads as an edge on the wave's darkest colours too, and always,
-    /// whichever mode.
+    /// **The heart's outline.** Measured against the fill (see
+    /// `recorder_panel::heart_border`), except on a LIGHT band, where it is
+    /// always charcoal.
     ///
-    /// **And on Sandstone and Celadon, for the same reason.** Both are light
-    /// bands, so `heart_tint` darkens the fill to clear them and the measured
-    /// pick then goes near-white - an outline drawn in almost the band's own
-    /// colour. The owner: "sandstone and celadon have heart border colors
-    /// that are near white, and illegible -- make them dark". The edge only,
-    /// and nothing else about either theme. Overprint (2026-10-08) is the
-    /// fourth light band, a pale pink wash, and takes the same edge for
-    /// the same reason rather than waiting to be photographed.
+    /// The owner met this three times. On the first light desk: "a dark
+    /// either gray or black or charcoal border around the heart always",
+    /// because the measured pick went white on that theme's reds. Then
+    /// "sandstone and celadon have heart border colors that are near white,
+    /// and illegible -- make them dark". It is one fault: on a light band
+    /// `heart_tint` darkens the fill to clear the band, the measured pick
+    /// then goes near-white, and that is an outline in the band's own
+    /// colour. Charcoal rather than black so it reads as an edge on the
+    /// wave's darkest colours too, whichever mode.
+    ///
+    /// **So the band is what is asked, and not the theme's name.** This was
+    /// a list of four names, which every new light theme had to be added to
+    /// by somebody who remembered, and which a user's own light theme was
+    /// never on. A band that takes the dark ink is a light band.
     fn heart_border(&self, fill: egui::Color32) -> egui::Color32 {
-        if matches!(
-            self.settings.theme_name.as_str(),
-            "Centennial" | "Sandstone" | "Celadon" | "Overprint"
-        ) {
-            egui::Color32::from_rgb(0x2b, 0x2b, 0x2e)
-        } else {
+        if recorder_panel::wants_light_ink(recorder_panel::palette(&self.settings).bg) {
             recorder_panel::heart_border(fill)
+        } else {
+            egui::Color32::from_rgb(0x2b, 0x2b, 0x2e)
         }
     }
 
@@ -8830,7 +8986,7 @@ impl TangentApp {
                 // thing they are printed on rather than from a list of subjects
                 // that are mostly about the piano.
                 self.menu_over_staff = theory_rect.is_some_and(|r| {
-                    theory_panel::cells(r, &self.settings.theory_views())
+                    theory_panel::cells(r, &self.settings.theory_views(), self.settings.theory_frames)
                         .into_iter()
                         .any(|(v, cell)| v == theory_panel::View::Staff && cell.contains(pos))
                 });
@@ -9304,6 +9460,7 @@ impl TangentApp {
                     if let Some(hit) = theory_panel::hit_test(
                         r,
                         &self.settings.theory_views(),
+                        self.settings.theory_frames,
                         self.settings.staff_key,
                         pos,
                     ) {
@@ -11501,7 +11658,9 @@ impl TangentApp {
         // A name that has gone - a user theme whose file was deleted, or a
         // document from another machine - falls back to the factory default,
         // which is what every other theme lookup in this app does and is the
-        // one theme that always exists.
+        // one theme that always exists. A theme that used to SHIP has not
+        // gone: `by_name` still answers for those (`theme::retired`), or
+        // every update that changes the menu would repaint somebody's desk.
         if let Some(l) = d.look.as_ref() {
             self.settings.palette_auto = l.palette_auto;
             match crate::theme::by_name(&l.theme) {
@@ -13362,6 +13521,7 @@ impl TangentApp {
                 .filter(|c| c.lane == n)
                 .cloned()
                 .collect(),
+            melody: crate::melody::macros(&crate::melody::doc(&self.arrangement), self.track_id_at(n)),
             // Only when there is one to take. A lane with no pads on it
             // copies `None` and the paste leaves the destination's kit
             // alone, which matters because every lane HAS a kit document
@@ -13510,6 +13670,24 @@ impl TangentApp {
         self.commit_undo_moment();
     }
 
+    /// Give row `into` a copied track's Melody macros, in place of whatever its
+    /// id had written. `false` when they were the same already, or when a newer
+    /// build wrote the song's: those are not written over.
+    fn paste_melody_macros(&mut self, into: usize, macros: &tangent_melody::model::TrackMacros) -> bool {
+        use crate::melody;
+        let entry = self.arrangement.extra.get(melody::KEY);
+        if melody::is_newer(entry, entry.and_then(tangent_melody::model::MelodyDoc::from_value).is_some()) {
+            return false;
+        }
+        let (mut doc, id) = (melody::doc(&self.arrangement), self.track_id_at(into));
+        if melody::macros(&doc, id) == *macros {
+            return false;
+        }
+        doc.tracks.insert(id.to_string(), macros.clone());
+        melody::set_doc(&mut self.arrangement, &doc);
+        true
+    }
+
     fn paste_track_inner(&mut self, into: usize, copy: TrackCopy) {
         // Moves a fact the desk index reads; see `desk_index_dirty`.
         self.desk_index_dirty();
@@ -13573,7 +13751,8 @@ impl TangentApp {
             c.lane = into;
             self.arrangement.add_clip(c);
         }
-        if !copy.clips.is_empty() {
+        let tuned = self.paste_melody_macros(into, &copy.melody);
+        if tuned || !copy.clips.is_empty() {
             self.arr_save_edits();
         }
         // **Its automation, re-laned**, and in place of whatever the lane
@@ -13858,6 +14037,34 @@ impl TangentApp {
         self.retarget_bay_aims(&rekey);
     }
 
+    /// Every open face, wherever it stands, handed through `bay`: the
+    /// slot's, the parked ones, the pedal windows over either, and the record
+    /// of which window each is in.
+    fn reaim_faces(&mut self, bay: impl Fn(crate::desk_id::SeatBay) -> crate::desk_id::SeatBay) {
+        let face = |d: &mut Option<Dialog>| {
+            if let Some(Dialog::InsertFace { bay: at, .. }) = d.as_mut() {
+                *at = bay(*at);
+            }
+        };
+        let stack = |st: &mut Option<PedalStack>| {
+            if let Some(st) = st.as_mut() {
+                st.over = bay(st.over);
+                st.pedal = bay(st.pedal);
+                face(&mut st.dialog);
+            }
+        };
+        face(&mut self.dialog);
+        stack(&mut self.pedal_stack);
+        for p in &mut self.parked_faces {
+            face(&mut p.dialog);
+            stack(&mut p.stack);
+        }
+        for (at, _, _) in &mut self.face_windows {
+            *at = bay(*at);
+        }
+        self.face_in_slot = self.face_in_slot.map(&bay);
+    }
+
     /// **Every bay the session aims at, re-keyed by `rekey`**: the faces,
     /// the picker's landing, a copied effect, the carry, the menus, the
     /// samples on their way, the pedal window. The session's half of a row
@@ -13873,16 +14080,7 @@ impl TangentApp {
         for (sb, _) in &mut self.sampler_load {
             *sb = bay(*sb);
         }
-        if let Some(Dialog::InsertFace { bay: at, .. }) = self.dialog.as_mut() {
-            *at = bay(*at);
-        }
-        if let Some(st) = self.pedal_stack.as_mut() {
-            st.over = bay(st.over);
-            st.pedal = bay(st.pedal);
-            if let Some(Dialog::InsertFace { bay: at, .. }) = st.dialog.as_mut() {
-                *at = bay(*at);
-            }
-        }
+        self.reaim_faces(bay);
         let keys = |m: &mut HashMap<crate::desk_id::SeatBay, crate::ports::BuiltinFace>| {
             *m = std::mem::take(m).into_iter().map(|(sb, f)| (bay(sb), f)).collect();
         };
@@ -14008,6 +14206,9 @@ impl TangentApp {
         // back), and a window that vanishes when you edit the desk is a
         // thing a person can see and understand.
         self.pedal_stack = None;
+        for p in &mut self.parked_faces {
+            p.stack = None;
+        }
         // **An open key picker is drawn again from the desk as it stands**:
         // it is a plugin window, so the desk changes under it, and its list
         // labels each source by the row it stands on. Its bay and its
@@ -15088,6 +15289,12 @@ fn matches_stock(d: &crate::arrangement::DeskSnap, shipped: &[(usize, &str)]) ->
     /// into another, as copied automation nodes do - with no source: its
     /// paste asks the host for no states (`TrackCopy::from_id`).
     fn forget_document_tracks(&mut self) {
+        // The MIDI editor names its clip by id, in a window of its own or on
+        // the canvas, and the next document mints the same ids. The last
+        // document's part goes with the last document.
+        if self.midi_edit.is_some() {
+            self.close_midi_editor();
+        }
         self.selected_channel = None;
         self.selected_tracks.clear();
         self.sel_anchor = None;
@@ -15114,6 +15321,7 @@ fn matches_stock(d: &crate::arrangement::DeskSnap, shipped: &[(usize, &str)]) ->
         if matches!(self.dialog, Some(Dialog::InsertFace { .. } | Dialog::InsertKeySource { .. })) {
             self.dialog = None;
         }
+        self.parked_faces.clear();
     }
 
     /// **On open, a lone base node and its control are made to agree.**
@@ -15466,6 +15674,38 @@ fn matches_stock(d: &crate::arrangement::DeskSnap, shipped: &[(usize, &str)]) ->
     /// nothing to say and the app has nothing showing.
     pub fn has_clip_marks(&self) -> bool {
         !self.clip_marks.is_empty()
+    }
+
+    /// **Every clip a live Melody reaches**, with its track: what
+    /// the host listens to and renders. See [`crate::melody::reached`].
+    pub fn melody_reached(&self) -> Vec<(&crate::arrangement::ArrClip, crate::desk_id::TrackId)> {
+        crate::melody::reached(&self.arrangement, self.plugins(), self.bypass(), |lane| self.track_at(lane))
+    }
+
+    /// **What one clip sounds like now**, over what the host heard in it: the
+    /// plan the host renders and the window draws. `drifts` is the caller's to
+    /// keep, one per clip: see [`crate::melody::plan`].
+    pub fn melody_plan(
+        &self,
+        drifts: &mut tangent_melody::plan::Drifts,
+        clip: &crate::arrangement::ArrClip,
+        track: crate::desk_id::TrackId,
+        analysis: &tangent_melody::analysis::Analysis,
+    ) -> tangent_melody::plan::Plan {
+        let macros = crate::melody::macros(&crate::melody::doc(&self.arrangement), track);
+        crate::melody::plan(drifts, clip, analysis, Some(&macros), &self.live_tempo_map(), &self.live_meter_map())
+    }
+
+    /// What the host heard in each clip a Melody reaches. The whole set, so a
+    /// clip that has left it is forgotten.
+    pub fn set_melody_heard(&mut self, heard: HashMap<u64, crate::melody::Heard>) {
+        self.melody_heard = heard;
+    }
+
+    /// What the host heard in one clip, `None` for a clip it has not been
+    /// asked about.
+    pub fn melody_heard(&self, clip: u64) -> Option<&crate::melody::Heard> {
+        self.melody_heard.get(&clip)
     }
 
     /// The pictures the host made of each clip after decoding: the played
@@ -18838,6 +19078,7 @@ fn matches_stock(d: &crate::arrangement::DeskSnap, shipped: &[(usize, &str)]) ->
             // Attached where a moment is KEPT - see `undo_commit_moment`.
             relabels: None,
             rows_closed: None,
+            settings: None,
         }
     }
 
@@ -18976,10 +19217,12 @@ fn matches_stock(d: &crate::arrangement::DeskSnap, shipped: &[(usize, &str)]) ->
     fn undo_commit_moment(&mut self, mut state: Moment) {
         #[cfg(test)]
         self.cap_sentinel(&state);
-        if self
-            .history
-            .get(self.hist_at)
-            .is_some_and(|top| top.same_text(&state))
+        let settings = self.settings_since_moment.take();
+        if settings.is_none()
+            && self
+                .history
+                .get(self.hist_at)
+                .is_some_and(|top| top.same_text(&state))
         {
             // Nothing kept, so nothing to carry: a relabel that changed no
             // word must not ride into the NEXT gesture's moment and be undone
@@ -18995,6 +19238,7 @@ fn matches_stock(d: &crate::arrangement::DeskSnap, shipped: &[(usize, &str)]) ->
         state.relabels = (!relabels.is_empty()).then(|| std::sync::Arc::new(relabels));
         let closed = std::mem::take(&mut self.rows_closed_since_moment);
         state.rows_closed = (!closed.is_empty()).then(|| std::sync::Arc::new(closed));
+        state.settings = settings.map(std::sync::Arc::new);
         self.history.truncate(self.hist_at.saturating_add(1));
         self.history.push(state);
         // New work since "Don't Save": nobody has been asked about THIS.
@@ -19099,6 +19343,7 @@ fn matches_stock(d: &crate::arrangement::DeskSnap, shipped: &[(usize, &str)]) ->
                     std::sync::Arc::ptr_eq(&m.words, &words)
                         && m.relabels.is_none()
                         && m.rows_closed.is_none()
+                        && m.settings.is_none()
                 });
             if first_click_on_top {
                 self.history.truncate(self.hist_at);
@@ -19124,6 +19369,7 @@ fn matches_stock(d: &crate::arrangement::DeskSnap, shipped: &[(usize, &str)]) ->
         // Moment zero has no moment before it to have been carried from.
         self.relabels_since_moment.clear();
         self.rows_closed_since_moment = ClosedRows::default();
+        self.settings_since_moment = None;
         self.undo_commit_moment(state);
     }
 
@@ -19174,6 +19420,7 @@ fn matches_stock(d: &crate::arrangement::DeskSnap, shipped: &[(usize, &str)]) ->
             (from + 1..=at).collect()
         };
         for k in crossed {
+            self.cross_settings(k, at < from);
             let Some(rows) = self.history.get(k).and_then(|m| m.rows_closed.clone()) else {
                 continue;
             };
@@ -19685,7 +19932,7 @@ fn matches_stock(d: &crate::arrangement::DeskSnap, shipped: &[(usize, &str)]) ->
         };
         self.arrangement.clips.retain(|c| !ids.contains(&c.id));
         let len_s = glued.len_s.max(0.05);
-        self.arrangement.add_clip(crate::arrangement::ArrClip {
+        let mut clip = crate::arrangement::ArrClip {
             kind: crate::arrangement::ClipKind::Audio,
             notes: Vec::new(),
             pedal: Vec::new(),
@@ -19709,7 +19956,9 @@ fn matches_stock(d: &crate::arrangement::DeskSnap, shipped: &[(usize, &str)]) ->
             warp_rate: 0,
             gain: 1.0,
             extra: Default::default(),
-        });
+        };
+        crate::melody::set_edits(&mut clip, glued.melody.as_ref());
+        self.arrangement.add_clip(clip);
         self.arr_multi.clear();
         self.arr_selected = None;
         self.arr_save_edits();
@@ -19997,7 +20246,7 @@ fn matches_stock(d: &crate::arrangement::DeskSnap, shipped: &[(usize, &str)]) ->
     /// any clip selected elsewhere, so the window says "nothing to quantize"
     /// rather than naming a take on a track the hand has left.
     fn adopt_track_clips_for_quantize(&mut self) {
-        if self.midi_edit.is_some() || self.clip_selection_is_on_a_picked_track() {
+        if self.quantizes_notes() || self.clip_selection_is_on_a_picked_track() {
             return;
         }
         if self.selected_rows().is_empty() {
@@ -20038,6 +20287,13 @@ fn matches_stock(d: &crate::arrangement::DeskSnap, shipped: &[(usize, &str)]) ->
     /// **Open the quantize window**, filled from what was last used - or,
     /// when it is already open, re-aim it and leave its dials alone.
     pub fn open_quantize_window(&mut self) {
+        self.raise_quantize_window(self.midi_edit_on_canvas());
+    }
+
+    /// The quantize window for `notes`, the open editor's, or for the
+    /// timeline's audio. See `quantize_notes`.
+    fn raise_quantize_window(&mut self, notes: bool) {
+        self.quantize_notes = notes;
         // Before the window is filled, so its target line and its marks are
         // built from the selection this just made.
         self.adopt_track_clips_for_quantize();
@@ -20077,7 +20333,7 @@ fn matches_stock(d: &crate::arrangement::DeskSnap, shipped: &[(usize, &str)]) ->
     /// Apply and find out. The MIDI editor wins when it is open, which is
     /// the same rule `Q` follows.
     pub fn quantize_target(&self) -> Option<String> {
-        if let Some(st) = self.midi_edit.as_ref() {
+        if let Some(st) = self.midi_edit.as_ref().filter(|_| self.quantizes_notes()) {
             let n = self
                 .arrangement
                 .clips
@@ -20213,7 +20469,7 @@ fn matches_stock(d: &crate::arrangement::DeskSnap, shipped: &[(usize, &str)]) ->
         // **The editor quantizes NOTES**, and a note has no waveform to
         // mark. Asking anyway would send the host detecting attacks in a
         // file nobody is looking at.
-        if self.midi_edit.is_some() {
+        if self.quantizes_notes() {
             return None;
         }
         self.quantize_ask_of(
@@ -20228,17 +20484,27 @@ fn matches_stock(d: &crate::arrangement::DeskSnap, shipped: &[(usize, &str)]) ->
         .filter(|a| !a.ids.is_empty())
     }
 
+    /// Whether the quantize window works on the open editor's notes: always
+    /// while the editor covers the timeline, and by where the question was
+    /// raised while it stands in a window of its own.
+    fn quantizes_notes(&self) -> bool {
+        self.midi_edit_on_canvas() || (self.midi_edit.is_some() && self.quantize_notes)
+    }
+
     /// **Apply the window**: notes if the editor is open, audio otherwise.
     fn apply_quantize_window(&mut self) {
         let Some(ask) = self.quantize_ask() else {
             return;
         };
-        if self.midi_edit.is_some() {
+        if self.quantizes_notes() {
             self.me_quantize_with(crate::quantize::Quantize {
                 grid: ask.grid,
                 strength: ask.strength,
                 window: ask.window,
             });
+            // The editor's own edit, made from the question's window: its
+            // selection stands.
+            self.midi_edit_seen = self.me_clip_mark();
             return;
         }
         if ask.ids.is_empty() {
@@ -20797,10 +21063,11 @@ fn matches_stock(d: &crate::arrangement::DeskSnap, shipped: &[(usize, &str)]) ->
         if self.open_insert_on_load == Some(from) {
             self.open_insert_on_load = Some(to);
         }
-        if let Some(Dialog::InsertFace { bay, .. }) = self.dialog.as_mut() {
-            if *bay == from {
-                *bay = to;
-            }
+        // A face already standing over the bay it lands on is of the unit that
+        // was there, and there is one window to a bay.
+        if self.open_face_bays().contains(&from) {
+            self.parked_faces.retain(|p| p.bay() != Some(to));
+            self.reaim_faces(|sb| if sb == from { to } else { sb });
         }
     }
 
@@ -21009,7 +21276,7 @@ fn matches_stock(d: &crate::arrangement::DeskSnap, shipped: &[(usize, &str)]) ->
     /// alone, as every surface's nodes are (`offer_nodes`): a sighted
     /// session builds none.
     fn offer_met_to_keyboard(&mut self, ui: &egui::Ui, stage: Rect) {
-        if self.met_menu.is_none() || !self.reader_mode() {
+        if self.met_menu.is_none() || !self.canvas_is_read() {
             return;
         }
         let nodes = recorder_panel::met_a11y_nodes(stage, self.met_anchor(stage), self.met_view());
@@ -21075,7 +21342,7 @@ fn matches_stock(d: &crate::arrangement::DeskSnap, shipped: &[(usize, &str)]) ->
     fn met_chord_closes(&mut self, ctx: &egui::Context, chord: bool) -> bool {
         let close = chord
             && self.met_menu.is_some()
-            && self.midi_edit.is_none()
+            && !self.midi_edit_on_canvas()
             && !self.dialog_blocks_keys(ctx)
             && self.menu_state.is_none()
             && !self.typing_outside_num_edit()
@@ -21104,7 +21371,7 @@ fn matches_stock(d: &crate::arrangement::DeskSnap, shipped: &[(usize, &str)]) ->
     /// hangs the panel off the chip.
     fn met_chord_opens(&mut self, ctx: &egui::Context, chord: bool) {
         if chord
-            && self.midi_edit.is_none()
+            && !self.midi_edit_on_canvas()
             && !self.dialog_blocks_keys(ctx)
             && self.menu_state.is_none()
             && !self.text_entry_active()
@@ -23960,6 +24227,7 @@ fn matches_stock(d: &crate::arrangement::DeskSnap, shipped: &[(usize, &str)]) ->
             playhead_s: clip.midi_fold_s(self.recorder.position_s),
             song_s: self.recorder.position_s,
             dark: self.settings.me_dark,
+            window: self.midi_edit_window_allowed.then_some(self.midi_edit_windowed),
             pad_names: {
                 // By the row's own bays, any of them, at any row (W7-slot-gaps: it
                 // read the row number as a seat, which from row 32 on is
@@ -23994,6 +24262,10 @@ fn matches_stock(d: &crate::arrangement::DeskSnap, shipped: &[(usize, &str)]) ->
     /// v4 on track one, the modelled piano on track 2, audition note, it triggers
     /// BOTH".
     pub fn midi_editor_lane(&self) -> Option<usize> {
+        // An editor nobody can see is about no clip: see `midi_edit_waiting`.
+        if self.midi_edit_waiting {
+            return None;
+        }
         let id = self.midi_edit.as_ref()?.id;
         let clip = self.arrangement.clips.iter().find(|c| c.id == id)?;
         (clip.lane < self.desk_extent()).then_some(clip.lane)
@@ -24005,6 +24277,21 @@ fn matches_stock(d: &crate::arrangement::DeskSnap, shipped: &[(usize, &str)]) ->
                 self.frozen_refuses(lane);
                 return;
             }
+        }
+        // **Another clip while the editor stands in its own window**, which
+        // the canvas editor, covering the timeline, never saw: the gesture on
+        // the clip it leaves ends as a surface change ends it, and the window
+        // comes to the front, or a double-click in the main window would
+        // change a window behind it and show nothing. The clip it is already
+        // on keeps the view the hand left it at.
+        if self.midi_edit_windowed
+            && self.arrangement.clips.iter().any(|c| c.id == id && c.kind == crate::arrangement::ClipKind::Midi)
+        {
+            self.midi_edit_raise = true;
+            if self.midi_edit.as_ref().is_some_and(|st| st.id == id) {
+                return;
+            }
+            self.midi_editor_lets_go();
         }
         let Some(clip) = self.arrangement.clips.iter().find(|c| c.id == id) else {
             return;
@@ -24071,8 +24358,8 @@ fn matches_stock(d: &crate::arrangement::DeskSnap, shipped: &[(usize, &str)]) ->
         self.request_recorder(recorder::RecorderRequest::PreviewFile(path.to_path_buf()));
     }
 
-    /// Whether a sampler's face is standing right now — in the dialog slot
-    /// or in the pedal window over it, which are the two places one can be.
+    /// Whether a sampler's face is standing right now: in the dialog slot,
+    /// in the pedal window over it, or parked beside them.
     ///
     /// Only for the audition's own quiet: see the call in `update`.
     fn sampler_face_is_open(&self) -> bool {
@@ -24086,32 +24373,23 @@ fn matches_stock(d: &crate::arrangement::DeskSnap, shipped: &[(usize, &str)]) ->
                 .as_ref()
                 .and_then(|s| s.dialog.as_ref())
                 .is_some_and(is_sampler)
+            || self.parked_faces.iter().flat_map(ParkedFace::dialogs).any(is_sampler)
     }
 
     /// Put the drumpad away, releasing whatever it holds: the pressed pad's
     /// note-off, the gestures, the hover. Esc, the ×, a press outside and
     /// the toggle key all come through here, so no path can strand a note.
     fn close_drumpad(&mut self) {
-        if let Some(pad) = self.drumpad_down.take() {
-            self.request_recorder(recorder::RecorderRequest::PadHit {
-                pad: pad as u8,
-                on: false,
-            });
-        }
-        // A knob let go by the closing (Esc, with the hand still on it) ends
-        // as its release would: one moment, and the sidecar written.
-        if self.drumpad_grab.take().is_some_and(|g| g.moved) {
-            self.drumpad_edited();
-        }
-        self.drumpad_move = None;
+        // A gesture let go by the closing (Esc, or the key, with the hand
+        // still on a knob or a trim handle) ends as its release would: one
+        // moment, and the sidecar written. The trim's was dropped here, so
+        // its change rode whatever the user did next.
+        self.drumpad_lets_go();
         self.pad_menu = None;
-        self.pad_trim_drag = None;
-        self.pad_carry = None;
         self.drumpad_num = None;
         self.pad_name_typing = None;
         // And whatever the explorer was auditioning goes quiet.
         self.request_recorder(recorder::RecorderRequest::PreviewStop);
-        self.drumpad_hover = None;
         self.drumpad_open = false;
         self.drumpad_rect = None;
     }
@@ -24175,13 +24453,14 @@ fn matches_stock(d: &crate::arrangement::DeskSnap, shipped: &[(usize, &str)]) ->
         self.drumpad_was_windowed = now;
     }
 
-    /// **The drumpad changed surface with a hand on it**: the chip, or
-    /// fullscreen beginning or ending under a held knob. The release the
-    /// gesture is owed will arrive on the surface that saw the press, which
-    /// is no longer the one reading, so it is let go now, the way
-    /// `close_drumpad` lets it go, and the drumpad stays open: the pressed
-    /// pad's note-off, a turned knob's moment and its sidecar, a trim's
-    /// moment (as Escape lands it), and the carries and the hover dropped.
+    /// **The drumpad lets go of whatever the hand holds on it**, on the two
+    /// roads that take the panel away from the hand: it closed
+    /// (`close_drumpad`), or it changed surface, by the chip or by fullscreen
+    /// beginning or ending under a held knob, where the release the gesture
+    /// is owed will arrive on the surface that saw the press and is no longer
+    /// the one reading. The pressed pad's note-off, a turned knob's moment
+    /// and its sidecar, a trim's moment (as Escape lands it), and the carries
+    /// and the hover dropped.
     /// The pad menu and a field being typed are not gestures; they move with
     /// the panel.
     fn drumpad_lets_go(&mut self) {
@@ -24300,6 +24579,8 @@ fn matches_stock(d: &crate::arrangement::DeskSnap, shipped: &[(usize, &str)]) ->
             id: DRUMPAD_WINDOW,
             title: "Drumpad",
             size: self.drumpad_window_size(),
+            resizable: None,
+            raise: false,
             remembered: self.settings.drumpad_window_pos(),
             parent: self.surface_parent(),
             monitor: self.surface_frame().1,
@@ -24329,24 +24610,88 @@ fn matches_stock(d: &crate::arrangement::DeskSnap, shipped: &[(usize, &str)]) ->
     /// in the canvas and a double-click on a knob resets it.
     fn drumpad_window_input(&mut self, ctx: &egui::Context, r: Rect) {
         let paired = pair_click(ctx, &mut self.drumpad_click_anchor);
+        self.with_window_latches(ctx, paired, |app| app.drumpad_input_on(ctx, Some(r), true, true));
+    }
+
+    /// `body` with the modifiers and the click pair the panels read being the
+    /// WINDOW's, whose pass this is, and the main window's put back after.
+    fn with_window_latches(&mut self, ctx: &egui::Context, paired: bool, body: impl FnOnce(&mut Self)) {
         let (shift, alt) = ctx.input(|i| (i.modifiers.shift, i.modifiers.alt));
         let latched = (self.primary_paired, self.shift_down, self.alt_down);
         (self.primary_paired, self.shift_down, self.alt_down) = (paired, shift, alt);
-        self.drumpad_input_on(ctx, Some(r), true, true);
+        body(self);
         (self.primary_paired, self.shift_down, self.alt_down) = latched;
     }
 
-    /// **A knob let go where the window's pass could not see it**: the
+    /// **A gesture let go where the window's pass could not see it**: the
     /// window's half of `end_desk_drags_let_go_unseen`, on the window's own
     /// pointer. A question up mid-drag stops the window reading its input,
-    /// and the release would otherwise never end the drag; it ends as its
-    /// release would, one moment.
+    /// and the release would otherwise never end the drag; see
+    /// `drumpad_drops_unseen` for how each ends.
     fn drumpad_end_unseen(&mut self, ctx: &egui::Context) {
         if ctx.input(|i| !i.pointer.any_down() && !i.pointer.any_released()) {
-            if let Some(grab) = self.drumpad_grab {
-                self.drumpad_let_go(grab);
+            self.drumpad_drops_unseen();
+        }
+    }
+
+    /// **What the pads' hand held when its release went by unseen**, on
+    /// either surface: the knob ends as its release would, one moment; the
+    /// pad under the finger gets the note-off it is owed, or the surfaces
+    /// under the panel stood down until some later release; and a pad being
+    /// carried to another is DROPPED, not landed, because where it was let go
+    /// is not known. That is the mixer's rule for its strip and its insert
+    /// bays (`end_desk_drags_let_go_unseen`).
+    fn drumpad_drops_unseen(&mut self) {
+        if let Some(grab) = self.drumpad_grab {
+            self.drumpad_let_go(grab);
+        }
+        if let Some(pad) = self.drumpad_down.take() {
+            self.request_recorder(recorder::RecorderRequest::PadHit {
+                pad: pad as u8,
+                on: false,
+            });
+        }
+        self.pad_carry = None;
+    }
+
+    /// **A press in the main window commits what is being typed on the pads
+    /// in their own window**, as any press commits it on the canvas. The
+    /// window hears no press but its own, so a pad's name or a knob's number
+    /// left open there stayed open, and while one is open it holds every
+    /// shortcut the main window has (`text_entry_active`).
+    ///
+    /// The pad menu stays up: it holds nobody's keys, and the press was not
+    /// aimed at the window it hangs in.
+    fn drumpad_commits_typing_elsewhere(&mut self, ctx: &egui::Context) {
+        if self.drumpad_windowed
+            && (self.drumpad_num.is_some() || self.pad_name_typing.is_some())
+            && pressed_in_the_main_window(ctx)
+        {
+            self.drumpad_commit_number();
+            self.drumpad_commit_name();
+        }
+    }
+
+    /// The knob number being typed, taken as it stands: a figure that reads
+    /// as a number turns the knob to it, one moment; anything else changes
+    /// nothing.
+    fn drumpad_commit_number(&mut self) {
+        if let Some((param, buf)) = self.drumpad_num.take() {
+            if let Ok(v) = buf.parse::<f32>() {
+                self.drumpad_set(param, v);
+                self.drumpad_edited();
             }
         }
+    }
+
+    /// The pad's name being typed, taken as it stands, one moment.
+    fn drumpad_commit_name(&mut self) {
+        let Some(name) = self.pad_name_typing.take() else { return };
+        let Some(pad) = self.pad_menu else { return };
+        if let Some(kit) = self.drumpad_mut() {
+            kit.pads[pad].name = name.trim().to_owned();
+        }
+        self.drumpad_edited();
     }
 
     /// **What the pads' window said, acted on**, each down the road the main
@@ -24363,7 +24708,21 @@ fn matches_stock(d: &crate::arrangement::DeskSnap, shipped: &[(usize, &str)]) ->
         if report.close {
             self.close_drumpad();
         }
-        let keys = report.keys;
+        self.window_carries(ctx, report.keys);
+        if let Some(p) = report.place {
+            let (x, y) = (p.x.round() as i64, p.y.round() as i64);
+            if self.settings.drumpad_window_x != Some(x) || self.settings.drumpad_window_y != Some(y) {
+                self.settings.drumpad_window_x = Some(x);
+                self.settings.drumpad_window_y = Some(y);
+                self.save_settings_soon();
+            }
+        }
+    }
+
+    /// **The keys a panel's own window carried back, acted on**: Space and T
+    /// as a plugin window's bar carries them; undo, redo and save as `paint`
+    /// reads them.
+    fn window_carries(&mut self, ctx: &egui::Context, keys: crate::detached::Keys) {
         if keys.transport {
             self.apply_dialog_action(DialogAction::Transport);
         }
@@ -24380,14 +24739,6 @@ fn matches_stock(d: &crate::arrangement::DeskSnap, shipped: &[(usize, &str)]) ->
         }
         if keys.save {
             self.keep_session_by_chord();
-        }
-        if let Some(p) = report.place {
-            let (x, y) = (p.x.round() as i64, p.y.round() as i64);
-            if self.settings.drumpad_window_x != Some(x) || self.settings.drumpad_window_y != Some(y) {
-                self.settings.drumpad_window_x = Some(x);
-                self.settings.drumpad_window_y = Some(y);
-                self.save_settings_soon();
-            }
         }
     }
 
@@ -25216,16 +25567,9 @@ fn matches_stock(d: &crate::arrangement::DeskSnap, shipped: &[(usize, &str)]) ->
             if pressed {
                 commit = true;
             }
-            if commit || cancel {
-                if commit {
-                    if let Ok(v) = buf.parse::<f32>() {
-                        self.drumpad_set(param, v);
-                        self.drumpad_edited();
-                    }
-                }
-                self.drumpad_num = None;
-            } else if let Some(slot) = self.drumpad_num.as_mut() {
-                slot.1 = buf;
+            self.drumpad_num = (!cancel || commit).then_some((param, buf));
+            if commit {
+                self.drumpad_commit_number();
             }
             if !pressed {
                 return;
@@ -25282,16 +25626,9 @@ fn matches_stock(d: &crate::arrangement::DeskSnap, shipped: &[(usize, &str)]) ->
                 if pressed {
                     commit = true;
                 }
-                if commit || cancel {
-                    if commit {
-                        if let Some(kit) = self.drumpad_mut() {
-                            kit.pads[pad].name = buf.trim().to_owned();
-                        }
-                        self.drumpad_edited();
-                    }
-                    self.pad_name_typing = None;
-                } else {
-                    self.pad_name_typing = Some(buf);
+                self.pad_name_typing = (!cancel || commit).then_some(buf);
+                if commit {
+                    self.drumpad_commit_name();
                 }
                 if !pressed {
                     return;
@@ -25428,7 +25765,11 @@ fn matches_stock(d: &crate::arrangement::DeskSnap, shipped: &[(usize, &str)]) ->
                     }
                 }
             } else {
-                if active {
+                // Only on a release this pass SAW: one a question or a menu
+                // swallowed is dropped (`drumpad_drops_unseen`), or the first
+                // frame after it, button up, traded the pads wherever the
+                // hand had wandered since.
+                if active && released {
                     // `from` is a KEY (armed through `drumpad_key_of`);
                     // `pad_at` answers a SLOT — map it before comparing or
                     // swapping, or the drop trades key 4+s with key s: the
@@ -26465,15 +26806,333 @@ fn matches_stock(d: &crate::arrangement::DeskSnap, shipped: &[(usize, &str)]) ->
         }
     }
 
+    // ── the editor in a window of its own ────────────────────────────────
+    //
+    // The drumpad's road, name for name (`settle_drumpad_surface` and what
+    // follows it): `detached.rs` owns the window, the panel below is the one
+    // the canvas draws and reads.
+
+    /// The editor is open and it is the canvas's: the one condition every
+    /// stand-down of the main window's for it asks.
+    fn midi_edit_on_canvas(&self) -> bool {
+        self.midi_edit.is_some() && !self.midi_edit_windowed && !self.midi_edit_waiting
+    }
+
+    /// Whether the clip the editor is open on is still on the timeline.
+    fn me_clip_lives(&self) -> bool {
+        self.midi_edit
+            .as_ref()
+            .is_some_and(|st| self.arrangement.clips.iter().any(|c| c.id == st.id))
+    }
+
+    /// Whether the track that clip is on has been frozen.
+    fn me_clip_is_frozen(&self) -> bool {
+        self.midi_edit
+            .as_ref()
+            .and_then(|st| self.arrangement.clips.iter().find(|c| c.id == st.id))
+            .is_some_and(|c| self.lane_frozen(c.lane).is_some())
+    }
+
+    /// **The WIN chip**: the open editor moves between the canvas and a
+    /// window of its own, on the next frame. The clip, the view of it and the
+    /// selection stay as they are. Not an edit, so no moment; a choice about
+    /// this machine's screens, so written at once.
+    ///
+    /// Back into the canvas is back over the TIMELINE, which is the only view
+    /// the editor hangs in. Pressed with the mixer or the piano showing, the
+    /// chip brings the timeline up, or the editor it was asked for would be
+    /// nowhere to be seen.
+    fn toggle_midi_editor_window(&mut self) {
+        self.settings.midi_editor_window = !self.settings.midi_editor_window;
+        self.save_settings();
+        if !self.settings.midi_editor_window && !self.arrangement_open {
+            self.end_drags_for_a_view_switch();
+            self.mixer_open = false;
+            self.arrangement_open = true;
+        }
+    }
+
+    /// **Which surface the MIDI editor is on this frame**, decided once, from
+    /// the main window's pass, before either surface draws or reads input.
+    ///
+    /// The window only where `detached::allowed` says so, asked every frame.
+    /// Where it says no, the editor comes into the canvas, over the timeline;
+    /// and with another view showing there is no timeline to come into. The
+    /// canvas editor closes when its view is left, but this one was never in
+    /// that view, so it WAITS: open, drawn nowhere, answering nothing, until
+    /// the window is allowed again or the timeline is shown.
+    fn settle_midi_editor_surface(&mut self, ctx: &egui::Context) {
+        self.midi_edit_window_allowed = crate::detached::allowed(ctx, self.caps, self.reader_mode());
+        let open = self.midi_edit.is_some();
+        let home = open && self.settings.midi_editor_window;
+        self.midi_edit_windowed = home && self.midi_edit_window_allowed;
+        self.midi_edit_waiting = home && !self.midi_edit_windowed && !self.arrangement_open;
+        let now = open.then_some(self.midi_edit_windowed);
+        if let (Some(was), Some(is)) = (self.midi_edit_was_windowed, now) {
+            if was != is {
+                self.midi_editor_lets_go();
+            }
+        }
+        self.midi_edit_was_windowed = now;
+        // **A press in the main window puts away the menu hanging in the
+        // editor's**, as a press outside one does on the canvas, where it
+        // commits nothing either. The window hears no press but its own, and
+        // an open SWG menu holds every shortcut the main window has.
+        if self.midi_edit_windowed
+            && (self.swing_menu.is_some() || self.humanize_menu.is_some() || self.note_menu.is_some())
+            && pressed_in_the_main_window(ctx)
+        {
+            self.me_menus_away();
+        }
+    }
+
+    /// The three menus the editor paints over itself, put away.
+    fn me_menus_away(&mut self) {
+        self.swing_menu = None;
+        self.humanize_menu = None;
+        self.note_menu = None;
+    }
+
+    /// **The editor changed surface, or clip, with a hand on it.** The
+    /// release the gesture is owed will arrive on the surface that saw the
+    /// press, which is no longer the one reading, so it ends now as that
+    /// release would end it: the preview let go, what the drag did kept as
+    /// one moment. The menus are anchored to the panel they were opened on,
+    /// so they go too.
+    fn midi_editor_lets_go(&mut self) {
+        self.me_quiet_preview();
+        self.me_mid_pan = None;
+        self.me_menus_away();
+        if let Some(st) = self.midi_edit.as_mut() {
+            st.drag = None;
+            st.marquee = None;
+        }
+        self.me_commit();
+    }
+
+    /// **The editor's whole picture at `r`, on either surface**: the panel
+    /// and whichever of its three menus hangs over it. The one road the
+    /// canvas and the window both draw by, so they cannot drift.
+    fn draw_midi_editor_on(&self, painter: &egui::Painter, r: Rect) {
+        let Some(st) = self.midi_edit.as_ref() else { return };
+        let Some(clip) = self.arrangement.clips.iter().find(|c| c.id == st.id) else { return };
+        #[cfg(test)]
+        let mark = painter
+            .ctx()
+            .graphics(|g| g.get(painter.layer_id()).map_or(0, |l| l.next_idx().0));
+        let mev = self.midi_edit_view(st, clip);
+        crate::midi_editor::draw(painter, r, &mev);
+        // The pointer of the surface being drawn on.
+        let at = painter.ctx().input(|i| i.pointer.interact_pos());
+        self.draw_swing_menu(painter, at);
+        self.draw_humanize_menu(painter, at);
+        self.draw_note_menu(painter, at);
+        // What this call painted, for the test that the canvas and the window
+        // draw one editor. Tests only.
+        #[cfg(test)]
+        {
+            let shapes: Vec<egui::epaint::ClippedShape> = painter.ctx().graphics(|g| {
+                g.get(painter.layer_id())
+                    .map(|l| l.all_entries().skip(mark).cloned().collect())
+                    .unwrap_or_default()
+            });
+            painter
+                .ctx()
+                .memory_mut(|m| m.data.insert_temp(egui::Id::new("midi-editor-painted"), shapes));
+        }
+    }
+
+    /// The size the editor's window opens at before the hand has given it
+    /// one: what the editor takes of the timeline while it floats there, or
+    /// of the pane when no timeline has been laid out.
+    fn midi_editor_window_size(&self) -> Vec2 {
+        let over = self
+            .arrangement_rect
+            .map(|r| r.size())
+            .or(Some(self.last_pane))
+            .filter(|v| v.x > 0.0 && v.y > 0.0)
+            .unwrap_or(crate::settings::MIN_WINDOW);
+        Vec2::new(over.x * 0.9, over.y * 0.88).max(crate::midi_editor::WINDOW_MIN)
+    }
+
+    /// **The MIDI editor in a window of its own**, through `detached::show`:
+    /// `show_drumpad_window` for a panel that has no size of its own, so the
+    /// hand may resize it and the size is remembered with the place.
+    fn show_midi_editor_window(&mut self, ctx: &egui::Context) {
+        let held = self.dialog.as_ref().is_some_and(Dialog::is_modal)
+            || self.stacked_dialog().is_some_and(Dialog::is_modal);
+        let spec = crate::detached::Spec {
+            id: MIDI_EDITOR_WINDOW,
+            title: "MIDI Editor",
+            size: self.midi_editor_window_size(),
+            resizable: Some(crate::detached::Resizable {
+                min: crate::midi_editor::WINDOW_MIN,
+                remembered: self.settings.midi_editor_window_size(),
+                ink: crate::midi_editor::panel_ink(
+                    self.settings.fx_strip_color.to_color32(),
+                    self.settings.meter_bg_color.to_color32(),
+                    self.settings.me_dark,
+                ),
+            }),
+            raise: std::mem::take(&mut self.midi_edit_raise),
+            remembered: self.settings.midi_editor_window_pos(),
+            parent: self.surface_parent(),
+            monitor: self.surface_frame().1,
+            // The SWG menu is modal over the roll and types its percentage;
+            // on the canvas it holds the shortcuts whole, and here with them
+            // the keys the window would carry.
+            typing: self.swing_menu.is_some(),
+            held,
+        };
+        let report = crate::detached::show(ctx, self.caps, &spec, &mut |ui| {
+            let r = ui.max_rect();
+            let here = ui.ctx().clone();
+            if r.is_positive() {
+                self.draw_midi_editor_on(ui.painter(), r);
+            }
+            self.midi_edit_window_rect = r.is_positive().then_some(r);
+            self.midi_editor_window_input(&here, r, held);
+            self.draw_midi_editor_window_help(ui, held);
+        });
+        self.midi_editor_window_answers(ctx, report);
+    }
+
+    /// The editor's input in its window's own pass, with the window's own
+    /// modifiers and click pair (`with_window_latches`). Run while a question
+    /// holds the window too, because a gesture whose release the question
+    /// swallowed still has to end; the shared body stands down itself.
+    fn midi_editor_window_input(&mut self, ctx: &egui::Context, r: Rect, held: bool) {
+        // The timeline is live beside this window. A clip dragged along it
+        // takes the view with it, or its notes would slide out of the window
+        // under a hand that is elsewhere; and one cut or welded there drops
+        // the selection, which is places in a list of notes and does not
+        // outlive the list.
+        if let (Some(was), Some(is)) = (self.midi_edit_seen, self.me_clip_mark()) {
+            if let Some(st) = self.midi_edit.as_mut().filter(|_| was.0 == is.0) {
+                if was.1 != is.1 {
+                    st.view_start_s = (st.view_start_s + is.1 - was.1).max(0.0);
+                }
+                if was.2.is_some() && was.2 != is.2 {
+                    st.selected.clear();
+                }
+            }
+        }
+        let paired = pair_click(ctx, &mut self.midi_edit_click_anchor);
+        self.with_window_latches(ctx, paired, |app| {
+            app.midi_editor_input(ctx, Some(r), Some(held));
+            if !held {
+                app.midi_editor_window_keys(ctx);
+            }
+        });
+        self.midi_edit_seen = self.me_clip_mark();
+    }
+
+    /// The clip the editor is on, as `midi_edit_seen` keeps it. The notes are
+    /// read only while some are selected: with none there is nothing in the
+    /// editor that could go stale, and nothing to read a long part for.
+    fn me_clip_mark(&self) -> Option<(u64, f64, Option<u64>)> {
+        use std::hash::{Hash, Hasher};
+        let st = self.midi_edit.as_ref()?;
+        let clip = self.arrangement.clips.iter().find(|c| c.id == st.id)?;
+        let notes = (!st.selected.is_empty()).then(|| {
+            let mut h = std::collections::hash_map::DefaultHasher::new();
+            for n in &clip.notes {
+                (n.at_s.to_bits(), n.dur_s.to_bits(), n.key).hash(&mut h);
+            }
+            h.finish()
+        });
+        Some((st.id, clip.start_s, notes))
+    }
+
+    /// **The three bare keys the canvas editor is handed by the main window's
+    /// table** (`paint` and `apply_key_action`): G its magnet, P its triplet
+    /// grid, D its own dark mode. In its window the table is asked here, and
+    /// every other answer it has is the desk's and is left to the desk.
+    fn midi_editor_window_keys(&mut self, ctx: &egui::Context) {
+        if self.midi_edit.is_none()
+            || self.menu_state.is_some()
+            || self.swing_menu.is_some()
+            || self.humanize_menu.is_some()
+            || self.note_menu.is_some()
+        {
+            return;
+        }
+        match keys::pressed(ctx, self.key_gates()) {
+            Some(keys::KeyAction::ToggleFretboard) => {
+                self.settings.midi_snap = !self.settings.midi_snap;
+            }
+            Some(keys::KeyAction::ToggleNotePreference) => {
+                self.settings.midi_triplet = !self.settings.midi_triplet;
+                if self.settings.midi_triplet {
+                    self.settings.midi_swing = false;
+                }
+            }
+            Some(keys::KeyAction::ToggleDarkMode) => {
+                self.settings.me_dark = !self.settings.me_dark;
+            }
+            _ => return,
+        }
+        self.save_settings();
+    }
+
+    /// The shortcut card, held down with H over the editor's own window: the
+    /// editor's keys and the few of the desk's that this window carries.
+    fn draw_midi_editor_window_help(&self, ui: &egui::Ui, held: bool) {
+        let help = keys::help_progress_on(
+            ui.ctx(),
+            MIDI_EDITOR_WINDOW,
+            !held
+                && self.midi_edit.is_some()
+                && self.menu_state.is_none()
+                && self.swing_menu.is_none()
+                && self.humanize_menu.is_none(),
+        );
+        if help > 0.0 {
+            keys::draw_help(
+                ui.painter(),
+                ui.max_rect(),
+                false,
+                self.panel_face(),
+                help,
+                self.key_gates(),
+                keys::HelpView::MidiWindow,
+            );
+        }
+    }
+
+    /// **What the editor's window said, acted on**, each down the road the
+    /// drumpad's takes (`drumpad_window_answers`); and the size the hand gave
+    /// it, remembered with where it stands.
+    fn midi_editor_window_answers(&mut self, ctx: &egui::Context, report: crate::detached::Report) {
+        if report.raise {
+            self.raise_dialog = true;
+        }
+        if report.close {
+            self.close_midi_editor();
+        }
+        self.window_carries(ctx, report.keys);
+        let s = &mut self.settings;
+        let was = (s.midi_editor_window_x, s.midi_editor_window_y, s.midi_editor_window_w, s.midi_editor_window_h);
+        if let Some(p) = report.place {
+            s.midi_editor_window_x = Some(p.x.round() as i64);
+            s.midi_editor_window_y = Some(p.y.round() as i64);
+        }
+        if let Some(v) = report.size {
+            s.midi_editor_window_w = Some(v.x.round() as i64);
+            s.midi_editor_window_h = Some(v.y.round() as i64);
+        }
+        if was != (s.midi_editor_window_x, s.midi_editor_window_y, s.midi_editor_window_w, s.midi_editor_window_h) {
+            self.save_settings_soon();
+        }
+    }
+
     fn close_midi_editor(&mut self) {
         // Whatever closed the editor, any press in THIS frame is spent —
         // the X button sits over the lanes, and the click that pressed it
         // was reaching the arrangement as a locate. Keyboard closes set
         // this too, harmlessly: there is no press for it to spend.
         self.menu_ate_press = true;
-        self.swing_menu = None;
-        self.humanize_menu = None;
-        self.note_menu = None;
+        self.me_menus_away();
         if let Some(st) = self.midi_edit.as_ref() {
             let mut quiet = st.preview_keys.clone();
             if let Some(key) = st.down_key {
@@ -26494,8 +27153,11 @@ fn matches_stock(d: &crate::arrangement::DeskSnap, shipped: &[(usize, &str)]) ->
     /// Whether the editor owns the pointer right now: over its panel, or
     /// mid-gesture. The arrangement stands down exactly then — the owner's
     /// rule that the surface UNDER the mouse is the one that answers.
+    ///
+    /// The CANVAS editor's question only, as `drumpad_owns` is the canvas
+    /// panel's: an editor in a window of its own has a pointer of its own.
     fn midi_edit_owns(&self, pointer: Option<Pos2>) -> bool {
-        if self.midi_edit.is_none() {
+        if !self.midi_edit_on_canvas() {
             return false;
         }
         if self.midi_edit.as_ref().is_some_and(|m| m.drag.is_some()) || self.me_mid_pan.is_some() {
@@ -26626,7 +27288,7 @@ fn matches_stock(d: &crate::arrangement::DeskSnap, shipped: &[(usize, &str)]) ->
     /// Only while nothing is being dragged: mid-gesture the pointer belongs
     /// to whatever it picked up, and a cursor that changed under a drag would
     /// be reporting on a control the hand has already left.
-    fn me_loop_bar_cursor(&mut self, ctx: &egui::Context) {
+    fn me_loop_bar_cursor(&mut self, ctx: &egui::Context, rect: Option<Rect>) {
         let dragging = self
             .midi_edit
             .as_ref()
@@ -26635,7 +27297,7 @@ fn matches_stock(d: &crate::arrangement::DeskSnap, shipped: &[(usize, &str)]) ->
             || (self.midi_edit.as_ref().is_some_and(|m| m.drag.is_none())
                 && ctx
                     .input(|i| i.pointer.hover_pos())
-                    .zip(self.midi_edit_rect)
+                    .zip(rect)
                     .is_some_and(|(p, rect)| {
                         let Some(st) = self.midi_edit.as_ref() else {
                             return false;
@@ -26732,8 +27394,33 @@ fn matches_stock(d: &crate::arrangement::DeskSnap, shipped: &[(usize, &str)]) ->
         self.me_mid_pan = Some(pan);
     }
 
+    /// The CANVAS editor's frame of input, from the main window's pass. In
+    /// its own window it is read there and not here
+    /// (`midi_editor_window_input`), so no press or key is read twice.
+    fn midi_editor_canvas_input(&mut self, ctx: &egui::Context) {
+        if self.midi_edit_waiting {
+            // Drawn nowhere, so it answers nothing; but a clip that goes
+            // still takes it along.
+            if !self.me_clip_lives() {
+                self.close_midi_editor();
+            }
+            return;
+        }
+        if !self.midi_edit_windowed {
+            self.midi_editor_input(ctx, self.midi_edit_rect, None);
+        }
+    }
+
     /// All of the editor's input: wheel grammar, presses, drags, keys.
-    fn midi_editor_input(&mut self, ctx: &egui::Context) {
+    ///
+    /// `rect` is where the editor drew on the surface `ctx` is, and `window`
+    /// says which: `None` is the canvas, over the timeline, and `Some(held)`
+    /// is a window of its own, held while a question is up. What differs in
+    /// the window is only what the canvas shares with the desk around it: no
+    /// layer of the main window's stands over it, its keys are its own
+    /// whether or not the hand is over the roll, and there is no outside for
+    /// a press to land on.
+    fn midi_editor_input(&mut self, ctx: &egui::Context, rect: Option<Rect>, window: Option<bool>) {
         if self.midi_edit.is_none() {
             self.me_mid_pan = None;
             return;
@@ -26765,14 +27452,14 @@ fn matches_stock(d: &crate::arrangement::DeskSnap, shipped: &[(usize, &str)]) ->
         // sounding preview, a dialog taking the pointer, the drumpad claiming
         // it — each of those used to return with the note still on.
         self.me_preview_tick(ctx);
-        self.me_loop_bar_cursor(ctx);
+        self.me_loop_bar_cursor(ctx, rect);
         // **The middle-button pan, ahead of every gate**, the timeline's
         // rule (see `arrangement_input`): held, the frame is the pan's
         // wherever the hand is; the first frame the button is not down ends
         // it, seen or not.
         if self.me_mid_pan.is_some() {
             let (held, at) = ctx.input(|i| (i.pointer.middle_down(), i.pointer.interact_pos()));
-            match (held, self.midi_edit_rect) {
+            match (held, rect) {
                 (true, Some(rect)) => {
                     if let Some(p) = at {
                         self.me_mid_pan_drag(rect, p);
@@ -26783,7 +27470,20 @@ fn matches_stock(d: &crate::arrangement::DeskSnap, shipped: &[(usize, &str)]) ->
                 _ => self.me_mid_pan = None,
             }
         }
-        if self.menu_state.is_some() || self.menu_ate_press || self.dialog_blocks_pointer(ctx) {
+        if let Some(held) = window {
+            // The window's own pass: a question holds it whole, and a press
+            // here puts the app menu away and is spent on that, as a press
+            // on the main window is.
+            if held {
+                return;
+            }
+            if self.menu_state.is_some() {
+                if ctx.input(|i| i.pointer.any_pressed()) {
+                    self.menu_state = None;
+                }
+                return;
+            }
+        } else if self.menu_state.is_some() || self.menu_ate_press || self.dialog_blocks_pointer(ctx) {
             // The menu owns the pointer — and the press that dismissed it
             // is spent, exactly as on the arrangement. A dialog owns it
             // too: inline (reader mode, fullscreen) it draws in this same
@@ -26793,7 +27493,8 @@ fn matches_stock(d: &crate::arrangement::DeskSnap, shipped: &[(usize, &str)]) ->
         }
         // A drag that STARTED on the roll keeps its pointer across the
         // drumpad; only fresh presses stand down.
-        if self.drumpad_claims_pointer(ctx)
+        if window.is_none()
+            && self.drumpad_claims_pointer(ctx)
             && self
                 .midi_edit
                 .as_ref()
@@ -26802,7 +27503,11 @@ fn matches_stock(d: &crate::arrangement::DeskSnap, shipped: &[(usize, &str)]) ->
             return;
         }
         if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
-            if self.swing_menu.take().is_some() {
+            // The menu hanging over the editor is the nearest layer, whichever
+            // of the three it is.
+            let menus = (self.swing_menu.is_some(), self.humanize_menu.is_some(), self.note_menu.is_some());
+            if menus != (false, false, false) {
+                self.me_menus_away();
                 return;
             }
             // **Escape LETS GO before it leaves**, which is what puts the bare
@@ -26830,16 +27535,15 @@ fn matches_stock(d: &crate::arrangement::DeskSnap, shipped: &[(usize, &str)]) ->
         // `midi_edit` stayed Some for ever, silently eating the
         // arrangement's Delete, zoom, copy and paste, while K toggled an
         // invisible roll's dark mode.
-        if !self
-            .arrangement
-            .clips
-            .iter()
-            .any(|c| c.id == self.midi_edit.as_ref().map_or(0, |m| m.id))
-        {
+        //
+        // And in a window of its own, a track frozen on the timeline beside
+        // it takes its part along: a frozen track sounds the file it was
+        // rendered to, and `open_midi_editor` refuses it.
+        if !self.me_clip_lives() || (window.is_some() && self.me_clip_is_frozen()) {
             self.close_midi_editor();
             return;
         }
-        let Some(rect) = self.midi_edit_rect else {
+        let Some(rect) = rect else {
             return;
         };
         let (pressed, secondary, pointer_down, released, pointer) = ctx.input(|i| {
@@ -26880,6 +27584,15 @@ fn matches_stock(d: &crate::arrangement::DeskSnap, shipped: &[(usize, &str)]) ->
             return;
         }
 
+        // **The window's grip is drawn over the panel's corner**, and a press
+        // on it is the window's.
+        if window.is_some()
+            && ctx.input(|i| i.pointer.any_pressed())
+            && pointer.is_some_and(|p| crate::detached::grip_rect(rect).contains(p))
+        {
+            return;
+        }
+
         // ── a MIDDLE press grabs the roll (see `MidPan`) ─────────────────
         // Only one that starts a gesture: with a note, a marquee, a key or
         // either other button already in the hand it does nothing, so the
@@ -26904,13 +27617,17 @@ fn matches_stock(d: &crate::arrangement::DeskSnap, shipped: &[(usize, &str)]) ->
         }
 
         // ── the keys the editor owns while the hand is on it ─────────────
-        let keys_ok = !self.dialog_blocks_keys(ctx)
+        //
+        // Or while its own window has the keys, wherever the hand is: which
+        // window hears a key is the focus's to say, and a field open in the
+        // MAIN window is not being typed into from here.
+        let keys_ok = (window.is_some()
+            || (over && !self.dialog_blocks_keys(ctx) && !self.text_entry_active()))
             && self.menu_state.is_none()
             && self.swing_menu.is_none()
             && self.humanize_menu.is_none()
-            && self.note_menu.is_none()
-            && !self.text_entry_active();
-        if keys_ok && over {
+            && self.note_menu.is_none();
+        if keys_ok {
             // **N puts the pen down and picks it up again.** The editor's
             // own key, like O for swing — it only answers while the hand is
             // over the roll, so it cannot collide with anything the
@@ -26934,7 +27651,7 @@ fn matches_stock(d: &crate::arrangement::DeskSnap, shipped: &[(usize, &str)]) ->
             // quantize is aimed before it is fired, and the grid that
             // happens to be on screen is rarely the grid somebody meant.
             if ctx.input(|i| !i.modifiers.any() && i.key_pressed(egui::Key::Q)) {
-                self.open_quantize_window();
+                self.raise_quantize_window(true);
             }
             // **H hangs the HUMANIZE menu** — the owner's "a midi editor
             // command H for humanize - Timing percentage change, Velocity
@@ -27264,10 +27981,13 @@ fn matches_stock(d: &crate::arrangement::DeskSnap, shipped: &[(usize, &str)]) ->
         // A press on the BAND is the band's own — the transport, the LCD's
         // draggable timecode, the knobs — and must neither close the editor
         // nor be swallowed by it. Only a press on the world below dismisses.
-        let on_band = pointer.is_some_and(|p| {
-            self.last_band.is_positive() && self.last_band.contains(p)
-        });
-        if (pressed || secondary) && !over && !on_band && pointer.is_some() {
+        // In a window of its own there is neither band nor world: every press
+        // the pass hears is on the editor.
+        let on_band = window.is_none()
+            && pointer.is_some_and(|p| {
+                self.last_band.is_positive() && self.last_band.contains(p)
+            });
+        if window.is_none() && (pressed || secondary) && !over && !on_band && pointer.is_some() {
             self.close_midi_editor();
             // **The dismissing press is SPENT** — the same latch the menu
             // uses: the arrangement's input runs later this frame, and
@@ -27380,6 +28100,12 @@ fn matches_stock(d: &crate::arrangement::DeskSnap, shipped: &[(usize, &str)]) ->
                 use crate::midi_editor::Hit as H;
                 match hit {
                     Some(H::Close) if pressed => self.close_midi_editor(),
+                    Some(H::Window) if pressed => self.toggle_midi_editor_window(),
+                    // The window's only bar: the OS moves it, from the press.
+                    Some(H::Strip) if pressed => crate::detached::drag_window(ctx),
+                    // The right button means nothing on either, and must not
+                    // fall through to the empty-roll arm below.
+                    Some(H::Window | H::Strip) => {}
                     Some(H::Detach) if pressed => {
                         self.settings.midi_editor_floating =
                             !self.settings.midi_editor_floating;
@@ -28057,7 +28783,11 @@ fn matches_stock(d: &crate::arrangement::DeskSnap, shipped: &[(usize, &str)]) ->
                         st.drag = None;
                     }
                     if let Some(p) = pointer {
-                        self.open_global_menu_at(ctx, p);
+                        if window.is_some() {
+                            self.open_global_menu_from_window(ctx, p);
+                        } else {
+                            self.open_global_menu_at(ctx, p);
+                        }
                     }
                     return;
                 }
@@ -30577,7 +31307,7 @@ fn matches_stock(d: &crate::arrangement::DeskSnap, shipped: &[(usize, &str)]) ->
         // number-field ladder swallows it too — so a press that reaches
         // here with a selection standing is one that means it.
         if keys_ok
-            && self.midi_edit.is_none()
+            && !self.midi_edit_on_canvas()
             && self.time_sel.is_some()
             && ctx.input(|i| i.key_pressed(egui::Key::Escape))
         {
@@ -30586,7 +31316,7 @@ fn matches_stock(d: &crate::arrangement::DeskSnap, shipped: &[(usize, &str)]) ->
         // **Left and right walk the playhead**, a grid step a press and a
         // bar with Shift — see `arr_step_playhead`. Not while a control has
         // keyboard focus (`a11y_on`): its arrows are the screen reader's.
-        if keys_ok && self.midi_edit.is_none() && self.a11y_on.is_none() {
+        if keys_ok && !self.midi_edit_on_canvas() && self.a11y_on.is_none() {
             let (left, right, by_bar) = ctx.input(|i| {
                 let plain = !i.modifiers.command && !i.modifiers.ctrl && !i.modifiers.alt;
                 (
@@ -30604,7 +31334,7 @@ fn matches_stock(d: &crate::arrangement::DeskSnap, shipped: &[(usize, &str)]) ->
         }
         // **The zoom keys: `-` out, `=` in, `W` fits the biggest clip** —
         // each increment around the playhead, the wheel's own anchor.
-        if keys_ok && self.midi_edit.is_none() {
+        if keys_ok && !self.midi_edit_on_canvas() {
             let (minus, equals, fit) = ctx.input(|i| {
                 let bare = !i.modifiers.any();
                 (
@@ -30633,7 +31363,7 @@ fn matches_stock(d: &crate::arrangement::DeskSnap, shipped: &[(usize, &str)]) ->
             self.arr_delete_held = false;
         }
         if keys_ok
-            && self.midi_edit.is_none()
+            && !self.midi_edit_on_canvas()
             && ctx.input(|i| {
                 i.key_pressed(egui::Key::Delete) || i.key_pressed(egui::Key::Backspace)
             })
@@ -30675,7 +31405,7 @@ fn matches_stock(d: &crate::arrangement::DeskSnap, shipped: &[(usize, &str)]) ->
         // **Copy and paste, the system's own chord** — which the winit
         // layer delivers as `Event::Copy` / `Event::Paste`, never as a
         // C or V keypress. Clips of any kind.
-        if keys_ok && self.midi_edit.is_none() {
+        if keys_ok && !self.midi_edit_on_canvas() {
             let (copy_ev, paste_ev, cut_ev) = ctx.input(|i| {
                 let mut c = false;
                 let mut v = false;
@@ -30777,7 +31507,7 @@ fn matches_stock(d: &crate::arrangement::DeskSnap, shipped: &[(usize, &str)]) ->
         // modifier that arm ignores — and it never touches the file: the
         // level is a number on the clip, so it is undoable and reversible.
         if keys_ok
-            && self.midi_edit.is_none()
+            && !self.midi_edit_on_canvas()
             && ctx.input(|i| {
                 (i.modifiers.command || i.modifiers.ctrl)
                     && i.modifiers.shift
@@ -30791,7 +31521,7 @@ fn matches_stock(d: &crate::arrangement::DeskSnap, shipped: &[(usize, &str)]) ->
         // (`RecorderRequest::GlueAudio`). The way out of a loop: write the
         // passes, then weld them into one.
         if keys_ok
-            && self.midi_edit.is_none()
+            && !self.midi_edit_on_canvas()
             && ctx.input(|i| {
                 (i.modifiers.command || i.modifiers.ctrl)
                     && !i.modifiers.shift
@@ -30804,7 +31534,7 @@ fn matches_stock(d: &crate::arrangement::DeskSnap, shipped: &[(usize, &str)]) ->
         // whatever is selected (`add_track`), the owner's keyboard twin of
         // the trailing +.
         if keys_ok
-            && self.midi_edit.is_none()
+            && !self.midi_edit_on_canvas()
             && ctx.input(|i| {
                 (i.modifiers.command || i.modifiers.ctrl) && i.key_pressed(egui::Key::T)
             })
@@ -30833,7 +31563,7 @@ fn matches_stock(d: &crate::arrangement::DeskSnap, shipped: &[(usize, &str)]) ->
         // back is one people delete once and then go looking for — so this
         // is the way it goes away, and it comes back the same way.
         if keys_ok
-            && self.midi_edit.is_none()
+            && !self.midi_edit_on_canvas()
             && ctx.input(|i| {
                 (i.modifiers.command || i.modifiers.ctrl)
                     && i.modifiers.shift
@@ -30894,10 +31624,11 @@ fn matches_stock(d: &crate::arrangement::DeskSnap, shipped: &[(usize, &str)]) ->
         // own check rather than the stand-down above, because a drop can
         // arrive with no interact position at all.
         let drop_pos = pointer.or_else(|| ctx.input(|i| i.pointer.hover_pos()));
-        let pad_claims = self.drumpad_on_canvas()
-            && drop_pos
-                .zip(self.drumpad_rect)
-                .is_some_and(|(p, r)| r.contains(p));
+        let pad_claims = self.melody_owns(drop_pos)
+            || self.drumpad_on_canvas()
+                && drop_pos
+                    .zip(self.drumpad_rect)
+                    .is_some_and(|(p, r)| r.contains(p));
         if !dropped.is_empty() && !pad_claims {
             // **The HOVER outranks egui's pointer, and that is the whole
             // rule.** An OS drag does not move egui's pointer, so on the
@@ -31824,8 +32555,10 @@ fn matches_stock(d: &crate::arrangement::DeskSnap, shipped: &[(usize, &str)]) ->
     ///
     /// **By NAME, not by index.** The user folder can gain or lose a file
     /// between two presses, and an index into a list that changed underneath
-    /// would jump somewhere arbitrary. A name that has gone starts the cycle
-    /// again at Default, which is the one theme that always exists.
+    /// would jump somewhere arbitrary. A name that is not in the list starts
+    /// the cycle again at Default, which is the one theme that always exists;
+    /// that is also where T goes from a theme that left the menu, and undo
+    /// goes back to it.
     fn cycle_theme(&mut self) {
         let mut all = crate::theme::factory();
         all.extend(crate::theme::user_themes());
@@ -32428,6 +33161,7 @@ fn matches_stock(d: &crate::arrangement::DeskSnap, shipped: &[(usize, &str)]) ->
     /// `(seat, bay)`, which no track past the frozen map's rows has, so a
     /// face there never drew).
     pub fn set_bay_face(&mut self, key: crate::desk_id::SeatBay, mut face: crate::ports::BuiltinFace) {
+        self.settings_coming.retain(|sb, s| *sb != key || s.path != face.path);
         if face.path.is_empty() && face.params.is_empty() {
             self.builtin_faces.remove(&key);
             self.insert_gr.remove(&key);
@@ -32490,12 +33224,13 @@ fn matches_stock(d: &crate::arrangement::DeskSnap, shipped: &[(usize, &str)]) ->
         }
     }
 
-    /// **Which built-in faces are open**, by identity: the dialog slot's and
-    /// the pedal window standing over it.
+    /// **Which built-in faces are open**, by identity: the dialog slot's, the
+    /// pedal window standing over it, and the ones parked beside them.
     pub fn open_face_bays(&self) -> Vec<crate::desk_id::SeatBay> {
         [self.dialog.as_ref(), self.pedal_stack.as_ref().and_then(|st| st.dialog.as_ref())]
             .into_iter()
             .flatten()
+            .chain(self.parked_faces.iter().flat_map(ParkedFace::dialogs))
             .filter_map(|d| match d {
                 Dialog::InsertFace { bay, .. } => Some(*bay),
                 _ => None,
@@ -32969,6 +33704,7 @@ fn matches_stock(d: &crate::arrangement::DeskSnap, shipped: &[(usize, &str)]) ->
         // Anything already out in a window comes home, or it is a surface a
         // reader cannot reach and the app cannot close.
         self.dialog = None;
+        self.parked_faces.clear();
         self.menu_state = None;
         // **Not written to disk.** A DETECTED reader changes this session
         // and nothing beyond it; only the menu row, which is somebody
@@ -33029,7 +33765,9 @@ fn matches_stock(d: &crate::arrangement::DeskSnap, shipped: &[(usize, &str)]) ->
     /// it answers false there — which is the honest answer, not a special
     /// case.
     fn dialog_blocks_pointer(&self, ctx: &egui::Context) -> bool {
-        if self.overlay_owns_pointer(ctx) {
+        // Melody over the canvas covers every surface under it, so it is
+        // answered for here, where all of them ask.
+        if self.overlay_owns_pointer(ctx) || self.melody_owns(ctx.pointer_interact_pos()) {
             return true;
         }
         // **A question raised BY the stacked window is still a question.**
@@ -33167,14 +33905,27 @@ fn matches_stock(d: &crate::arrangement::DeskSnap, shipped: &[(usize, &str)]) ->
     /// is not, which is also what the OS delivers, made explicit so the
     /// theme key can never cycle twice.
     fn dialog_blocks_keys(&self, ctx: &egui::Context) -> bool {
-        // **The pads' own window has the keys while the main window is not
+        // Melody over the canvas hides every surface under it, so none of
+        // them hears a key, wherever the pointer is: answered for here, as
+        // the pointer is above, because this is where all of them ask. What
+        // belongs to no surface asks `keys_are_elsewhere`.
+        self.melody_on_canvas() || self.keys_are_elsewhere(ctx)
+    }
+
+    /// [`Self::dialog_blocks_keys`] for the keys that belong to no one
+    /// surface (undo, save, record, the view keys, the help card) and for
+    /// Melody's own: whether a question or another window has the keyboard.
+    fn keys_are_elsewhere(&self, ctx: &egui::Context) -> bool {
+        // **A panel's own window has the keys while the main window is not
         // the focused one**, the non-modal arm below for a window that is
         // not a dialog. On the desktop the OS already delivers nothing to an
         // unfocused main window; said here so a context whose windows share
         // one input (an embedded viewport) cannot hear one press twice, the
         // window carrying it back (`detached::Report::keys`) and this window
         // reading it.
-        if self.drumpad_windowed && !ctx.input(|i| i.focused) {
+        if (self.drumpad_windowed || self.midi_edit_windowed || self.melody_windowed())
+            && !ctx.input(|i| i.focused)
+        {
             return true;
         }
         // A question raised by the stacked window, for
@@ -34656,6 +35407,10 @@ fn matches_stock(d: &crate::arrangement::DeskSnap, shipped: &[(usize, &str)]) ->
                     self.open_keys_picker(row);
                 }
             }
+            // Melody's is its window, of all the tracks that have one.
+            Some(crate::melody::UNIT) => {
+                self.open_melody(sb);
+            }
             // A suite unit's face is the kit-drawn panel.
             Some(path) if crate::faces::suite_unit(path).is_some() => {
                 self.open_unit_face(sb);
@@ -34736,9 +35491,252 @@ fn matches_stock(d: &crate::arrangement::DeskSnap, shipped: &[(usize, &str)]) ->
     /// Open a suite unit's face over a bay, and aim the engine's tap at it
     /// — the analyzer and the goniometer read the tap, and arming it is
     /// also the host's cue to scan and push the unit's preset shelf.
+    ///
+    /// **Each face has a window of its own where windows are allowed**, so
+    /// the one being worked in is parked and not put away, and a face that is
+    /// up already comes to the front as it was left.
     fn open_unit_face(&mut self, sb: crate::desk_id::SeatBay) {
+        if self.open_melody(sb) {
+            return;
+        }
+        if self.face_windows_allowed {
+            if self.slot_face() == Some(sb) {
+                self.raise_dialog = true;
+            } else {
+                if self.bring_parked_face(sb) {
+                    self.raise_dialog = true;
+                    return;
+                }
+                self.park_slot_face();
+            }
+        }
         self.dialog = Some(Dialog::InsertFace { bay: sb, live: Box::default() });
         self.aim_tap(sb, true);
+    }
+
+    // ── several faces at once ───────────────────────────────────────────
+    //
+    // The dialog slot goes on meaning what it always has: the one window
+    // being worked in, which presets land on, the tap listens for and every
+    // question replaces. What is new is that a face pushed out of it is
+    // PARKED beside it and goes on being drawn, live, in its own window, and
+    // is handed back into the slot the moment it is focused or asks for
+    // anything. So nothing that reads or writes the slot had to learn that
+    // there is more than one face.
+
+    /// The bay whose face is in the dialog slot.
+    fn slot_face(&self) -> Option<crate::desk_id::SeatBay> {
+        match &self.dialog {
+            Some(Dialog::InsertFace { bay, .. }) => Some(*bay),
+            _ => None,
+        }
+    }
+
+    /// Whether a face can be drawn for `sb` at all: a unit of the suite is in
+    /// it. A face over anything else is of a unit that has gone.
+    fn bay_wears_a_face(&self, sb: crate::desk_id::SeatBay) -> bool {
+        self.plugin(sb).is_some_and(|p| crate::faces::suite_unit(p).is_some())
+    }
+
+    /// The slot's face, and the pedal window over it, set down beside the
+    /// others. The slot is left empty for whoever is about to fill it.
+    fn park_slot_face(&mut self) {
+        let Some(sb) = self.slot_face().filter(|sb| self.bay_wears_a_face(*sb)) else {
+            return;
+        };
+        self.aim_tap(sb, false);
+        self.parked_faces.push(ParkedFace {
+            dialog: self.dialog.take(),
+            stack: self.pedal_stack.take().filter(|st| st.over == sb),
+        });
+    }
+
+    /// The parked face over `sb`, back into the slot as it was left, with the
+    /// tap; the slot's own face parked in its place. Whether there was one,
+    /// and room for it: a picker in the slot is not put away for a face.
+    fn bring_parked_face(&mut self, sb: crate::desk_id::SeatBay) -> bool {
+        if self.dialog.is_some() && self.slot_face().is_none() {
+            return false;
+        }
+        let Some(at) = self.parked_faces.iter().position(|p| p.bay() == Some(sb)) else {
+            return false;
+        };
+        let p = self.parked_faces.remove(at);
+        self.park_slot_face();
+        self.dialog = p.dialog;
+        self.pedal_stack = p.stack;
+        self.aim_tap_at_slot();
+        true
+    }
+
+    /// The one insert tap, onto the face in the slot, or the pedal standing
+    /// over it, which is the nearer of the two.
+    fn aim_tap_at_slot(&mut self) {
+        let pedal = self.stacked_dialog().and_then(|d| match d {
+            Dialog::InsertFace { bay, .. } => Some(*bay),
+            _ => None,
+        });
+        if let Some(sb) = pedal.or(self.slot_face()) {
+            self.aim_tap(sb, true);
+        }
+    }
+
+    /// The window `sb`'s face is in, numbered on its first frame.
+    fn face_window(&mut self, sb: crate::desk_id::SeatBay, held: bool) -> dialogs::FaceWindow {
+        let (number, step) = match self.face_windows.iter().find(|(at, _, _)| *at == sb) {
+            Some((_, number, step)) => (*number, *step),
+            None => {
+                // The nearest place nothing stands in, round again past eight.
+                let step = (0..8).find(|n| self.face_windows.iter().all(|w| w.2 != *n)).unwrap_or(0);
+                self.face_window_next += 1;
+                self.face_windows.push((sb, self.face_window_next, step));
+                (self.face_window_next, step)
+            }
+        };
+        dialogs::FaceWindow { number, step, held }
+    }
+
+    /// **The parked faces against the desk, once a frame**, before anything
+    /// is refreshed or drawn.
+    ///
+    /// A face whose unit has left its bay goes, the slot's too. And a face
+    /// something OTHER than a face has pushed out of the slot since the last
+    /// frame (a picker for another bay, a question, a menu's window) is
+    /// parked here rather than in each of the seventy places that write the
+    /// slot. One whose own button did it is not: that happens while the
+    /// windows are being drawn, after which `face_in_slot` is taken down, and
+    /// those windows hand the slot back to the face themselves.
+    fn settle_parked_faces(&mut self, ctx: &egui::Context) {
+        self.face_windows_allowed = crate::detached::allowed(ctx, self.caps, self.reader_mode());
+        if let Some(sb) = self.face_in_slot.take() {
+            let here = self.slot_face() == Some(sb);
+            let worn = self.bay_wears_a_face(sb);
+            if here && !worn {
+                self.dialog = None;
+            } else if !here
+                && worn
+                && self.face_windows_allowed
+                && self.dialog.is_some()
+                && self.parked_faces.iter().all(|p| p.bay() != Some(sb))
+            {
+                // Not already parked by the door that displaced it
+                // (`open_unit_face`), which has aimed the tap at the new face:
+                // there is one tap, and taking it down here would take it
+                // from that one.
+                if self.slot_face().is_none() {
+                    self.aim_tap(sb, false);
+                }
+                self.parked_faces.push(ParkedFace {
+                    dialog: Some(Dialog::InsertFace { bay: sb, live: Box::default() }),
+                    stack: None,
+                });
+            }
+        }
+        // One window to a bay, and none over a bay with nothing in it.
+        let mut seen = vec![self.slot_face()];
+        let mut parked = std::mem::take(&mut self.parked_faces);
+        parked.retain(|p| {
+            let sb = p.bay();
+            let keep = sb.is_some_and(|sb| self.bay_wears_a_face(sb)) && !seen.contains(&sb);
+            seen.push(sb);
+            keep
+        });
+        self.parked_faces = parked;
+    }
+
+    /// **The parked faces, drawn and heard**, after the slot's own window.
+    ///
+    /// One that is focused, or that asks for anything, is handed into the
+    /// slot first, so its ask is answered exactly as the slot's own is; the
+    /// one it displaces is parked, in the window it is in. With a question up
+    /// they are drawn and answer nothing, and a press on one raises the
+    /// question. The slot left empty by its own window closing goes to the
+    /// last one parked.
+    fn show_parked_faces(
+        &mut self,
+        ctx: &egui::Context,
+        placement: dialogs::Placement,
+        key_forwarded: &mut Option<std::mem::Discriminant<DialogAction>>,
+    ) {
+        if !self.face_windows_allowed {
+            return;
+        }
+        let held = self.dialog.as_ref().is_some_and(Dialog::is_modal)
+            || self.stacked_dialog().is_some_and(Dialog::is_modal);
+        let face = self.panel_face();
+        let placement = dialogs::Placement { raise: false, ..placement };
+        // Every window of an embedded context reports the main window's
+        // focus, which says nothing about which of them has it.
+        let told_apart = !ctx.embed_viewports();
+        let mut focused = None;
+        for mut p in std::mem::take(&mut self.parked_faces) {
+            let Some(sb) = p.bay() else { continue };
+            let open = p.dialog.take();
+            p.dialog = self.refreshed_face(ctx, open, false);
+            let own = self.face_window(sb, held);
+            let mut asked =
+                dialogs::show(ctx, &mut p.dialog, face, dialogs::Placement { own: Some(own), ..placement });
+            let mut seen = dialogs::face_seen(ctx, false, own.number);
+            if let Some(st) = p.stack.as_mut() {
+                let open = st.dialog.take();
+                st.dialog = self.refreshed_face(ctx, open, false);
+                let own = self.face_window(st.pedal, held);
+                let more =
+                    dialogs::show_stacked(ctx, &mut st.dialog, face, dialogs::Placement { own: Some(own), ..placement });
+                asked = asked.or(more);
+                let over = dialogs::face_seen(ctx, true, own.number);
+                seen.focused |= over.focused;
+                seen.pressed |= over.pressed;
+            }
+            // Closing the pedal leaves the amp; closing the amp takes both.
+            p.stack = p.stack.filter(|st| st.dialog.is_some());
+            if held && seen.pressed {
+                self.raise_dialog = true;
+            }
+            // One press, however many windows of one context heard it.
+            let asked = asked.filter(|a| !held && *key_forwarded != Some(std::mem::discriminant(a)));
+            if p.dialog.is_none() {
+                // Closed. What it asked for on its way out is still asked.
+            } else if p.bay() != Some(sb) {
+                // A question about this face, raised from it, and the slot
+                // is where questions are asked.
+                self.park_slot_face();
+                self.dialog = p.dialog;
+                self.pedal_stack = p.stack;
+            } else {
+                self.parked_faces.push(p);
+                if told_apart && seen.focused && !held {
+                    focused = Some(sb);
+                }
+            }
+            if let Some(action) = asked {
+                if matches!(action, DialogAction::CycleTheme | DialogAction::Transport) {
+                    *key_forwarded = Some(std::mem::discriminant(&action));
+                    ctx.request_repaint();
+                } else {
+                    self.bring_parked_face(sb);
+                }
+                self.apply_dialog_action(action);
+            }
+        }
+        if let Some(sb) = focused {
+            self.bring_parked_face(sb);
+        }
+        if self.dialog.is_none() {
+            if let Some(sb) = self.parked_faces.last().and_then(ParkedFace::bay) {
+                self.bring_parked_face(sb);
+            }
+        }
+    }
+
+    /// The faces' books closed for the frame, once every window has had its
+    /// say: what the slot holds now, and the windows nobody is in any more.
+    fn close_face_books(&mut self) {
+        self.face_in_slot = self.slot_face().filter(|sb| self.bay_wears_a_face(*sb));
+        let mut open = self.open_face_bays();
+        open.extend(self.pedal_stack.iter().map(|st| st.pedal));
+        open.extend(self.parked_faces.iter().filter_map(|p| p.stack.as_ref()).map(|st| st.pedal));
+        self.face_windows.retain(|(sb, _, _)| open.contains(sb));
     }
 
     /// Aim the engine's one insert tap at a bay, or take it off, by the
@@ -34864,7 +35862,11 @@ fn matches_stock(d: &crate::arrangement::DeskSnap, shipped: &[(usize, &str)]) ->
     /// Anything that is not a face passes straight through, so no caller has
     /// to test first — an unconditional `take()` at the call site is what
     /// would quietly destroy every other dialog each frame.
-    fn refreshed_face(&mut self, ctx: &egui::Context, open: Option<Dialog>) -> Option<Dialog> {
+    ///
+    /// `tapped` says whether the engine's one insert tap may be this face's.
+    /// A parked face is not listened for, so its analyzer falls to rest and
+    /// its scope is empty rather than showing another bay's sound.
+    fn refreshed_face(&mut self, ctx: &egui::Context, open: Option<Dialog>, tapped: bool) -> Option<Dialog> {
         let Some(Dialog::InsertFace { bay: sb, mut live }) = open else {
             return open;
         };
@@ -34948,7 +35950,22 @@ fn matches_stock(d: &crate::arrangement::DeskSnap, shipped: &[(usize, &str)]) ->
         live.pedals_off = pedal_board_of(sb).map_or([false; recorder::AMP_PEDALS], |owner| {
             std::array::from_fn(|p| pedal_bay(owner, p).is_some_and(|pb| self.bay_bypassed(pb)))
         });
+        // And what each one IS, by its path, beside the label cut from it:
+        // the pedal's colour and the whole of its name come from here.
+        live.pedal_paths = live.pedals.as_ref().and(pedal_board_of(sb)).map_or_else(Default::default, |owner| {
+            std::array::from_fn(|p| {
+                pedal_bay(owner, p).and_then(|pb| self.plugin(pb)).map(str::to_owned).unwrap_or_default()
+            })
+        });
         match live.face.path.as_str() {
+            "@tangent-eq" if !tapped => {
+                let dt = ctx.input(|i| i.stable_dt);
+                crate::faces::analyzer_fall(&mut live.analyzer_db, dt);
+            }
+            "@tangent-imager" if !tapped => {
+                live.scope.clear();
+                live.correlation = 0.0;
+            }
             "@tangent-eq" => {
                 let dt = ctx.input(|i| i.stable_dt);
                 crate::faces::analyzer_tick(&self.tapring, &mut live.analyzer_db, dt);
@@ -35771,6 +36788,7 @@ fn matches_stock(d: &crate::arrangement::DeskSnap, shipped: &[(usize, &str)]) ->
             || self.mixer_typing.is_some()
             || self.drumpad_num.is_some()
             || self.pad_name_typing.is_some()
+            || self.melody_typing()
     }
 
     // ── Keyboard reach (a11y) ──────────────────────────────────────────────
@@ -35896,6 +36914,14 @@ fn matches_stock(d: &crate::arrangement::DeskSnap, shipped: &[(usize, &str)]) ->
         }
     }
 
+    /// **Whether the canvas's own surfaces offer their controls to a screen
+    /// reader**: in reader mode, and not while Melody's panel covers them. A
+    /// stop on a control nobody can see is a press on it with Enter, and Tab
+    /// went round every one of them before it came to a note.
+    fn canvas_is_read(&self) -> bool {
+        self.reader_mode() && !self.melody_on_canvas()
+    }
+
     /// Lay this frame's nodes over a panel, and notice if one has focus.
     ///
     /// Called right after the panel paints, so the rects are the ones just
@@ -35909,7 +36935,7 @@ fn matches_stock(d: &crate::arrangement::DeskSnap, shipped: &[(usize, &str)]) ->
     ) {
         if let Some(node) = offer_nodes(
             ui,
-            self.reader_mode(),
+            self.canvas_is_read(),
             nodes,
             // The colour a held key wears — the app's own "this one is live"
             // accent, already a theme role in every palette. It is decoration
@@ -37814,8 +38840,33 @@ fn matches_stock(d: &crate::arrangement::DeskSnap, shipped: &[(usize, &str)]) ->
         if !carried.is_empty() {
             self.arrangement.automation = Automation::from_curves(stay);
         }
+        // **Out of circuit is a fact about the plugin, so it travels too.** A
+        // bay that changes tenant drops its bypass, which is right for a
+        // newcomer and wrong for a unit that only moved: a bypassed insert
+        // dragged one bay along came back in circuit, and on a pedalboard
+        // that arrives switched off, putting two pedals in another order
+        // would have switched both of them on.
+        let (off_a, off_b) = (self.bay_bypassed(a), self.bay_bypassed(b));
         self.set_plugin(a, pb.as_deref());
         self.set_plugin(b, pa.as_deref());
+        self.set_bay_bypass(a, off_b && pb.is_some());
+        self.set_bay_bypass(b, off_a && pa.is_some());
+        // And a pedal's window standing over the amp goes with its pedal,
+        // rather than turning into the window of the one it traded with.
+        let mut followed = None;
+        if let Some(st) = self.pedal_stack.as_mut() {
+            let to = if st.pedal == a { b } else { a };
+            if (st.pedal == a || st.pedal == b) && matches!(st.dialog, Some(Dialog::InsertFace { .. })) {
+                st.pedal = to;
+                if let Some(Dialog::InsertFace { bay, .. }) = st.dialog.as_mut() {
+                    *bay = to;
+                }
+                followed = Some(to);
+            }
+        }
+        if let Some(sb) = followed {
+            self.aim_tap(sb, true);
+        }
         // **And the plugins themselves move, settings and all** (design 8:
         // "bay moves become explicit SeatBay relabels"). The trade is handed
         // to the host as relabels, so each plugin's playing settings follow
@@ -37911,10 +38962,11 @@ fn matches_stock(d: &crate::arrangement::DeskSnap, shipped: &[(usize, &str)]) ->
     /// and a plate, all at their defaults, between a guitar and the first
     /// note played through it. The owner's words on the shipped build: they
     /// "should be off by default for beta testing". Off means BYPASSED and
-    /// not absent: every pedal is loaded, named on its chip, openable in its
+    /// not absent: every pedal is loaded, named on its box, openable in its
     /// own window and one shift-click from being in circuit, which is only
-    /// honest because the state can be SEEN (`faces_amp` strikes a bypassed
-    /// chip through, and the pedal's face carries a BYPASS button).
+    /// honest because the state can be SEEN (`faces_amp` puts a bypassed
+    /// pedal's lamp out and quiets its box, its footswitch is the switch, and
+    /// the pedal's own face carries a BYPASS button).
     ///
     /// **At the GESTURE, inside `set_insert`, and never at a load.** The
     /// host used to seed whenever an amp LOADED into a bay whose board was
@@ -39272,7 +40324,7 @@ fn matches_stock(d: &crate::arrangement::DeskSnap, shipped: &[(usize, &str)]) ->
             // editor is up, the arrange field's on that view, the theory
             // surfaces' everywhere else — three stored values, one key.
             K::ToggleDarkMode => {
-                if self.midi_edit.is_some() {
+                if self.midi_edit_on_canvas() {
                     self.settings.me_dark = !self.settings.me_dark;
                     self.save_settings();
                 } else if self.arrangement_open {
@@ -39555,6 +40607,10 @@ fn matches_stock(d: &crate::arrangement::DeskSnap, shipped: &[(usize, &str)]) ->
                 self.settings.theory_follow_midi = !self.settings.theory_follow_midi;
                 self.save_settings();
             }
+            MenuAction::ToggleTheoryFrames => {
+                self.settings.theory_frames = !self.settings.theory_frames;
+                self.save_settings();
+            }
             MenuAction::ToggleTheoryView(v) => {
                 self.settings.toggle_theory_view(v);
                 self.save_settings();
@@ -39694,9 +40750,13 @@ fn matches_stock(d: &crate::arrangement::DeskSnap, shipped: &[(usize, &str)]) ->
                 // guessed wrong, which is exactly the machine somebody
                 // would be reaching for the row on.
                 self.reader_was_detected = false;
-                self.caps.child_windows = !on;
+                // What the host allows, and never more: a host without child
+                // windows got them here, and the next dialog went to a
+                // window nobody could make.
+                self.caps.child_windows = !on && self.host_child_windows;
                 // Whatever is open is open in the WRONG kind of surface now.
                 self.dialog = None;
+                self.parked_faces.clear();
                 self.menu_state = None;
                 self.save_settings();
             }
@@ -40353,7 +41413,11 @@ fn matches_stock(d: &crate::arrangement::DeskSnap, shipped: &[(usize, &str)]) ->
                     // in `BuiltinFace::extra` — the IR face reads its own
                     // impulse path out of it — and it has never been saved,
                     // because this road only ever carried numbers.
-                    let extra = face.extra.clone();
+                    let mut extra = face.extra.clone();
+                    // An amp's tone is the pedals too (`app_board.rs`).
+                    if unit == crate::faces_amp::AMP_PATH {
+                        extra.extend(self.board_state(bay));
+                    }
                     self.request_recorder(recorder::RecorderRequest::SavePreset {
                         unit,
                         name,
@@ -40504,6 +41568,24 @@ fn matches_stock(d: &crate::arrangement::DeskSnap, shipped: &[(usize, &str)]) ->
                 // with no board goes nowhere rather than somewhere wrong.
                 if let Some(owner) = pedal_board_of(bay) {
                     self.open_pedal_window(bay, owner, pedal, alt, shift);
+                }
+            }
+            // **A pedal dragged along its board**, by the verb a rack's own
+            // bays trade by (`land_bay_carry`): a loaded seat swaps and an
+            // empty one is moved into. Both ends are the one track's, so the
+            // rack's third meaning, a copy, has nothing to mean here. Nothing
+            // is written on this side: the settings each pedal is playing at
+            // travel with it, and only the host can ask it for them.
+            DialogAction::MovePedal { bay, from, to } => {
+                let seat = |p: usize| pedal_board_of(bay).and_then(|owner| pedal_bay(owner, p));
+                if let (Some(from), Some(to)) = (seat(from), seat(to)) {
+                    if from != to && self.plugin(from).is_some() {
+                        self.request_recorder(if self.plugin(to).is_some() {
+                            recorder::RecorderRequest::SwapInserts { a: from, b: to }
+                        } else {
+                            recorder::RecorderRequest::MoveInsert { from, to }
+                        });
+                    }
                 }
             }
             DialogAction::OpenPedalPicker { bay, pedal } => {
@@ -41324,6 +42406,11 @@ fn matches_stock(d: &crate::arrangement::DeskSnap, shipped: &[(usize, &str)]) ->
                         Some(dialogs::DRUMPAD_PATH) if strip != usize::MAX => self.open_drumpad_for(strip),
                         Some(dialogs::KEYS_PATH) if strip != usize::MAX => self.open_keys_picker(strip),
                         Some(dialogs::BUILTIN_PATH | dialogs::DRUMPAD_PATH | dialogs::KEYS_PATH) => {}
+                        // A Melody just seated opens its window, for the
+                        // reason a suite unit opens its face below.
+                        Some(crate::melody::UNIT) => {
+                            self.open_melody(sb);
+                        }
                         // A freshly picked suite unit opens its face at
                         // once: it loads instantly, so there is no window
                         // to wait for and no reason to make the hand knock
@@ -42778,8 +43865,8 @@ impl TangentApp {
     /// frame with no button down and no release: the lanes' and the
     /// editor's rule (see `arrangement_input`), for the four drags that live
     /// outside them - the mixer's fader, an effect panel's row, the
-    /// metronome panel's tempo and a drum pad's knob - and for two carries,
-    /// the mixer's strip and an insert bay.
+    /// metronome panel's tempo and a drum pad's knob - and for three
+    /// carries, the mixer's strip, an insert bay and a drum pad.
     ///
     /// Each reads its release behind a gate - a dialog raised mid-drag, a
     /// menu, a band popup, the input menu - and a release that arrived
@@ -42803,15 +43890,13 @@ impl TangentApp {
         if std::mem::take(&mut self.met_drag) {
             self.arr_save_edits();
         }
-        // **The canvas panel's knob only.** A knob held in the pads' own
-        // window is held in another pointer stream: the main window sees no
-        // button down for the whole of that drag, and ending it here would
-        // let go of every knob the frame after it was grabbed. The window's
-        // pass sweeps its own (`drumpad_end_unseen`).
+        // **The canvas panel's hand only.** A knob or a pad held in the
+        // pads' own window is held in another pointer stream: the main window
+        // sees no button down for the whole of that drag, and ending it here
+        // would let go of every knob the frame after it was grabbed. The
+        // window's pass sweeps its own (`drumpad_end_unseen`).
         if !self.drumpad_windowed {
-            if let Some(grab) = self.drumpad_grab {
-                self.drumpad_let_go(grab);
-            }
+            self.drumpad_drops_unseen();
         }
         // **And the carries that needed the pointer to see they were let
         // go**: a strip on its way to another place on the mixer
@@ -43388,6 +44473,16 @@ impl TangentApp {
         // **And the desk's drags whose release went by unseen end now**,
         // ahead of the gates that hid it - see the function.
         self.end_desk_drags_let_go_unseen(&ctx);
+        // **And a press here commits what is being typed on the pads in
+        // their own window**, before anything asks whether a field has the
+        // keys.
+        self.drumpad_commits_typing_elsewhere(&ctx);
+        // **Which surface the MIDI editor is on, decided once for the
+        // frame**, before the keys below ask whether it is over the timeline
+        // and before the timeline is drawn under it.
+        self.settle_midi_editor_surface(&ctx);
+        // And Melody's, which over the canvas takes its keys here.
+        self.settle_melody_surface(&ctx);
 
         // **The Welcome card waits for the splash.** It is a separate OS
         // window and the splash is a layer inside this one, so the layer
@@ -43523,7 +44618,7 @@ impl TangentApp {
         // "tangent" into a track name and watched T open the about menu, G
         // resize the window and E raise the chord corrector, one letter at a
         // time. One `text_entry_active` answer gates every shortcut path.
-        if !self.dialog_blocks_keys(&ctx)
+        if !self.keys_are_elsewhere(&ctx)
             && self.menu_state.is_none()
             && self.input_menu.is_none()
             && self.swing_menu.is_none()
@@ -43592,6 +44687,11 @@ impl TangentApp {
                     self.midi_edit_owns(ctx.input(|i| i.pointer.hover_pos()));
                 if g_on_mixer {
                     // Swallowed whole: no band on screen, no toggle.
+                } else if self.melody_on_canvas() && !keys::is_every_surfaces(action) {
+                    // **Melody covers the surface this key is for.** S cut a
+                    // clip nobody could see. The panel has taken its own keys
+                    // already (`settle_melody_surface`), and what is let
+                    // through is the window's own switches and the transport.
                 } else if editor_focus && action == keys::KeyAction::ToggleFretboard {
                     self.settings.midi_snap = !self.settings.midi_snap;
                     self.save_settings();
@@ -44292,7 +45392,7 @@ impl TangentApp {
         // always zero pixels wide and nobody saw it. A
         // window somebody can drag is almost never at the layout's own aspect,
         // so the gap is now on screen most of the time — and a black frame
-        // round a Porcelain or Centennial desk reads as a rendering fault
+        // round a light desk reads as a rendering fault
         // rather than as letterboxing.
         //
         // `themed_bg` is the same resolution the keyboard's own ground uses:
@@ -44600,7 +45700,7 @@ impl TangentApp {
             // scrim would be pressed by Enter where the mouse cannot reach
             // it, and Tab would walk every strip before reaching the panel.
             // The panel offers its own nodes (`offer_met_to_keyboard`).
-            let on_desk = if !self.reader_mode() || self.met_menu.is_some() {
+            let on_desk = if !self.canvas_is_read() || self.met_menu.is_some() {
                 None
             } else {
                 let hits = crate::mixer_panel::Layout::new(rect, &view).targets();
@@ -44767,9 +45867,9 @@ impl TangentApp {
             // **Nor under the metronome's panel**, for the editor's reason:
             // it owns every press here while it is up, and offers its own
             // nodes once the view's borrow is done (below).
-            let on_arr = if self.midi_edit.is_some()
+            let on_arr = if self.midi_edit_on_canvas()
                 || self.met_menu.is_some()
-                || !self.reader_mode()
+                || !self.canvas_is_read()
             {
                 None
             } else {
@@ -44939,31 +46039,23 @@ impl TangentApp {
             }
             // The MIDI editor floats over the lanes, leaving a rim of the
             // arrangement visible around it — a popup, not a view.
+            // Unless it stands in a window of its own, which draws it there.
             self.midi_edit_rect = None;
-            if let Some(st) = self.midi_edit.as_ref() {
-                if let Some(clip) =
-                    self.arrangement.clips.iter().find(|c| c.id == st.id)
-                {
-                    // **The whole view below the band by default** — the
-                    // owner's word; the pop-out button floats it back over
-                    // the lanes with the old rim.
-                    let r = if self.settings.midi_editor_floating {
-                        rect.shrink2(Vec2::new(
-                            rect.width() * 0.05,
-                            rect.height() * 0.06,
-                        ))
-                    } else {
-                        rect
-                    };
-                    if r.is_positive() {
-                        let mev = self.midi_edit_view(st, clip);
-                        crate::midi_editor::draw(ui.painter(), r, &mev);
-                        self.midi_edit_rect = Some(r);
-                        let at = ui.ctx().input(|i| i.pointer.interact_pos());
-                        self.draw_swing_menu(ui.painter(), at);
-                        self.draw_humanize_menu(ui.painter(), at);
-                        self.draw_note_menu(ui.painter(), at);
-                    }
+            if self.midi_edit_on_canvas() && self.me_clip_lives() {
+                // **The whole view below the band by default**, the
+                // owner's word; the pop-out button floats it back over
+                // the lanes with the old rim.
+                let r = if self.settings.midi_editor_floating {
+                    rect.shrink2(Vec2::new(
+                        rect.width() * 0.05,
+                        rect.height() * 0.06,
+                    ))
+                } else {
+                    rect
+                };
+                if r.is_positive() {
+                    self.draw_midi_editor_on(ui.painter(), r);
+                    self.midi_edit_rect = Some(r);
                 }
             }
         } else {
@@ -44998,7 +46090,7 @@ impl TangentApp {
         let musical = self.musical_nodes(&display, piano_rect, chord_rect_for_hit, fret_rect_for_hit);
         if let Some(node) = offer_nodes(
             ui,
-            self.reader_mode(),
+            self.canvas_is_read(),
             &musical,
             self.settings.white_key_active_color.to_color32(),
         ) {
@@ -45147,6 +46239,12 @@ impl TangentApp {
         } else {
             self.drumpad_window_rect = None;
         }
+        // And the MIDI editor's, on the same terms, whatever view is up.
+        if self.midi_edit.is_some() && self.midi_edit_windowed {
+            self.show_midi_editor_window(&ctx);
+        } else {
+            self.midi_edit_window_rect = None;
+        }
         if let Some(hr) = heart_rect_for_card {
             if ctx.pointer_latest_pos().is_some_and(|p| hr.contains(p)) {
                 let face = self.panel_face();
@@ -45174,6 +46272,12 @@ impl TangentApp {
             recorder_rect_for_hit,
         );
         }
+        // **And Melody's, on whichever of the two it is, after the call
+        // above.** Over the canvas its dials and chips are widgets of this
+        // same layer, and that call lays one widget over the whole window:
+        // laid after them, it had every press on them, and the panel was
+        // drawn with controls that answered nothing.
+        self.draw_melody(&ctx, ui);
 
         // A fader being dragged. `hit_test` has no memory, so the app supplies
         // it: the probe's Y is pinned to where the grab started, which keeps a
@@ -45991,7 +47095,10 @@ impl TangentApp {
         }
 
         // The arrangement's own frame of input, on the mixer's terms.
-        if !self.arrangement_open && self.midi_edit.is_some() {
+        // An editor whose home is a window is not the timeline's to close: it
+        // stands beside whatever view is up, and where it may not have its
+        // window it waits for one (`settle_midi_editor_surface`).
+        if !self.arrangement_open && self.midi_edit.is_some() && !self.settings.midi_editor_window {
             self.close_midi_editor();
         }
         // **The view keys: Shift+1 / 2 / 3** — arrange, mixer, visualizer,
@@ -45999,7 +47106,7 @@ impl TangentApp {
         // ctrl+A / M / V once; A is free again, and Cmd/Ctrl+A now opens the
         // selected track's automation lanes on the timeline, while the MIDI
         // editor keeps it for select-all.
-        if !self.dialog_blocks_keys(&ctx) && !self.text_entry_active() {
+        if !self.keys_are_elsewhere(&ctx) && !self.text_entry_active() {
             // **Ctrl+Z / Ctrl+Shift+Z — one line of time**, whatever view
             // wrote the moment (Cmd works too, for the muscle that has it).
             //
@@ -46096,7 +47203,7 @@ impl TangentApp {
         }
         if !input_menu_owns && !self.band_popup_owns() {
             self.drumpad_input(&ctx);
-            self.midi_editor_input(&ctx);
+            self.midi_editor_canvas_input(&ctx);
             self.arrangement_input(&ctx, met_chord);
         }
 
@@ -46167,7 +47274,7 @@ impl TangentApp {
         // `text_entry_active` is what stops "HHH" from sliding the card.
         let help = keys::help_progress(
             &ctx,
-            !self.dialog_blocks_keys(&ctx)
+            !self.keys_are_elsewhere(&ctx)
                 && self.menu_state.is_none()
                 && !self.text_entry_active()
                 // Not over an open HUMANIZE menu, which is modal: a card
@@ -46189,7 +47296,9 @@ impl TangentApp {
                 // **The card describes the surface you are on.** The keys a
                 // view steals say what they do THERE, and the gestures with
                 // no key at all get rows of their own.
-                if self.midi_edit.is_some() {
+                if self.melody_on_canvas() {
+                    keys::HelpView::Melody
+                } else if self.midi_edit_on_canvas() {
                     keys::HelpView::MidiEdit
                 } else if self.arrangement_open {
                     keys::HelpView::Arrange
@@ -46289,6 +47398,8 @@ impl TangentApp {
             // The desk's own dialog surface. `dialogs::show_stacked` stamps
             // its own; nothing here has to know either id.
             surface: None,
+            // Stamped where a face is drawn: `face_window`.
+            own: None,
             // The rect the layout was actually DRAWN into, which is centred in
             // the pane and is not the same as one anchored at its corner. With
             // a band turned off, the two differ by half the slack and dialogs
@@ -46317,6 +47428,9 @@ impl TangentApp {
         // the amp face it was opened over is still in the dialog slot, so
         // any of the seventy writers of `self.dialog` takes it down without
         // having to know it exists.
+        // The faces parked beside it first, because one of them may be the amp
+        // the pedal window belongs to.
+        self.settle_parked_faces(&ctx);
         self.settle_pedal_stack();
         // **The suite faces are LIVE.** Refresh the open one's picture from
         // the pushed data and the tap ring before it draws; land a loaded
@@ -46361,11 +47475,29 @@ impl TangentApp {
                     Some(Dialog::InsertFace { bay, live }) if live.face.path == loaded.unit => Some(*bay),
                     _ => None,
                 })
-                .or(match self.dialog {
-                    Some(Dialog::InsertFace { bay, .. }) => Some(bay),
-                    _ => None,
+                // The slot's face, unless the file is not its unit's and is
+                // that of one parked beside it, which the hand has left
+                // between asking and the answer.
+                .or_else(|| {
+                    let of = |d: Option<&Dialog>| match d {
+                        Some(Dialog::InsertFace { bay, live }) => Some((*bay, live.face.path == loaded.unit)),
+                        _ => None,
+                    };
+                    let slot = of(self.dialog.as_ref());
+                    slot.filter(|(_, its)| *its)
+                        .or_else(|| {
+                            self.parked_faces.iter().filter_map(|p| of(p.dialog.as_ref())).find(|(_, its)| *its)
+                        })
+                        .or(slot)
+                        .map(|(sb, _)| sb)
                 });
-            if let Some(sb) = asked {
+            // **An amp's preset lands with its pedals**, as one moment.
+            let amp = asked.filter(|sb| self.bay_face(*sb).is_some_and(|f| f.path == crate::faces_amp::AMP_PATH));
+            if let Some(sb) = amp {
+                if loaded.unit == crate::faces_amp::AMP_PATH {
+                    self.land_amp_preset(sb, loaded);
+                }
+            } else if let Some(sb) = asked {
                 // **Every knob the face has, not only those the file names.**
                 // The host hands a built-in's preset over whole, the knobs an
                 // older file does not name at their defaults
@@ -46476,12 +47608,12 @@ impl TangentApp {
         // one in the dialog slot, and the pedal's window standing over it.
         // Both go through the one refresh — see [`Self::refreshed_face`].
         let open = self.dialog.take();
-        self.dialog = self.refreshed_face(&ctx, open);
+        self.dialog = self.refreshed_face(&ctx, open, true);
         // And the Keys window, its strip's sound, knobs and presets, the
         // same way.
         self.refresh_keys_window();
         if let Some(mut st) = self.pedal_stack.take() {
-            st.dialog = self.refreshed_face(&ctx, st.dialog);
+            st.dialog = self.refreshed_face(&ctx, st.dialog, true);
             self.pedal_stack = Some(st);
         }
         // **And the audition goes quiet with the window that started it.**
@@ -46525,6 +47657,12 @@ impl TangentApp {
         // **The key the desk's window forwarded this frame**, so the stacked
         // window cannot forward it a second time: see below.
         let mut key_forwarded = None;
+        // A face in the slot is in a window of its own, the one it keeps when
+        // it is parked; anything else shares the slot's.
+        let own = self
+            .slot_face()
+            .filter(|_| self.face_windows_allowed)
+            .map(|sb| self.face_window(sb, false));
         if let Some(action) =
             {
                 // Read BEFORE the dialog is borrowed mutably.
@@ -46563,7 +47701,7 @@ impl TangentApp {
                         }
                     }
                 }
-                dialogs::show(&ctx, &mut self.dialog, face, placement)
+                dialogs::show(&ctx, &mut self.dialog, face, dialogs::Placement { own, ..placement })
             }
         {
             // The theme key from a plugin window: the desk and the bar both
@@ -46589,7 +47727,9 @@ impl TangentApp {
         // being no scrim rather than of anything arranged here.
         if let Some(mut st) = self.pedal_stack.take() {
             let face = self.panel_face();
-            let action = dialogs::show_stacked(&ctx, &mut st.dialog, face, placement);
+            let own = self.face_windows_allowed.then(|| self.face_window(st.pedal, false));
+            let action =
+                dialogs::show_stacked(&ctx, &mut st.dialog, face, dialogs::Placement { own, ..placement });
             if esc_for_stack {
                 st.dialog = None;
             }
@@ -46626,7 +47766,8 @@ impl TangentApp {
                 self.pedal_stack = None;
             }
         }
-        // **After BOTH windows have drawn, and after both have had their say.**
+        self.show_parked_faces(&ctx, placement, &mut key_forwarded);
+        // **After EVERY window has drawn, and after each has had its say.**
         //
         // The DX7 picker's press-and-hold audition is reconciled from the
         // dialog's own state rather than driven by an action, so it has to
@@ -46647,7 +47788,8 @@ impl TangentApp {
                 Some(Some(Dialog::InsertFace { bay, .. })) => Some(*bay),
                 _ => None,
             };
-            if still != Some(watched) {
+            // (Parked, it took its tap with it.)
+            if still != Some(watched) && self.slot_face() == face_watch {
                 self.aim_tap(watched, false);
                 if let Some(Dialog::InsertFace { bay, .. }) = self.dialog {
                     self.aim_tap(bay, true);
@@ -46683,11 +47825,10 @@ impl TangentApp {
         // a door that only works from inside `update` is a worse door. The
         // cost is one duplicate ask on the frame a panel opens from the
         // desk, which the host answers idempotently.
-        if let Some(Dialog::InsertFace { bay, .. }) = self.dialog {
-            if face_watch != Some(bay) {
-                self.aim_tap(bay, true);
-            }
+        if self.slot_face().is_some_and(|sb| face_watch != Some(sb)) {
+            self.aim_tap_at_slot();
         }
+        self.close_face_books();
         // The wizard closed this frame: whatever the IR road was doing —
         // the tone above all — stops with it. A tone that outlives its
         // meter is a signal generator nobody can find the switch for.
@@ -50145,6 +51286,7 @@ mod tests {
             values: crate::preset::keys_values(knobs),
             sample: String::new(),
             impulse: String::new(),
+            board: None,
         }
     }
 
@@ -50318,6 +51460,7 @@ mod tests {
         let row = |name: &str| crate::ports::PresetRow {
             name: name.to_owned(),
             path: format!("/Presets/Tangent Keys/{name}.tangentpreset"),
+            ..Default::default()
         };
         let listed = |app: &TangentApp| match &app.dialog {
             Some(Dialog::KeysPatch { preset_rows, .. }) => {
@@ -50397,6 +51540,7 @@ mod tests {
         let row = |name: &str| crate::ports::PresetRow {
             name: name.to_owned(),
             path: format!("/Presets/Tangent Keys/{name}.tangentpreset"),
+            ..Default::default()
         };
         app.set_preset_rows("keys:1".to_owned(), vec![row("Bell Tree")]);
         app.set_preset_rows("keys:3".to_owned(), vec![row("Throb")]);
@@ -58607,6 +59751,7 @@ mod tests {
             vec![crate::ports::PresetRow {
                 name: "Warm".to_owned(),
                 path: "/somewhere/Warm.tangentpreset".to_owned(),
+                ..Default::default()
             }],
         );
         assert_eq!(app.preset_rows("@tangent-eq").len(), 1);
@@ -58626,6 +59771,7 @@ mod tests {
             values: vec![("bell".to_owned(), 0.9)],
             sample: String::new(),
             impulse: String::new(),
+            board: None,
         };
         app.set_preset_loaded(loaded.clone());
         assert_eq!(app.take_preset_loaded(), Some(loaded));
@@ -58687,6 +59833,7 @@ mod tests {
             values: vec![("vol".to_owned(), 0.25)],
             sample: saved_in.to_string_lossy().into_owned(),
             impulse: String::new(),
+            board: None,
         });
         let drain = |app: &mut TangentApp, first: Option<recorder::RecorderRequest>| {
             let mut asked: Vec<recorder::RecorderRequest> = first.into_iter().collect();
@@ -58761,6 +59908,7 @@ mod tests {
             values: Vec::new(),
             sample: secret.to_string_lossy().into_owned(),
             impulse: String::new(),
+            board: None,
         });
         let _ = run_frame(&ctx, &mut app);
         let _ = run_frame(&ctx, &mut app);
@@ -58824,6 +59972,7 @@ mod tests {
                 values: vec![("mix".to_owned(), 0.3)],
                 sample: String::new(),
                 impulse: impulse.to_owned(),
+                board: None,
             });
             let mut asked: Vec<recorder::RecorderRequest> = run_frame(&ctx, app).into_iter().collect();
             while let Some(r) = app.take_recorder_request() {
@@ -62668,7 +63817,7 @@ mod tests {
             // Middle line of the treble staff, which is B4.
             let band = app.last_theory;
             assert!(band.is_positive(), "the theory band is not showing");
-            let (_, cell) = theory_panel::cells(band, &app.settings.theory_views())
+            let (_, cell) = theory_panel::cells(band, &app.settings.theory_views(), app.settings.theory_frames)
                 .into_iter()
                 .find(|(v, _)| *v == theory_panel::View::Staff)
                 .expect("the staff has a cell");
@@ -68357,6 +69506,13 @@ mod tests {
                 start_s: 1.0,
                 len_s: 5.0,
                 name: "C1 glued".into(),
+                melody: Some(tangent_melody::model::ClipEdits {
+                    v: tangent_melody::model::EDITS_V,
+                    rate: 48_000,
+                    algo: tangent_melody::ALGO,
+                    notes: Vec::new(),
+                    baked: true,
+                }),
             },
         );
         let ids: Vec<u64> = app.arrangement.clips.iter().map(|c| c.id).collect();
@@ -68370,6 +69526,9 @@ mod tests {
             .expect("no glued clip");
         assert_eq!((g.kind, g.lane), (ClipKind::Audio, 3));
         assert_eq!((g.start_s, g.len_s, g.loop_s, g.offset_s), (1.0, 5.0, 5.0, 0.0));
+        // What the host says the file holds goes with the clip, or the
+        // track's Melody would tune the tuned voice again.
+        assert!(crate::melody::edits(g).is_some_and(|e| e.baked), "the weld lost its Melody entry");
         assert_eq!((g.fade_in_s, g.fade_out_s, g.gain, g.stretch), (0.0, 0.0, 1.0, 1.0));
         assert!(g.warp.is_empty() && g.stretch_mode.is_empty());
         assert_eq!(g.anchor, Anchor::Beat, "the sources' shared anchor was dropped");
@@ -70446,6 +71605,37 @@ mod tests {
         app.apply_key_action(&ctx, keys::KeyAction::ToggleReaderMode);
         assert!(!app.reader_mode(), "the key could not leave reader mode");
         assert!(app.caps.child_windows, "the windows did not come back");
+    }
+
+    /// **Leaving reader mode gives back what the HOST allows**, and no more:
+    /// a host that has no child windows still has none, whether the reader
+    /// was switched on this session or was on in the file it started from,
+    /// and a desktop that started with the reader on gets its windows.
+    ///
+    /// Revert check, performed: with the switch setting `child_windows` to
+    /// `!on` alone, the host without child windows came out of reader mode
+    /// with them.
+    #[test]
+    fn leaving_reader_mode_gives_back_what_the_host_allows() {
+        let ctx = egui::Context::default();
+        for host in [false, true] {
+            for started_on in [false, true] {
+                let caps = Caps { child_windows: host, ..Caps::DESKTOP };
+                let settings = Settings { screen_reader_mode: started_on, show_welcome: false, ..Settings::default() };
+                let (_, mut app) = headless_with(caps, settings);
+                assert_eq!(app.caps.child_windows, host && !started_on, "fixture: host {host}, reader {started_on}");
+                if !started_on {
+                    app.apply_menu_action(&ctx, MenuAction::ToggleScreenReaderMode);
+                }
+                assert!(app.reader_mode() && !app.caps.child_windows, "reader mode kept child windows");
+                app.apply_menu_action(&ctx, MenuAction::ToggleScreenReaderMode);
+                assert!(!app.reader_mode());
+                assert_eq!(
+                    app.caps.child_windows, host,
+                    "out of reader mode (on at the start: {started_on}) on a host whose child windows are {host}"
+                );
+            }
+        }
     }
 
     /// **A drag that has not moved must not move the control.**
@@ -73945,43 +75135,52 @@ mod tests {
         }
     }
 
-    /// **The heart on Centennial wears charcoal, whatever its fill.** The
-    /// owner's word: "a dark either gray or black or charcoal border around
-    /// the heart in centennial always". Everywhere else the outline is the
-    /// measured pick, which on a dark fill is white — so the check is that
-    /// a fill that would take white anywhere else takes charcoal here.
+    /// **The heart on a light band wears charcoal, whatever its fill.** The
+    /// owner's word, of the first light desk this app had: "a dark either
+    /// gray or black or charcoal border around the heart always". Everywhere
+    /// else the outline is the measured pick, which on a dark fill is white,
+    /// so the check is that a fill that would take white on a dark band takes
+    /// charcoal on a light one, over every factory theme, and that the edge
+    /// can be seen on the band it lands on.
+    ///
+    /// Revert check: put the list of names back in `heart_border` and
+    /// Stillwater, the first light band that was never on it, fails here.
     #[test]
-    fn the_heart_on_centennial_always_wears_a_dark_edge() {
+    fn the_heart_on_every_light_band_wears_a_dark_edge() {
         let (_ctx, mut app) = headless(Caps::DESKTOP);
+        let charcoal = egui::Color32::from_rgb(0x2b, 0x2b, 0x2e);
         let dark_fill = egui::Color32::from_rgb(0x30, 0x10, 0x10);
-        app.settings.theme_name = "Default".to_owned();
-        assert_eq!(
-            app.heart_border(dark_fill),
-            recorder_panel::heart_border(dark_fill),
-            "off Centennial the outline is the measured pick"
-        );
         assert_ne!(
             recorder_panel::heart_border(dark_fill),
-            egui::Color32::from_rgb(0x2b, 0x2b, 0x2e),
+            charcoal,
             "the fixture's fill has to be one the measurement would edge in white"
         );
-        // Sandstone and Celadon too: light bands, where the measured pick on
-        // their darkened fills was a near-white edge nobody could see. And
-        // Overprint, the light band the 2026-10-08 batch added.
-        for theme in ["Centennial", "Sandstone", "Celadon", "Overprint"] {
-            assert!(
-                crate::theme::factory().iter().any(|t| t.name == theme),
-                "{theme} is not a factory theme any more - this test names it"
-            );
-            app.settings.theme_name = theme.to_owned();
-            for fill in [dark_fill, egui::Color32::from_rgb(0xe0, 0x40, 0x40), egui::Color32::WHITE] {
-                assert_eq!(
-                    app.heart_border(fill),
-                    egui::Color32::from_rgb(0x2b, 0x2b, 0x2e),
-                    "on {theme} a {fill:?} heart lost its charcoal edge"
-                );
+        let mut light = Vec::new();
+        for theme in crate::theme::factory() {
+            theme.apply(&mut app.settings);
+            for dark in [false, true] {
+                app.settings.dark_mode = dark;
+                let band = recorder_panel::palette(&app.settings).bg;
+                let is_light = recorder_panel::luminance(band) > 0.5;
+                for fill in [dark_fill, egui::Color32::from_rgb(0xe0, 0x40, 0x40), egui::Color32::WHITE] {
+                    let want = if is_light { charcoal } else { recorder_panel::heart_border(fill) };
+                    assert_eq!(app.heart_border(fill), want, "{}: a {fill:?} heart", theme.name);
+                }
+                if is_light {
+                    assert!(
+                        recorder_panel::contrast_ratio(charcoal, band) >= 4.5,
+                        "{}: the edge is lost in the band",
+                        theme.name
+                    );
+                }
+                if is_light && !dark {
+                    light.push(theme.name.clone());
+                }
             }
         }
+        // Named, so a new light band says so here rather than arriving
+        // unannounced.
+        assert_eq!(light, ["Sandstone", "Stillwater", "Celadon", "Squall", "Meltwater"]);
     }
 
     /// Throwaway probe, the reconcile probe's shape (see desktop.rs): what
@@ -76773,7 +77972,7 @@ mod tests {").expect("the tests module")];
     fn a_pedal_opens_its_own_window_over_the_amps() {
         let (ctx, mut app) = a_desk_with_an_amp_face();
         assert!(app.pedal_stack.is_none(), "a pedal window was up before anything was pressed");
-        click_word(&ctx, &mut app, "drive", egui::Modifiers::NONE);
+        click_word(&ctx, &mut app, "DRIVE", egui::Modifiers::NONE);
 
         // The amp is still where it was — not swapped, not closed.
         assert!(
@@ -76811,7 +78010,7 @@ mod tests {").expect("the tests module")];
     #[test]
     fn closing_a_pedal_leaves_the_amp_standing_and_closing_the_amp_takes_it() {
         let (ctx, mut app) = a_desk_with_an_amp_face();
-        click_word(&ctx, &mut app, "drive", egui::Modifiers::NONE);
+        click_word(&ctx, &mut app, "DRIVE", egui::Modifiers::NONE);
         assert!(app.pedal_stack.is_some(), "no pedal window to close");
 
         // Escape, which inline is one key both windows can hear. The top one
@@ -76835,7 +78034,7 @@ mod tests {").expect("the tests module")];
 
         // Now the other half. Open it again, then let one of the seventy
         // writers of `self.dialog` have the slot.
-        click_word(&ctx, &mut app, "drive", egui::Modifiers::NONE);
+        click_word(&ctx, &mut app, "DRIVE", egui::Modifiers::NONE);
         assert!(app.pedal_stack.is_some(), "the pedal window did not reopen");
         app.dialog = Some(Dialog::About { supporter: false });
         let _ = frame_words(&ctx, &mut app, egui::Modifiers::NONE, Vec::new());
@@ -76862,7 +78061,7 @@ mod tests {").expect("the tests module")];
     #[test]
     fn neither_plugin_window_puts_the_desk_down() {
         let (ctx, mut app) = a_desk_with_an_amp_face();
-        click_word(&ctx, &mut app, "drive", egui::Modifiers::NONE);
+        click_word(&ctx, &mut app, "DRIVE", egui::Modifiers::NONE);
         assert!(
             app.dialog.as_ref().is_some_and(|d| !d.is_modal()),
             "the amp window went modal"
@@ -76953,7 +78152,7 @@ mod tests {").expect("the tests module")];
         let (ctx, mut app) = a_desk_with_an_amp_face();
         let seat = crate::desk_legacy::amp_pedal_seat(0, 2);
         while app.take_recorder_request().is_some() {}
-        click_word(&ctx, &mut app, "drive", egui::Modifiers::NONE);
+        click_word(&ctx, &mut app, "DRIVE", egui::Modifiers::NONE);
         let mut armed_pedal = false;
         while let Some(r) = app.take_recorder_request() {
             armed_pedal |= r
@@ -76981,6 +78180,347 @@ mod tests {").expect("the tests module")];
         assert!(back, "the amp did not get the tap back when the pedal closed");
     }
 
+    // ── several plugin faces at once ────────────────────────────────────
+    //
+    // In a bare context every one of these windows is embedded over one
+    // screen and hears the one input, so nothing here can press one face and
+    // not another, or focus one. What the focus asks for is asked directly
+    // (`bring_parked_face`), and whether the desktop says who has it is for a
+    // hand to try.
+
+    /// One frame of a main window that says where it is on which display,
+    /// which is what a face's window is placed by.
+    fn faces_frame(ctx: &egui::Context, app: &mut TangentApp, events: Vec<egui::Event>, focused: bool, fullscreen: bool) {
+        let at = Rect::from_min_size(Pos2::new(200.0, 60.0), Vec2::new(1300.0, 900.0));
+        let mut input = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, at.size())),
+            focused,
+            events,
+            ..Default::default()
+        };
+        if let Some(vp) = input.viewports.get_mut(&egui::ViewportId::ROOT) {
+            vp.fullscreen = Some(fullscreen);
+            vp.focused = Some(focused);
+            vp.inner_rect = Some(at);
+            vp.outer_rect = Some(at);
+            vp.monitor_size = Some(Vec2::new(2560.0, 1440.0));
+        }
+        let _ = ctx.run(input, |ctx| app.frame(ctx));
+    }
+
+    /// A desk with a compressor, an equaliser and an imager on its first
+    /// three rows, the mixer up, no face open yet and the requests drained.
+    fn a_desk_with_three_units() -> (egui::Context, TangentApp, [crate::desk_id::SeatBay; 3]) {
+        let (ctx, mut app) = headless(Caps::DESKTOP);
+        for (row, path) in ["@tangent-comp", "@tangent-eq", "@tangent-imager"].into_iter().enumerate() {
+            app.set_insert(row, 0, Some(path));
+            app.set_builtin_face_at(
+                row,
+                0,
+                crate::ports::BuiltinFace {
+                    path: path.to_owned(),
+                    params: Vec::new(),
+                    curve_db: Vec::new(),
+                    extra: Vec::new(),
+                    notes: Vec::new(),
+                },
+            );
+        }
+        app.mixer_open = true;
+        faces_frame(&ctx, &mut app, Vec::new(), true, false);
+        assert!(app.face_windows_allowed, "fixture: no windows on the desktop");
+        let bays = [0, 1, 2].map(|row| app.legacy_bay(row, 0).expect("a bay"));
+        while app.take_recorder_request().is_some() {}
+        (ctx, app, bays)
+    }
+
+    /// Where the tap was last aimed by the requests since the last call.
+    fn tap_now(app: &mut TangentApp) -> Option<(crate::desk_id::SeatBay, bool)> {
+        std::iter::from_fn(|| app.take_recorder_request())
+            .filter_map(|r| match r {
+                recorder::RecorderRequest::SetInsertTap { bay, on } => Some((bay, on)),
+                _ => None,
+            })
+            .last()
+    }
+
+    /// Which window `sb`'s face is in, and where that window was born.
+    fn face_stands(ctx: &egui::Context, app: &TangentApp, sb: crate::desk_id::SeatBay) -> Option<(u64, Option<Pos2>)> {
+        let number = app.face_windows.iter().find(|w| w.0 == sb)?.1;
+        dialogs::face_window_place(ctx, number).map(|pos| (number, pos))
+    }
+
+    /// **A second plugin's face opens beside the first**, each in a window of
+    /// its own that does not stand exactly on the other, the tap on the one
+    /// just opened; and the host is told of both, so both go on moving.
+    /// Pressed again, the first comes forward in the window it was in, as it
+    /// was left, with the tap, and the second is the one beside it.
+    ///
+    /// Revert checks, performed: with `open_unit_face` writing the slot as it
+    /// did, the face that was up was not brought forward; with `settle_parked_faces` parking the
+    /// displaced face a second time, the tap was taken off the new one on its
+    /// first frame.
+    #[test]
+    fn a_second_face_opens_beside_the_first_in_a_window_of_its_own() {
+        let (ctx, mut app, [comp, eq, _]) = a_desk_with_three_units();
+        app.open_unit_face(comp);
+        faces_frame(&ctx, &mut app, Vec::new(), true, false);
+        let first = face_stands(&ctx, &app, comp).expect("the first face drew no window");
+        if let Some(Dialog::InsertFace { live, .. }) = app.dialog.as_mut() {
+            live.scope_gain = 7.0;
+        }
+        app.open_unit_face(eq);
+        assert_eq!(tap_now(&mut app), Some((eq, true)), "the tap is not on the face just opened");
+        for _ in 0..2 {
+            faces_frame(&ctx, &mut app, Vec::new(), true, false);
+        }
+        assert_eq!(app.open_face_bays(), [eq, comp], "opening a second face closed the first");
+        assert_eq!(app.slot_face(), Some(eq));
+        let second = face_stands(&ctx, &app, eq).expect("the second face drew no window");
+        assert_eq!(face_stands(&ctx, &app, comp), Some(first), "the first face changed windows");
+        assert_ne!(first.0, second.0, "two faces in one window");
+        let (a, b) = (first.1.expect("placed"), second.1.expect("placed"));
+        assert!((a - b).length() > 8.0, "the second face opened exactly over the first, at {b:?}");
+        assert_eq!(tap_now(&mut app), None, "the tap moved with nobody asking");
+        // The first, asked for again.
+        app.raise_dialog = false;
+        app.open_unit_face(comp);
+        assert!(app.raise_dialog, "a face that is up was not brought forward");
+        assert_eq!(tap_now(&mut app), Some((comp, true)), "the tap did not come back with it");
+        assert!(
+            matches!(&app.dialog, Some(Dialog::InsertFace { live, .. }) if live.scope_gain == 7.0),
+            "the face came back as a new one"
+        );
+        faces_frame(&ctx, &mut app, Vec::new(), true, false);
+        assert_eq!(app.open_face_bays(), [comp, eq]);
+        assert_eq!(face_stands(&ctx, &app, comp), Some(first), "it came back in another window");
+        assert_eq!(face_stands(&ctx, &app, eq), Some(second), "and moved the other out of its own");
+    }
+
+    /// **Closing one face leaves the others**, and the last one left beside
+    /// it is the one in hand, tap and all.
+    ///
+    /// Revert check, performed: with the empty slot left empty at the end of
+    /// `show_parked_faces`, nothing was in hand and the tap was off.
+    #[test]
+    fn closing_a_face_leaves_the_others_open() {
+        let (ctx, mut app, [comp, eq, imager]) = a_desk_with_three_units();
+        for sb in [comp, eq, imager] {
+            app.open_unit_face(sb);
+            faces_frame(&ctx, &mut app, Vec::new(), true, false);
+        }
+        assert_eq!(app.open_face_bays(), [imager, comp, eq], "fixture: three faces are not up");
+        let _ = tap_now(&mut app);
+        app.dialog = None;
+        faces_frame(&ctx, &mut app, Vec::new(), true, false);
+        assert_eq!(app.slot_face(), Some(eq), "closing one face left none in hand");
+        assert_eq!(app.open_face_bays(), [eq, comp], "closing one face closed another");
+        assert_eq!(tap_now(&mut app), Some((eq, true)), "the tap stayed with the face that closed");
+        assert!(face_stands(&ctx, &app, imager).is_none(), "the closed face kept its window");
+    }
+
+    /// **A face goes when its insert goes, and when its session does**, the
+    /// one in hand and the ones beside it alike; and follows its unit to
+    /// another bay in the window it is in.
+    ///
+    /// Revert check, performed: with `settle_parked_faces` keeping every
+    /// parked face, the emptied bay's stayed up.
+    #[test]
+    fn a_face_goes_with_its_insert_and_with_its_session() {
+        let (ctx, mut app, [comp, eq, imager]) = a_desk_with_three_units();
+        for sb in [comp, eq, imager] {
+            app.open_unit_face(sb);
+            faces_frame(&ctx, &mut app, Vec::new(), true, false);
+        }
+        // Dragged to a free bay, the unit takes its face with it.
+        let to = crate::desk_id::SeatBay::new(comp.seat.node, comp.seat.rack, 1);
+        let was = face_stands(&ctx, &app, comp);
+        assert!(was.is_some(), "fixture: no window");
+        app.set_plugin(to, Some("@tangent-comp"));
+        app.set_plugin(comp, None);
+        app.follow_bay_face(comp, to);
+        faces_frame(&ctx, &mut app, Vec::new(), true, false);
+        assert_eq!(app.open_face_bays(), [imager, to, eq], "the face did not follow its unit");
+        assert_eq!(face_stands(&ctx, &app, to), was, "the face changed windows on the way");
+        app.set_plugin(to, None);
+        faces_frame(&ctx, &mut app, Vec::new(), true, false);
+        assert_eq!(app.open_face_bays(), [imager, eq], "a face outlived its insert beside the one in hand");
+        app.set_plugin(imager, None);
+        faces_frame(&ctx, &mut app, Vec::new(), true, false);
+        assert_eq!(app.open_face_bays(), [eq], "the face in hand outlived its insert");
+        app.open_unit_face(comp);
+        app.set_plugin(comp, Some("@tangent-comp"));
+        faces_frame(&ctx, &mut app, Vec::new(), true, false);
+        assert_eq!(app.open_face_bays().len(), 2, "fixture: two faces are not up");
+        app.forget_document_tracks();
+        faces_frame(&ctx, &mut app, Vec::new(), true, false);
+        assert!(app.open_face_bays().is_empty(), "a face of the last document's is still open");
+    }
+
+    /// **A question holds every face, and they are there after it.** Any of
+    /// the slot's seventy writers may push the face out of it: the face is
+    /// parked and goes on being drawn, a press on one asks for the question
+    /// to come forward and does nothing else, and when the question goes the
+    /// face is back in hand.
+    ///
+    /// Revert check, performed: with the displaced face not parked in
+    /// `settle_parked_faces`, the question closed the face in hand.
+    #[test]
+    fn a_question_holds_every_face_and_they_are_there_after_it() {
+        let (ctx, mut app, [comp, eq, _]) = a_desk_with_three_units();
+        for sb in [comp, eq] {
+            app.open_unit_face(sb);
+            faces_frame(&ctx, &mut app, Vec::new(), true, false);
+        }
+        let stood = [comp, eq].map(|sb| face_stands(&ctx, &app, sb));
+        app.dialog = Some(Dialog::About { supporter: false });
+        faces_frame(&ctx, &mut app, Vec::new(), true, false);
+        assert!(matches!(app.dialog, Some(Dialog::About { .. })), "a face took the slot from a question");
+        assert_eq!(app.open_face_bays(), [comp, eq], "a question closed a face");
+        assert_eq!([comp, eq].map(|sb| face_stands(&ctx, &app, sb)), stood, "a face changed windows under a question");
+        // The theme's key, which a face's bar carries, is not theirs now.
+        let theme = app.settings.theme_name.clone();
+        faces_frame(
+            &ctx,
+            &mut app,
+            vec![pads_key(egui::Key::T, egui::Modifiers::NONE)],
+            false,
+            false,
+        );
+        assert_eq!(app.settings.theme_name, theme, "a face answered a key under a question");
+        app.raise_dialog = false;
+        let at = Pos2::new(650.0, 450.0);
+        faces_frame(
+            &ctx,
+            &mut app,
+            vec![egui::Event::PointerMoved(at), editor_button(at, true)],
+            false,
+            false,
+        );
+        assert!(app.raise_dialog, "a press on a held face did not raise the question");
+        app.dialog = None;
+        faces_frame(&ctx, &mut app, vec![editor_button(at, false)], true, false);
+        assert_eq!(app.open_face_bays(), [eq, comp], "the faces did not come back from the question");
+    }
+
+    /// **One key with three faces open acts once**, however many bars of one
+    /// context saw it.
+    ///
+    /// Revert check, performed: without the `key_forwarded` filter in
+    /// `show_parked_faces`, one T moved more than one theme.
+    #[test]
+    fn one_key_with_three_faces_open_acts_once() {
+        let (ctx, mut app, bays) = a_desk_with_three_units();
+        for sb in bays {
+            app.open_unit_face(sb);
+            faces_frame(&ctx, &mut app, Vec::new(), true, false);
+        }
+        let mut all = crate::theme::factory();
+        all.extend(crate::theme::user_themes());
+        let from = all.iter().position(|t| t.name == app.settings.theme_name).expect("the shipped theme");
+        faces_frame(
+            &ctx,
+            &mut app,
+            vec![pads_key(egui::Key::T, egui::Modifiers::NONE)],
+            false,
+            false,
+        );
+        assert_eq!(app.settings.theme_name, all[(from + 1) % all.len()].name, "one T moved more or less than one theme");
+    }
+
+    /// **Where windows are not allowed there is one face at a time**, as
+    /// there always was: opened over another it takes its place. Going
+    /// fullscreen with two up, the one in hand comes into the canvas and the
+    /// other waits, undrawn; out of it both are back.
+    ///
+    /// Revert check, performed: with `face_windows_allowed` left on, the
+    /// host without child windows held two faces.
+    #[test]
+    fn where_windows_are_not_allowed_there_is_one_face_at_a_time() {
+        let (ctx, mut app, [comp, eq, _]) = a_desk_with_three_units();
+        app.caps.child_windows = false;
+        faces_frame(&ctx, &mut app, Vec::new(), true, false);
+        app.open_unit_face(comp);
+        faces_frame(&ctx, &mut app, Vec::new(), true, false);
+        app.open_unit_face(eq);
+        faces_frame(&ctx, &mut app, Vec::new(), true, false);
+        assert_eq!(app.open_face_bays(), [eq], "a host with no windows holds two faces");
+        assert!(dialogs::inline_dialog_rect(&ctx).is_some(), "the face is not in the canvas");
+        // The round trip through fullscreen.
+        let (ctx, mut app, [comp, eq, _]) = a_desk_with_three_units();
+        for sb in [comp, eq] {
+            app.open_unit_face(sb);
+            faces_frame(&ctx, &mut app, Vec::new(), true, false);
+        }
+        for _ in 0..3 {
+            faces_frame(&ctx, &mut app, Vec::new(), true, true);
+        }
+        assert_eq!(app.slot_face(), Some(eq), "fullscreen changed the face in hand");
+        assert!(dialogs::inline_dialog_rect(&ctx).is_some(), "the face in hand is not in the canvas");
+        assert!([comp, eq].iter().all(|sb| face_stands(&ctx, &app, *sb).is_none()), "a window stood over fullscreen");
+        for _ in 0..2 {
+            faces_frame(&ctx, &mut app, Vec::new(), true, false);
+        }
+        assert_eq!(app.open_face_bays(), [eq, comp], "the other face did not wait");
+        assert!([comp, eq].iter().all(|sb| face_stands(&ctx, &app, *sb).is_some()), "the faces did not go back to their windows");
+    }
+
+    /// **An amp's pedal window is parked with it and comes back with it**,
+    /// the tap on the pedal, which is the nearer. Closing the amp closes both.
+    ///
+    /// Revert check, performed: with `park_slot_face` leaving the stack
+    /// behind, the pedal's window went with the amp out of the slot.
+    #[test]
+    fn an_amps_pedal_window_is_parked_with_it() {
+        let (ctx, mut app, [amp, eq, _]) = a_desk_with_three_units();
+        app.set_insert(0, 0, Some(crate::faces_amp::AMP_PATH));
+        app.set_insert(crate::desk_legacy::amp_pedal_seat(0, 2), 0, Some("@tangent-drive"));
+        let pedal = app.legacy_bay(crate::desk_legacy::amp_pedal_seat(0, 2), 0).expect("a pedal bay");
+        app.open_unit_face(amp);
+        app.open_pedal_window(amp, amp.seat.node, 2, false, false);
+        faces_frame(&ctx, &mut app, Vec::new(), true, false);
+        assert_eq!(app.open_face_bays(), [amp, pedal], "fixture: no pedal window over the amp");
+        app.open_unit_face(eq);
+        for _ in 0..2 {
+            faces_frame(&ctx, &mut app, Vec::new(), true, false);
+        }
+        assert_eq!(app.open_face_bays(), [eq, amp, pedal], "the pedal's window did not stay with its amp");
+        let _ = tap_now(&mut app);
+        assert!(app.bring_parked_face(amp));
+        assert_eq!(tap_now(&mut app), Some((pedal, true)), "the tap is not on the pedal, the nearer window");
+        faces_frame(&ctx, &mut app, Vec::new(), true, false);
+        assert_eq!(app.open_face_bays(), [amp, pedal, eq], "the pedal did not come back with its amp");
+        app.dialog = None;
+        for _ in 0..2 {
+            faces_frame(&ctx, &mut app, Vec::new(), true, false);
+        }
+        assert_eq!(app.open_face_bays(), [eq], "a pedal's window outlived its amp");
+    }
+
+    /// **A parked face does not show another bay's sound.** There is one tap,
+    /// and it is on the face in hand: the equaliser parked beside it lets its
+    /// analyzer fall to rest, where the one in hand draws what the tap hears.
+    ///
+    /// Revert check, performed: with the equaliser's `tapped` arm taken out
+    /// of `refreshed_face`, the parked face drew the other's sound.
+    #[test]
+    fn a_parked_face_does_not_show_another_bays_sound() {
+        let (ctx, mut app, [_, eq, _]) = a_desk_with_three_units();
+        let tone: Vec<f32> = (0..8192)
+            .flat_map(|i| [(std::f32::consts::TAU * 1000.0 * i as f32 / 48_000.0).sin() * 0.5; 2])
+            .collect();
+        app.insert_tap_feed(48_000.0, &tone);
+        let mut loudest = |tapped: bool| {
+            let open = Some(Dialog::InsertFace { bay: eq, live: Box::default() });
+            match app.refreshed_face(&ctx, open, tapped) {
+                Some(Dialog::InsertFace { live, .. }) => live.analyzer_db.iter().copied().fold(f32::MIN, f32::max),
+                _ => panic!("the face went"),
+            }
+        };
+        assert!(loudest(true) > -30.0, "fixture: the tapped face hears nothing");
+        assert!(loudest(false) < -80.0, "a parked face drew the sound of the bay in hand");
+    }
+
     /// **A question raised BY the pedal window freezes the desk, like any
     /// other question.**
     ///
@@ -77001,7 +78541,7 @@ mod tests {").expect("the tests module")];
     #[test]
     fn a_question_raised_by_the_pedal_window_still_freezes_the_desk() {
         let (ctx, mut app) = a_desk_with_an_amp_face();
-        click_word(&ctx, &mut app, "drive", egui::Modifiers::NONE);
+        click_word(&ctx, &mut app, "DRIVE", egui::Modifiers::NONE);
         // The control first: an ordinary pedal window leaves the desk live.
         let (before, after) = pull_the_first_fader(&ctx, &mut app);
         assert!(after > before, "the plain pedal window froze the desk");
@@ -77051,7 +78591,7 @@ mod tests {").expect("the tests module")];
         for n in 1..4 {
             app.add_bare_track(n);
         }
-        click_word(&ctx, &mut app, "drive", egui::Modifiers::NONE);
+        click_word(&ctx, &mut app, "DRIVE", egui::Modifiers::NONE);
         assert!(app.pedal_stack.is_some(), "no pedal window to reorder under");
         let mut order: Vec<usize> = (0..crate::desk_lift::V32_CHANNELS).collect();
         order.remove(0);
@@ -77191,6 +78731,101 @@ mod tests {").expect("the tests module")];
         assert!(app.pedal_stack.is_none(), "alt on an empty chip opened something");
     }
 
+    /// **The footswitch is one undo moment**, as a shift-click on a rack bay
+    /// is: each press is its own, and one Ctrl+Z takes back one press with
+    /// everything before it still standing.
+    ///
+    /// Revert check, performed: without the commit in `toggle_bay_bypass` the
+    /// two presses are one moment and the first undo changes nothing.
+    #[test]
+    fn a_footswitch_is_one_undo_moment() {
+        let seat = crate::desk_legacy::amp_pedal_seat(0, 2);
+        let (_ctx, mut app) = a_desk_with_an_amp_face();
+        app.commit_view_change();
+        let bay = bay_at(&app, 0, 0);
+        let press = || DialogAction::OpenPedalFace { bay, pedal: 2, alt: false, shift: true };
+        app.apply_dialog_action(press());
+        assert!(app.insert_bypassed(seat, 0), "the footswitch did not take the pedal out");
+        app.apply_dialog_action(press());
+        assert!(!app.insert_bypassed(seat, 0), "the second press did not put it back");
+        app.undo();
+        assert!(app.insert_bypassed(seat, 0), "one undo did not take back the one press");
+        app.undo();
+        assert!(!app.insert_bypassed(seat, 0), "one undo did not put the pedal back in circuit");
+        assert_eq!(app.insert(seat, 0), Some("@tangent-drive"), "that undo took more than the footswitch back");
+        app.redo();
+        assert!(app.insert_bypassed(seat, 0), "redo did not press the footswitch again");
+    }
+
+    /// **A pedal dragged along the board asks for the trade a rack's bays
+    /// make**: a move onto an empty seat, a swap with a pedal standing in
+    /// the way, and nothing at all from an empty seat or onto its own.
+    #[test]
+    fn a_pedal_dragged_along_the_board_asks_for_the_bays_own_trade() {
+        use recorder::RecorderRequest as R;
+        let (_ctx, mut app) = a_desk_with_an_amp_face();
+        let amp = bay_at(&app, 0, 0);
+        let pedal = |app: &TangentApp, p: usize| bay_at(app, crate::desk_legacy::amp_pedal_seat(0, p), 0);
+        let ask = |app: &mut TangentApp, from: usize, to: usize| -> Vec<R> {
+            while app.take_recorder_request().is_some() {}
+            app.apply_dialog_action(DialogAction::MovePedal { bay: amp, from, to });
+            std::iter::from_fn(|| app.take_recorder_request()).collect()
+        };
+        let (two, five) = (pedal(&app, 2), pedal(&app, 5));
+        let got = ask(&mut app, 2, 5);
+        assert!(
+            matches!(got.as_slice(), [R::MoveInsert { from, to }] if (*from, *to) == (two, five)),
+            "onto an empty seat it asked for {} things",
+            got.len()
+        );
+        app.set_insert(crate::desk_legacy::amp_pedal_seat(0, 5), 0, Some("@tangent-echo"));
+        let got = ask(&mut app, 2, 5);
+        assert!(
+            matches!(got.as_slice(), [R::SwapInserts { a, b }] if (*a, *b) == (two, five)),
+            "onto another pedal it asked for {} things",
+            got.len()
+        );
+        assert!(ask(&mut app, 2, 2).is_empty(), "a pedal traded with itself");
+        assert!(ask(&mut app, 1, 2).is_empty(), "an empty seat was moved");
+    }
+
+    /// **A unit that moves takes its bypass with it, and its open window.**
+    ///
+    /// Revert check, performed: without the carry in `trade_bays` the moved
+    /// pedal comes back in circuit, and without the window's half the drive's
+    /// window becomes a window onto the seat it left.
+    #[test]
+    fn a_bypassed_pedal_stays_bypassed_when_it_moves() {
+        let seat = |p: usize| crate::desk_legacy::amp_pedal_seat(0, p);
+        let (ctx, mut app) = a_desk_with_an_amp_face();
+        click_word(&ctx, &mut app, "DRIVE", egui::Modifiers::NONE);
+        let (two, five) = (bay_at(&app, seat(2), 0), bay_at(&app, seat(5), 0));
+        assert_eq!(stacked_face(&app), Some(two), "fixture: the drive's window is not open");
+        app.set_insert(seat(5), 0, Some("@tangent-echo"));
+        assert!(app.toggle_bay_bypass(two), "fixture: the drive was already out of circuit");
+
+        app.trade_bays(two, five);
+        assert_eq!((app.insert(seat(2), 0), app.insert(seat(5), 0)), (Some("@tangent-echo"), Some("@tangent-drive")));
+        assert_eq!(
+            (app.bay_bypassed(two), app.bay_bypassed(five)),
+            (false, true),
+            "the bypass stayed on the seat, or was dropped, instead of going with the pedal"
+        );
+        assert_eq!(stacked_face(&app), Some(five), "the drive's window did not go with the drive");
+        let _ = frame_words(&ctx, &mut app, egui::Modifiers::NONE, Vec::new());
+        assert_eq!(stacked_face(&app), Some(five), "the window it followed was swept away");
+
+        // One moment: one undo, and both facts are where they were.
+        app.undo();
+        assert_eq!((app.insert(seat(2), 0), app.insert(seat(5), 0)), (Some("@tangent-drive"), Some("@tangent-echo")));
+        assert_eq!((app.bay_bypassed(two), app.bay_bypassed(five)), (true, false), "undo left the bypass behind");
+
+        // Onto an empty seat, where there is nothing to trade it for.
+        app.set_insert(seat(5), 0, None);
+        app.trade_bays(two, five);
+        assert_eq!((app.bay_bypassed(two), app.bay_bypassed(five)), (false, true));
+    }
+
     /// Press on channel 0's fader, pull it up fifty points, let go — as a
     /// hand does, one event at a time. Returns the gain before and after.
     fn pull_the_first_fader(ctx: &egui::Context, app: &mut TangentApp) -> (f64, f64) {
@@ -77265,8 +78900,8 @@ mod tests {").expect("the tests module")];
             app.open_unit_face(app.row_bay(0, 0).expect("row 0's first bay"));
             pointer_frame(&ctx, &mut app, Vec::new());
             let all = crate::theme::factory();
-            // Wherever the shipped theme sits in the list — it is Centennial
-            // now, and this used to assume the first entry.
+            // Wherever the shipped theme sits in the list: it has not always
+            // been the first entry, and this used to assume it was.
             let from = all
                 .iter()
                 .position(|t| t.name == app.settings.theme_name)
@@ -77312,7 +78947,7 @@ mod tests {").expect("the tests module")];
     #[test]
     fn one_key_with_a_pedal_window_over_the_amp_acts_once() {
         let (ctx, mut app) = a_desk_with_an_amp_face();
-        click_word(&ctx, &mut app, "drive", egui::Modifiers::NONE);
+        click_word(&ctx, &mut app, "DRIVE", egui::Modifiers::NONE);
         assert!(app.pedal_stack.is_some(), "fixture: no pedal window over the amp");
         let key = |key, pressed| egui::Event::Key {
             key,
@@ -77505,8 +79140,8 @@ mod tests {").expect("the tests module")];
             "a plugin window took the main window's keys while it was focused"
         );
         // **From wherever the shipped theme sits, not from the top of the
-        // list.** The default moved to Centennial and this read `all[1]`,
-        // which was only ever right while Default shipped first.
+        // list.** The app once shipped wearing another theme and this read
+        // `all[1]`, which is only right while Default ships first.
         let from = all
             .iter()
             .position(|t| t.name == app.settings.theme_name)
@@ -84361,6 +85996,155 @@ mod tests {").expect("the tests module")];
         assert!(crate::detached::up(&ctx, DRUMPAD_WINDOW), "the window went while it rested");
     }
 
+    /// **A pad carried to another and let go UNSEEN is dropped, not landed**,
+    /// on either surface: a question comes up mid-carry and swallows the
+    /// release, and the first frame after it reads a hand with nothing down,
+    /// wherever it has got to. The mixer's carries have had this since
+    /// 2026-11-11 (`a_mixer_carry_let_go_unseen_is_dropped_wherever_the_pointer_is`).
+    /// The pad under the finger gets its note-off with it. Let go in plain
+    /// sight, the same carry trades the two pads.
+    ///
+    /// Revert check, performed: with the landing asking `active` alone and
+    /// the sweeps leaving the carry be, the pads were traded on both
+    /// surfaces by a release nobody saw.
+    #[test]
+    fn a_pad_carry_let_go_unseen_is_dropped_on_either_surface() {
+        for windowed in [false, true] {
+            for seen in [true, false] {
+                let (ctx, mut app) = if windowed {
+                    pads_in_their_window()
+                } else {
+                    let (ctx, mut app) = headless_with_band(Caps::DESKTOP);
+                    app.open_drumpad();
+                    app.drumpad_mut().expect("the panel stands on a row").pads[36].path = "media/kick.wav".to_owned();
+                    let _ = run_frame(&ctx, &mut app);
+                    let _ = run_frame(&ctx, &mut app);
+                    (ctx, app)
+                };
+                let what = format!("windowed {windowed}, let go in sight {seen}");
+                let rect = if windowed { pads_window_rect(&app) } else { app.drumpad_rect.expect("the canvas panel") };
+                let (from, to) = (pad_centre(&app, rect, 36), pad_centre(&app, rect, 41));
+                let kit = app.drumpad().clone();
+                let _ = pad_hits(&mut app);
+                press(&ctx, &mut app, from);
+                move_to(&ctx, &mut app, from + (to - from) * 0.5);
+                assert!(app.pad_carry.is_some_and(|c| c.2), "{what}: fixture: the pad was not picked up");
+                if seen {
+                    move_to(&ctx, &mut app, to);
+                    release(&ctx, &mut app, to);
+                    assert_eq!(app.drumpad().pads[41].path, "media/kick.wav", "{what}: fixture: the carry did not land");
+                    continue;
+                }
+                app.dialog = Some(Dialog::About { supporter: false });
+                release(&ctx, &mut app, from + (to - from) * 0.5);
+                app.dialog = None;
+                move_to(&ctx, &mut app, to);
+                pointer_frame(&ctx, &mut app, Vec::new());
+                assert!(*app.drumpad() == kit, "{what}: a carry nobody saw let go traded the pads");
+                assert!(app.pad_carry.is_none(), "{what}: the carry outlived a release it never saw");
+                assert_eq!(pad_hits(&mut app), vec![(36, true), (36, false)], "{what}: the pad was struck or left sounding");
+            }
+        }
+    }
+
+    /// **A press in the main window commits what is being typed on the pads
+    /// in their own window**, and the main window's keys are its own again
+    /// on that same frame. A knob's number and a pad's name, one undo moment
+    /// each; the pad menu, which holds nobody's keys, stays up.
+    ///
+    /// The bare context hands the window's pass the same press (see the note
+    /// above these tests), and the window commits on its own press as it
+    /// always did. So what is asserted is the ORDER: Tab, in the very frame
+    /// of the press, switches the view, which it cannot while the field is
+    /// still open when the main window's keys are read.
+    ///
+    /// Revert check, performed: without the call to
+    /// `drumpad_commits_typing_elsewhere` in `paint`, Tab did nothing.
+    #[test]
+    fn a_press_in_the_main_window_commits_what_is_typed_in_the_pads_window() {
+        for name in [false, true] {
+            let (ctx, mut app) = pads_in_their_window();
+            app.undo_commit();
+            let before = app.hist_at;
+            let param = crate::drumpad_panel::Param::Gain;
+            if name {
+                app.pad_menu = Some(36);
+                app.pad_name_typing = Some("Low kick".to_owned());
+            } else {
+                app.drumpad_num = Some((param, "0.5".to_owned()));
+            }
+            assert!(app.text_entry_active(), "fixture: the open field does not hold the keys");
+            let view = (app.mixer_open, app.arrangement_open);
+            let at = Pos2::new(4.0, 896.0);
+            pads_frame(
+                &ctx,
+                &mut app,
+                vec![
+                    egui::Event::PointerMoved(at),
+                    egui::Event::PointerButton {
+                        pos: at,
+                        button: egui::PointerButton::Primary,
+                        pressed: true,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                    pads_key(egui::Key::Tab, egui::Modifiers::NONE),
+                ],
+                true,
+                false,
+                egui::Modifiers::NONE,
+            );
+            assert!(app.drumpad_num.is_none() && app.pad_name_typing.is_none(), "name {name}: the field stayed open");
+            assert_ne!((app.mixer_open, app.arrangement_open), view, "name {name}: the main window's Tab was held by a field the press had left");
+            if name {
+                assert_eq!(app.drumpad().pads[36].name, "Low kick", "the name was not taken");
+            } else {
+                assert!((app.drumpad_get(param) - 0.5).abs() < 1e-3, "the number was not taken");
+            }
+            assert!(app.hist_at > before, "name {name}: the commit left no undo moment");
+            assert!(app.drumpad_open, "name {name}: the press closed the pads");
+        }
+    }
+
+    /// **Closing the drumpad under a trim handle lands the trim**, one
+    /// moment, as it lands a knob: the drumpad's own key pressed with the
+    /// hand on the handle, on either surface.
+    ///
+    /// Revert check, performed: with `close_drumpad` dropping the trim as it
+    /// did, the close left 0 moments and the trim had no step back.
+    #[test]
+    fn closing_the_drumpad_mid_trim_leaves_one_moment() {
+        for windowed in [false, true] {
+            let (ctx, mut app) = pads_in_their_window();
+            if !windowed {
+                app.settings.drumpad_window = false;
+                let _ = run_frame(&ctx, &mut app);
+                let _ = run_frame(&ctx, &mut app);
+            }
+            let rect = if windowed { pads_window_rect(&app) } else { app.drumpad_rect.expect("the canvas panel") };
+            app.pad_menu = Some(36);
+            app.undo_commit();
+            let _ = run_frame(&ctx, &mut app);
+            let before = app.hist_at;
+            let slot = app.pad_menu_slot().expect("the menu's pad is not on the page shown");
+            let menu = pad_menu_rect(crate::drumpad_panel::Layout::new(rect).pads[slot], rect);
+            let wave = pad_menu_wave(menu);
+            let end = app.drumpad().pads[36].params.trim_end;
+            press(&ctx, &mut app, Pos2::new(wave.left() + wave.width() * end - 1.0, wave.center().y));
+            move_to(&ctx, &mut app, wave.center());
+            assert_eq!(app.pad_trim_drag, Some(true), "windowed {windowed}: fixture: the press took no trim handle");
+            let trimmed = app.drumpad().pads[36].params.trim_end;
+            assert!((trimmed - end).abs() > 1e-3, "windowed {windowed}: fixture: the handle did not follow the hand");
+            app.apply_key_action(&ctx, keys::KeyAction::ToggleDrumpad);
+            assert!(!app.drumpad_open, "windowed {windowed}: fixture: the key did not close the pads");
+            assert_eq!(app.hist_at, before + 1, "windowed {windowed}: the trim left {} moments", app.hist_at - before);
+            app.undo();
+            assert!(
+                (app.drumpad().pads[36].params.trim_end - end).abs() < 1e-6,
+                "windowed {windowed}: one Ctrl+Z did not put the trim back"
+            );
+        }
+    }
+
     /// **The pads open where they were last put**: the choice and the place
     /// survive a settings round trip (and a file from a machine that never
     /// pressed the chip carries neither key), and a fresh app opens the
@@ -84392,6 +86176,924 @@ mod tests {").expect("the tests module")];
         assert!(app.drumpad_windowed, "a fresh app opened the pads in the canvas");
         assert!(crate::detached::up(&ctx, DRUMPAD_WINDOW), "a fresh app drew no window");
         assert_eq!(app.drumpad_rect, None, "a fresh app drew the pads in the canvas too");
+    }
+
+    // ── the MIDI editor in a window of its own ──────────────────────────────
+    //
+    // The drumpad's tests over again, for the second panel to have a window,
+    // under the same note: in a bare context the window's pass is handed the
+    // main window's own input and its body covers the whole screen. Where the
+    // two have to be told apart the frames below are driven with the main
+    // window UNFOCUSED, which is what it is on the desktop while the editor's
+    // window has the hand.
+
+    /// One frame of the 1300 by 900 screen while another window has the
+    /// focus, which is how the editor's own is driven.
+    fn editor_frame(ctx: &egui::Context, app: &mut TangentApp, events: Vec<egui::Event>) {
+        pads_frame(ctx, app, events, false, false, egui::Modifiers::NONE);
+    }
+
+    fn editor_button(pos: Pos2, pressed: bool) -> egui::Event {
+        egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        }
+    }
+
+    /// Press and hold in the editor's window.
+    fn editor_press(ctx: &egui::Context, app: &mut TangentApp, pos: Pos2) {
+        editor_frame(ctx, app, vec![egui::Event::PointerMoved(pos), editor_button(pos, true)]);
+    }
+
+    fn editor_release(ctx: &egui::Context, app: &mut TangentApp, pos: Pos2) {
+        editor_frame(ctx, app, vec![editor_button(pos, false)]);
+    }
+
+    fn editor_key(ctx: &egui::Context, app: &mut TangentApp, key: egui::Key, mods: egui::Modifiers) {
+        pads_frame(ctx, app, vec![pads_key(key, mods)], false, false, mods);
+    }
+
+    /// A timeline holding one MIDI clip, two notes in it (C4 a second in, E4
+    /// at two), snap off, the editor open on it and the WIN setting as given.
+    fn editor_over_two_notes(windowed: bool) -> (egui::Context, TangentApp, u64) {
+        let (ctx, mut app) = headless_with_band(Caps::DESKTOP);
+        let (_, id) = arrangement_with_a_clip(&ctx, &mut app);
+        app.arrangement.clips[0].notes = [(1.0, 60), (2.0, 64)]
+            .map(|(at_s, key)| crate::arrangement::ArrNote { at_s, dur_s: 0.5, key, vel: 100, muted: false })
+            .to_vec();
+        app.settings.midi_editor_window = windowed;
+        app.settings.midi_snap = false;
+        app.undo_commit();
+        app.open_midi_editor(id);
+        let _ = run_frame(&ctx, &mut app);
+        let _ = run_frame(&ctx, &mut app);
+        while app.take_recorder_request().is_some() {}
+        (ctx, app, id)
+    }
+
+    /// The editor open in its own window, born and revealed.
+    fn editor_in_its_window() -> (egui::Context, TangentApp, u64) {
+        let (ctx, app, id) = editor_over_two_notes(true);
+        assert!(app.midi_edit_windowed, "fixture: the editor is not in its window");
+        assert!(crate::detached::up(&ctx, MIDI_EDITOR_WINDOW), "fixture: the window was not drawn");
+        (ctx, app, id)
+    }
+
+    fn editor_window_rect(app: &TangentApp) -> Rect {
+        app.midi_edit_window_rect.expect("the window drew no editor")
+    }
+
+    fn editor_view(app: &TangentApp) -> crate::midi_editor::MidiEditView<'_> {
+        let st = app.midi_edit.as_ref().expect("the editor is open");
+        let clip = app.arrangement.clips.iter().find(|c| c.id == st.id).expect("its clip");
+        app.midi_edit_view(st, clip)
+    }
+
+    /// The middle of note `i` in an editor drawn at `rect`.
+    fn editor_note(app: &TangentApp, rect: Rect, i: usize) -> Pos2 {
+        let v = editor_view(app);
+        crate::midi_editor::note_rect(&crate::midi_editor::Layout::new(rect), &v, &v.notes[i]).center()
+    }
+
+    /// Every note the frames since the last call asked to hear, as
+    /// `(keys, on)`, a pad struck on a drum track among them (the bare desk's
+    /// first row is one); the other requests are drained and dropped.
+    fn auditions(app: &mut TangentApp) -> Vec<(Vec<u8>, bool)> {
+        let mut out = Vec::new();
+        while let Some(req) = app.take_recorder_request() {
+            match req {
+                recorder::RecorderRequest::Audition { notes, on } => out.push((notes, on)),
+                recorder::RecorderRequest::PadHit { pad, on } => out.push((vec![pad + recorder::DRUM_PAD_BASE], on)),
+                _ => {}
+            }
+        }
+        out
+    }
+
+    /// What `draw_midi_editor_on` painted on its last call.
+    fn editor_painted(ctx: &egui::Context) -> Vec<egui::epaint::ClippedShape> {
+        ctx.memory(|m| {
+            m.data.get_temp::<Vec<egui::epaint::ClippedShape>>(egui::Id::new("midi-editor-painted"))
+        })
+        .unwrap_or_default()
+    }
+
+    /// **The WIN chip moves the open editor into a window and back**, and
+    /// nothing else: the setting flips and is written, the clip, the view of
+    /// it and the selection stay as they were, `midi_editor_floating` is not
+    /// touched, and neither move is an undo moment. The press is read on one
+    /// surface and the editor stands on the other from the next frame. Back
+    /// with the mixer showing, the timeline comes up with it: that is the
+    /// only view the canvas editor hangs in, and leaving it closes it. (That
+    /// is a change of view, and a moment as Tab's is.)
+    ///
+    /// Revert check, performed: with the `H::Window` arm of
+    /// `midi_editor_input` made to do nothing, "the chip did not move the
+    /// editor".
+    #[test]
+    fn the_win_chip_moves_the_open_editor_into_a_window_and_back() {
+        let (ctx, mut app, id) = editor_over_two_notes(false);
+        let canvas = app.midi_edit_rect.expect("the canvas drew no editor");
+        assert!(!crate::detached::up(&ctx, MIDI_EDITOR_WINDOW), "a window stood before the chip was pressed");
+        if let Some(st) = app.midi_edit.as_mut() {
+            st.selected = vec![1];
+        }
+        let state = |app: &TangentApp| {
+            let st = app.midi_edit.as_ref().expect("the move closed the editor");
+            (st.id, st.view_start_s, st.view_len_s, st.top_key, st.selected.clone())
+        };
+        let (was, floats, before) = (state(&app), app.settings.midi_editor_floating, app.hist_at);
+        assert_eq!(was.0, id);
+        let writes = app.settings_writes();
+        assert_eq!(editor_view(&app).window, Some(false), "the chip is not there, unlit, on the desktop");
+        let chip = crate::midi_editor::Layout::new(canvas).win.center();
+        press(&ctx, &mut app, chip);
+        assert!(app.settings.midi_editor_window, "the chip did not move the editor");
+        assert!(app.settings_writes() > writes, "the choice was not written down");
+        assert!(!app.midi_edit_windowed, "the press that pressed the chip was read on two surfaces");
+        release(&ctx, &mut app, chip);
+        let _ = run_frame(&ctx, &mut app);
+        assert!(app.midi_edit_windowed && crate::detached::up(&ctx, MIDI_EDITOR_WINDOW), "the editor did not go into a window");
+        assert_eq!(app.midi_edit_rect, None, "the canvas still holds an editor: one editor on two surfaces");
+        assert_eq!(state(&app), was, "the move changed what the editor shows");
+        assert_eq!(editor_view(&app).window, Some(true), "the chip is not lit in the window");
+        assert_eq!(app.hist_at, before, "going into the window left {} undo moments", app.hist_at - before);
+        // And back, from the window's own chip, with another view showing.
+        app.arrangement_open = false;
+        app.mixer_open = true;
+        let _ = run_frame(&ctx, &mut app);
+        assert!(app.midi_edit_windowed, "leaving the timeline took the editor out of its window");
+        let chip = crate::midi_editor::Layout::new(editor_window_rect(&app)).win.center();
+        editor_press(&ctx, &mut app, chip);
+        assert!(!app.settings.midi_editor_window, "the window's chip did not bring the editor back");
+        editor_release(&ctx, &mut app, chip);
+        // The band under that point heard the same press here, and made an
+        // edit of its own of it; what the move does is counted from after.
+        let _ = run_frame(&ctx, &mut app);
+        let before = app.hist_at;
+        let _ = run_frame(&ctx, &mut app);
+        assert!(app.arrangement_open && !app.mixer_open, "the editor came back to a view it is not shown in");
+        assert!(app.midi_edit_rect.is_some(), "the canvas did not draw the editor that came back");
+        assert!(!crate::detached::up(&ctx, MIDI_EDITOR_WINDOW), "the window outlived the move back");
+        assert_eq!(state(&app), was, "the move back changed what the editor shows");
+        assert_eq!(app.settings.midi_editor_floating, floats, "WIN changed how the editor sits in the canvas");
+        for _ in 0..2 {
+            app.toggle_midi_editor_window();
+            let _ = run_frame(&ctx, &mut app);
+            let _ = run_frame(&ctx, &mut app);
+        }
+        assert_eq!(app.hist_at, before, "a move between surfaces left {} undo moments", app.hist_at - before);
+    }
+
+    /// **A key pressed on the roll's piano in the window sounds once**, and
+    /// is let go once: the window's pass reads the press and the main
+    /// window's does not read it as well.
+    ///
+    /// Revert check, performed: with `midi_editor_canvas_input` reading the
+    /// windowed editor too, at the window's rect, the key sounded twice.
+    #[test]
+    fn a_key_pressed_in_the_editors_window_sounds_once() {
+        let (ctx, mut app, _) = editor_in_its_window();
+        let keys = crate::midi_editor::Layout::new(editor_window_rect(&app)).keys;
+        let at = keys.center();
+        editor_press(&ctx, &mut app, at);
+        let key = app.midi_edit.as_ref().and_then(|st| st.down_key).expect("the press took no key");
+        assert_eq!(auditions(&mut app), vec![(vec![key], true)], "the press did not sound the key exactly once");
+        editor_release(&ctx, &mut app, at);
+        assert_eq!(auditions(&mut app), vec![(vec![key], false)], "the release did not let the key go exactly once");
+    }
+
+    /// **A press on the strip's empty run moves the window**, which has no
+    /// other bar; the pop-out's cell, whose glyph the window does not draw,
+    /// is part of that bar. On the canvas the same run is nobody's, as it
+    /// always was: no window is asked to move.
+    ///
+    /// Revert check, performed: with the `H::Strip` arm doing nothing, "a
+    /// press on the window's strip did not ask the window to move".
+    #[test]
+    fn a_press_on_the_editors_strip_moves_its_window_and_nothing_on_the_canvas() {
+        let press_asks_drag = |ctx: &egui::Context, app: &mut TangentApp, pos: Pos2| -> bool {
+            let out = ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1300.0, 900.0))),
+                    focused: false,
+                    events: vec![egui::Event::PointerMoved(pos), editor_button(pos, true)],
+                    ..Default::default()
+                },
+                |ctx| app.frame(ctx),
+            );
+            out.viewport_output
+                .values()
+                .any(|v| v.commands.iter().any(|c| matches!(c, ViewportCommand::StartDrag)))
+        };
+        let run = |l: &crate::midi_editor::Layout| {
+            Pos2::new((l.win.right() + l.tool_nav.left()) * 0.5, l.strip.center().y)
+        };
+        let (ctx, mut app, _) = editor_in_its_window();
+        let l = crate::midi_editor::Layout::new(editor_window_rect(&app));
+        for (at, what) in [(run(&l), "strip"), (l.detach.center(), "pop-out cell")] {
+            assert!(press_asks_drag(&ctx, &mut app, at), "a press on the window's {what} did not ask the window to move");
+            editor_release(&ctx, &mut app, at);
+            assert!(app.midi_edit.is_some() && app.midi_edit_windowed, "the press on the {what} put the window away");
+        }
+        let (ctx, mut app, _) = editor_over_two_notes(false);
+        let l = crate::midi_editor::Layout::new(app.midi_edit_rect.expect("the canvas drew no editor"));
+        assert!(!press_asks_drag(&ctx, &mut app, run(&l)), "a press on the canvas editor's strip asked a window to move");
+        assert!(app.midi_edit.is_some(), "a press on the canvas editor's strip closed it");
+    }
+
+    /// **The window and the canvas draw the same editor**: one road. Two apps
+    /// in one state (two notes, one selected, the swing and note menus up),
+    /// one drawing it on the canvas and one in its window over the same rect:
+    /// every shape is the same but for the WIN chip, lit in the window only,
+    /// and the pop-out's glyph, which is the canvas's only. And the road is
+    /// the only one, but for the photograph's, which draws the panel alone.
+    ///
+    /// Revert check, performed: with the window's body calling
+    /// `midi_editor::draw` itself, the one road painted nothing for the
+    /// window where the canvas had 178 shapes.
+    #[test]
+    fn the_editors_window_and_the_canvas_draw_the_same_editor() {
+        let size = Vec2::new(1300.0, 900.0);
+        let run = |windowed: bool| {
+            let s = Settings { show_recorder: false, show_welcome: false, ..Default::default() };
+            let (ctx, mut app) = headless_with(Caps::DESKTOP, s);
+            app.dialog = None;
+            let (_, id) = arrangement_with_a_clip(&ctx, &mut app);
+            app.arrangement.clips[0].notes = [(1.0, 60), (2.0, 64)]
+                .map(|(at_s, key)| crate::arrangement::ArrNote { at_s, dur_s: 0.5, key, vel: 100, muted: false })
+                .to_vec();
+            app.settings.midi_editor_window = windowed;
+            app.open_midi_editor(id);
+            let _ = run_frame(&ctx, &mut app);
+            let rect = if windowed { app.midi_edit_window_rect } else { app.midi_edit_rect }.expect("no editor");
+            if let Some(st) = app.midi_edit.as_mut() {
+                st.selected = vec![1];
+            }
+            let l = crate::midi_editor::Layout::new(rect);
+            app.swing_menu = Some(SwingMenu { rect: swing_menu_rect(l.tool_swing, l.panel), typing: Some("5".into()) });
+            app.note_menu = Some(Rect::from_min_size(Pos2::new(300.0, 300.0), Vec2::new(160.0, 200.0)));
+            let _ = ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, size)),
+                    focused: !windowed,
+                    ..Default::default()
+                },
+                |ctx| app.frame(ctx),
+            );
+            assert_eq!(app.midi_edit_windowed, windowed, "fixture: the editor is on the wrong surface");
+            (ctx, rect)
+        };
+        let ((ca, canvas), (cb, window)) = (run(false), run(true));
+        assert_eq!(canvas, window, "fixture: the two are not drawn over one rect");
+        let (on_canvas, in_window) = (editor_painted(&ca), editor_painted(&cb));
+        let l = crate::midi_editor::Layout::new(canvas);
+        let own = [l.win.expand(1.0), l.detach.expand(1.0)];
+        let shared = |shapes: &[egui::epaint::ClippedShape]| -> Vec<String> {
+            shapes
+                .iter()
+                .filter(|c| !own.iter().any(|r| r.contains_rect(c.shape.visual_bounding_rect())))
+                .map(|c| match &c.shape {
+                    egui::Shape::Text(t) => format!(
+                        "text {:?} {:?} {:?} {:?}",
+                        t.pos,
+                        t.galley.text(),
+                        t.galley.job.sections.iter().map(|s| (&s.format.font_id, s.format.color)).collect::<Vec<_>>(),
+                        t.fallback_color,
+                    ),
+                    other => format!("{other:?}"),
+                })
+                .collect()
+        };
+        let (a, b) = (shared(&on_canvas), shared(&in_window));
+        assert!(a.iter().any(|s| s.contains("\"5_\"") || s.contains("5_")), "fixture: the canvas painted no swing menu");
+        assert_eq!(a.len(), b.len(), "the two surfaces painted {} and {} shapes", a.len(), b.len());
+        for (n, (x, y)) in a.iter().zip(&b).enumerate() {
+            assert_eq!(x, y, "shape {n} differs between the canvas and the window");
+        }
+        let within = |shapes: &[egui::epaint::ClippedShape], r: Rect, filled: bool| {
+            shapes
+                .iter()
+                .filter(|c| r.contains_rect(c.shape.visual_bounding_rect()))
+                .filter(|c| !filled || matches!(&c.shape, egui::Shape::Rect(r) if r.fill != egui::Color32::TRANSPARENT))
+                .count()
+        };
+        assert_eq!((within(&on_canvas, own[0], true), within(&in_window, own[0], true)), (0, 1), "WIN is not lit in the window alone");
+        assert!(within(&on_canvas, own[1], false) > 0, "the canvas lost its pop-out");
+        assert_eq!(within(&in_window, own[1], false), 0, "the window drew the canvas's pop-out");
+        let src = include_str!("app.rs");
+        let body = &src[..src.find("\nmod tests {").expect("the tests module")];
+        for (call, n) in [
+            ("crate::midi_editor::draw(", 2),
+            ("self.draw_midi_editor_on(", 2),
+            ("self.draw_swing_menu(", 1),
+            ("self.draw_humanize_menu(", 1),
+            ("self.draw_note_menu(", 1),
+        ] {
+            assert_eq!(body.matches(call).count(), n, "{call} is called from a road beside the one");
+        }
+    }
+
+    /// **Escape in the window peels a layer before it closes**: the swing
+    /// menu, then the selection, then the editor, and the window with it. The
+    /// canvas pass, which hears the same key here, peels none of its own.
+    ///
+    /// Revert check, performed: with `midi_editor_canvas_input` reading the
+    /// windowed editor too, one Escape peeled the menu and the selection.
+    #[test]
+    fn escape_in_the_editors_window_peels_a_layer_before_it_closes() {
+        let (ctx, mut app, _) = editor_in_its_window();
+        let l = crate::midi_editor::Layout::new(editor_window_rect(&app));
+        if let Some(st) = app.midi_edit.as_mut() {
+            st.selected = vec![0];
+        }
+        app.swing_menu = Some(SwingMenu { rect: swing_menu_rect(l.tool_swing, l.panel), typing: None });
+        let selected = |app: &TangentApp| app.midi_edit.as_ref().map(|st| st.selected.len());
+        editor_key(&ctx, &mut app, egui::Key::Escape, egui::Modifiers::NONE);
+        assert!(app.swing_menu.is_none(), "one Escape left the menu up");
+        assert_eq!(selected(&app), Some(1), "one Escape peeled the menu and the selection");
+        editor_key(&ctx, &mut app, egui::Key::Escape, egui::Modifiers::NONE);
+        assert_eq!(selected(&app), Some(0), "the second Escape did not let the selection go, or closed the editor over it");
+        editor_key(&ctx, &mut app, egui::Key::Escape, egui::Modifiers::NONE);
+        assert!(app.midi_edit.is_none(), "the third Escape left the editor open");
+        assert!(app.arrangement_open, "the Escape that closed the window reached the desk");
+        let _ = run_frame(&ctx, &mut app);
+        let _ = run_frame(&ctx, &mut app);
+        assert!(!crate::detached::up(&ctx, MIDI_EDITOR_WINDOW), "the window outlived the editor it showed");
+    }
+
+    /// **Escape peels the humanize menu and the note menu as it peels the
+    /// swing menu**: the menu, and nothing behind it.
+    ///
+    /// Revert check, performed: with only the swing menu asked about, the
+    /// selection went first and the menu stood on.
+    #[test]
+    fn escape_puts_away_whichever_of_the_editors_menus_is_up() {
+        let hung = Some(Rect::from_min_size(Pos2::new(40.0, 40.0), Vec2::new(90.0, 60.0)));
+        for humanize in [true, false] {
+            let (ctx, mut app, _) = editor_in_its_window();
+            if let Some(st) = app.midi_edit.as_mut() {
+                st.selected = vec![0];
+            }
+            if humanize {
+                app.humanize_menu = hung;
+            } else {
+                app.note_menu = hung;
+            }
+            editor_key(&ctx, &mut app, egui::Key::Escape, egui::Modifiers::NONE);
+            assert!(app.humanize_menu.is_none() && app.note_menu.is_none(), "one Escape left the menu up");
+            let selected = app.midi_edit.as_ref().map(|st| st.selected.len());
+            assert_eq!(selected, Some(1), "one Escape peeled the menu and the selection");
+        }
+    }
+
+    /// **The editor over the lanes goes with its document too.** The next
+    /// document mints the same clip ids, so an editor kept across an open was
+    /// one on a part nobody had opened.
+    ///
+    /// Revert check, performed: with only the windowed editor closed, the
+    /// canvas one stood open over the next document.
+    #[test]
+    fn the_editor_on_the_canvas_goes_with_the_document_it_was_opened_in() {
+        let (_ctx, mut app, _) = editor_over_two_notes(false);
+        assert!(app.midi_edit.is_some() && !app.midi_edit_windowed, "fixture: the editor is not on the canvas");
+        app.forget_document_tracks();
+        assert!(app.midi_edit.is_none(), "the last document's part is still open over the lanes");
+    }
+
+    /// **The desk's keys pressed in the editor's window reach the desk
+    /// once**: Space plays, T wears the next theme, undo and redo step one
+    /// moment, save keeps the session; and none of them while the swing
+    /// menu, which types its percentage, is up.
+    ///
+    /// Revert check, performed: with `midi_edit_windowed` taken out of
+    /// `dialog_blocks_keys`, Space in the window queued two Plays.
+    #[test]
+    fn keys_pressed_in_the_editors_window_reach_the_desk_once() {
+        use egui::{Key, Modifiers};
+        let (ctx, mut app, _) = editor_in_its_window();
+        let shifted = Modifiers { shift: true, ..Modifiers::COMMAND };
+        let plays = |app: &mut TangentApp| {
+            std::iter::from_fn(|| app.take_recorder_request())
+                .filter(|r| matches!(r, recorder::RecorderRequest::Play))
+                .count()
+        };
+        editor_key(&ctx, &mut app, Key::Space, Modifiers::NONE);
+        assert_eq!(plays(&mut app), 1, "Space in the window did not play exactly once");
+        let next = {
+            let mut all = crate::theme::factory();
+            all.extend(crate::theme::user_themes());
+            let at = all.iter().position(|t| t.name == app.settings.theme_name).map_or(0, |i| (i + 1) % all.len());
+            all[at].name.clone()
+        };
+        editor_key(&ctx, &mut app, Key::T, Modifiers::NONE);
+        assert_eq!(app.settings.theme_name, next, "T in the window did not move one theme on");
+        // An edit made in the window, stepped back and forward from it.
+        if let Some(st) = app.midi_edit.as_mut() {
+            st.selected = vec![0];
+        }
+        let _ = run_frame(&ctx, &mut app);
+        let was = app.hist_at;
+        editor_key(&ctx, &mut app, Key::ArrowUp, Modifiers::NONE);
+        let _ = run_frame(&ctx, &mut app);
+        assert_eq!(app.arrangement.clips[0].notes[0].key, 61, "the arrow did not transpose the note one step");
+        editor_key(&ctx, &mut app, Key::Z, Modifiers::COMMAND);
+        assert_eq!(app.arrangement.clips[0].notes[0].key, 60, "the undo chord in the window did not put the note back");
+        assert_eq!(app.hist_at, was, "the undo chord in the window did not step back one moment");
+        assert!(app.midi_edit.is_some(), "the undo closed the editor");
+        editor_key(&ctx, &mut app, Key::Z, shifted);
+        assert_eq!(app.arrangement.clips[0].notes[0].key, 61, "the redo chord in the window did nothing");
+        app.arrangement.named = true;
+        let _ = app.take_project_request();
+        editor_key(&ctx, &mut app, Key::S, Modifiers::COMMAND);
+        assert!(
+            matches!(app.take_project_request(), Some(crate::ports::ProjectRequest::Save)),
+            "the save chord in the window kept nothing"
+        );
+        // The swing menu up: the keys are its own.
+        let l = crate::midi_editor::Layout::new(editor_window_rect(&app));
+        app.swing_menu = Some(SwingMenu { rect: swing_menu_rect(l.tool_swing, l.panel), typing: Some(String::new()) });
+        let _ = plays(&mut app);
+        let (theme, at) = (app.settings.theme_name.clone(), app.hist_at);
+        for (key, mods) in [
+            (Key::Space, Modifiers::NONE),
+            (Key::T, Modifiers::NONE),
+            (Key::Z, Modifiers::COMMAND),
+            (Key::S, Modifiers::COMMAND),
+        ] {
+            editor_key(&ctx, &mut app, key, mods);
+        }
+        assert!(app.swing_menu.is_some(), "fixture: the menu went");
+        assert_eq!(plays(&mut app), 0, "Space under the swing menu played");
+        assert_eq!(app.settings.theme_name, theme, "T under the swing menu changed the theme");
+        assert_eq!(app.hist_at, at, "the undo chord under the swing menu stepped the history");
+        assert_eq!(app.take_project_request(), None, "the save chord under the swing menu kept the session");
+    }
+
+    /// **The editor's own keys work in its window wherever the hand is, and
+    /// reach nothing on the desk.** The clip the editor shows is also the
+    /// timeline's selection, so a Delete read by both would take the clip
+    /// with the note, and a split the clip in two; the letters are each some
+    /// other view's too. The pointer is nowhere: on the canvas the roll's
+    /// keys are the hand's, but here the focus has already said whose they
+    /// are.
+    ///
+    /// Revert check, performed: with the window's keys asking `over` as the
+    /// canvas's do, Enter wrote no note. With `midi_edit_windowed` taken out
+    /// of `dialog_blocks_keys`, the desk heard Delete too.
+    #[test]
+    fn the_editors_own_keys_work_in_its_window_and_do_not_reach_the_desk() {
+        use egui::{Key, Modifiers};
+        let (ctx, mut app, id) = editor_in_its_window();
+        app.arr_selected = Some(id);
+        app.recorder.position_s = 3.2;
+        editor_frame(&ctx, &mut app, vec![egui::Event::PointerGone]);
+        let notes = |app: &TangentApp| app.arrangement.clips.iter().find(|c| c.id == id).map(|c| c.notes.len());
+        editor_key(&ctx, &mut app, Key::Enter, Modifiers::NONE);
+        assert_eq!(notes(&app), Some(3), "Enter in the window did not write exactly one note");
+        editor_key(&ctx, &mut app, Key::A, Modifiers::COMMAND);
+        assert_eq!(app.midi_edit.as_ref().map(|st| st.selected.len()), Some(3), "Cmd+A in the window did not select the notes");
+        if let Some(st) = app.midi_edit.as_mut() {
+            st.selected = vec![0];
+        }
+        editor_key(&ctx, &mut app, Key::Delete, Modifiers::NONE);
+        assert_eq!(notes(&app), Some(2), "Delete in the window did not take exactly the one note, or took the clip");
+        // The three the main window's table hands the canvas editor.
+        let s = &app.settings;
+        let (snap, trip, dark) = (s.midi_snap, s.midi_triplet, s.me_dark);
+        let desk = |app: &TangentApp| {
+            let s = &app.settings;
+            (s.arr_snap, s.show_fretboard, s.arr_dark, s.dark_mode, s.prefer_flats, app.arrangement.clips.len())
+        };
+        let was = desk(&app);
+        for key in [Key::G, Key::P, Key::D] {
+            editor_key(&ctx, &mut app, key, Modifiers::NONE);
+        }
+        let s = &app.settings;
+        assert_eq!((s.midi_snap, s.midi_triplet, s.me_dark), (!snap, !trip, !dark), "G, P and D are not the editor's in its window");
+        assert_eq!(desk(&app), was, "a key of the editor's window reached the desk");
+    }
+
+    /// **A question holds the editor's window, and a press on it raises the
+    /// question.** The editor goes on being drawn, a press on a note takes
+    /// nothing, a key does nothing, and with the question gone it answers
+    /// again.
+    ///
+    /// Revert check, performed: with `held` handed on as false, the press
+    /// under the question took the note.
+    #[test]
+    fn a_question_holds_the_editors_window_and_a_press_on_it_raises_the_question() {
+        let (ctx, mut app, _) = editor_in_its_window();
+        let at = editor_note(&app, editor_window_rect(&app), 0);
+        app.dialog = Some(Dialog::About { supporter: false });
+        let _ = run_frame(&ctx, &mut app);
+        let _ = auditions(&mut app);
+        editor_press(&ctx, &mut app, at);
+        let held = |app: &TangentApp| app.midi_edit.as_ref().is_some_and(|st| st.drag.is_some());
+        assert!(!held(&app) && auditions(&mut app).is_empty(), "a press under a question took a note");
+        editor_release(&ctx, &mut app, at);
+        let snap = app.settings.midi_snap;
+        editor_key(&ctx, &mut app, egui::Key::G, egui::Modifiers::NONE);
+        assert_eq!(app.settings.midi_snap, snap, "a key under a question turned the magnet");
+        assert!(crate::detached::up(&ctx, MIDI_EDITOR_WINDOW), "the question put the window away");
+        assert!(!editor_painted(&ctx).is_empty(), "the held window stopped drawing its editor");
+        app.raise_dialog = false;
+        app.midi_editor_window_answers(&ctx, crate::detached::Report { raise: true, ..Default::default() });
+        assert!(app.raise_dialog, "a press on the held window did not raise the question");
+        app.dialog = None;
+        let _ = run_frame(&ctx, &mut app);
+        editor_press(&ctx, &mut app, at);
+        assert!(held(&app), "the window stayed deaf after the question went");
+        editor_release(&ctx, &mut app, at);
+    }
+
+    /// **Where windows are not allowed the editor is in the canvas and the
+    /// chip is gone**: in fullscreen, in reader mode and on a host with no
+    /// child windows, with the setting on throughout. The round trip: into
+    /// fullscreen with a note in the hand, the note is let go as its release
+    /// would let it go, silence and one moment, and out of it the editor goes
+    /// back to its window.
+    ///
+    /// Revert check, performed: with `midi_editor_lets_go` left out of
+    /// `settle_midi_editor_surface`, fullscreen left the note held.
+    #[test]
+    fn where_windows_are_not_allowed_the_editor_is_in_the_canvas_and_the_chip_is_gone() {
+        let in_the_canvas = |ctx: &egui::Context, app: &TangentApp, why: &str| {
+            assert!(app.midi_edit.is_some(), "{why}: the editor closed");
+            assert!(!app.midi_edit_windowed, "{why}: the editor stayed in a window");
+            assert!(!crate::detached::up(ctx, MIDI_EDITOR_WINDOW), "{why}: a window stood");
+            let rect = app.midi_edit_rect.unwrap_or_else(|| panic!("{why}: the canvas drew no editor"));
+            let view = editor_view(app);
+            assert_eq!(view.window, None, "{why}: the chip is there");
+            let chip = crate::midi_editor::Layout::new(rect).win.center();
+            assert_eq!(crate::midi_editor::hit_test(rect, &view, chip), None, "{why}: the absent chip answered a press");
+            assert!(app.settings.midi_editor_window, "{why}: the setting was changed");
+        };
+        let full = |ctx: &egui::Context, app: &mut TangentApp, events: Vec<egui::Event>, on: bool| {
+            pads_frame(ctx, app, events, true, on, egui::Modifiers::NONE);
+        };
+        let (ctx, mut app, _) = editor_in_its_window();
+        app.settings.screen_reader_mode = true;
+        let _ = run_frame(&ctx, &mut app);
+        let _ = run_frame(&ctx, &mut app);
+        in_the_canvas(&ctx, &app, "reader mode");
+        let (ctx, mut app, _) = editor_in_its_window();
+        app.caps.child_windows = false;
+        let _ = run_frame(&ctx, &mut app);
+        let _ = run_frame(&ctx, &mut app);
+        in_the_canvas(&ctx, &app, "a host with no child windows");
+        // The round trip through fullscreen, a note in the hand.
+        let (ctx, mut app, _) = editor_in_its_window();
+        let before = app.hist_at;
+        let at = editor_note(&app, editor_window_rect(&app), 0);
+        editor_press(&ctx, &mut app, at);
+        let to = at + Vec2::new(60.0, 0.0);
+        editor_frame(&ctx, &mut app, vec![egui::Event::PointerMoved(to)]);
+        let moved = app.arrangement.clips[0].notes[0].at_s;
+        assert!(moved > 1.01, "fixture: the note was not carried in the window ({moved})");
+        let _ = auditions(&mut app);
+        full(&ctx, &mut app, Vec::new(), true);
+        assert!(app.midi_edit.as_ref().is_some_and(|st| st.drag.is_none()), "fullscreen left the window's note held");
+        assert_eq!(auditions(&mut app), vec![(vec![60], false)], "the note fullscreen let go of was left sounding");
+        full(&ctx, &mut app, vec![editor_button(to, false)], true);
+        assert_eq!(app.hist_at, before + 1, "the note fullscreen let go of left {} moments", app.hist_at - before);
+        assert!((app.arrangement.clips[0].notes[0].at_s - moved).abs() < 1e-9, "the note did not stay where it was let go");
+        in_the_canvas(&ctx, &app, "fullscreen");
+        full(&ctx, &mut app, Vec::new(), false);
+        full(&ctx, &mut app, Vec::new(), false);
+        assert!(app.midi_edit_windowed && crate::detached::up(&ctx, MIDI_EDITOR_WINDOW), "out of fullscreen the editor did not go back to its window");
+    }
+
+    /// **An editor with nowhere to stand waits.** Fullscreen from the mixer,
+    /// with the editor in its window: there is no timeline for it to come
+    /// into, and the canvas editor's rule, closed with the view it hangs in,
+    /// is not this one's, which was never in that view. It is drawn nowhere
+    /// and holds nothing (the keyboard is not sent to a track nobody is
+    /// looking at), and is back in its window out of fullscreen. On the
+    /// timeline in fullscreen it is there. The canvas editor still closes
+    /// when its view is left.
+    ///
+    /// Revert check, performed: with the close in `paint` asking
+    /// `midi_edit.is_some()` alone, going to the mixer closed the editor.
+    #[test]
+    fn an_editor_with_nowhere_to_stand_waits_for_its_window() {
+        let (ctx, mut app, id) = editor_in_its_window();
+        let full = |ctx: &egui::Context, app: &mut TangentApp, on: bool| {
+            for _ in 0..2 {
+                pads_frame(ctx, app, Vec::new(), true, on, egui::Modifiers::NONE);
+            }
+        };
+        assert_eq!(app.midi_editor_lane(), Some(0));
+        app.arrangement_open = false;
+        app.mixer_open = true;
+        full(&ctx, &mut app, false);
+        assert!(app.midi_edit_windowed, "the mixer took the editor out of its window");
+        assert_eq!(app.midi_editor_lane(), Some(0), "the editor beside the mixer lost its track");
+        full(&ctx, &mut app, true);
+        assert!(app.midi_edit.is_some(), "fullscreen from the mixer closed the editor");
+        assert!(!app.midi_edit_on_canvas() && app.midi_edit_rect.is_none(), "the editor was drawn over the mixer");
+        assert_eq!(app.midi_editor_lane(), None, "an editor nobody can see holds the keyboard");
+        assert!(!app.midi_edit_owns(Some(Pos2::new(600.0, 500.0))), "an editor nobody can see holds the pointer");
+        app.mixer_open = false;
+        app.arrangement_open = true;
+        full(&ctx, &mut app, true);
+        assert!(app.midi_edit_on_canvas() && app.midi_edit_rect.is_some(), "the timeline came up without the editor");
+        app.arrangement_open = false;
+        app.mixer_open = true;
+        full(&ctx, &mut app, false);
+        assert!(app.midi_edit_windowed, "out of fullscreen the editor did not go back to its window");
+        // Waiting, its clip goes: so does it.
+        full(&ctx, &mut app, true);
+        app.arrangement.clips.retain(|c| c.id != id);
+        full(&ctx, &mut app, true);
+        assert!(app.midi_edit.is_none(), "the editor waits on a clip that is gone");
+        // And the canvas editor, whose rule this is not.
+        let (ctx, mut app, _) = editor_over_two_notes(false);
+        app.arrangement_open = false;
+        app.mixer_open = true;
+        let _ = run_frame(&ctx, &mut app);
+        assert!(app.midi_edit.is_none(), "the canvas editor outlived the view it hangs in");
+    }
+
+    /// **The timeline does not stand down for an editor in another window.**
+    /// `midi_edit_owns` answers for the canvas editor alone; a clip under the
+    /// pointer is taken hold of; the arrangement's own keys work, Delete
+    /// among them; and Q there is the timeline's audio, though Q in the
+    /// editor's window is its notes.
+    ///
+    /// Revert check, performed: with `midi_edit_on_canvas` answering
+    /// `midi_edit.is_some()`, `midi_edit_owns` answered for the window.
+    #[test]
+    fn the_timeline_does_not_stand_down_for_an_editor_in_another_window() {
+        let (ctx, mut app, id) = editor_in_its_window();
+        let other = app.arrangement.add_clip(crate::arrangement::ArrClip {
+            kind: crate::arrangement::ClipKind::Midi,
+            lane: 1,
+            start_s: 2.0,
+            len_s: 4.0,
+            name: "other".into(),
+            ..Default::default()
+        });
+        let _ = run_frame(&ctx, &mut app);
+        let lanes = app.arrangement_rect.expect("no timeline");
+        let at = arr_clip_centre(&app, lanes, other);
+        assert!(!app.midi_edit_owns(Some(at)), "midi_edit_owns answered for the window");
+        press(&ctx, &mut app, at);
+        assert!(matches!(app.arr_drag, Some(ArrDrag::Move { .. })), "the timeline stood down for an editor in another window");
+        release(&ctx, &mut app, at);
+        assert_eq!(app.arr_selected, Some(other), "the press did not select the clip it landed on");
+        // Quantize, by where it is asked for.
+        app.open_quantize_window();
+        assert!(!app.quantizes_notes(), "Q on the timeline is for the notes in another window");
+        app.dialog = None;
+        app.raise_quantize_window(true);
+        assert_eq!(app.quantize_target().as_deref(), Some("all 2 notes in this clip"), "Q in the window is not for its notes");
+        app.dialog = None;
+        if let Some(st) = app.midi_edit.as_mut() {
+            st.selected.clear();
+        }
+        app.arr_selected = Some(other);
+        pointer_frame(&ctx, &mut app, vec![egui::Event::PointerMoved(at)]);
+        pointer_frame(&ctx, &mut app, vec![pads_key(egui::Key::Delete, egui::Modifiers::NONE)]);
+        assert!(!app.arrangement.clips.iter().any(|c| c.id == other), "Delete on the timeline did nothing");
+        assert!(app.midi_edit.as_ref().is_some_and(|st| st.id == id), "the editor went with another clip");
+    }
+
+    /// **The window follows what the timeline does to its clip.** Dragged
+    /// along the timeline, the clip takes the view with it; split there, the
+    /// selection goes, because it is places in a list of notes that is no
+    /// longer the list; a track frozen under it closes it, since a frozen
+    /// track plays its file and no note in it could be heard; and the clip
+    /// gone, by a delete or an undo, the window goes. Another document
+    /// opened, it goes too, whatever ids the new one uses.
+    ///
+    /// Revert check, performed: with `midi_edit_seen` never read, the view
+    /// stayed where the clip had been.
+    #[test]
+    fn the_editors_window_follows_its_clip_and_goes_when_it_goes() {
+        let (ctx, mut app, id) = editor_in_its_window();
+        let view = |app: &TangentApp| app.midi_edit.as_ref().map(|st| (st.view_start_s, st.selected.clone()));
+        if let Some(st) = app.midi_edit.as_mut() {
+            st.selected = vec![1];
+        }
+        let _ = run_frame(&ctx, &mut app);
+        let (from, _) = view(&app).expect("open");
+        app.arrangement.clips[0].start_s += 3.0;
+        let _ = run_frame(&ctx, &mut app);
+        assert_eq!(view(&app), Some((from + 3.0, vec![1])), "the clip moved out from under its editor");
+        app.arrangement.clips[0].notes.remove(0);
+        let _ = run_frame(&ctx, &mut app);
+        assert_eq!(view(&app), Some((from + 3.0, vec![])), "a selection outlived the notes it was of");
+        // Another document.
+        app.forget_document_tracks();
+        assert!(app.midi_edit.is_none(), "the last document's part is still open in its window");
+        // A frozen track.
+        app.open_midi_editor(id);
+        let _ = run_frame(&ctx, &mut app);
+        assert!(app.midi_edit_windowed, "fixture: the editor did not open again");
+        app.settings.rows[0].frozen = Some(crate::desk_model::Frozen { path: "media/frozen-01.wav".into(), len_s: 8.0 });
+        let _ = run_frame(&ctx, &mut app);
+        assert!(app.midi_edit.is_none(), "a frozen track's part stayed open");
+        app.settings.rows[0].frozen = None;
+        // The clip deleted.
+        app.open_midi_editor(id);
+        let _ = run_frame(&ctx, &mut app);
+        let _ = run_frame(&ctx, &mut app);
+        assert!(crate::detached::up(&ctx, MIDI_EDITOR_WINDOW), "fixture: no window");
+        app.arrangement.clips.clear();
+        let _ = run_frame(&ctx, &mut app);
+        assert!(app.midi_edit.is_none(), "the editor outlived its clip");
+        let _ = run_frame(&ctx, &mut app);
+        let _ = run_frame(&ctx, &mut app);
+        assert!(!crate::detached::up(&ctx, MIDI_EDITOR_WINDOW), "the window outlived its clip");
+    }
+
+    /// **Another clip asked for while the window stands**: the window shows
+    /// it and comes to the front, once; a note still in the hand on the clip
+    /// it left is let go, silence and one moment. The clip it is on already
+    /// only raises it, and keeps the view the hand left.
+    ///
+    /// Revert check, performed: without the block at the head of
+    /// `open_midi_editor`, the clip on show did not raise its window.
+    #[test]
+    fn a_clip_asked_for_while_the_editors_window_stands_comes_up_in_it() {
+        let (ctx, mut app, id) = editor_in_its_window();
+        let other = app.arrangement.add_clip(crate::arrangement::ArrClip {
+            kind: crate::arrangement::ClipKind::Midi,
+            lane: 1,
+            start_s: 2.0,
+            len_s: 4.0,
+            name: "other".into(),
+            ..Default::default()
+        });
+        app.undo_commit();
+        let _ = run_frame(&ctx, &mut app);
+        let before = app.hist_at;
+        // The one it is on.
+        if let Some(st) = app.midi_edit.as_mut() {
+            st.view_len_s = 3.5;
+        }
+        app.open_midi_editor(id);
+        assert!(std::mem::take(&mut app.midi_edit_raise), "the clip on show did not raise its window");
+        assert_eq!(app.midi_edit.as_ref().map(|st| st.view_len_s), Some(3.5), "it lost the view the hand left");
+        // Another, with a note in the hand.
+        let at = editor_note(&app, editor_window_rect(&app), 0);
+        editor_press(&ctx, &mut app, at);
+        editor_frame(&ctx, &mut app, vec![egui::Event::PointerMoved(at + Vec2::new(60.0, 0.0))]);
+        let _ = auditions(&mut app);
+        app.open_midi_editor(other);
+        assert_eq!(app.midi_edit.as_ref().map(|st| st.id), Some(other), "the window did not take the clip");
+        assert_eq!(auditions(&mut app), vec![(vec![60], false)], "the note it left was left sounding");
+        assert_eq!(app.hist_at, before + 1, "the note it left was {} moments", app.hist_at - before);
+        assert!(app.midi_edit_raise, "the window was not raised for a clip asked for in another");
+        let _ = run_frame(&ctx, &mut app);
+        assert!(!app.midi_edit_raise, "the window is raised on every frame");
+        assert!(app.midi_edit_windowed, "the clip did not open in the window");
+    }
+
+    /// **A press in the main window puts away the swing menu hanging in the
+    /// editor's**, and the main window's keys are its own again on that
+    /// frame. The menu types a percentage and holds every shortcut while it
+    /// is up; on the canvas any press outside it closes it, with nothing
+    /// committed.
+    ///
+    /// Revert check, performed: without the press asked after in
+    /// `settle_midi_editor_surface`, Tab in the main window did nothing.
+    #[test]
+    fn a_press_in_the_main_window_puts_away_the_menu_in_the_editors() {
+        let (ctx, mut app, _) = editor_in_its_window();
+        let l = crate::midi_editor::Layout::new(editor_window_rect(&app));
+        app.swing_menu = Some(SwingMenu { rect: swing_menu_rect(l.tool_swing, l.panel), typing: Some("61".into()) });
+        let swing = app.settings.midi_swing_pct;
+        let view = (app.mixer_open, app.arrangement_open);
+        let at = Pos2::new(4.0, 896.0);
+        let events = vec![egui::Event::PointerMoved(at), editor_button(at, true), pads_key(egui::Key::Tab, egui::Modifiers::NONE)];
+        pads_frame(&ctx, &mut app, events, true, false, egui::Modifiers::NONE);
+        assert!(app.swing_menu.is_none(), "the menu stayed up in the editor's window");
+        assert_ne!((app.mixer_open, app.arrangement_open), view, "the main window's Tab was held by a menu the press had left");
+        assert_eq!(app.settings.midi_swing_pct, swing, "putting the menu away set the swing");
+        assert!(app.midi_edit.is_some(), "a press in the main window closed the editor in its own");
+    }
+
+    /// **The window's place and size are remembered, and not echoed.** Born
+    /// where it was and as big as it was, both held onto the screen the main
+    /// window is on; moved and resized, both are taken down, debounced, and
+    /// never handed back to the builder while the window lives; and a host
+    /// that does not let the app size windows remembers neither.
+    ///
+    /// Revert check, performed: with `report.size` left unanswered in
+    /// `midi_editor_window_answers`, the size was not taken down.
+    #[test]
+    fn the_editors_window_remembers_its_place_and_size_and_does_not_echo_them() {
+        let monitor = Vec2::new(1440.0, 900.0);
+        let frame = |ctx: &egui::Context, app: &mut TangentApp, at_s: f64, outer: Rect| {
+            let mut input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1300.0, 900.0))),
+                time: Some(at_s),
+                ..Default::default()
+            };
+            if let Some(vp) = input.viewports.get_mut(&egui::ViewportId::ROOT) {
+                vp.monitor_size = Some(monitor);
+                vp.inner_rect = Some(outer);
+                vp.outer_rect = Some(outer);
+            }
+            let _ = ctx.run(input, |ctx| app.frame(ctx));
+        };
+        let (ctx, mut app, _) = editor_over_two_notes(false);
+        let main = Rect::from_min_size(Pos2::new(40.0, 0.0), Vec2::new(1300.0, 900.0));
+        frame(&ctx, &mut app, 100.0, main);
+        app.settings.midi_editor_window = true;
+        app.settings.midi_editor_window_x = Some(9000);
+        app.settings.midi_editor_window_y = Some(-4000);
+        app.settings.midi_editor_window_w = Some(800);
+        app.settings.midi_editor_window_h = Some(500);
+        // The window's own rect, from the frame it is born on: what it was
+        // born with, as nothing but the hand has sized it.
+        frame(&ctx, &mut app, 100.1, Rect::from_min_size(Pos2::ZERO, Vec2::new(800.0, 500.0)));
+        let born = crate::detached::held(&ctx, MIDI_EDITOR_WINDOW).expect("the window was not born");
+        let pos = born.pos.expect("the window was born unplaced");
+        assert!(
+            Rect::from_min_size(Pos2::ZERO, monitor).contains_rect(Rect::from_min_size(pos, born.size)),
+            "remembered off the screen, the window was born at {pos:?}, size {:?}",
+            born.size
+        );
+        assert_eq!(born.size, Vec2::new(800.0, 500.0), "the size it was left at was not kept");
+        // Out of the time in which a size is the window manager's, then
+        // moved, then resized, by the hand.
+        let of = |s: &Settings| (s.midi_editor_window_x, s.midi_editor_window_y, s.midi_editor_window_w, s.midi_editor_window_h);
+        frame(&ctx, &mut app, 103.0, Rect::from_min_size(pos, born.size));
+        let writes = app.settings_writes();
+        let here = Pos2::new(120.0, 60.0);
+        frame(&ctx, &mut app, 103.1, Rect::from_min_size(here, born.size));
+        frame(&ctx, &mut app, 103.2, Rect::from_min_size(here, Vec2::new(900.0, 640.0)));
+        let now = crate::detached::held(&ctx, MIDI_EDITOR_WINDOW).expect("the window went");
+        assert_eq!((now.pos, now.size), (born.pos, born.size), "the builder's own place or size moved while the window lived");
+        assert_eq!(of(&app.settings), (Some(120), Some(60), Some(900), Some(640)), "where and how big the window stands was not taken down");
+        assert_eq!(app.settings_writes(), writes, "the hand wrote the settings file on a frame of the drag");
+        assert!(app.settings_save_at.get().is_some(), "the size is owed no write at all");
+        app.caps.window_sizing = false;
+        frame(&ctx, &mut app, 103.3, Rect::from_min_size(Pos2::new(300.0, 200.0), Vec2::new(700.0, 400.0)));
+        assert_eq!(of(&app.settings), (Some(120), Some(60), Some(900), Some(640)), "a host that does not size windows had one remembered");
+    }
+
+    /// **An editor left open in its window asks for no frames.**
+    ///
+    /// Revert check, performed: with a `request_repaint` in the window's
+    /// body, the desk never settled.
+    #[test]
+    fn an_editor_left_open_in_its_window_asks_for_no_frames() {
+        let (ctx, mut app) = quiet_desktop(true);
+        if app.license.cheated() {
+            // The cheat marker animates the heart whatever the setting says.
+            return;
+        }
+        let (_, id) = arrangement_with_a_clip(&ctx, &mut app);
+        let asked = settle(&ctx, &mut app);
+        assert!(asked >= Duration::from_secs(1), "fixture: the desk never rested ({asked:?}): {}", causes(&ctx));
+        app.settings.midi_editor_window = true;
+        app.open_midi_editor(id);
+        let _ = frame_asks(&ctx, &mut app);
+        assert!(crate::detached::up(&ctx, MIDI_EDITOR_WINDOW), "fixture: no window");
+        let asked = settle(&ctx, &mut app);
+        assert!(
+            asked >= Duration::from_secs(1),
+            "an editor left open in its window still asks for a frame in {asked:?}; asked by {}",
+            causes(&ctx)
+        );
+        assert!(crate::detached::up(&ctx, MIDI_EDITOR_WINDOW), "the window went while it rested");
+    }
+
+    /// **The editor opens where it was last put**: the choice, the place and
+    /// the size survive the settings file, a file whose chip was never
+    /// pressed carries none of them, and a fresh app opens a clip in the
+    /// window.
+    ///
+    /// Revert check, performed: with the `midi_editor_window` read taken out
+    /// of `Settings::from_map`, the choice did not survive the file.
+    #[test]
+    fn the_editor_opens_where_it_was_last_put() {
+        let mut s = Settings::default();
+        assert!(!s.to_json().contains("midi_editor_window"), "a file whose chip was never pressed carries the keys");
+        s.midi_editor_window = true;
+        s.midi_editor_window_x = Some(240);
+        s.midi_editor_window_y = Some(-30);
+        s.midi_editor_window_w = Some(900);
+        s.midi_editor_window_h = Some(480);
+        let mut back = Settings::from_json(&s.to_json());
+        assert!(back.midi_editor_window, "the choice did not survive the file");
+        assert_eq!(back.midi_editor_window_pos(), Some(Pos2::new(240.0, -30.0)), "the place did not survive the file");
+        assert_eq!(back.midi_editor_window_size(), Some(Vec2::new(900.0, 480.0)), "the size did not survive the file");
+        back.show_welcome = false;
+        let (ctx, mut app) = headless_with(Caps::DESKTOP, back);
+        app.dialog = None;
+        let (_, id) = arrangement_with_a_clip(&ctx, &mut app);
+        app.open_midi_editor(id);
+        let _ = run_frame(&ctx, &mut app);
+        let _ = run_frame(&ctx, &mut app);
+        assert!(app.midi_edit_windowed && crate::detached::up(&ctx, MIDI_EDITOR_WINDOW), "a fresh app opened the clip in the canvas");
+        assert_eq!(app.midi_edit_rect, None, "a fresh app drew the editor in the canvas too");
     }
 }
 
@@ -84680,7 +87382,7 @@ mod velocity_selection_tests {
 
 #[cfg(test)]
 mod folder_tests {
-    use super::tests::headless;
+    use super::tests::{headless, headless_with};
     use super::*;
 
 
@@ -85204,6 +87906,70 @@ mod folder_tests {
         // match is not a document with unsaved changes, and an asterisk here
         // would be one on every project ever opened.
         assert!(!app.project_dirty_exact(), "the project opened dirty");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// **Somebody wearing a theme that left the menu is still wearing it.**
+    ///
+    /// The 2026-12-21 batch took sixteen themes out of the factory list. The
+    /// settings file holds every colour, so it cannot lose them, but a
+    /// session holds the theme's NAME alone and the app opens a session every
+    /// time it starts: a name nobody answers for was opened as Default, over
+    /// the colours the settings had just put back. For all sixteen, then: the
+    /// settings come back from the file as they went in; the session opens in
+    /// the skin that left, both modes; the menu offers the whole factory list
+    /// with nothing greyed as worn, and does not list the old skin; T goes to
+    /// Default and nowhere arbitrary; and one undo wears the old skin again.
+    ///
+    /// Revert check: take the `retired` line out of `theme::by_name` and the
+    /// session opens in Default ("Ochre opened as Default").
+    #[test]
+    fn a_theme_that_left_the_menu_is_still_worn_by_whoever_wore_it() {
+        let root = tests::project_scratch("retiredskins");
+        let retired = crate::theme::retired();
+        assert_eq!(retired.len(), 16, "a retired theme's file does not parse");
+        for old in retired {
+            let name = old.name.clone();
+            // The last run of the version that had it: worn, saved, closed.
+            let was = {
+                let (_ctx, mut app) = headless_with(Caps::DESKTOP, Settings::default());
+                old.apply(&mut app.settings);
+                app.settings.save();
+                app.settings.clone()
+            };
+            let worn = |s: &Settings| crate::theme::Theme::capture(&s.theme_name, s);
+            assert_eq!(worn(&was), old, "{name}: the fixture is not wearing it");
+            let doc = crate::arrangement::doc_in(&root.join(&name));
+            std::fs::create_dir_all(root.join(&name)).expect("project dir");
+            let mut arr = crate::arrangement::Arrangement::default();
+            arr.desk = Some(TangentApp::desk_snapshot_of(&was));
+            arr.save_to(&doc);
+
+            // The next launch.
+            let loaded = Settings::load();
+            assert_eq!(worn(&loaded), old, "{name}: the settings file lost its colours");
+            let (ctx, mut app) = headless_with(Caps::DESKTOP, loaded);
+            app.open_project(&doc);
+            assert_eq!(app.settings.theme_name, name, "{name} opened as {}", app.settings.theme_name);
+            assert_eq!(worn(&app.settings), old, "{name}: the session opened in other colours");
+
+            // The menu.
+            let view = app.menu_view();
+            assert_eq!(view.theme_name, name);
+            assert_eq!(view.factory_themes.len(), 32);
+            assert!(
+                view.factory_themes.iter().chain(&view.user_themes).all(|t| *t != name),
+                "{name} is in the menu, where it no longer lives"
+            );
+
+            // T, and back.
+            app.arr_save_edits();
+            app.commit_view_change();
+            app.apply_key_action(&ctx, keys::KeyAction::CycleTheme);
+            assert_eq!(app.settings.theme_name, "Default", "{name}: T went somewhere arbitrary");
+            app.undo();
+            assert_eq!(worn(&app.settings), old, "{name}: undo did not wear it again");
+        }
         let _ = std::fs::remove_dir_all(&root);
     }
 
@@ -93767,6 +96533,10 @@ mod lane_refs_tests {
         ("arr_move_orig", Shape("self.arr_move_orig.clear();")),
         ("arr_stretch_orig", Shape("self.arr_stretch_orig.clear();")),
         ("pedal_stack", Shape("self.pedal_stack = None;")),
+        ("parked_faces", Shape("p.stack = None;")),
+        ("face_windows", Exempt("which window each open face is in, by its bay's identity")),
+        ("face_window_next", Exempt("a count of windows opened")),
+        ("face_in_slot", Exempt("the slot's face by its bay's identity, asked of the desk every frame")),
         ("click_moment", Shape("self.click_moment = None;")),
         ("a11y_on", Shape("self.a11y_on = None;")),
         ("meter_hold", Shape("self.meter_hold.clear();")),
@@ -93789,6 +96559,9 @@ mod lane_refs_tests {
         ("patch_audition", Identity),
         ("bay_relabels", Identity),
         ("relabels_since_moment", Identity),
+        ("bay_settings", Identity),
+        ("settings_since_moment", Identity),
+        ("settings_coming", Identity),
         // ── (c) not a lane, or not one that can outlive its moment ───────
         ("settings", Exempt("the desk model itself, rewritten in step by every structural edit")),
         (
@@ -93852,6 +96625,9 @@ mod lane_refs_tests {
         ("media_drag", Exempt("a media explorer row")),
         ("media_sel", Exempt("a media explorer row")),
         ("midi_edit", Exempt("the MIDI editor, open on a clip by its id")),
+        ("midi_edit_seen", Exempt("the MIDI editor's clip by its id, its start and a mark of its notes")),
+        ("melody_heard", Exempt("what was heard in each clip, by the clip's id")),
+        ("melody_ui", Exempt("the Melody window: its track by its id, its notes by their clips' ids")),
         ("drumpad_sel", Exempt("a pad's key")),
         ("drumpad_down", Exempt("a pad's key")),
         ("drumpad_grab", Exempt("a pad knob in a hand")),
@@ -93935,8 +96711,12 @@ mod lane_refs_tests {
 
     /// **The identities a key can be.** A field of class (a) names one of
     /// these in its type, or is a struct of this file whose body does. A
-    /// `BayRelabel` is a pair of `SeatBay`s, kept in desk_id.rs.
-    const IDENTITIES: [&str; 7] = ["TrackId", "Node", "SeatBay", "SeatKey", "AutoRow", "TrackKits", "BayRelabel"];
+    /// `BayRelabel` is a pair of `SeatBay`s, kept in desk_id.rs; a
+    /// `BaySettings` (ports.rs) says whose they are by `SeatBay`, and a
+    /// `SettingsMove` (app_board.rs) is two lists of them.
+    const IDENTITIES: [&str; 9] = [
+        "TrackId", "Node", "SeatBay", "SeatKey", "AutoRow", "TrackKits", "BayRelabel", "BaySettings", "SettingsMove",
+    ];
 
     /// **Type names that cannot carry a lane or a seat**: plain values and
     /// the containers and paths around them. Integers are NOT here: an
@@ -94140,6 +96920,12 @@ mod width_tests;
 #[path = "app_bus_tests.rs"]
 mod bus_tests;
 
+/// The Melody window's place in the app: which surface it is on, what it is
+/// shown and what is done with what it asks for. The window is
+/// `melody_panel.rs`.
+#[path = "app_melody.rs"]
+mod app_melody;
+
 /// Two arrangement interactions through the app's own roads: a track routed
 /// into another by one road every gesture takes, and an audio clip allowed
 /// on any track that is not a bus
@@ -94147,3 +96933,14 @@ mod bus_tests;
 #[cfg(test)]
 #[path = "app_arrange_tests.rs"]
 mod arrange_tests;
+
+/// A clip Tangent Melody has tuned, under every gesture that cuts, copies or
+/// moves a clip.
+#[cfg(test)]
+#[path = "app_melody_gesture_tests.rs"]
+mod melody_gesture_tests;
+
+/// **The amp's preset and its board** (`app_board.rs`).
+#[cfg(test)]
+#[path = "app_board_tests.rs"]
+mod board_tests;

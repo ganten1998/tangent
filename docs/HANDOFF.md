@@ -1,43 +1,29 @@
-# Tangent 2.0 — Handoff / Resume Document
+# Tangent: picking it up cold
 
-**Last updated:** 2026-08-21. **The app is now called TANGENT.** Newest work is
-§2aa: hardware JPEG decode on Linux, and the camera's 15 fps ceiling turning
-out to be auto-exposure rather than anything this app did. Before it,
-§2z: the video that was half its own length on every take, and the message
-about it that could not be read, cleared or pressed. Before it,
-§2y: what you hear is what you get — the take is the desk, and mute is the only
-thing that decides what is in it. Before it,
-§2x: the buffer-size change that deadlocked against CoreAudio. Before it,
-§2w: the effects as a bus with a user VST3 across it, and the desk finished to
-the owner's second pass. Before it,
-§2v: a strip per instrument slot, the mixer as a real surface, and the neck's
-interval margin. Before it,
-§2u: the DESK — the effects as a bus, the limiter on the master, and a mixer
-view behind Tab — plus the camera preview, two DX7 reports and the plugin rack
-that was listing effects it could not load. Before it,
-§2t: the submenu that opened the wrong row, two Windows-only white flashes, the
-channel chooser as tick boxes, and one tick that was wired to itself. Before it,
-§2s: the potato pass. Before it, §2r: the takes with no instrument in them.
-Before it, §2o: the fullscreen freeze, diagnosed over ssh on the Linux box. Before it,
-§2n: the clip lamp and the take report. Before it,
-§2m: Linux hardening. Before it, §2l: the backing-track player. Before it, §2k: the limiter's makeup gain, the
-DX7 fader bug, and a dismissable CLIPPED.
-Before it, §2j: one gesture set across all eight knobs.
-Before it, §2i (the master column) and §2h (six effect knobs, the true-peak
-limiter, video without a camera).
-Before it, §2d: the fretboard voicing solver and the guitar view. §2c before it has the
-rename, the 2.2.0 tester-report UI fixes and the egui 0.33 downgrade; the
-MIT/GPLv3 split it also records ended with the VST3 plugin, which stopped
-shipping at 4.77.0 and whose crate was removed on 2026-10-10. Read §2c then §2d
-FIRST.
-This file is the single source of truth for
-picking the project up cold. Read it top-to-bottom before touching anything.
-Pair it with `docs/DESIGN.md` (architecture), `docs/DIVERGENCES.md` (the chord
-policy) and `docs/spec/` (the machine-verified extraction of the Python app).
+**Updated 2026-12-21.** Read in this order:
+
+1. `WORKSPACE-STATE.md`: where the work stands, what is next, what is known
+   to be wrong. It is the one page that is kept current, and it wins over any
+   other that disagrees.
+2. `DESIGN.md`: what the program is made of and the rules that hold it
+   together.
+3. `README.md` in this folder: what every other page is, and which are
+   current.
+4. Section 8 below: lessons that cost a day each.
+
+Then build with the pinned toolchain and run `scripts/check.sh`.
+
+**The rest of this page is a log**, written as the work was done from
+2026-07-29 to 2026-08-21, when Tangent grew from a chord monitor in two crates
+into a workstation. It is kept because the code cites it by section and
+because the reasons in it are still the reasons. What it says about the
+present is five months old: the crates, versions, file layout, packaging and
+"not done" lists in it have all moved on. Sections 4 (the chord engine) and 8
+(gotchas) still hold.
 
 ---
 
-## 1. What this is
+## 1. What this was, in July 2026
 
 A ground-up Rust rewrite of **Tangent** — a MIDI keyboard monitor that draws an
 88-key piano and names the chord you're playing in real time. It replaces a
@@ -890,11 +876,8 @@ checked with the same filter that made it is the detector agreeing with itself.
 
 ### Still open
 
-- The filter knobs read **percent, not Hz**. Hz is what a musician wants, but
-  the sweep constants (`HPF_HZ`, `LPF_HZ`) live in the binary behind the
-  firewall and `RecorderView` has no route for them. It needs a display-unit
-  hint on `EffectDefaults`; it is not hard, it was just more than the knob was
-  worth today.
+- ~~The filter knobs read percent, not Hz.~~ Closed in 4.13.0, the same day:
+  see "Filters read in hertz" below.
 - `TANGENT_SHOT_FX` renders no panel — for the reverb either, so it predates
   this work. The panels are covered by `every_panel_row_reaches_its_own_parameter`
   instead, which walks all six.
@@ -1367,8 +1350,10 @@ folder, or starting over). Say so when reporting: keeping something unnamed is
 a decision, and it is the owner's to reverse.
 
 `Key` is now offered whenever ANY theory diagram is up, not just the notation —
-see below. `Follow MIDI` is the one theory row with no key of its own, so it
-stayed; deleting it would have left no way to stop the band chasing the piano.
+see below. `Follow MIDI` has no key of its own, so it stayed; deleting it would
+have left no way to stop the band chasing the piano. It shares a `Theory` hover
+with the row that takes the frames off the band's elements, the other theory
+toggle with no key.
 
 ### The key signature drives the harmonic triangles
 
@@ -2565,7 +2550,7 @@ reshuffle, and moving it out would mean copying the whole uncompressed frame —
 
 ---
 
-## 3. Repo layout
+## 3. Repo layout (as of 2.1.0; `DESIGN.md` has the present one)
 
 ```
 tangent/
@@ -2754,7 +2739,7 @@ rely on Ubuntu Light. Do not disable `default_fonts`.
 
 ---
 
-## 7. Finalization checklist (task 8)
+## 7. Finalization checklist for 2.x (closed)
 
 - [x] Icon — **NOT a placeholder** (corrected 2026-08-04). `assets/tangent.png`
       is byte-identical (sha256 `0dc37a25…`) to the Python app's 128×128

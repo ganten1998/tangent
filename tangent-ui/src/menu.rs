@@ -126,6 +126,8 @@ pub enum MenuAction {
     /// collapsed band without having to remember which number is which.
     /// D-UI-17: whether the theory band follows live playing or stays put.
     ToggleTheoryFollowsMidi,
+    /// Whether each element of the theory band stands in a frame of its own.
+    ToggleTheoryFrames,
     /// §5: show and hide the Recorder band.
     ///
     /// This row is the ONLY way the feature is reachable. `show_recorder`
@@ -212,6 +214,8 @@ pub struct MenuView {
     pub theory: crate::theory_panel::Views,
     /// D-UI-17: whether the theory band follows live playing.
     pub theory_follows_midi: bool,
+    /// Whether the theory band's elements are framed.
+    pub theory_frames: bool,
     /// §5: the Recorder band is showing.
     ///
     /// Named to match `fretboard_on` rather than the `show_recorder` setting it
@@ -1179,19 +1183,35 @@ fn build_entries(view: MenuView) -> Vec<Entry> {
         }));
         push_category(&mut theory, "Stave", rows);
     }
-    // The one theory row that is not a list of choices and has no key of its
-    // own. It stays because without it there is no way at all to stop the band
-    // chasing the piano — and a diagram that will not hold still is the whole
-    // reason somebody goes looking for this.
+    // The band's own two toggles, the ones that are not a list of choices and
+    // have no key of their own, in a hover of the band's own as the neck's are.
+    // The first is here because without it there is no way at all to stop the
+    // band chasing the piano, and a diagram that will not hold still is the
+    // whole reason somebody goes looking for this. The second is the way to the
+    // open view, and the way back.
     if theory_showing {
-        theory.push(item(
-            if view.theory_follows_midi {
-                "Stop Following MIDI"
-            } else {
-                "Follow MIDI"
-            },
-            MenuAction::ToggleTheoryFollowsMidi,
-        ));
+        push_category(
+            &mut theory,
+            "Theory",
+            vec![
+                row(
+                    if view.theory_follows_midi {
+                        "Stop Following MIDI"
+                    } else {
+                        "Follow MIDI"
+                    },
+                    MenuAction::ToggleTheoryFollowsMidi,
+                ),
+                row(
+                    if view.theory_frames {
+                        "Hide Theory Frames"
+                    } else {
+                        "Show Theory Frames"
+                    },
+                    MenuAction::ToggleTheoryFrames,
+                ),
+            ],
+        );
     }
 
     // ── The guitar's own ───────────────────────────────────────────────────
@@ -2797,6 +2817,7 @@ mod tests {
             wood: "rosewood",
             theory: crate::theory_panel::Views::default(),
             theory_follows_midi: false,
+            theory_frames: true,
             // Off, like the setting it mirrors: the band is 200 points tall and
             // a window that grows on its own is the geometry surprise this app
             // has already been bitten by twice.
@@ -3379,7 +3400,7 @@ mod tests {
         );
         assert_eq!(
             category_names(v.clone()),
-            vec!["Window", "Themes", "Colors", "Chords", "Clef", "Key", "Stave", "Reset"],
+            vec!["Window", "Themes", "Colors", "Chords", "Clef", "Key", "Stave", "Theory", "Reset"],
             "no fretboard hovers while the fretboard is off"
         );
 
@@ -3395,8 +3416,8 @@ mod tests {
         assert_eq!(
             category_names(v.clone()),
             vec![
-                "Window", "Themes", "Colors", "Chords", "Clef", "Key", "Stave", "Fretboard", "Wood",
-                "Tuning", "Capo", "Reset"
+                "Window", "Themes", "Colors", "Chords", "Clef", "Key", "Stave", "Theory", "Fretboard",
+                "Wood", "Tuning", "Capo", "Reset"
             ]
         );
         let wood = sub(v.clone(), "Wood");
@@ -3632,15 +3653,16 @@ mod tests {
     /// that said a surface was out, so what is left to hold is the words: no
     /// row offers to pop a surface out or put one back.
     ///
-    /// **One panel has a window of its own again, and it is not that
-    /// shape.** The drumpad moves into a window by a chip on its own strip,
-    /// not by a row here, and through `detached.rs`, the one helper every
-    /// such window goes through, which is where the 4.82 lessons are kept
-    /// once for every client: the pads are in their window or in the canvas
-    /// and never both (the surface is decided once a frame); the window is
-    /// drawn from the drumpad's own state every frame, so it goes on the
-    /// frame the drumpad closes; and in fullscreen or for a screen reader no
-    /// window is allowed and the pads come home to the canvas. It is an
+    /// **Three panels have a window of their own again, and it is not that
+    /// shape.** The drumpad and the MIDI editor each move into a window by a
+    /// chip on their own strip, and Melody opens in one from its own chip in
+    /// the rack: none by a row here, and all through `detached.rs`, the one
+    /// helper every such window goes through, which is where the
+    /// 4.82 lessons are kept once for every client: a panel is in its window
+    /// or in the canvas and never both (the surface is decided once a frame);
+    /// the window is drawn from the panel's own state every frame, so it goes
+    /// on the frame the panel closes; and in fullscreen or for a screen reader
+    /// no window is allowed and the panel comes home to the canvas. It is an
     /// ordinary window, so it does not float over a fullscreen main window
     /// either. See `docs/design/detached-windows.md`. This test still holds
     /// the words: no row offers it.
@@ -3803,14 +3825,14 @@ mod tests {
         assert_eq!(
             category_names(v.clone()),
             vec![
-                "Window", "Themes", "Colors", "Chords", "Clef", "Key", "Stave", "Fretboard", "Wood",
-                "Tuning", "Capo", "Reset"
+                "Window", "Themes", "Colors", "Chords", "Clef", "Key", "Stave", "Theory", "Fretboard",
+                "Wood", "Tuning", "Capo", "Reset"
             ]
         );
     }
 
 
-    /// **The theory compartment is Clef, Key, Staves and one row.**
+    /// **The theory compartment is Clef, Key, Stave and the band's own two toggles.**
     ///
     /// Which diagrams are up is `1`-`4` and `T`; what they are drawn in is
     /// here. The split is the point: the toggles are things you flip while
@@ -3839,6 +3861,15 @@ mod tests {
             .map(|(l, _)| l),
             Some("Stop Following MIDI".to_owned())
         );
+        // The frames, which are how the band ships, and the way out of them.
+        assert_eq!(
+            find(v.clone(), MenuAction::ToggleTheoryFrames).map(|(l, _)| l),
+            Some("Hide Theory Frames".to_owned())
+        );
+        assert_eq!(
+            find(MenuView { theory_frames: false, ..v.clone() }, MenuAction::ToggleTheoryFrames).map(|(l, _)| l),
+            Some("Show Theory Frames".to_owned())
+        );
 
         // **The key belongs to the BAND, not to the staff.** It sets what the
         // harmonic triangles are drawn around as well as how the notation is
@@ -3865,6 +3896,7 @@ mod tests {
         for gone in [
             MenuAction::SetStaffKey(2),
             MenuAction::ToggleTheoryFollowsMidi,
+            MenuAction::ToggleTheoryFrames,
             MenuAction::SetStaffSet("grand"),
         ] {
             assert_eq!(

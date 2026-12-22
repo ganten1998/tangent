@@ -149,12 +149,21 @@ over floating above the main window (see ruling 1).
 
 ### 3. NOT in this build
 
+(The MIDI editor, the resizable window and more than one plugin face were
+built after it: see "As built, 2026-12-21" at the end.)
+
 The MIDI editor in a window, Melody's editor, more than one plugin face
 at a time, a resizable panel window and its remembered size, an `Area`
 fallback of the helper's own (the drumpad's fallback is its panel;
 `shell::surface` already has the inline path for a client that needs
 one). The helper must not make any of them harder: nothing in it may name
 the drumpad.
+
+*Since then* (2026-12-21) the MIDI editor and the Melody window have come
+through it, and the helper sizes a window by hand and remembers the size
+(`Spec::resizable`). The Melody window is the first with no chip to choose
+by: it is a window wherever one is allowed, and a panel over the canvas
+where one is not (`tangent-ui/src/app_melody.rs`).
 
 ## The brief
 
@@ -288,3 +297,88 @@ Dropbox, `~/.config/tangent` or the owner's media. Your scratch folder is
    by hand first on macOS (moving the window by its strip, focus and
    Space, Escape, the cross, fullscreen and back, a second display,
    quitting with the window up).
+
+## As built, 2026-12-21: a size the hand sets, the MIDI editor, and several plugin faces
+
+### The helper grew two things
+
+- **`Spec::resizable`** (`Resizable { min, remembered, ink }`). The size has
+  the discipline the place has: settled on the pass the window is born
+  (`birth_size`: the remembered one, held between the client's minimum and
+  the display), handed to the builder unchanged while it lives, and offered
+  back in `Report::size` to be remembered, only where the host lets the app
+  size windows. One thing is the size's own: **a size set within the first
+  second is the window manager's**, not the hand's, and is never offered,
+  or one launch under a tiling manager would write the tile over the size
+  somebody chose. The grip in the corner says it was the hand. The grip
+  asks for a size (`ViewportCommand::InnerSize`), because `BeginResize`
+  does nothing on macOS, and is `shell::resize_grip`, the chrome's own.
+  `None` is the drumpad's fixed window, which is unchanged.
+- **`Spec::raise`**, for one pass: the client was asked for from another
+  window while its own stood behind.
+
+Nothing in it names a client, still. The editor's own answers (what a main
+window's press puts away, what follows its clip) are in `app.rs` beside the
+drumpad's.
+
+### The MIDI editor is its second client
+
+`settle_midi_editor_surface`, `draw_midi_editor_on`,
+`show_midi_editor_window`, `midi_editor_window_input` and
+`midi_editor_window_answers`, each the drumpad's namesake; what a person
+sees is in `docs/ARRANGEMENT.md`, "The MIDI editor in a window of its own".
+What the drumpad did not need:
+
+- **`midi_editor_input` takes the surface it reads** (the rect it drew in,
+  and whether that is a window). What differs in the window is only what the
+  canvas shares with the desk around it: no layer over it, no outside to
+  press on, and its keys not waiting for the hand to be over the roll.
+- **`midi_edit_on_canvas` replaced `midi_edit.is_some()`** at every place the
+  main window stands down for the editor, because with the editor in a
+  window the timeline under it is live for the first time. The quantize
+  window asks where it was raised from (`quantize_notes`).
+- **It can have nowhere to stand.** The canvas editor hangs in one view and
+  closes when it is left; an editor whose window is taken away by fullscreen
+  while the mixer is up WAITS (`midi_edit_waiting`), and holds nothing
+  meanwhile. Chosen over closing it, which would lose a window to a press
+  of Z, and over bringing the timeline up, which would change the view
+  nobody asked to change.
+- **The window follows what the timeline does to its clip**
+  (`midi_edit_seen`): the view moves with it, and a selection does not
+  outlive the notes it was of.
+
+### Several plugin faces, on the dialogs' road and not this one
+
+Ruling 1 put the plugin faces behind this helper "after that". They are not,
+on purpose. A face already had a window: it wears the in-house bar, floats
+over the main window and is a dialog to a window manager, and all three are
+what this helper exists to refuse. What it lacked was company: there was one
+dialog slot and so one face. So a face keeps the dialogs' road
+(`dialogs::show_dialog_viewport`) and is given a surface of its own there
+(`Placement::own`, `dialogs::FaceWindow`); this module is asked the one
+question it owns, `detached::allowed`.
+
+- **The slot goes on meaning the face in hand.** Some seventy places write
+  it and the presets, the tap, the pedal window and the IR wizard's way back
+  all read it. A face pushed out of it is PARKED (`TangentApp::parked_faces`,
+  `ParkedFace`) and drawn, live, in the window it is in; focused, or asking
+  for anything, it is handed back into the slot first (`bring_parked_face`),
+  so nothing that reads the slot had to learn there is more than one.
+  *Chosen over* taking the faces out of the slot, which is the cleaner shape
+  and would have put every one of those roads at risk at once.
+- **A window has a number** (`face_window`), not its bay's name, so it stays
+  the same window when its face is parked, brought back, or follows its unit
+  to another bay.
+- **One tap, on the face in hand.** The analyzer of a parked equaliser falls
+  to rest and a parked imager's scope is empty (`refreshed_face`'s `tapped`),
+  rather than drawing another bay's sound. Gain reduction, knobs and
+  automation are each bay's own and go on moving in every face.
+- **A face goes with its insert or its session** (`settle_parked_faces`), the
+  one in hand too. An amp's pedal window is parked and brought back with it.
+- **A question holds them all**: drawn, dimmed, deaf, and a press on one
+  brings the question forward. They are there after it.
+- **Where windows are not allowed there is one face at a time**, in the
+  canvas, as before; the others wait.
+- **Not built:** remembering where a face stood after it is closed (a second
+  face is born a step down and right of the first), and a tap per face,
+  which is the engine's.

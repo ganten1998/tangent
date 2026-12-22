@@ -1160,8 +1160,13 @@ every callback size a device can actually hand over.
 
 ## Still not held
 
-- **Stems, varispeed and a stopped transport** clear the rings and fall
-  back to the chunk, which is asserted by construction and not by a test.
+- ~~**Stems, varispeed and a stopped transport** clear the rings and fall
+  back to the chunk, which is asserted by construction and not by a test.~~
+  Held now, in `instrument::tape_motor`:
+  `a_stopped_transport_and_a_stems_take_empty_the_grains` for the stop and
+  the stems, to the bit against the chunked desk, and
+  `the_grain_render_stands_aside_while_the_tape_changes_speed` for
+  varispeed.
 - **Frozen lanes, folders and sends** are pinned, so they are covered by
   the pin test only in the sense that they take the same path.
 - **Offline export and freeze** do not set a grain at all.

@@ -2341,6 +2341,11 @@ pub enum DialogAction {
     /// window that asked, so the app closes that window and no other; the
     /// setting itself is the project's.
     OpenStartStop { bay: crate::desk_id::SeatBay },
+    /// **A pedal was dragged from one seat of an amp's board to another.**
+    /// Appended at the END, this enum's law. `bay` is the amp face's own, as
+    /// in [`Self::OpenPedalFace`]; the app resolves whose board it is and
+    /// asks the host for the trade a rack's bays make.
+    MovePedal { bay: crate::desk_id::SeatBay, from: usize, to: usize },
 }
 
 /// **The `path` that means "raise the file chooser for this bay" rather
@@ -5513,6 +5518,59 @@ pub struct Placement {
     /// is the empty one, and an empty surface id is a window egui would
     /// happily give its own identity to.
     pub surface: Option<&'static str>,
+    /// **A plugin face's window of its own**, or `None` for a window that
+    /// shares its surface with whatever stood in the slot before it. Stamped
+    /// by the app for faces only, and only where windows are allowed; see
+    /// `TangentApp::parked_faces`.
+    pub own: Option<FaceWindow>,
+}
+
+/// One of several plugin faces open at once: which window it is, and how it
+/// is to behave this frame.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FaceWindow {
+    /// The window's number, for as long as it is up. Joined to the surface's
+    /// name, so no two faces in one frame are one window, and a face keeps
+    /// its window when it is handed between the slot and the ones parked
+    /// beside it, or follows its unit to another bay.
+    pub number: u64,
+    /// How many steps down and right of the usual place it is born, so a
+    /// second face does not open exactly over the first.
+    pub step: u8,
+    /// A question is up: the face is drawn, and answers nothing.
+    pub held: bool,
+}
+
+/// What a face's own window saw on the pass it was last drawn.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct FaceSeen {
+    pub focused: bool,
+    pub pressed: bool,
+}
+
+/// How far each step of [`FaceWindow::step`] is, in points: a bar's height
+/// and a little, so the title of the window underneath can be read.
+const FACE_STEP: f32 = 28.0;
+
+fn face_seen_id(base: &str, number: u64) -> egui::Id {
+    egui::Id::new((base, number, "face-seen"))
+}
+
+/// What the face window `number` saw on this pass, `stacked` for the one
+/// standing over an amp face.
+pub fn face_seen(ctx: &egui::Context, stacked: bool, number: u64) -> FaceSeen {
+    let base = if stacked { PEDAL_ID } else { DIALOG_ID };
+    ctx.memory(|m| m.data.get_temp(face_seen_id(base, number))).unwrap_or_default()
+}
+
+/// Where the desk's face window `number` was born, or `None` when it was not
+/// drawn on this pass or the last. For the tests of several faces at once.
+#[cfg(test)]
+pub(crate) fn face_window_place(ctx: &egui::Context, number: u64) -> Option<Option<Pos2>> {
+    let slot = egui::Id::new((format!("{DIALOG_ID}-face-{number}").as_str(), "geometry"));
+    ctx.memory(|m| m.data.get_temp::<Held>(slot))
+        .filter(|h| ctx.cumulative_pass_nr().saturating_sub(h.pass) <= 1)
+        .map(|h| h.pos)
 }
 
 impl Placement {
@@ -5547,9 +5605,10 @@ impl Placement {
         // few points down and right of the hand, the way every menu on this
         // desk hangs off what opened it, and clamped like any other so a
         // press near the screen's edge does not push it off.
+        let step = Vec2::splat(self.own.map_or(0.0, |w| FACE_STEP * f32::from(w.step)));
         if let (Some(at), Some(parent)) = (self.at, parent) {
             return Some(clamp_into(
-                parent.min + at.to_vec2() + Vec2::new(6.0, 6.0),
+                parent.min + at.to_vec2() + Vec2::new(6.0, 6.0) + step,
                 size,
                 screen,
             ));
@@ -5559,7 +5618,7 @@ impl Placement {
             (None, Some(screen)) => screen.center(),
             (None, None) => return None,
         };
-        Some(clamp_into(centre - size * 0.5, size, screen))
+        Some(clamp_into(centre - size * 0.5 + step, size, screen))
     }
 
     /// **The display the parent is on, in the coordinates the parent is
@@ -5893,7 +5952,10 @@ fn show_dialog_viewport(
     // The one place either id is spelled. `surface` is `None` for every
     // window but the stacked one; see [`Placement::surface`] for why it
     // arrives this way and not as an argument.
-    let id = placement.surface.unwrap_or(DIALOG_ID);
+    let base = placement.surface.unwrap_or(DIALOG_ID);
+    let own = placement.own.map(|w| format!("{base}-face-{}", w.number));
+    let id = own.as_deref().unwrap_or(base);
+    let held = placement.own.is_some_and(|w| w.held);
     let (size, pos) = held_geometry(ctx, id, title, placement, size);
     let spec = crate::shell::SurfaceSpec {
         id,
@@ -5938,9 +6000,21 @@ fn show_dialog_viewport(
         // the comment above `pos` warns about.
         window_type: Some(egui::X11WindowType::Dialog),
         chrome: placement.chrome,
+        // The question has the keys while it is up; the cross still closes.
+        escape_closes: !held,
         ..Default::default()
     };
     let report = crate::shell::surface(ctx, placement.caps, &spec, &mut |ui, want_close| {
+        if let Some(w) = placement.own {
+            let seen = ui.input(|i| FaceSeen {
+                focused: i.viewport().focused == Some(true),
+                pressed: i.pointer.any_pressed(),
+            });
+            ui.ctx().memory_mut(|m| m.data.insert_temp(face_seen_id(base, w.number), seen));
+        }
+        if held {
+            ui.disable();
+        }
         if inline {
             ui.painter()
                 .rect_filled(ui.max_rect(), 4.0, ui.style().visuals.window_fill);
@@ -5970,6 +6044,11 @@ fn show_dialog_viewport(
     let mine = !inline || dialogs_drawn_inline_now;
     result.cycle_theme = report.cycle_theme && mine;
     result.transport = report.transport && mine;
+    if held {
+        // The question's, while there is one.
+        result.cycle_theme = false;
+        result.transport = false;
+    }
     result
 }
 
@@ -6172,7 +6251,12 @@ fn export_min_size(size: Vec2) -> Vec2 {
 /// [`FACE_IR`] is the exception and says why in its own note.
 const FACE_SIZES: &[(&str, Vec2, Vec2, Vec2)] = &[
     // unit, share of the screen, floor, ceiling
-    ("@tangent-amp", Vec2::new(0.464, 0.477), Vec2::new(540.0, 360.0), Vec2::new(864.0, 576.0)),
+    // **The amp is a strip of dials, a grille and a floor of pedals**
+    // (`faces_amp`): about 760 by 560 on a 14-inch laptop, which shows all
+    // three at the height they were drawn at. The floor is the narrowest its
+    // twelve controls read at on one strip, tall enough that the pedals are
+    // still pedals; the grille is what a shorter window takes back.
+    ("@tangent-amp", Vec2::new(0.503, 0.57), Vec2::new(600.0, 440.0), Vec2::new(960.0, 704.0)),
     // The analog is a whole panel — five sections of dials, three rows of
     // switches, the preset strip — and the brief's sizes (§6): the floor
     // is a promise `faces_analog` holds on every font.
@@ -6488,11 +6572,11 @@ fn paint_export_wave(
 ) {
     let wave = painter.with_clip_rect(well);
     wave.rect_filled(well, 2.0, t.field_bg);
-    // **A hairline round the well**, because on three of the seventy-six
-    // dressings the well and the window's ground are within 1.1:1 of
-    // each other (Porcelain light, Phosphor dark and Silverface dark,
-    // each on the strip face) and the waveform was floating in a
-    // rectangle with no findable edge. Another twelve sit under 1.15:1,
+    // **A hairline round the well**, because on ten of the hundred and
+    // twenty-eight dressings the well and the window's ground are within
+    // 1.1:1 of each other (Urushi, Kiln and Amber on the strip face in both
+    // modes are the closest, 1.05:1) and the waveform was floating in a
+    // rectangle with no findable edge. Another twenty-seven sit under 1.15:1,
     // so this is not one theme being awkward. The
     // surface cannot move (it is the ground the wave is measured
     // against), so the box gets a line instead, in the theme's own edge
@@ -6601,10 +6685,9 @@ fn show_export_rows(
 /// where neither ink wins. The sweep dresses thirty-two factory themes in
 /// two modes against the two faces this window can read, which is a
 /// hundred and twenty-eight dressings, and the shipped red comes out under
-/// 3:1 on SEVEN of them: as
-/// low as 2.43:1 on Sandstone dark's pale well, and short on Default,
-/// Centennial and Porcelain too. A red line on a cream ground that the eye
-/// has to hunt for. That was survivable while the wave was 96 points tall in
+/// 3:1 on FOUR of them: both of Sandstone's strip wells (2.06:1 on the dark
+/// one, the lowest) and the dark strip wells of Default and Celadon. A red
+/// line on a cream ground that the eye has to hunt for. That was survivable while the wave was 96 points tall in
 /// the corner of a small window. It is not now that the wave IS the window.
 ///
 /// So the red is moved off the well by the house helper every other surface
@@ -6615,11 +6698,12 @@ fn show_export_rows(
 /// measured on the surface rather than guessed from a role, and it is what
 /// keeps this line honest when the palette moves under it.
 ///
-/// In practice it leaves a hundred and twenty-one of the hundred and
-/// twenty-eight dressings on the shipped red untouched (the thirteen themes
-/// of 2026-10-08 were designed to move it nowhere: `palgen.py --themes`
-/// counts the moves per theme, and every one of theirs is zero), and at its furthest lands on `#C43142`, so the
-/// playhead is plainly red everywhere and findable everywhere.
+/// In practice it leaves a hundred and twenty-four of the hundred and
+/// twenty-eight dressings on the shipped red untouched (every theme added
+/// since was designed to move it nowhere, and `palgen.py --themes` refuses
+/// one of the 2026-12-21 sixteen that does), and at its furthest lands on
+/// `#B42D3D`, so the playhead is plainly red everywhere and findable
+/// everywhere.
 fn playhead_ink(well: Color32) -> Color32 {
     const RED: Color32 = Color32::from_rgb(0xE8, 0x3A, 0x4E);
     /// The non-text floor: a marker, not a word.
@@ -9011,6 +9095,9 @@ fn show_on(
                                         alt,
                                         shift,
                                     }),
+                                    crate::faces::FaceAction::MovePedal { from, to } => {
+                                        Some(DialogAction::MovePedal { bay, from, to })
+                                    }
                                     crate::faces::FaceAction::OpenWizard => {
                                         // **Leave a way back before the wand
                                         // takes the slot.** The wizard adopts
@@ -16311,6 +16398,7 @@ mod tests {
             caps: crate::host::Caps::NONE,
             chrome: None,
             surface: None,
+            own: None,
         };
         let mut raw = egui::RawInput {
             screen_rect: Some(Rect::from_min_size(Pos2::ZERO, win)),
@@ -16486,6 +16574,7 @@ mod tests {
             caps: crate::host::Caps::DESKTOP,
             chrome: None,
             surface: None,
+            own: None,
         }
         .position_for(size)
         .expect("a known monitor is enough to place a dialog");
@@ -16504,6 +16593,7 @@ mod tests {
                 caps: crate::host::Caps::DESKTOP,
                 chrome: None,
                 surface: None,
+                own: None,
             }
             .position_for(size),
             None
@@ -16520,6 +16610,7 @@ mod tests {
             caps: crate::host::Caps::DESKTOP,
             chrome: None,
             surface: None,
+            own: None,
         }
         .position_for(size)
         .expect("a known parent must yield a position");
@@ -16547,6 +16638,7 @@ mod tests {
             caps: crate::host::Caps::DESKTOP,
             chrome: None,
             surface: None,
+            own: None,
         }
         .position_for(size)
         .unwrap();
@@ -16590,6 +16682,7 @@ mod tests {
                 caps: crate::host::Caps::DESKTOP,
                 chrome: None,
                 surface: None,
+                own: None,
             }
             .position_for(size)
             .unwrap()
@@ -16665,6 +16758,7 @@ mod tests {
             caps: crate::host::Caps::DESKTOP,
             chrome: None,
             surface: None,
+            own: None,
         };
         // A window on each of five displays: the primary, and one out in
         // each direction. Each window is well inside its own screen.
@@ -17102,6 +17196,7 @@ at: None,
             caps: crate::host::Caps::NONE,
             chrome: None,
             surface: None,
+            own: None,
         };
         let mut action = None;
         let _ = ctx.run(
@@ -18367,6 +18462,7 @@ at: None,
             caps: crate::host::Caps::NONE,
             chrome: None,
             surface: None,
+            own: None,
         };
         let mut action = None;
         let _ = ctx.run(
@@ -18547,6 +18643,7 @@ at: None,
             caps: crate::host::Caps::NONE,
             chrome: None,
             surface: None,
+            own: None,
         };
         let mut action = None;
         let mut shapes = Vec::new();
@@ -18988,6 +19085,7 @@ at: None,
             caps: crate::host::Caps::NONE,
             chrome: None,
             surface: None,
+            own: None,
         }
     }
 
@@ -19501,6 +19599,7 @@ at: None,
             caps,
             chrome: None,
             surface: None,
+            own: None,
         };
         let mut action = None;
         let mut painted = String::new();
@@ -19813,6 +19912,7 @@ at: None,
                         "Tangent IR (Experimental)",
                         "Tangent Bitcrush",
                         "Tangent Insert",
+                        "Tangent Melody",
                         "analog lab v",
                         "Grand 8",
                         "Vital"
@@ -19829,12 +19929,12 @@ at: None,
                     .iter()
                     .filter(|p| !is_builtin(&p.path))
                     .all(|p| p.vendor.is_empty()));
-                // Twenty-one, not one: the house shelf took the first
-                // twenty rows (the five instruments and the fifteen-unit
+                // Twenty-two, not one: the house shelf took the first
+                // twenty-one rows (the five instruments and the sixteen-unit
                 // suite) and the number is derived from those two lists so
                 // the next instrument moves it rather than breaking it.
                 let shelf = INSTRUMENT_ROWS.len() + crate::faces::SUITE_UNITS.len();
-                assert_eq!(shelf, 20);
+                assert_eq!(shelf, 21);
                 assert_eq!(*selected, Some(shelf + 1), "it did not open on what is loaded");
                 assert_eq!(current.as_deref(), Some(loaded.as_str()));
                 assert!(filter.is_empty() && *focus);
@@ -19893,6 +19993,7 @@ at: None,
             caps: crate::host::Caps::NONE,
             chrome: None,
             surface: None,
+            own: None,
         };
         let held_enter = || egui::RawInput {
             screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(700.0, 520.0))),
@@ -20527,10 +20628,10 @@ at: None,
                     );
                     // The wave's box has to be FINDABLE, or the waveform
                     // floats in an unbounded rectangle. The well alone is
-                    // not enough — on Porcelain light, Phosphor dark and
-                    // Silverface dark it lands within 1.1:1 of the window's
-                    // own ground — so the box is drawn with a hairline and
-                    // it is the hairline that is measured, from both sides.
+                    // not enough: on Urushi, Kiln and Amber it lands within
+                    // 1.1:1 of the window's own ground in both modes, so
+                    // the box is drawn with a hairline and it is the hairline
+                    // that is measured, from both sides.
                     check(
                         "the wave's edge against the ground",
                         contrast_ratio(t.button_border, t.bg),
@@ -20572,7 +20673,7 @@ at: None,
         // would leave the marker as the body ink, and nobody would ever see
         // a playhead again — so every answer has to read as red, and the
         // shipped red itself has to survive untouched on the dressings that
-        // can carry it (it does on 121 of the 128).
+        // can carry it (it does on 124 of the 128).
         assert!(
             reds.contains(&(0xE8, 0x3A, 0x4E)),
             "the walk moved the playhead on every theme; it is no longer the \
@@ -20584,15 +20685,16 @@ at: None,
                 "the playhead came out #{r:02X}{g:02X}{b:02X}, which is not red"
             );
         }
-        // **The exact count, because the doc quotes it.** Seven of the
-        // 128 need the move and 121 do not; the thirteen themes added on
-        // 2026-10-08 added none, by design, so the seven are the same seven. A palette change
-        // that moves this number is not a bug — it is a fact the prose above
-        // `playhead_ink` is claiming, and this is what makes the two argue.
+        // **The exact count, because the doc quotes it.** Four of the 128
+        // need the move and 124 do not. It was seven while Centennial was in
+        // the set, which needed three, and no theme designed since adds any.
+        // A palette change that moves this number is not a bug, it is a fact
+        // the prose above `playhead_ink` is claiming, and this is what makes
+        // the two argue.
         assert_eq!(
-            moved, 7,
+            moved, 4,
             "the shipped red now needs moving on {moved} of {swept} dressings, \
-             not the seven `playhead_ink` says"
+             not the four `playhead_ink` says"
         );
         // And it IS the house helper, not a walk of its own. `distinct_
         // surface_at` is the rule every other surface here is measured with;
@@ -20643,6 +20745,7 @@ at: None,
             caps: crate::host::Caps::NONE,
             chrome: None,
             surface: None,
+            own: None,
         };
         let p = crate::ports::ExportProgress {
             fraction: 0.5,
@@ -20698,6 +20801,7 @@ at: None,
             caps: crate::host::Caps::DESKTOP,
             chrome: None,
             surface: None,
+            own: None,
         };
         let big = Vec2::new(2560.0, 1400.0);
         let small = Vec2::new(1280.0, 800.0);
@@ -20796,6 +20900,7 @@ at: None,
             caps: crate::host::Caps::DESKTOP,
             chrome: None,
             surface: None,
+            own: None,
         };
         let olive = Color32::from_rgb(0x6B, 0x71, 0x3E);
         let frame = |dialog: &mut Option<Dialog>, parent: Rect| {
@@ -20902,6 +21007,7 @@ at: None,
             caps: crate::host::Caps::DESKTOP,
             chrome: None,
             surface: None,
+            own: None,
         };
         let mut welcome = Some(Dialog::Welcome {
             dont_show_again: false,
@@ -20960,6 +21066,7 @@ at: None,
             caps: crate::host::Caps::DESKTOP,
             chrome: None,
             surface: None,
+            own: None,
         };
         let olive = Color32::from_rgb(0x6B, 0x71, 0x3E);
         let frame = |dialog: &mut Option<Dialog>| {
@@ -21033,6 +21140,7 @@ at: None,
             caps: crate::host::Caps::DESKTOP,
             chrome: None,
             surface: None,
+            own: None,
         };
         let olive = Color32::from_rgb(0x6B, 0x71, 0x3E);
         let frame = |dialog: &mut Option<Dialog>, monitor: Option<Vec2>| {
@@ -21117,13 +21225,14 @@ at: None,
     ///
     /// The tape's floor grew from 400 by 360 to 400 by 520 when it took a
     /// panel of its own; the promise it keeps is that it never opens smaller
-    /// than its panel needs.
+    /// than its panel needs. The amp's grew from 540 by 360 to 600 by 440 for
+    /// the same reason, when it became a panel over a pedalboard.
     #[test]
     fn a_face_is_sized_from_the_screen_between_its_floor_and_its_ceiling() {
         // Every face that has a size of its own, with the size it used to
         // open at. The floor IS that size, which is the promise being kept.
         let was = [
-            ("@tangent-amp", Vec2::new(540.0, 360.0)),
+            ("@tangent-amp", Vec2::new(600.0, 440.0)),
             ("@tangent-eq", Vec2::new(470.0, 470.0)),
             ("@tangent-imager", Vec2::new(340.0, 480.0)),
             ("@tangent-comp", Vec2::new(400.0, 430.0)),
@@ -21283,6 +21392,7 @@ at: None,
             caps: crate::host::Caps::DESKTOP,
             chrome: None,
             surface: None,
+            own: None,
         };
         let p = crate::ports::ExportProgress {
             fraction: 0.5,
@@ -21379,6 +21489,7 @@ at: None,
             caps: crate::host::Caps::NONE,
             chrome: None,
             surface: None,
+            own: None,
         };
         let p = crate::ports::ExportProgress {
             fraction: 0.5,
@@ -21836,6 +21947,7 @@ at: None,
             caps: crate::host::Caps::NONE,
             chrome: None,
             surface: None,
+            own: None,
         };
         let mut fills = Vec::new();
         let mut texts = Vec::new();
@@ -21948,6 +22060,7 @@ at: None,
                 caps: crate::host::Caps::NONE,
                 chrome: None,
                 surface: None,
+                own: None,
             }
         }
 
@@ -22914,21 +23027,44 @@ at: None,
         }
     }
 
-    /// **The amp keeps its footer for the preset strip.** The other half of
-    /// the exemption above, and the reason it is one: the amp's panel is a
-    /// measured budget with a single point of headroom at the 540 by 360
-    /// window it opens at, so a bypass row there would push the save strip
-    /// off the bottom of a window with no scroll area under it —
-    /// `face::tests::every_face_fits_the_window_it_opens_at` is the sweep
-    /// that would catch it, and this is the reason written where somebody
-    /// adding the row would look.
+    /// **The amp's bypass is its pilot lamp**, and there is one of it: no
+    /// BYPASS row under the pedals, and a press on the lamp asks for the
+    /// state the amp is not in, for the bay the window is over.
+    ///
+    /// The amp had no switch of its own while its panel was rows with a point
+    /// of room to spare. Revert check, performed: take the lamp's answer away
+    /// and neither press asks for anything.
     #[test]
-    fn the_amp_face_leaves_its_bypass_to_the_bay() {
-        let mut slot = Slot::new(a_unit_face(crate::faces_amp::AMP_PATH, false));
+    fn the_amps_lamp_is_its_bypass() {
+        for off in [false, true] {
+            let mut slot = Slot::new(a_unit_face(crate::faces_amp::AMP_PATH, off));
+            assert!(!slot.says("BYPASS"), "the amp has two switches for one flag");
+            let asked = slot.click(if off { "bypassed" } else { "on" });
+            assert!(
+                matches!(asked, Some(DialogAction::SetInsertBypass { bay, on }) if bay == tb(0, 0) && on != off),
+                "the lamp of an amp with bypass {off} did not ask for the other state"
+            );
+        }
+    }
+
+    /// **A pedal carried to another seat names both of them**, over the bay
+    /// the amp's window was opened on.
+    #[test]
+    fn a_pedal_dragged_in_the_amps_window_asks_to_move() {
+        let mut slot = Slot::new(an_amp_face(2, "@tangent-drive"));
+        let from = slot.word_at("drive");
+        // The plus of the last seat, which is the furthest to the right.
+        let to = slot
+            .settle()
+            .into_iter()
+            .filter(|(_, _, s)| s == "+")
+            .map(|(r, ..)| r.center())
+            .max_by(|a, b| a.x.total_cmp(&b.x))
+            .expect("an empty seat");
+        let asked = slot.drag(from, to);
         assert!(
-            !slot.says("BYPASS"),
-            "the amp grew a bypass row; its window has one point of room and \
-             the preset strip is standing in it"
+            matches!(asked, Some(DialogAction::MovePedal { bay, from: 2, to: 6 }) if bay == tb(0, 0)),
+            "dragging the pedal to the last seat did not ask to move it there"
         );
     }
 
@@ -23090,6 +23226,7 @@ at: None,
             caps: crate::host::Caps::NONE,
             chrome: None,
             surface: None,
+            own: None,
         };
         let mut dialog = Some(Dialog::IrWizard { state: Box::new(state) });
         let face = Color32::from_rgb(0xE3, 0xD9, 0xBD);
@@ -23981,6 +24118,7 @@ at: None,
             .map(|name| crate::ports::PresetRow {
                 name: (*name).to_owned(),
                 path: format!("/Presets/Tangent Keys/{name}.tangentpreset"),
+                ..Default::default()
             })
             .collect();
         let keys = || Dialog::KeysPatch {
@@ -24502,6 +24640,7 @@ at: None,
             caps: crate::host::Caps::NONE,
             chrome: None,
             surface: None,
+            own: None,
         };
         let face = Color32::from_rgb(0xE3, 0xD9, 0xBD);
         let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(900.0, 700.0));
@@ -24618,6 +24757,7 @@ at: None,
             caps: crate::host::Caps::NONE,
             chrome: None,
             surface: None,
+            own: None,
         };
         let face = Color32::from_rgb(0xE3, 0xD9, 0xBD);
         let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(900.0, 700.0));
@@ -24723,6 +24863,7 @@ at: None,
             caps: crate::host::Caps::NONE,
             chrome: None,
             surface: None,
+            own: None,
         };
         let face = Color32::from_rgb(0xE3, 0xD9, 0xBD);
         let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(900.0, 700.0));
@@ -25307,6 +25448,7 @@ mod keys_window_tests {
             .map(|name| crate::ports::PresetRow {
                 name: (*name).to_owned(),
                 path: format!("/Presets/Tangent Keys/{name}.tangentpreset"),
+                ..Default::default()
             })
             .collect()
     }
@@ -25521,6 +25663,7 @@ mod keys_window_tests {
             caps: crate::host::Caps::NONE,
             chrome: None,
             surface: None,
+            own: None,
         };
         let mut dialog = Some(Dialog::KeysPatch {
             slot: 0,

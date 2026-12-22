@@ -1,63 +1,113 @@
-# Tangent 2.0 — Design
+# Tangent: design
 
-Rust rewrite of Tangent (MIDI keyboard monitor with chord detection). Goals,
-in priority order:
+What the program is made of and the rules that hold it together. Rewritten
+2026-12-21; the page before it described 2.0, when Tangent was a chord monitor
+in two crates (git history has it). What is being built and what is left is in
+`WORKSPACE-STATE.md`; what each part does in depth is in the page for that
+part, listed in `docs/README.md`.
 
-1. **UI/UX parity** with the last working Python mac build (its main script,
-   PySide6, v1.1.0) — same look, same behaviors, same settings file.
-2. **Solidified chord engine** — the Python engine's *intended* behavior with
-   every documented bug fixed and every edge case pinned by tests
-   (per-bug policy in `DIVERGENCES.md`).
-3. **Teachable chord naming** — exact voicing overrides ship in 2.0; the
-   learned re-ranker became a user-facing option in 2.1.0 (D-UI-9). The
-   `learning` cargo feature is always enabled by the `tangent` GUI crate, so
-   every packaged binary carries it, and it stays inert (adjustment exactly
-   0.0) until the user turns Chord Learning on.
-4. **Sellable** under pay-what-you-can: clean licensing (bundled Courier
-   Prime under SIL OFL 1.1; never redistribute Courier New), packaged for
-   macOS, Linux, and Windows.
-5. **Clean and lean** — two crates, no speculative abstractions, minimal deps.
+Tangent is a digital audio workstation for one person at an instrument: it
+records audio and MIDI on any number of tracks, arranges, mixes and exports
+them, hosts plugins, ships its own instruments and effects, and names the
+chords you play while you play them. macOS, Windows, Linux and FreeBSD, MIT,
+pay what you can.
 
-Reference specs live in `docs/spec/` (extracted and machine-verified from the
-Python 1.x source archive, outside this repo). The prior Rust attempt was
-audited; its `tangent-core` is the engine base (42 green tests), and its GUI
-was kept for reference in `docs/reference/` until that folder was deleted (git
-history keeps it). This design was adversarially reviewed by a three-lens
-critic panel; decisions below are post-review.
+## The workspace
 
-## Workspace
+Six crates, one version (`[workspace.package]` in the root `Cargo.toml`).
 
-```
-tangent/
-├── Cargo.toml            workspace: tangent-core, tangent
-├── tangent-core/         pure engine — no GUI deps, fully testable
-│   └── src/
-│       ├── lib.rs        public API: ChordDetector, Detection, prefs
-│       ├── patterns.rs   chord patterns (95 − 2 hygiene deletions, D14),
-│       │                 28+1 scales, interval names — ordered tables
-│       ├── detector.rs   scoring pipeline (base + DIVERGENCES fixes)
-│       ├── naming.rs     pitch-class → note names, display formatting
-│       └── overrides.rs  teach layer (exact overrides; re-ranker behind
-│                         the `learning` cargo feature)
-├── tangent/              GUI binary
-│   └── src/
-│       ├── main.rs       entry, single-instance, CLI, panic-hook dialog
-│       ├── app.rs        eframe App: layout, timers, resize mechanics
-│       ├── piano.rs      88-key renderer + hit-testing (exact Qt geometry)
-│       ├── chord_strip.rs black strip + detached viewport
-│       ├── menu.rs       context menu (parity order) + teach items
-│       ├── dialogs.rs    MIDI picker, color modals, About, teach dialogs
-│       ├── midi.rs       midir thread → mpsc, auto-connect priority chain
-│       ├── settings.rs   ~/.config/tangent/settings.json — Python-compatible
-│       └── fonts.rs      embed Courier Prime (two families), custom font
-├── tangent/build.rs      Windows-only: icon + version resource (winres)
-├── assets/               tangent.png (128×128), tangent.ico, tangent.desktop, fonts/{CourierPrime-*.ttf, OFL.txt}
-├── tests/                golden corpus + differential harness
-├── scripts/              build-macos.sh, build-cross.sh, build-linux-native.sh (navi pattern)
-└── docs/                 DESIGN.md, DIVERGENCES.md, RELEASE.md, spec/
-```
+| Crate | What it is | What it may not reach |
+|---|---|---|
+| `tangent-core` | The chord engine, the fretboard and its voicings, the taught names, supporter licences, where files live. | Any GUI, any device. |
+| `tangent-ui` | Everything that is drawn and every gesture, in egui: the app's state, the documents, settings, themes, panels, dialogs, plugin faces. | A device, a file dialog, a thread, the engine. |
+| `tangent` | The binary: the window, the audio engine, the built-in instruments and effects, export, the compositor. | |
+| `tangent-record` | Capture, clocks, WAV and MIDI files, takes, decoding, cameras, video encoding. | The GUI. |
+| `tangent-host` | VST3 and LV2 hosting: scanning, instances, editors, state. | The GUI. |
+| `tangent-melody` | Hearing the notes in a voice, the edits to them, and the render that sings them. Pure functions, no device and no GUI. | Everything above. |
 
-## Engine (`tangent-core`)
+**The firewall is the point of the split.** `tangent-ui` pushes nothing to a
+device and reads no disk: it holds plain data, answers gestures with asks
+(`RecorderRequest`, `FaceAction`), and is handed what is true (`ports.rs`).
+`scripts/check-firewall.sh` holds the dependencies, and the gate runs it. What
+it buys is that nearly everything the app does can be tested with no window
+and no sound card. Where a fact is needed on both sides (a parameter table, a
+unit's path) each keeps its own copy and a test holds the two equal.
+
+Vendored crates live under `<crate>/vendor/` with a README each saying what
+was changed, why, and when the copy can go: cpal, asio-sys, jack-sys,
+linuxvideo, rfd, winit, lv2-sys, lilv, livi.
+
+## The documents
+
+- **Settings** (`tangent-ui/src/settings.rs`): `~/.config/tangent/settings.json`
+  on every platform, pretty JSON, unknown keys kept. Format 2 since 5.1: a
+  desk is a list of tracks that exist, by identity. A file from a newer build
+  opens without being written over.
+- **The arrangement** (`arrangement.rs`): the project, in its own folder with
+  its media. It is written when the owner saves and at no other time.
+- **Identity** (`desk_id.rs`, `desk_model.rs`): a track, a rack and a bay have
+  names that survive a reorder. The engine names lanes, which are recycled;
+  `engine_bridge.rs` is the one place that translates.
+- Every format is append-only: a new field has a default that reads as the
+  old behaviour, a parameter's number never moves, and a default that does
+  move is pinned for old files (`builtin_fx::absent_reads_as`).
+- **One gesture, one undo moment.** A drag is one, a preset is one.
+
+## The engine
+
+`tangent/src/instrument.rs`, and the longest file in the tree for a reason:
+the callback, the lanes, the racks and the transport are one machine.
+
+- **The audio thread owns what it plays** and allocates nothing, frees
+  nothing, locks nothing and logs nothing. New state arrives by ring, and what
+  it displaces goes back by ring to die on the UI thread.
+- **The desk is an immutable plan** (`desk_plan.rs`), built on the UI thread
+  for each change of shape and adopted whole between two blocks.
+- **Lanes render in parallel** on a real-time pool; folders and buses fold
+  after, in the plan's order.
+- **Delay is compensated by pulling**: a lane whose rack looks ahead is
+  started early by that much, so everything meets on the same frame, played
+  or exported.
+- **What is heard is what is exported.** Playback, bounce, freeze and glue go
+  through the same functions, and the tests compare them to the bit where the
+  parts are deterministic. A feature that needs a second road for export is
+  designed wrong.
+- **A take is capture only.** Recording writes what arrived; nothing is played
+  into it, and an input kept out of the room is still on the tape.
+- **Decoding, stretching and warping happen off both threads**, on a small
+  crew (`DecodePool`), into caches the engine reads by `Arc`. A file that is
+  refused is remembered, and forgotten when the reason for it has gone.
+
+## The instruments and effects
+
+Built in and named by a path that starts with `@` (`@tangent-keys`,
+`@tangent-amp`), which travels through pickers, sessions and presets as a
+plugin's path does. Instruments: Keys (`KEYS.md`), an FM synth that reads DX7
+cartridges, Analog (`ANALOG.md`), Sampler, Drums (`DRUMPAD.md`). Effects are
+one kernel each in `tangent/src/units/`, seated by `builtin_fx.rs`, which holds
+the parameter tables; their faces are `tangent-ui/src/faces*.rs`, drawn from
+one kit (`face.rs`).
+
+Everything is designed from hertz, seconds and component values, so every
+sample rate sounds the same, and nothing may put NaN in the room.
+
+## The window
+
+- eframe and egui 0.33: wgpu on Metal for macOS, glow elsewhere. The size is
+  pinned to the layout and moves by the app's own hand, or by a tiler's.
+- **No frames at rest.** A window with nothing moving asks for none, and tests
+  hold each panel to it.
+- **A second window is made by one road**, `detached.rs`: born where it was
+  last, never fighting the hand that moves it, giving its keys back to the
+  desk.
+- **Colour comes from the theme** and ink is measured against its ground.
+  Three bundled typefaces, and no text may leave its box in any of them.
+- **Reader mode** (`J`) draws every panel as ordinary widgets a screen reader
+  can walk.
+- `keys.rs` is the one table of shortcuts, and the help cards are drawn from
+  it.
+
+## The chord engine (`tangent-core`)
 
 - **API**: `ChordDetector::detect(&self, notes: &[u8]) -> Option<Detection>`
   where `Detection { label, kind: Chord|Interval|Scale, root, bass,
@@ -91,7 +141,7 @@ tangent/
 
 ## Teach layer (`overrides.rs`)
 
-- **Exact overrides (ships in 2.0)**: keyed by sorted interval-set from the
+- **Exact overrides**: keyed by sorted interval-set from the
   bass. Value = name template; if the taught name starts with a
   recognizable note name and "apply in all keys" is checked, the root is
   parameterized (transposition-invariant); otherwise literal for that
@@ -118,105 +168,21 @@ tangent/
   Taught Chords...` (list + delete), placed inside the detection block
   after Detach/Attach with their own separator.
 
-## GUI (`tangent` crate)
+## Building, testing, releasing
 
-- **Stack**: eframe/egui 0.35, glow backend, x11+wayland features, **no
-  eframe persistence** (settings.json is the sole geometry/state
-  authority). `rfd` for pre-event-loop native message boxes ("Tangent
-  Already Running", MIDI errors, panic-hook "Tangent Error" dialog). midir
-  0.11, dirs 6, fd-lock 4.
-- **Window mechanics**: fixed-size; on any size change send
-  `ViewportCommand::{MinInnerSize, MaxInnerSize, InnerSize}` together
-  (min=max=target). `W = int(1300·P/100)`, `pianoH = int(W/(1300/150))`,
-  `chordH = int(50·W/1300)` — integer truncation exactly as the spec;
-  settings are read *before* building the ViewportBuilder so the first
-  frame is right-sized. Sizes computed in logical points (Qt pt == logical
-  px on macOS, the parity reference). `window_size_percent` accepts any
-  positive int, not just the 7 presets. Some Linux tiling/Wayland WMs
-  treat fixed sizes as advisory — accepted, not fought.
-- **Borderless + keytoggle**: on primary press: keytoggle hit-test/toggle
-  first (if enabled), then `ViewportCommand::StartDrag` issued directly
-  from the press handler (StartDrag only works immediately after a press).
-  Decorations via `ViewportCommand::Decorations` on both windows.
-- **Detached chord window**: `show_viewport_immediate` (deferred viewports
-  need Arc<Mutex> plumbing for zero benefit here — both windows repaint on
-  the same cadence). Each frame the viewport records its inner size;
-  close_requested → save height, clear detached flag (that IS
-  close-to-reattach). Width-sync: 100ms debounce (restarted on changes),
-  fires `InnerSize(main_width, last_known_height)` when |Δw| > 5px.
-  Min size 300×100; title "Tangent". A first-milestone spike confirms a
-  second glow viewport renders cleanly on macOS before the full build-out.
-  **Gone (2026-10-04):** nothing has detached since 4.82.0, and round five of
-  the 2026-10-02 audit removed this window, the other three popouts, their
-  settings keys and `Caps::detachable`.
-- **Piano / chord strip**: exact spec geometry (52 whites, 0.7/0.65
-  ratios, boundary-centered blacks, int truncation, 1px separators,
-  background fill kept — sub-pixel slivers are part of the look, dark mode
-  swaps idle colors only, sustain recolors all held keys, black-first
-  hit-test). Chord strip: always-black, #E8DCC0 text, `max(12, 0.6·h)`,
-  single-pass 95% shrink, centered baseline math as specced.
-- **Context menu chrome**: egui menu with rounding 0, shadow off, 1px
-  bg-colored stroke, button_padding (20,4), 1px separator rects, exact
-  spec colors per mode, toggle items rename (no checkmarks), submenu for
-  Size. Ctrl-click-as-right-click on macOS goes on the verification
-  checklist (spec §13) rather than being assumed.
-- **Fonts (`fonts.rs`)**: two named families — "courier" (CourierPrime-
-  Regular + egui defaults as glyph fallback) and "courier-bold"
-  (CourierPrime-Bold + fallback). Menu/About/dialog styles map to bold;
-  chord strip and piano text to regular (spec: chord text is Normal
-  weight). Build-time cmap test (ttf-parser dev-dep) asserts Δ/ø coverage
-  in both. `custom_font_path` (settings.json) loads a user TTF/OTF at top
-  priority in both families. No Courier New file is ever shipped.
-- **Settings**: literal `~/.config/tangent/settings.json` on ALL platforms
-  (Python hard-codes Path.home()/.config — do not "improve" to
-  dirs::config_dir() or carryover fails). Same 13 keys, lowercase #rrggbb
-  color strings (parse case-insensitively), `serde_json` pretty 2-space
-  with preserve_order, unknown keys preserved via Value merge. Additive:
-  `custom_font_path` only (learning_mode lives in overrides.json; Python
-  downgrade rewrites settings.json with fixed keys — one-way caveat
-  documented in RELEASE.md).
-- **MIDI**: one reader thread → mpsc. Parity auto-connect chain, note
-  on/off + CC64 semantics, channels merged. Manual re-pick only; the
-  "(disconnected)" indicator was **not** built — it did not fall out of the
-  connection code for free, so the picker shows a freshly enumerated port list
-  plus `Current: <port>` and nothing else (D-UI-4, corrected 2026-08-11).
-  CLI parity strings: argparse description,
-  "Available MIDI Input Ports:", two-space "  {i}: {name}", "  No MIDI
-  input ports found!". The Python "MIDI Not Available" (mido missing)
-  branch is structurally impossible with midir — dropped.
-- **Lifecycle**: single instance via fd-lock (same dialog + exit UX).
-  macOS Cmd+Q runs the same shutdown as window close (MIDI thread stopped,
-  detached viewport closed, settings saved). Note: README/marketing claims
-  of Ctrl+D/C/W shortcuts are stale — the Python main script has none; do
-  not "restore".
-- **Windows specifics**: `#![windows_subsystem = "windows"]`; build.rs
-  (target-gated) embeds icon + version via winres; AttachConsole on launch
-  from a terminal so `-l`/`-p` output still prints (navi pattern).
-
-## Packaging & release
-
-- `scripts/build-macos.sh`: release build → `Tangent.app` (bundle id
-  `org.codeberg.ganten1998.tangent`, .icns from icon asset) → always ad-hoc
-  `codesign --force --deep -s -` → zip + DMG, both wrapping a staging folder
-  that holds `Tangent.app` + `READ-ME-FIRST.md` (since 2.1.0). OFL.txt +
-  LICENSE + THIRD-PARTY-LICENSES in Contents/Resources.
-- `scripts/build-cross.sh`: navi-proven — `cargo zigbuild` for
-  x86_64/aarch64 Linux (glibc 2.32 floor) → tar.gz with .desktop, icon,
-  license files; `cargo xwin` for Windows x86_64 → zip. `.deb` (with
-  proper /usr/share/doc/tangent/copyright folding MIT + OFL) after the
-  tar.gz path works.
-- THIRD-PARTY-LICENSES generated via cargo-about/cargo-license; ships in
-  every artifact alongside LICENSE (MIT) and OFL.txt.
-- CI deferred until after the first local-script release (local scripts are
-  the source of truth; they run on this machine).
-- RELEASE.md carries the business checklist: Developer ID signing +
-  notarization (macOS 15+ has no right-click-Open bypass — practical
-  blocker for distributing to strangers; $99/yr decision), Windows
-  SmartScreen note for unsigned exes, MIT-retention implications for
-  pay-what-you-can, the old name's trademark-collision note, the icon
-  note (the 543-byte PNG is the ORIGINAL 128×128 art, byte-identical to the
-  Python app's — small, so it upscales soft; explicitly NOT a gate), and the
-  settings one-way caveat.
+- `rust-toolchain.toml` pins the compiler. A cargo from elsewhere on the path
+  (Homebrew's) shadows it.
+- `scripts/check.sh` is the gate: thirteen legs side by side, among them the
+  suite, the release-profile goldens, the build without features, the Windows
+  build, the firewall, the lints, the copy scans and a census that notices a
+  test that went away. There is no CI, by decision; `release.sh` runs it.
+- Tests never touch a person's files: a test build's home is a scratch folder
+  (`test-home`), and the gate watches for a write outside it.
+- `main` carries the next version with `-dev`. Only `scripts/release.sh` writes
+  a version, and the public mirror receives releases only (`RELEASE.md`).
+- macOS builds are signed and notarized, Windows builds Authenticode-signed
+  (`WINDOWS-SIGNING.md`), Linux needs glibc 2.30. `THIRD-PARTY-LICENSES` is
+  generated (`gen-third-party-licenses.sh`) and compared at release.
 
 ## Deliberate absences
 
@@ -240,18 +206,9 @@ anywhere public.
   compatibility contract, and this project's positioning (no telemetry, no
   network, one person) depends on promising only surfaces it can actually
   honour. The developer switches (`TANGENT_*`) are switches, not an interface.
-- **ARA.** ARA exists so a DAW can hand its audio timeline to an editor
-  plugin. Tangent has no audio editing for ARA to serve: no comping (the
-  rationale sits beside `CHANNELS` in `tangent-ui/src/recorder.rs`) and no
-  destructive audio editing. ARA before those would be a socket with nothing
-  wired to it. Revisit only if the editing position ever changes.
-
-## Version
-
-**2.1.0.** The single authority is `[workspace.package] version` in the root
-`Cargo.toml`; both crates inherit it, the build scripts read it, and the About
-dialog renders `env!("CARGO_PKG_VERSION")` (tangent-ui/src/dialogs.rs). 2.0.0
-was the new major (new implementation language, teach layer); 2.1.0 made Chord
-Learning a user-facing option (D-UI-9). The Python line ends at 1.1.0. About
-dialog per D-UI-6. Nothing in the 2.x line has been publicly released yet —
-the newest tags are the Python-era `v1.0.0` / `v1.1`.
+- **ARA.** ARA lets a DAW hand its audio timeline to an editor plugin.
+  Tangent edits audio itself: clips warp to the grid, stretch, glue and
+  freeze, and Tangent Melody edits pitch in the program's own window on the
+  clip's own data. There is no comping (`recorder.rs`, "Why there is no
+  comping") and no destructive editing for a third party to serve. A host
+  for ARA plugins would be a second road to what the clips already do.

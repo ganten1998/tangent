@@ -28,6 +28,11 @@
 //!   to the builder unchanged for as long as the window lives.
 //! * **Where it was**, read off the window itself and offered back for the
 //!   client to remember ([`place_to_remember`]).
+//! * **Its size**, the same way, for a client that asks for a window the
+//!   hand may resize ([`Resizable`]): born once ([`birth_size`]), never
+//!   echoed, no smaller than the client can draw in, and offered back only
+//!   when the hand and not a window manager set it ([`size_to_remember`]).
+//!   A client that does not ask has a window the size of its panel.
 //! * **Escape is the body's**: the surface does not close on it.
 //! * **The keys that belong to no surface**, carried back ([`carried_keys`]).
 //! * **A question holds it**: the body goes on drawing, no key is carried,
@@ -35,12 +40,15 @@
 //! * **It asks for no frames**: the one reveal pass a newborn window needs is
 //!   `shell::surface`'s, and nothing here asks for another.
 //!
-//! Nothing here names a client. The drumpad is the first; the MIDI editor,
-//! Melody's editor and the plugin faces are meant to follow by the same road.
+//! Nothing here names a client. The drumpad was the first and the MIDI editor
+//! the second, and Melody's editor is meant to follow by the same road. The
+//! plugin faces ask [`allowed`] and keep the dialogs' own road, because a
+//! face floats and wears a bar and a window from here does neither
+//! (`docs/design/detached-windows.md`).
 
 use crate::host::Caps;
 use crate::shell::{SurfaceSpec, SurfaceTier};
-use egui::{Pos2, Rect, Vec2};
+use egui::{Color32, Pos2, Rect, Vec2};
 
 /// **Whether the main window fills the screen.**
 ///
@@ -86,6 +94,13 @@ pub struct Spec<'a> {
     /// top. Held from the window's birth, so a size that changes while it
     /// lives (another monitor, say) does not resize it under the hand.
     pub size: Vec2,
+    /// What a window the hand may resize needs. `None` is a window that is
+    /// exactly `size` for as long as it lives.
+    pub resizable: Option<Resizable>,
+    /// Bring the window to the front on this pass, focus and all: the client
+    /// was asked for from another window while this one stood behind it. For
+    /// the one pass it is asked on, never held.
+    pub raise: bool,
     /// Where the window stood last, per machine: its outer top-left, in
     /// monitor points. `None` opens it beside the main window as a dialog
     /// would be.
@@ -103,6 +118,20 @@ pub struct Spec<'a> {
     /// carried and no Escape reported; a press is reported as
     /// [`Report::raise`].
     pub held: bool,
+}
+
+/// **A window the hand may resize**, beside its [`Spec::size`], which is then
+/// the size it opens at when nothing is remembered.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Resizable {
+    /// The smallest body the client can draw. The window manager is told it,
+    /// the grip stops at it, and a remembered size is brought up to it.
+    pub min: Vec2,
+    /// The size it was last left at, per machine, in points.
+    pub remembered: Option<Vec2>,
+    /// The ink of the grip in its corner: the client's own theme, which
+    /// nothing here is told.
+    pub ink: Color32,
 }
 
 /// The keys pressed in the window that belong to no surface, which a
@@ -145,6 +174,10 @@ pub struct Report {
     /// for the client to remember. Only where the host lets the app size
     /// windows; see [`place_to_remember`].
     pub place: Option<Pos2>,
+    /// The size the hand has given the window, for the client to remember.
+    /// Only for a client that asked for a [`Resizable`] window, and only
+    /// once the hand has resized it; see [`size_to_remember`].
+    pub size: Option<Vec2>,
     /// Whether the window has the focus, as the host reports it.
     pub focused: Option<bool>,
 }
@@ -292,6 +325,97 @@ pub fn place_to_remember(caps: Caps, outer: Option<Rect>) -> Option<Pos2> {
         .filter(|p| p.x.is_finite() && p.y.is_finite())
 }
 
+/// **The size a window is born with.**
+///
+/// The client's own size, or for a [`Resizable`] window the size it was left
+/// at when there is one, no smaller than the client can draw in; and in
+/// either case no larger than the display it opens on, so a size remembered
+/// on a bigger screen does not open a window whose far corner nobody can
+/// reach.
+pub fn birth_size(size: Vec2, resizable: Option<Resizable>, monitor: Option<Vec2>) -> Vec2 {
+    let want = match resizable {
+        Some(r) => r
+            .remembered
+            .filter(|s| s.x.is_finite() && s.y.is_finite() && s.x > 0.0 && s.y > 0.0)
+            .unwrap_or(size)
+            .max(r.min),
+        None => size,
+    };
+    crate::settings::clamp_size_to_monitor(want, monitor)
+}
+
+/// How long a newborn window's size is still being settled between us and
+/// whatever manages windows here, in seconds.
+const SETTLE_S: f64 = 1.0;
+
+/// How far a size may be from another and still be the same one: rounding to
+/// whole pixels, and a manager's idea of a cell.
+const SAME_SIZE: f32 = 8.0;
+
+/// What is known about who has been sizing a living window.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Sizing {
+    /// When it was born, on the context's clock.
+    pub since: f64,
+    /// It never stood at the size it asked for: a tiling manager took it.
+    pub managed: bool,
+    /// The hand has resized it.
+    pub by_hand: bool,
+}
+
+/// **The window's size, if it is the hand's and so the app's to remember.**
+///
+/// The place's rule first: only where the host gives child windows and lets
+/// the app size them, because an embedded context reports the ROOT's rect
+/// from inside a "window".
+///
+/// Then the question a place does not have. A tiling manager overrules the
+/// size a window asks for, and recording that as a choice hands a third of a
+/// tiled screen to every later session, which is how a chord panel once came
+/// to be remembered 1377 points tall. Size alone cannot tell who did it, and
+/// neither can we on any one frame, so it is asked of TIME: a window that is
+/// some other size than it asked for within its first second was sized by a
+/// manager, and nothing about its size is remembered for as long as it lives.
+/// A drag of our own grip (`grip`) is the hand whatever came before it.
+///
+/// `None` until the hand has resized it, so a window that opened smaller than
+/// it was left, because this display is smaller, does not forget the size it
+/// had on the other one.
+pub fn size_to_remember(
+    caps: Caps,
+    born: Vec2,
+    inner: Option<Rect>,
+    now_s: f64,
+    grip: bool,
+    sizing: &mut Sizing,
+) -> Option<Vec2> {
+    if !(caps.child_windows && caps.window_sizing) {
+        return None;
+    }
+    let size = inner
+        .map(|r| r.size())
+        .filter(|s| s.x.is_finite() && s.y.is_finite() && s.x > 0.0 && s.y > 0.0)?;
+    let changed = (size - born).abs().max_elem() > SAME_SIZE;
+    if grip {
+        sizing.managed = false;
+        sizing.by_hand = true;
+    } else if changed && now_s - sizing.since < SETTLE_S {
+        sizing.managed |= !sizing.by_hand;
+    } else if changed && !sizing.managed {
+        sizing.by_hand = true;
+    }
+    (sizing.by_hand && !sizing.managed).then_some(size)
+}
+
+/// **The grip in the corner of a resizable window** whose body fills `body`.
+///
+/// A client that reads the raw pointer asks this before it answers a press:
+/// the grip is drawn over the corner of its panel, and egui's own hit test
+/// shields widgets from each other and nothing else.
+pub fn grip_rect(body: Rect) -> Rect {
+    Rect::from_min_max(body.max - Vec2::splat(crate::shell::CHROME_GRIP), body.max)
+}
+
 fn held_id(surface: &str) -> egui::Id {
     egui::Id::new((surface, "detached-held"))
 }
@@ -325,8 +449,11 @@ pub fn drag_window(ctx: &egui::Context) {
 /// covering the whole window and draws the panel edge to edge, and reads the
 /// window's own input through `ui.ctx()`.
 ///
-/// The surface is thin on purpose: an ordinary, borderless, fixed-size
-/// window, at the place [`hold`] keeps, that does not close on Escape.
+/// The surface is thin on purpose: an ordinary, borderless window, at the
+/// place and the size [`hold`] keeps, that does not close on Escape. It is
+/// exactly its panel's size unless the client asked for a [`Resizable`] one,
+/// which the hand resizes by the window's own edges where the platform gives
+/// a borderless window any, and by a grip in its corner everywhere.
 pub fn show(
     ctx: &egui::Context,
     caps: Caps,
@@ -345,20 +472,31 @@ pub fn show(
     let slot = held_id(&id);
     let prev = ctx.memory(|m| m.data.get_temp::<Held>(slot));
     let now = hold(prev, pass, || {
-        let size = crate::settings::clamp_size_to_monitor(spec.size, spec.monitor);
+        let size = birth_size(spec.size, spec.resizable, spec.monitor);
         (size, birth_place(spec.remembered, size, spec.parent, spec.monitor))
     });
     ctx.memory_mut(|m| m.data.insert_temp(slot, now));
+    // Who has been sizing it, for as long as it is the same window.
+    let clock = ctx.input(|i| i.time);
+    let sizing_slot = slot.with("sizing");
+    let newborn = prev.is_none_or(|h| pass.saturating_sub(h.pass) > 1);
+    let mut sizing = ctx
+        .memory(|m| m.data.get_temp::<Sizing>(sizing_slot))
+        .filter(|_| !newborn)
+        .unwrap_or(Sizing { since: clock, ..Default::default() });
     let surface = SurfaceSpec {
         id: &id,
         title: spec.title,
         size: now.size,
-        min_size: now.size,
+        // What the window may shrink to: the panel's own size when it is not
+        // to be resized, and never more than it was born with, or a small
+        // display would be handed a minimum its window does not have.
+        min_size: spec.resizable.map_or(now.size, |r| r.min.min(now.size)),
         pos: now.pos,
         // The window IS the panel: no OS bar and no bar of ours. A client
         // that wants one is the first reason to grow a field here.
         decorated: false,
-        resizable: false,
+        resizable: spec.resizable.is_some(),
         takes_focus: true,
         modal: false,
         // **An ordinary application window.** Not floating, so it is not
@@ -370,15 +508,17 @@ pub fn show(
         window_type: None,
         chrome: None,
         escape_closes: false,
+        raise: spec.raise,
         ..Default::default()
     };
     let mut report = Report::default();
     let r = crate::shell::surface(ctx, caps, &surface, &mut |ui, _close| {
-        let (escape, pressed, outer) = ui.input(|i| {
+        let (escape, pressed, outer, inner) = ui.input(|i| {
             (
                 i.key_pressed(egui::Key::Escape),
                 i.pointer.any_pressed(),
                 i.viewport().outer_rect,
+                i.viewport().inner_rect,
             )
         });
         if spec.held {
@@ -392,7 +532,22 @@ pub fn show(
         }
         report.place = place_to_remember(caps, outer);
         body(ui);
+        // Over the body, so its paint cannot cover it. A size is ASKED FOR,
+        // as the chrome's grip asks: `BeginResize` does nothing on macOS.
+        if let Some(r) = spec.resizable {
+            let whole = ui.max_rect();
+            let drag = crate::shell::resize_grip(ui, slot.with("grip"), grip_rect(whole), r.ink);
+            if drag != Vec2::ZERO {
+                let want = (whole.size() + drag).max(r.min.min(now.size));
+                ui.ctx().send_viewport_cmd(egui::ViewportCommand::InnerSize(want));
+            }
+            report.size =
+                size_to_remember(caps, now.size, inner, clock, drag != Vec2::ZERO, &mut sizing);
+        }
     });
+    if spec.resizable.is_some() {
+        ctx.memory_mut(|m| m.data.insert_temp(sizing_slot, sizing));
+    }
     report.close = r.close;
     report.focused = r.focused;
     report
@@ -568,6 +723,153 @@ mod tests {
         assert_eq!(place_to_remember(Caps::NONE, outer), None);
     }
 
+    /// **A resizable window is born the size it was left at, no smaller than
+    /// its panel can be drawn and no larger than the display**; one that is
+    /// not to be resized is its panel's size, whatever else is said.
+    ///
+    /// Revert check, performed: with the remembered size taken as it stands,
+    /// the size from the bigger display opened a window 2400 points wide on
+    /// one of 1440.
+    #[test]
+    fn a_resizable_window_is_born_at_the_size_it_was_left() {
+        let own = Vec2::new(900.0, 500.0);
+        let monitor = Some(Vec2::new(1440.0, 900.0));
+        let r = |remembered: Option<Vec2>| {
+            Some(Resizable { min: Vec2::new(560.0, 260.0), remembered, ink: Color32::WHITE })
+        };
+        assert_eq!(birth_size(own, None, monitor), own);
+        assert_eq!(birth_size(own, r(None), monitor), own, "nothing remembered is not the client's own size");
+        assert_eq!(birth_size(own, r(Some(Vec2::new(1000.0, 640.0))), monitor), Vec2::new(1000.0, 640.0));
+        assert_eq!(
+            birth_size(own, r(Some(Vec2::new(200.0, 90.0))), monitor),
+            Vec2::new(560.0, 260.0),
+            "born smaller than its panel can be drawn"
+        );
+        let far = birth_size(own, r(Some(Vec2::new(2400.0, 1500.0))), monitor);
+        assert!(far.x <= 1440.0 && far.y <= 900.0, "born {far:?} on a 1440 by 900 display");
+        for bad in [Vec2::new(f32::NAN, 500.0), Vec2::new(0.0, 0.0), Vec2::new(-900.0, 500.0)] {
+            assert_eq!(birth_size(own, r(Some(bad)), monitor), own, "{bad:?} was taken for a size");
+        }
+        // A display nobody has measured clamps nothing.
+        assert_eq!(birth_size(own, r(Some(Vec2::new(2400.0, 1500.0))), None), Vec2::new(2400.0, 1500.0));
+    }
+
+    /// **A size is remembered only when the hand set it.** Not where the app
+    /// does not size windows; not the size it opened at; not one a tiling
+    /// manager gave it in its first second, nor any it gives it later; and a
+    /// drag of our own grip is the hand whatever came first.
+    ///
+    /// Revert check, performed: with the first second counted like any other,
+    /// the tiled size, 853 by 1377, was offered to be remembered.
+    #[test]
+    fn a_size_is_offered_only_when_the_hand_set_it() {
+        let born = Vec2::new(900.0, 500.0);
+        let at = |s: Vec2| Some(Rect::from_min_size(Pos2::new(40.0, 40.0), s));
+        let tiled = Vec2::new(853.0, 1377.0);
+        let hand = Vec2::new(1100.0, 620.0);
+        // Opened and left alone: nothing to remember, first second or later.
+        let mut s = Sizing::default();
+        assert_eq!(size_to_remember(Caps::DESKTOP, born, at(born), 0.1, false, &mut s), None);
+        assert_eq!(size_to_remember(Caps::DESKTOP, born, at(born), 9.0, false, &mut s), None);
+        // Resized by its edge, later on: the hand's, and so is a size it is
+        // then put back to.
+        assert_eq!(size_to_remember(Caps::DESKTOP, born, at(hand), 9.5, false, &mut s), Some(hand));
+        assert_eq!(size_to_remember(Caps::DESKTOP, born, at(born), 9.9, false, &mut s), Some(born));
+        assert_eq!(size_to_remember(Caps::DESKTOP, born, None, 10.0, false, &mut s), None, "a size nobody reported");
+        // Tiled as it opened: never remembered, however long it lives or
+        // whatever the manager gives it next.
+        let mut s = Sizing::default();
+        assert_eq!(size_to_remember(Caps::DESKTOP, born, at(tiled), 0.2, false, &mut s), None);
+        assert_eq!(size_to_remember(Caps::DESKTOP, born, at(tiled), 9.0, false, &mut s), None, "a tiled size was remembered");
+        assert_eq!(size_to_remember(Caps::DESKTOP, born, at(hand), 12.0, false, &mut s), None);
+        // Until the grip is dragged, which only a hand does.
+        assert_eq!(size_to_remember(Caps::DESKTOP, born, at(hand), 13.0, true, &mut s), Some(hand));
+        assert_eq!(size_to_remember(Caps::DESKTOP, born, at(hand), 14.0, false, &mut s), Some(hand));
+        // A host that does not size windows, and one without any.
+        for caps in [
+            Caps { window_sizing: false, ..Caps::DESKTOP },
+            Caps { child_windows: false, ..Caps::DESKTOP },
+            Caps::NONE,
+        ] {
+            let mut s = Sizing::default();
+            assert_eq!(size_to_remember(caps, born, at(hand), 9.0, true, &mut s), None, "{caps:?}");
+        }
+    }
+
+    /// **The grip asks for a size and the builder never does.** Through
+    /// `show`: a drag of the corner sends `InnerSize`, stops at the minimum,
+    /// and leaves what the window holds from its birth alone, because a
+    /// builder size that follows the window is a second hand on it. A window
+    /// that is not to be resized has no grip.
+    ///
+    /// Revert check, performed: with the grip's block taken out of `show`,
+    /// no size was asked for.
+    #[test]
+    fn the_grip_asks_for_a_size_and_the_birth_size_stands() {
+        let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(900.0, 700.0));
+        for resizable in [true, false] {
+            let ctx = egui::Context::default();
+            let spec = Spec {
+                id: "test-pane",
+                title: "Pane",
+                size: Vec2::new(500.0, 300.0),
+                resizable: resizable.then_some(Resizable {
+                    min: Vec2::new(400.0, 200.0),
+                    remembered: None,
+                    ink: Color32::WHITE,
+                }),
+                raise: false,
+                remembered: None,
+                parent: Some(screen),
+                monitor: Some(screen.size()),
+                typing: false,
+                held: false,
+            };
+            let run = |events: Vec<egui::Event>| {
+                let out = ctx.run(
+                    egui::RawInput { screen_rect: Some(screen), events, ..Default::default() },
+                    |ctx| {
+                        let _ = show(ctx, Caps::DESKTOP, &spec, &mut |_ui| {});
+                    },
+                );
+                out.viewport_output
+                    .values()
+                    .flat_map(|v| v.commands.clone())
+                    .filter_map(|c| match c {
+                        egui::ViewportCommand::InnerSize(s) => Some(s),
+                        _ => None,
+                    })
+                    .collect::<Vec<_>>()
+            };
+            let press = |pos: Pos2, pressed: bool| egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            };
+            let _ = run(vec![]);
+            let born = held(&ctx, "test-pane").expect("the window was not born");
+            assert_eq!(born.size, Vec2::new(500.0, 300.0));
+            // In a bare context the body is the whole screen, so that is
+            // the window the grip stands in the corner of.
+            let grip = grip_rect(screen).center();
+            assert!(run(vec![egui::Event::PointerMoved(grip)]).is_empty());
+            assert!(run(vec![press(grip, true)]).is_empty(), "a press on the grip resized the window");
+            let _ = run(vec![egui::Event::PointerMoved(grip - Vec2::new(40.0, 30.0))]);
+            let asked = run(vec![egui::Event::PointerMoved(grip - Vec2::new(90.0, 80.0))]);
+            if !resizable {
+                assert!(asked.is_empty(), "a fixed window was resized: {asked:?}");
+                continue;
+            }
+            assert_eq!(asked.len(), 1, "the grip asked for {asked:?}");
+            assert_eq!(asked[0], screen.size() - Vec2::new(50.0, 50.0), "not the size the hand asked for");
+            // Past the smallest it can be, it stops there.
+            let asked = run(vec![egui::Event::PointerMoved(Pos2::new(-900.0, -900.0))]);
+            assert_eq!(asked, vec![Vec2::new(400.0, 200.0)], "the grip went under the minimum");
+            assert_eq!(held(&ctx, "test-pane").map(|h| h.size), Some(born.size), "the drag moved the birth size");
+        }
+    }
+
     /// **An ordinary window of its own**, end to end through `show` in a bare
     /// context (where the window runs embedded, with the root's input): its
     /// id is no dialog's, it asks for the ordinary level and never the
@@ -589,6 +891,8 @@ mod tests {
             id: "test-pane",
             title: "Pane",
             size: Vec2::new(500.0, 300.0),
+            resizable: None,
+            raise: false,
             remembered: None,
             parent: Some(screen),
             monitor: Some(screen.size()),

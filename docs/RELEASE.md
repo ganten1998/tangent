@@ -18,7 +18,10 @@ remember. It refuses, with `exit 2`, when:
 3. **`CHANGELOG.md` has no heading for the version.** `publish-github.sh`
    already refuses to publish without release notes; failing here means
    finding that out before the build rather than after it.
-4. **A pre-release is past `rc.3`.** Pre-releases are `rc.N` now. Needing a
+4. **The Welcome card does not greet the version.** `WELCOME_LINES` in
+   `tangent-ui/src/dialogs.rs` says what is new, and a release whose first
+   window welcomes you to the one before it is not ready.
+5. **A pre-release is past `rc.3`.** Pre-releases are `rc.N` now. Needing a
    fourth candidate means the freeze was not a freeze; fix, do not cut.
    (`-beta`/`-alpha` predate the policy and only draw a note.)
 
@@ -44,13 +47,17 @@ counted. Do not rewrite history to tidy burnt numbers away.
    measurement rather than a gate; run it only when the learning re-ranker
    changed.
 
-   This gate is now ENFORCED: `release.sh` runs `scripts/check.sh` (the
-   three commands above, a compile of the Minimal build with
-   `cargo check -p tangent --no-default-features`, the crate firewall
-   `scripts/check-firewall.sh`, the clippy lint policy, the check that
-   three scripts spell the FreeBSD version alike, and the check that no
-   tracked line or file name spells the old name) and
-   refuses to cut a release on any failure. The checklist entry remains so
+   This gate is now ENFORCED: `release.sh` runs `scripts/check.sh` and
+   refuses to cut a release on any failure. Its thirteen legs run side by
+   side: the three commands above; the render and export goldens in the
+   release profile; the check that no build that ships carries the test
+   features; a compile of the Minimal build with `cargo check -p tangent
+   --no-default-features`; the two halves of the ban scans (no live code
+   names the retired fixed desk, no surface sells a supporter key short);
+   the test census, which notices a test that went away; the crate firewall
+   `scripts/check-firewall.sh`; the clippy lint policy; the check that three
+   scripts spell the FreeBSD version alike; and the check that no tracked
+   line or file name spells the old name. Run it with Tangent closed. The checklist entry remains so
    a human knows what the refusal means.
 
 2. **THIRD-PARTY-LICENSES current.** Regenerate after any dependency change:

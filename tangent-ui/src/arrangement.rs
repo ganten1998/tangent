@@ -908,6 +908,10 @@ pub struct GluedAudio {
     /// The whole weld, the last pass's end included.
     pub len_s: f64,
     pub name: String,
+    /// The new clip's Tangent Melody entry ([`crate::melody::set_edits`]):
+    /// baked when the file holds what a Melody did to the sources, so the
+    /// track's settings are not applied to it again. `None` when it does not.
+    pub melody: Option<tangent_melody::model::ClipEdits>,
 }
 
 /// **Where a looping MIDI clip's passes are counted from**, in song seconds.
@@ -1114,6 +1118,13 @@ pub fn first_heard_shift_s(clip: &ArrClip, at_s: f64) -> Option<f64> {
 /// the second pass would open with the pedal up because nothing said
 /// otherwise.
 ///
+/// **And a movement on the loop's very first instant is played at the start
+/// of every pass**, the wheel's rule ([`clip_bend_in_song_time`]). A take
+/// recorded with the damper already down holds its press exactly there, and
+/// read as an edge like any other it was heard on the first pass alone: every
+/// later pass opened at the level the pass before had ended on, up once the
+/// player had lifted it, and the press itself was skipped as already stated.
+///
 /// The result is sorted and free of no-op repeats: a restatement equal to the
 /// level already standing is dropped, so a pedal held across four passes is
 /// one edge and not four.
@@ -1150,14 +1161,20 @@ pub fn clip_pedal_in_song_time(clip: &ArrClip) -> Vec<ArrPedal> {
         let shift = clip.loop_s * pass as f64;
         let pass_start = shift.max(0.0);
         // The level this pass OPENS at: the last edge at or before its own
-        // start, which for pass zero is whatever preceded the trim.
+        // start, which for pass zero is whatever preceded the trim, unless
+        // the loop's own material moves the pedal on its first instant.
         for cc in [64_u8, 66, 67] {
-            let opens = clip
+            let carried = clip
                 .pedal
                 .iter()
                 .filter(|e| e.cc == cc && e.at_s - clip.offset_s <= pass_start + 1.0e-9)
                 .next_back()
-                .map_or(0, |e| e.value);
+                .map(|e| e.value);
+            let on_the_seam = (pass > 0)
+                .then(|| clip.pedal.iter().filter(|e| e.cc == cc && (e.at_s - clip.offset_s).abs() <= 1.0e-9).next_back())
+                .flatten()
+                .map(|e| e.value);
+            let opens = on_the_seam.or(carried).unwrap_or(0);
             if opens != standing[slot(cc)] && pass_start < clip.len_s - 1.0e-9 {
                 standing[slot(cc)] = opens;
                 out.push(ArrPedal {
@@ -1289,9 +1306,9 @@ pub fn lane_pedal_in_song_time<'a>(clips: impl IntoIterator<Item = &'a ArrClip>)
 /// that point of the source, centre if there is none, so a loop whose wheel
 /// is left up in its first pass opens its second up, and a clip trimmed at
 /// its start opens at the value the trim cut into. A restatement equal to
-/// the value already standing is dropped, as the pedal's is. One rule more
-/// than the pedal's: a movement on the loop's very first instant is played
-/// at the start of every pass (see the note on `opens` below).
+/// the value already standing is dropped, as the pedal's is, and a movement
+/// on the loop's very first instant is played at the start of every pass
+/// (see the note on `opens` below).
 ///
 /// **And the clip's end recentres**: nothing at or past `start_s + len_s` is
 /// written, and a wheel still off centre there comes back to 0 at that
@@ -1314,14 +1331,13 @@ pub fn clip_bend_in_song_time(clip: &ArrClip) -> Vec<ArrBend> {
     for pass in 0..passes {
         let shift = clip.loop_s * pass as f64;
         let pass_start = shift.max(0.0);
-        // The value this pass OPENS at: what the pedal's reading carries
-        // across the seam, the last movement at or before this point of the
-        // source, unless the loop's own material moves the wheel on its
-        // first instant. The pedal's reading misses that one on every pass
-        // after the first (the movement lies behind the carried point, and
-        // the walk below skips the pass's own start as already stated), so
-        // a take begun with the wheel off centre, looped, would open only
-        // its first pass bent. The wheel plays it on every pass.
+        // The value this pass OPENS at: what is carried across the seam, the
+        // last movement at or before this point of the source, unless the
+        // loop's own material moves the wheel on its first instant. Carried
+        // alone would miss that one on every pass after the first (the
+        // movement lies behind the carried point, and the walk below skips
+        // the pass's own start as already stated), so a take begun with the
+        // wheel off centre, looped, would open only its first pass bent.
         let carried = clip
             .bend
             .iter()
@@ -1361,6 +1377,18 @@ pub fn clip_bend_in_song_time(clip: &ArrClip) -> Vec<ArrBend> {
     }
     out.sort_by(|a, b| a.at_s.total_cmp(&b.at_s));
     out
+}
+
+/// **Whether clip `a` has a lane's wheel over clip `b` where the two
+/// overlap**: it started last, ties going to the higher id. Each is the
+/// clip's start in song seconds and its id.
+///
+/// One rule for glue, the MIDI export and playback alike. Playback ordered
+/// the clips by the FRAME they start on, and two that start within a frame of
+/// each other share one, so the id broke a tie glue did not see and the two
+/// could give the wheel to different clips.
+pub fn wheel_speaks_over(a: (f64, u64), b: (f64, u64)) -> bool {
+    a > b
 }
 
 /// **A lane's wheel, its clips joined the way playback joins them**: at
@@ -1412,7 +1440,7 @@ pub fn lane_bend_in_song_time<'a>(clips: impl IntoIterator<Item = &'a ArrClip>) 
             }
             // Read only inside the clip, as the engine reads it: from its
             // start, and not at its end, where its own return lands.
-            if t >= start - 1.0e-9 && t < end - 1.0e-9 && speaker.is_none_or(|(s, sid, _)| (*start, *id) > (s, sid)) {
+            if t >= start - 1.0e-9 && t < end - 1.0e-9 && speaker.is_none_or(|(s, sid, _)| wheel_speaks_over((*start, *id), (s, sid))) {
                 speaker = Some((*start, *id, held[i]));
             }
         }
@@ -6378,6 +6406,58 @@ mod tests {
         );
     }
 
+    /// **A loop recorded with the damper down presses it at every pass**,
+    /// and glued it is the loop it came from. The press restated at a take's
+    /// own zero stands on the loop's first instant, and was read on the
+    /// first pass alone; the lift inside the pass then left every later one
+    /// open. The sostenuto pressed inside the pass and let go there keeps
+    /// the pass it always had. And what glue makes of the loop (its lane's
+    /// pedal, written as a clip that does not repeat) states the same edges
+    /// the loop does, at every instant.
+    ///
+    /// Revert check, run: `on_the_seam` taken out of
+    /// `clip_pedal_in_song_time` failed "the damper on the loop's first
+    /// instant", `left: [(10.0, 64, 127), (10.25, 66, 90), (10.5, 64, 0),
+    /// ..]` with no press at 11.0 or 12.0.
+    #[test]
+    fn a_loop_presses_the_pedal_on_its_first_instant_at_every_pass() {
+        let p = |at_s: f64, cc: u8, value: u8| ArrPedal { at_s, cc, value };
+        let edges = |clip: &ArrClip| -> Vec<(f64, u8, u8)> {
+            clip_pedal_in_song_time(clip).iter().map(|e| (e.at_s, e.cc, e.value)).collect()
+        };
+        let looped = ArrClip {
+            kind: ClipKind::Midi,
+            pedal: vec![p(0.0, 64, 127), p(0.25, 66, 90), p(0.5, 64, 0), p(0.75, 66, 0)],
+            start_s: 10.0,
+            len_s: 2.625,
+            loop_s: 1.0,
+            ..Default::default()
+        };
+        let want: Vec<(f64, u8, u8)> = (0..3)
+            .flat_map(|pass| {
+                let at = 10.0 + f64::from(pass);
+                [(at, 64, 127), (at + 0.25, 66, 90), (at + 0.5, 64, 0), (at + 0.75, 66, 0)]
+            })
+            .filter(|e| e.0 < 12.625)
+            .chain([(12.625, 66, 0)])
+            .collect();
+        assert_eq!(edges(&looped), want, "the damper on the loop's first instant");
+        // The same press under a left trim that starts the clip on it.
+        let trimmed = ArrClip {
+            pedal: looped.pedal.iter().map(|e| ArrPedal { at_s: e.at_s + 3.0, ..*e }).collect(),
+            offset_s: 3.0,
+            ..looped.clone()
+        };
+        assert_eq!(edges(&trimmed), want, "the same loop, trimmed to begin on its press");
+        // Glued, it is the loop it came from.
+        let glued = ArrClip {
+            pedal: lane_pedal_in_song_time([&looped]).iter().map(|e| ArrPedal { at_s: e.at_s - looped.start_s, ..*e }).collect(),
+            loop_s: 0.0,
+            ..looped.clone()
+        };
+        assert_eq!(edges(&glued), edges(&looped), "a glued loop is not the loop it came from");
+    }
+
     /// **Every pass of a loop states the wheel it begins at**: the last
     /// value at or before that point of the source, centre if there is none,
     /// and nothing restated where the wheel already stands. A loop whose
@@ -7282,7 +7362,7 @@ mod tests {
         });
         moves_both("the count-in going unsaid", |a| desk(a).count_in = None);
         moves_both("the theme", |a| {
-            desk(a).look.as_mut().unwrap().theme = "Centennial".into();
+            desk(a).look.as_mut().unwrap().theme = "Stillwater".into();
         });
         moves_both("the channel palette", |a| {
             desk(a).look.as_mut().unwrap().palette = 2;

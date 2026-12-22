@@ -10,8 +10,9 @@
 //!   cargo run --release -- report      every gate in the brief's §9, as
 //!                                      numbers, plus what each stage costs
 //!   cargo run --release -- perf        the per-stage costs alone
-//!   cargo run --release -- presets [dir]   every factory preset to a WAV,
-//!                                      with its peak
+//!   cargo run --release -- presets [dir]   every factory preset to a WAV on
+//!                                      a part made for it, with loudness, tone,
+//!                                      attack, decay and its nearest
 //!
 //! `ANALOGRIG_PARAMS="31=0.5,32=0.9"` turns dials by id without a UI.
 
@@ -20,6 +21,13 @@
 #[path = "../../../tangent/src/analog/mod.rs"]
 #[allow(dead_code)]
 mod analog;
+/// The phrases a preset is played with and the numbers it is read for, and
+/// the loudness meter they lean on: the same two files the app's tests use.
+#[path = "../../../tangent/src/audition.rs"]
+mod audition;
+#[path = "../../../tangent/src/loudness.rs"]
+#[allow(dead_code)]
+mod loudness;
 mod units;
 mod wav;
 
@@ -727,32 +735,62 @@ fn report() {
     perf();
 }
 
-/// **Every factory preset, auditioned**: a chord or a line through each,
-/// two seconds, one WAV per preset in `dir`, and a table of peaks — the
-/// number the level test holds, printed so voicing can be argued in dB.
+/// A score through the dials at `dials`, interleaved stereo.
+fn play(dials: &[(u32, f32)], score: &audition::Score) -> Vec<f32> {
+    let mut synth = Analog::new(RATE);
+    synth.set_all(dials);
+    score.render(|events, block| {
+        let events: Vec<Event> = events
+            .iter()
+            .map(|&(at, ev)| match ev {
+                audition::Ev::On(p, v) => Event::NoteOn { at, key: p, vel: f32::from(v) / 127.0 },
+                audition::Ev::Off(p) => Event::NoteOff { at, key: p },
+                audition::Ev::Pedal(d) => Event::Sustain { at, down: d },
+            })
+            .collect();
+        synth.render(block, BLOCK, 2, &events, Transport::default());
+    })
+}
+
+/// **Every factory preset, auditioned** on the part it was made for: one
+/// 16-bit WAV per preset in `dir`, and a table of what each measures. How
+/// loud it is, its peak, where its weight sits, how a held C4 speaks and
+/// falls, and the preset nearest to it among those given the same part.
 fn presets(dir: &str) {
     use analog::presets::FACTORY;
     let _ = std::fs::create_dir_all(dir);
-    println!("{:<18} {:>10}  {}", "preset", "peak", "about");
-    for f in &FACTORY {
-        let mut synth = Analog::new(RATE);
-        synth.set_all(&f.by_id());
-        let mono = f.values().iter().any(|(s, v)| *s == "voice_mode" && *v < 0.25);
-        let mut ev = Vec::new();
-        if mono {
-            for (i, k) in [45u8, 52, 48, 57].iter().enumerate() {
-                note(&mut ev, i as f32 * 0.4, if i == 3 { 1.2 } else { 0.4 }, *k, 108);
-            }
-        } else {
-            chord(&mut ev, 0.0, 2.0, &[48, 55, 60, 64, 67], 108);
-        }
-        let score = Score { events: ev, tail: 1.0, setup: f.by_id() };
-        let (out, _) = render(&score);
-        let pk = measure::peak(&out);
-        let stem: String = f.name.chars().map(|c| if c.is_alphanumeric() { c } else { '-' }).collect();
-        let path = format!("{dir}/{stem}.wav");
-        wav::write24(&path, RATE as u32, 2, &out).expect("write wav");
-        println!("{:<18} {:>+6.1} dBFS  {}", f.name, measure::db(pk), f.about);
+    println!("{:<18}   LUFS   peak  centre  >2k   attack   1 s   nearest on its part", "preset");
+    let renders: Vec<(audition::Phrase, Vec<f32>, audition::Picture)> = FACTORY
+        .iter()
+        .map(|f| {
+            let part = audition::part(&audition::ANALOG_PARTS, f.name).unwrap_or(audition::Phrase::Hold);
+            let out = play(&f.by_id(), &part.score());
+            let seen = audition::picture(&out);
+            (part, out, seen)
+        })
+        .collect();
+    for (i, f) in FACTORY.iter().enumerate() {
+        let (part, out, seen) = &renders[i];
+        wav::write16(format!("{dir}/Analog, {}.wav", f.name), RATE as u32, 2, out).expect("write wav");
+        let m = audition::mono(out);
+        let c4 = audition::mono(&play(&f.by_id(), &audition::held(60, 100, 2.0)));
+        let near = renders
+            .iter()
+            .enumerate()
+            .filter(|(k, (p, ..))| *k != i && p == part)
+            .map(|(k, (.., x))| (audition::apart_db(seen, x), FACTORY[k].name))
+            .min_by(|a, b| a.0.total_cmp(&b.0));
+        println!(
+            "{:<18} {:6.1} {:6.1} {:7.0} {:5.1} {:5.0} ms {:6.1}   {:<22} {part:?}",
+            f.name,
+            audition::loudness(out),
+            audition::db(audition::peak(out)),
+            audition::centroid(&m),
+            audition::top_share(&m),
+            audition::attack_ms(&c4),
+            audition::fall_db(&c4, 1.0),
+            near.map_or_else(String::new, |(d, n)| format!("{d:.1} {n}")),
+        );
     }
 }
 

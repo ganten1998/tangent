@@ -11,6 +11,41 @@ Versions 1.x are the original Python/Qt app; 2.x is the Rust rewrite.
 
 ### Added
 
+- **Tangent Melody moves the notes somebody sang.** It is an effect in the
+  picker like the others: put it on a track and Tangent listens to every
+  audio clip there and finds its notes, and a note you move up, down or
+  along is sung where you put it. What you hear is what is written: an
+  export at any rate, stems, a freeze and a glue all play the moved notes,
+  sample for sample at the rate you work at, and normalising measures them as
+  they play. While a change is being worked out the clip goes on playing as
+  it last did, and never falls silent.
+  Bypass it or take it out and the track plays as it was recorded, at once;
+  put it back and your notes are still there. A split, a copy, a trim, a
+  move and a copied track all keep the notes. Gluing writes them into the new
+  file, and the track's Melody then leaves that clip's sound alone. What
+  Tangent heard is kept in the project's `state` folder, so opening the
+  project again does not listen again; that part of the folder can be deleted
+  at any time.
+- **Melody has a window: the notes you sang, to move, cut and join.** Press
+  the chip of a Melody and its window opens on the track's clip at the
+  playhead. Every note is a bar at the pitch it was sung, as thick as it was
+  loud, with the waveform faint behind it, the curve you sang thin over it
+  and what will be played drawn in the track's colour. Drag a note up or
+  down and it lands on the key, or on a semitone where the track has none;
+  drag it sideways and it lands on the grid; Alt puts it exactly where your
+  hand is. An edge moves that end of the note, a double-click cuts it there,
+  J joins, Delete marks a sound that is not a note and gives it back, and
+  the arrows nudge. A right-click has the same as a menu, with "back to what
+  was sung". Along the bottom PITCH, DRIFT and TIME are the whole track's,
+  or, with notes picked, those notes' alone, beside the track's key and
+  scale. SUGGEST offers the two keys the singing fits best and changes
+  nothing until you press one. Every track with a Melody is in the one
+  window, in its own colour, over each other or stacked with STACK; click a
+  note and its track comes to the front. The window goes anywhere, is any
+  size, and remembers both, and Space, T, undo, redo and save work from it.
+  In fullscreen and in screen-reader mode it is a panel in the main window.
+  Its keys are on its own card, on H.
+
 - **The drumpad can have a window of its own.** Press WIN on the drumpad's
   strip and the open drumpad moves out of the main window into a window of
   its own, which you can put anywhere, on another display included; press
@@ -24,6 +59,62 @@ Versions 1.x are the original Python/Qt app; 2.x is the Rust rewrite.
   explorer cannot be dropped onto pads in their own window; the window's
   own explorer and the Finder can, and a take does not film the window.
 
+- **The MIDI editor can have a window of its own.** Press WIN on the
+  editor's strip and the open clip moves out of the main window into a
+  window you can put anywhere and make any size, by its edges or the grip
+  in its corner; press it again and it comes back. The timeline and the
+  mixer stay live beside it: move the clip and the editor follows, double-
+  click another MIDI clip and it opens in the same window. The window has no
+  title bar: drag it by its strip, close it with its cross. The editor's own
+  keys work in it wherever the pointer is, Space, T, undo, redo and save do
+  what they do in the main window, and Escape clears the selection first and
+  then closes the editor. Tangent remembers the choice, the place and the
+  size. In fullscreen and in screen-reader mode the editor stays in the main
+  window and the chip is not shown. The button beside the cross, which
+  floats the editor over the lanes, works as it did.
+- **Factory presets for Tangent Keys, and more for Tangent Analog.** The
+  Keys come with thirty, spread over all ten sounds, and the Analog gets
+  thirteen beside its twenty-four. They are after the keyboards of city
+  pop, Brazilian popular song and American AOR of the 1970s and 80s: bright
+  tine pianos with a bell and dark ones with a bark, a deep stereo throb, a
+  clav muted nearly to a click, a hard-hammered grand for a chorus and a
+  soft one for a bossa, chorus brass, a string machine, a gliding lead, a
+  slapped bass. The Keys menu lists the presets of the sound you have
+  chosen, so pick a sound first; every one has at least two. Rest the
+  pointer on a preset in any menu and it says what it is. They are ordinary
+  files in your Presets folder and yours to change: each arrives once, one
+  you delete does not come back, and a preset of your own with the same
+  name is left alone. From now on presets added in an update arrive in a
+  folder you already have, which the Analog's could not do before.
+- **Factory presets for the amp, and an amp's preset brings its pedals.**
+  Tangent Amp comes with seventeen, after the guitars on the same records:
+  a plain amp in a room, a compressed one straight into the desk, wide
+  chorus arpeggios, tight sixteenths, a bossa chord melody, a small dark
+  combo for jazz, a filter that opens as you pick, a spring for slide. Most
+  are clean; three are pushed, for a solo or for whole chords. A preset of
+  the amp now holds the seven pedals in front of it as well: what stands in
+  each place, whether it is on and how it is set. Loading one puts the whole
+  board there, and one undo takes it back, a plugin of your own and its
+  settings included. Saving one writes the board as it stands, though of a
+  plugin that is not Tangent's only which one it is and whether it is on. An
+  amp preset you saved before leaves your pedals alone, and if a preset asks
+  for a pedal you do not have, its place is left empty and Tangent says so.
+  Loading one while you play does not click: the pedals' knobs and
+  footswitches now ease over instead of jumping, by hand too, and a knob you
+  turn on a pedal that is off is where you left it when you switch it on. An
+  echo you switch off and on again comes back empty, not with the last chord
+  still in it.
+
+- **Several plugins open at once.** Tangent's own plugins each open in a
+  window of their own, and opening a second no longer closes the first, so
+  you can turn an equaliser and a compressor side by side. Every open window
+  goes on moving with its automation and its gain reduction; the analyzer
+  and the stereo scope draw for the window you are working in. Click a
+  plugin's slot again and its window comes to the front. A window closes
+  when its plugin is taken off, and an amp's pedal window stays with its
+  amp. In fullscreen and in screen-reader mode there is one at a time, as
+  before.
+
 - **A track is routed by dragging its routing button onto another track.**
   In the arrangement, press a track's routing button, drag, and let go over
   another track's row, on its header or out on its lane; in the mixer, drag
@@ -35,6 +126,24 @@ Versions 1.x are the original Python/Qt app; 2.x is the Rust rewrite.
   already feeds this one, or one it already goes to), and letting go there
   makes nothing and says why. A click on the button still opens the routing
   window.
+- **The amp is an amp now, with a speaker, a spring and a microphone in
+  it.** Tangent Amp has a new inside. The two gain stages, the output pair
+  and its supply are worked out from the published behaviour of the valves
+  in them, so a clean note carries a little second harmonic, a hard strum
+  leans on the output stage and comes back, and turning it up breaks it up
+  by degrees instead of all at once. The speaker pushes back on the output
+  stage the way a real one does. It is still a clean amp first: at its
+  defaults a guitar recorded straight in stays clean and warms when you dig
+  in. There are five new controls. Reverb is a three-spring tank that rings
+  for two to three seconds. Cabinet is an open-backed 1x12 or 2x12, or off
+  when an impulse response follows the amp. Mic moves the microphone from
+  the centre of the cone to its edge, Distance from the cloth to 30 cm, and
+  Output is 12 dB either way after everything. An amp in a song you already
+  have opens with the reverb and the cabinet off and sounds as it did, to
+  within a decibel on a clean guitar; played hard at a high volume it
+  compresses and breaks up earlier than it used to, and is quieter there.
+  The amp now delays its track by 4 frames (0.08 ms at 48 kHz), which
+  Tangent makes up for on every other track, bypassed or not.
 - **A MIDI clip keeps the pitch wheel.** A part recorded with the wheel
   played back and exported without it, and a `.mid` brought in lost its
   bends at the door. The wheel is now recorded into the clip with the notes,
@@ -52,6 +161,60 @@ Versions 1.x are the original Python/Qt app; 2.x is the Rust rewrite.
 
 ### Fixed
 
+- **The MIDI editor's piano column has white keys on the light skins.** They
+  were drawn in the panel's ink, which on a pale panel is near black, so they
+  could hardly be told from the black ones; and a drum's name on a sounding
+  key is written in an ink that key can carry.
+- **A skin keeps its pitch dial after a restart.** Every skin gives the pitch
+  dial a colour of its own, and that one colour was never saved: from the
+  next launch on the dial was the stock cream, whatever the skin. It is saved
+  now, and a skin you already wear gets its dial back by itself.
+- **Opening a file panel on macOS can no longer take Tangent down.** A
+  click, or a change of focus, that landed in the moment a panel was coming
+  up (Insert Media, Open, Load Kit) could close the whole program, with
+  whatever was not saved. It now waits its turn and is acted on when the
+  panel has gone.
+- **An import that fails because the disk is full says so.** Bringing in a
+  compressed file on a full disk ended in "ExtAudioFileWrite failed (-40)",
+  and the file stayed refused after you had made room, until the project was
+  opened again. Tangent now says that the disk is full, asks for the file
+  again by itself when there is space, and writes every file it could not
+  read in its log.
+- **A microphone you are not monitoring stays out of the speakers inside a
+  folder with a plugin that looks ahead.** With monitoring off, an armed
+  microphone in a folder whose rack held the denoiser was heard anyway, three
+  milliseconds against itself: hollow, and up to 6 dB louder than with
+  monitoring on. It is now silent, through a folder in a folder, a bus or a
+  track it is routed into as well, and a clip beside it plays exactly as it
+  did. Takes were never affected.
+- **The keyboard plays the track whose MIDI clip you are editing, on an
+  audio track too.** With the MIDI editor open on a clip on an audio track,
+  a MIDI keyboard played nothing, or the armed instrument track instead. It
+  now plays the edited track's instrument, as it does on a MIDI track.
+  Nothing you play there is recorded, and with the editor closed the
+  keyboard leaves audio tracks alone, as before.
+- **A drum pad you were dragging no longer lands somewhere you did not let
+  it go.** If a message or a window came up while you were carrying a pad to
+  another, and you let go while it was showing, the two pads traded places
+  the moment it closed, wherever the pointer was. The drag is now dropped
+  and nothing changes.
+- **A name or a number left open in the drumpad's window no longer holds the
+  main window's keys.** Click anywhere in the main window and it is taken,
+  as it is when the drumpad is inside the main window.
+- **The MIDI editor closes when you open another project.** Left open over the
+  lanes, it could come up on a clip of the new project that nobody had opened.
+  And Escape puts away the editor's humanize and note menus before it touches
+  what you have selected, as it did for the swing menu.
+- **Dropping a sample on a drum pad no longer cuts the pads that are still
+  ringing.** Only the pad you changed stops.
+- **Closing the drumpad while trimming a sample can be undone.** The trim
+  stayed but undo skipped over it.
+- **Leaving screen-reader mode no longer turns on separate windows on a
+  system that has none.** Dialogs could then open where they could not be
+  seen.
+- **The amp's vibrato reads right.** The Vibrato switch gave its value as a
+  speed in Hz and the Speed knob its own as a percentage. The switch reads
+  off or on, and Speed reads in Hz.
 - **Live monitoring through one interface is a buffer closer.** On macOS,
   with the input and the output on the same interface, Tangent kept one
   spare buffer of the live input between the two that it never needed, so a
@@ -138,9 +301,114 @@ Versions 1.x are the original Python/Qt app; 2.x is the Rust rewrite.
   auditions on every track; they now sound through that track's
   instrument. Plugin instruments and drum kits on an audio track already
   played their clips, and still do.
+- **An insert that is moved keeps its bypass.** A bypassed insert dragged to
+  another bay, or traded with the one beside it, came back in circuit. It
+  now arrives as it left, and undo puts both back.
+- **A loop recorded with the sustain pedal already down is sustained on
+  every pass.** The press at the very start of the loop was played the
+  first time round and dropped on every repeat, so the part went dry from
+  the second pass on. It now plays on each, and a glue and a `.mid` export
+  hold the same. A song that already has such a loop will sound different:
+  as it was recorded.
+- **Deleting a track's last MIDI clip while it plays leaves nothing
+  hanging.** If the clip was holding a bend or the sustain pedal at that
+  moment, the Analog, the sampler or a plugin instrument on the track kept
+  it, and the next thing played there came out bent or never let go. What
+  the clip held is now let go when the clip is, and rings out.
+- **A held pitch wheel is where your hand has it.** After Stop, the
+  built-in DX7 forgot a wheel you were still holding up while the Analog
+  and the sampler kept it, so a layered track came apart. All three now
+  keep it. A track disarmed under a held wheel goes back to centre, and one
+  armed under it starts bent.
+- **A closed laptop no longer rebuilds its audio all afternoon.** With the lid
+  shut and the interface unplugged, Tangent opened the speakers and every
+  plugin again every eighteen seconds for as long as the Mac kept waking. It
+  now knows a shut lid for what it is, and an output that keeps going quiet
+  is tried less and less often until you press something in the window.
+- **A key you are holding when a track is disarmed is let go.** On a track
+  with clips it went on sounding, through Stop as well, because the track no
+  longer heard the key come up. The same went for a track given another
+  keyboard under a held key.
+- **Recording with two keyboards keeps each one's pedal and wheel to its
+  own track.** A pedal or a pitch wheel held down when you pressed record
+  was written at the start of every armed MIDI track, whichever keyboard it
+  was on. It is now written only on the tracks that keyboard plays.
+- **The Analog sounds the same at every buffer size.** Its slow oscillator
+  drift moved a little further each time the audio was cut into smaller
+  pieces, so a part could differ slightly between your speakers and the
+  export, or between two buffer sizes. The same part now renders the same
+  to the last bit, whatever the buffer. Every preset keeps its level to
+  within a quarter of a dB, and its tone.
+- **The end of an audio recording is no longer cut a moment short.** An
+  arrangement recording stopped up to one audio buffer before you did, 5 ms
+  at 256 frames. It now waits for that last buffer.
+- **Overlapping MIDI clips that start almost together glue as they play.**
+  Where two clips with pitch bends started within one sample of each other,
+  playback could follow one clip's wheel and glue the other's.
+- **A take says when it is missing a muted audio track that plays an
+  instrument.** The line that names the muted tracks a take is not hearing
+  left out an audio track whose MIDI clip plays through an instrument on it.
+
+- **The heart's outline is dark on every light theme.** It was dark on the
+  light themes that ship and could go nearly white, and so vanish, on a light
+  theme of your own.
+
+- **An input's name can be read on the mixer in every theme.** The word on
+  the chip was written in the strip's colour of ink, so a theme with dark
+  strips and a pale chip put cream on cream. The input's name, "NO INPUT",
+  the folder's and the bus's words and the click's sound now take their ink
+  from the chip.
 
 ### Changed
 
+- **The transport buttons are moulded, like the knobs beside them.** Record,
+  play, stop, pause, the cassette, the folder, the gear and TAP were flat
+  signs. They are small parts now, standing on the panel under one light,
+  with the same places, sizes and meanings. A button at rest is dimmed, and
+  the gear, which used to be the brightest thing in the row, is now dimmed
+  with them; a lit one is brighter, or deeper on the pale skins, by enough to
+  tell without the colour, in every skin. The cassette is a cassette, TAP is a
+  key in the tempo knob's orange, and in a small window the detail goes and
+  the signs stay.
+- **The theory band's elements are framed.** The circle of fifths, the
+  Tonnetz, the harmonic triangles and the sheet music each stand in a frame of
+  their own, with clear ground between them, in the skin's own line colour.
+  The diagrams are the size they were. A note that sounds is a raised disc, a
+  chord on the Tonnetz is outlined on every side, the rest of the lattice
+  steps back and stays out from under the title, and the root's ring can be
+  seen on every skin, light and dark. To have the open view back, right-click
+  and choose Theory > Hide Theory Frames; it is exactly the view it was.
+  Follow MIDI is in the same menu now.
+- **Sixteen new themes, drawn from nature.** Half of the thirty-two are new,
+  each one taken from a scene in nature, made to be calm to work in for
+  hours, the arrangement in dark mode first of all: Moorland, Fern, Pinewood
+  and Lichen from the hills and the woods; Stillwater, Meltwater, Causeway
+  and Squall from cold water; Daybreak, Afterglow and Dune from the sky at
+  either end of the day; Nebula and Orchid from the stars; Salvia and
+  Fittonia from the garden; and Ember, which is lava. Each has its own set of
+  track colours, and every one of them shows on that theme's lanes. They take
+  the places of Ochre, Centennial, Zinc, Moss, Prism, Phosphor, Paperback,
+  Malachite, Sodium, Lapis, Chartres, Overprint, Toffee, Confetti, Lamplight
+  and Ditto. If you are wearing one of those you go on wearing it, and so does
+  every project that names it, until you pick another; choose Save Theme As...
+  while it is on screen and it stays in your menu for good. All sixteen are
+  also in the source, in `docs/retired-themes`, as files to copy into the
+  `user themes` folder. A colour you gave a track yourself does not change. A
+  track that takes its colour from an old theme now takes it from the one in
+  its place. If a theme of your own has one of the new names, give yours
+  another: the one that ships is what opens under that name.
+
+- **The amp has a panel, and its pedals are pedals.** The amp's window used
+  to be nine rows of sliders over seven chips. It is an amp now: one strip
+  of dials with the volume the largest, a grille with the speakers showing
+  through the cloth, and a pedalboard on the floor in front, joined up by
+  its cable. Drag the microphone across the cone, or down to back it off;
+  double-click puts it back, the arrow keys move it, and it says where it
+  stands. Each pedal has a lamp and a footswitch: the footswitch takes it
+  in and out of circuit, the box opens it, and dragging one along the board
+  puts the pedals in another order. Alt-click still empties a seat and
+  Shift-click still bypasses. The pilot lamp at the end of the strip is the
+  amp's own bypass. The window opens larger and can be dragged larger still.
 - **A Tangent window in the background no longer redraws at the screen's
   refresh rate.** With a microphone monitored and the window behind another
   app, the moving meters kept it redrawing at full speed, about 60 % of a

@@ -171,7 +171,87 @@ A channel's MIDI clips play through whatever instrument it holds, whatever
 its kind, played exactly as exported (since 2026-11-11). The kind governs
 only the live input: the keyboard never plays an audio channel, armed or
 not. The MIDI editor's audition opens the one track the editor is on,
-whatever its kind, and plays it through that track's instrument.
+whatever its kind, and plays it through that track's instrument: the
+editor's own notes and, since 2026-12-21, the hardware keyboard's too,
+which records nothing into an audio track.
+
+### The MIDI editor in a window of its own (2026-12-21)
+
+The **WIN** chip on the editor's strip, at the navigator's left shoulder,
+moves the open editor between the canvas, over the timeline, and a
+borderless window of its own, through `tangent-ui/src/detached.rs` as the
+drumpad's does (`docs/design/detached-windows.md`). It is lit in the
+window, absent where a window is not allowed, and remembered per machine
+(`Settings::midi_editor_window`, written only once it is on).
+`midi_editor_floating`, the button beside the cross, is what the editor does
+while it is IN the canvas, and neither touches the other; in the window that
+button is not there.
+
+- **The hand sizes it**, by the edges where the platform gives a borderless
+  window any and by the grip in the corner everywhere, down to
+  `midi_editor::WINDOW_MIN`. Size and place are remembered
+  (`midi_editor_window_x`/`_y`/`_w`/`_h`), written once the hand stops.
+- **Its keys are its own while it has the focus**, wherever the pointer is.
+  Space, T, undo, redo and save are carried back to the desk; G, P and D are
+  the editor's magnet, triplet grid and dark mode, as they are on the
+  canvas; H holds up a card of what this window hears.
+- **The timeline is live beside it**, which it never was under the canvas
+  editor, so the editor follows its clip: dragged along the timeline it
+  takes the view with it, cut or welded there it drops a selection that is
+  places in the old list, and deleted, or its track frozen, or another
+  document opened, it closes the window. A double-click on another MIDI clip
+  opens it in the same window and brings the window forward. Q on the
+  timeline quantizes the timeline's audio, Q in the editor its notes.
+- **Without the timeline.** The canvas editor closes when its view is left;
+  the window stands beside any view. Where a window is not allowed
+  (fullscreen, screen-reader mode) the editor comes into the canvas over the
+  timeline, and with the mixer or the piano showing it waits, drawn nowhere
+  and holding nothing, until there is a timeline or a window for it
+  (`settle_midi_editor_surface`).
+- A take films the main window, so an editor in its own window is not in it.
+
+### The Melody window (2026-12-21)
+
+The chip of a seated Melody (`@tangent-melody`, `melody::UNIT`) opens one
+window for every track that has one. `tangent-ui/src/melody_panel.rs` is the
+window: its gestures are plain functions on the edits, and it answers each
+frame with what it asks for (`Ask`). `tangent-ui/src/app_melody.rs` is its
+place in the app: which surface it is on, what it is shown of the song, and
+the writing.
+
+- **Always a window of its own** where one is allowed, sized by the hand,
+  and in fullscreen and screen-reader mode a panel over the whole canvas,
+  which then has the pointer and the keys: nothing under it hears one,
+  wherever the pointer is, but for the keys that mean the same everywhere
+  (Space, undo, save, the view keys), and nothing under it is offered to a
+  screen reader. Pressing a chip again turns the open window to that track
+  and brings it forward. The view stays where a hand put it, playing or not.
+- **One gesture is one undo moment.** What the hand is doing is a draft,
+  worked out each time from the notes as they were when it began; the plan
+  is drawn from the draft, and the document is written once, when the button
+  or the key comes up. A drag or a dial that comes home writes nothing. An
+  undo, a freeze or a bypass under a held gesture ends it there, and nothing
+  of it is written. A drag begins where a click ends, at 6 points, so a
+  double click that slips is still one cut. Every clip is
+  written through `melody::set_edits`, and `melody::kept` says what of its
+  edits is worth keeping: a note cut in two and not moved is.
+- **What is drawn is the plan.** `tangent_melody::plan` composes it, once
+  for every change of what it is made from, and what is painted reads that.
+  The notes' drifts take up to a second to work out for a long clip, so they
+  are worked out beside the window, once a clip; until they are there the
+  curve is drawn without DRIFT.
+- **The grid on the strip is this machine's**, for moving notes by hand. The
+  rhythm grid at the bottom is the track's, in the song, and is what TIME
+  moves notes to; turning TIME up on a track that has none takes the
+  strip's, and home again in the same turn gives it back. A note with a TIME
+  of its own counts as one, in view or not. `Settings::melody_*` holds the window's place, its size and how
+  it was left, each written only once it is not what a new machine has.
+- **A clip's notes are the ones it plays.** What a trim leaves out is not
+  what the height is fitted to, not picked by select all, not read out and
+  not heard by SUGGEST. A loop's notes are the first pass's, and are read
+  out where they come round first in view.
+- Not to be edited, and saying so: a clip still being listened to, a frozen
+  track, a bypassed Melody, and edits a newer build wrote.
 
 ## Proposed (draft's own calls — veto anything)
 
@@ -284,11 +364,13 @@ whatever its kind, and plays it through that track's instrument.
   whenever the transport stands on them, because playback never asks the
   arm — and note-offs ride an active ledger that survives a jump landing
   exactly on a note.
-- Known slack in phase 4, written down on purpose: a recorded WAV's tail
-  can be one device buffer short, because the tee drains what has arrived
-  when the record ends rather than waiting. (Capture start being
-  block-quantised was on this list too; a take is placed from the mark its
-  ring carries now, below.)
+- Known slack in phase 4, written down on purpose. (Two are off this list:
+  capture start being block-quantised, since a take is placed from the mark
+  its ring carries now, below; and a recorded WAV's tail one device buffer
+  short, since the end of a record waits for the block the device was
+  filling, two buffers at the most and never past 42 ms, `TeeWait` in
+  `desktop.rs`. At buffers past 960 frames at 48 kHz that may still leave
+  some of the tail behind.)
   - **Delay compensation is done properly, as the player hears it (the
     owner's ruling of 2026-10-19).** A desk whose plugins report a delay
     holds every track back by the longest of them (the alignment target),
@@ -681,6 +763,9 @@ whatever its kind, and plays it through that track's instrument.
   what makes a locate into the middle of a held pedal land held. Outside a
   clip the level is zero, so the end of a clip, a locate past it and a stop
   all release the damper by one rule with no special case for any of them.
+  A movement on a loop's very first instant plays at the start of every
+  pass (`clip_pedal_in_song_time`), so a loop recorded with the damper down
+  is damped at every one.
   The rack is handed that lane's own control list rather than the live one,
   which is what gives a VST3 instrument a door the clip's pedal can reach.
 - **Nor is the pitch wheel** (`docs/design/midi-clip-bend.md`). A MIDI clip
@@ -696,12 +781,25 @@ whatever its kind, and plays it through that track's instrument.
   split, glue, stretch and a tempo change, and read from and written to
   `.mid`. Three rules are its own. Where clips overlap on a lane the one
   that started last speaks (ties to the higher id), since a wheel has no
-  highest to join by (`lane_bend_in_song_time` for glue and the export).
+  highest to join by (`lane_bend_in_song_time` for glue and the export;
+  `wheel_speaks_over` is the one comparison, asked of the clips' starts in
+  seconds by playback too).
   The live wheel and the clip's add, clamped; while the clips' part is
   centre the live messages go through untouched, which keeps a lane with no
   wheel in its clips the bits it was. And a movement on a loop's very first
   instant plays at the start of every pass. The editor draws no wheel; the
   clip menu's Clear Pitch Bend takes it off, one undo moment.
+- **A track whose last clip is deleted lets its instruments go before it
+  rests.** Its held notes end, its pedal comes up and its wheel goes home as
+  a stop would have them, and its rack runs on until it has rung out
+  (`LaneBody::letting_go`), eight seconds at the most. It used to be stood
+  down at once with whatever the clip was holding, and the next thing played
+  there found it.
+- **What a record states at its press is per track.** The pedal and the
+  wheel standing when a record begins are written at the take's own zero
+  from the keyboards that track's MIDI input admits (`LiveStands` in
+  `desktop.rs`), so a wheel held on one keyboard is not written into another
+  keyboard's take.
 - **Post-phase-4 batch SHIPPED (4.47.0)**, all owner-directed:
   - **Snap holds the playhead too**: clicking a lane or the ruler with the
     magnet on lands the locate exactly on the grid line.

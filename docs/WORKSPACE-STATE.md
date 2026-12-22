@@ -1,181 +1,87 @@
 # Tangent workspace and next steps
 
-Updated 2026-11-11. The 2026-10-27 consolidation is the history below this
-section; the backlog it preserved is restated here with what has happened
-to each item since.
+Updated 2026-12-22. This is the one page that is kept current. It says where
+the work stands, what is known to be wrong, and what is next; it wins over any
+page that disagrees with it. `CHANGELOG.md` says what each build changed.
 
-## Working baseline
+## Where main is
 
-- Main is 5.3.1-dev and is pushed to `origin` (2026-11-11). Nothing on it
-  since 5.3.0 has been released, and the GitHub mirror only receives
-  releases. The newest build is a notarized universal build of main made on
-  2026-11-11 (`dist/`), holding everything this page calls built. It was
-  installed to `/Applications` on 2026-11-12, when the session that had
-  been open since the afternoon before was closed.
-- One normal checkout: this repository, and no lane checkouts. The lanes of
-  2026-11-11 are merged and their checkouts and build directories removed;
-  the branch named under "Held back" below is a ref only, and wants main
-  merged into it again before it is taken.
-- The suite is compiled at opt-level 1 and `scripts/check.sh` runs its
-  thirteen legs side by side: about four minutes at full priority and
-  twenty-three at utility. While Tangent itself is open, run cargo and the
-  gate under `taskpolicy -c utility`: full-priority builds drop audio in a
-  live session at a 64-frame buffer. The clamp has not been shown to be
-  enough. On 2026-11-11 a session logged four dropouts in seventy minutes
-  with clamped builds running throughout, about the rate the sessions of
-  the two days before logged, and whether builds ran during those is not on
-  record. The same session logged three more in ten minutes the next
-  morning with no build running at all, so builds are not the whole of it
-  (see the dropout item under "Found since"). A helper that checks for the
-  app must really prefix the command:
-  one that tested inside a subshell ran a third of a lane's builds at full
-  priority that day.
+- 5.3.1-dev, pushed to `origin` (Codeberg). Nothing since 5.3.0 has been
+  released, and the GitHub mirror only receives releases. What is installed on
+  the owner's Mac is a build of main, signed and not notarized.
+- One normal checkout, no lane checkouts, no branch held back.
+- `scripts/check.sh` is the gate: thirteen legs side by side, about four
+  minutes on a free machine. It builds for this Mac only: Linux, FreeBSD and
+  Windows were last built in November 2026 and want a build and a test run
+  before the next release. While Tangent itself is open, run cargo and the
+  gate under `taskpolicy -c utility`, and make sure the helper that does it
+  really prefixes the command. It lowers what a build does to a session and
+  does not remove it (see the dropouts below).
 
-## Held back, on purpose
+## Built in December 2026, and what each still wants
 
-- **`fix/withheld-folder-delay`** mends what
-  `docs/design/withheld-folder-residue.md` measures: an armed input kept out
-  of the room, under a folder whose rack delays, is played in the speakers
-  against itself. It is built and tested and NOT merged, because the owner
-  is watching for a doubled microphone to come back by itself first. Main
-  only reports the condition (`monitor: the speakers are playing an armed
-  input against itself` in `tangent.log`). Merge it when that watch is
-  over.
+Each was built and tested without anybody playing it. What a person has to
+try is in the last column. The files to listen to are in
+`~/Library/Caches/tangent-listen/`, numbered in the order to take them.
 
-  Seen on the owner's desk on 2026-11-11: both launches that day logged the
-  condition within four seconds of opening (132 frames, 3.0 ms), the first
-  for 31 seconds and the second from 21:28:31Z until 12:22:09Z the next
-  morning, close to fifteen hours. The report is of the desk's state, not
-  of sound: it is on
-  whenever an armed live input is more than half kept out of the room under
-  a folder chain that delays. The reason the line prints ("its strip is
-  muted or soloed out") is what it falls back to whenever monitoring is on
-  and no rack is still loading, and the line does not name the input.
+| What | Page | Wants |
+|---|---|---|
+| **Tangent Melody**: opens on a clip under it, moves notes in pitch and time, tunes a track by its dials | `design/melody-m2-to-m5.md` | A real voice. The listening files, the two renderers by ear, a long take, a glued clip opened |
+| **The amp**: valve stages, spring, cabinet, microphone; its own panel; pedals | `design/amp-rework.md` | The owner's guitar through it. An old song that drives it hard is quieter now |
+| **Factory presets**: seventeen for the amp, each with its pedals, thirty for the keyboards, thirteen for the Analog | `design/presets-1979.md` | Ears. They were matched by measurement |
+| **Sixteen nature skins** in place of sixteen old ones, which are kept in `retired-themes/` | `spec/ui-spec.md` 15 | A look at each on the owner's screen |
+| **The transport buttons redrawn, and a border round each theory view** (Theory > Hide Theory Frames has the open one back) | `spec/ui-spec.md` 16 | The same. Follow MIDI is in that menu now, one step deeper |
+| **Plugin faces, the MIDI editor and the drumpad in windows of their own** | `design/detached-windows.md` | A window server: focus, a second display, fullscreen and back, Escape, quitting with one up |
+| **A withheld microphone is out of the room** through a folder, a bus or a track whose rack delays | `design/withheld-folder-residue.md` | The owner's own desk, monitoring off |
+| **A closed lid is known for asleep**, and a dead output is retried less and less often | `instrument::RebuildPace` | An afternoon with the lid shut |
 
-## Short backlog
+## Known to be wrong, and not done
 
-These are preserved tasks, not promises that their implementations are complete.
+1. **Audio dropouts that no block of ours made.** Every `audio dropouts:` line
+   in the log says since November whether a block of ours ran past its time.
+   Read on 2026-12-21, over the launches since 2026-11-12: about three in four
+   dropouts fell while every block was inside its time, so the callback was
+   called late, by a machine busy with something else or by the device. Five of
+   the ten launches at 64 frames logged some in their first seconds, against
+   two of twenty-three at larger buffers, and in every one of the seven the
+   render had kept its time. So the launch dropouts are not a new engine's
+   first blocks, and there is nothing in the render to mend for them. The rest
+   are long blocks, most of them on days of heavy building.
+2. **A master plugin that delays, and a tight take.** The master's racks run
+   once, so a take with monitoring on holds the player as late as those racks
+   make the song, and a withheld input is in the take without them. Both want
+   a second copy of every master plugin, one for the speakers and one for the
+   take: twice the cost of the master and two states to keep alike. Not begun.
+   `ARRANGEMENT.md` says how to keep a take tight meanwhile.
+3. **Moving one note of a Melody clip that is also stretched** renders the
+   whole file again: five seconds on a three minute take. The last render
+   plays until it is done. It wants the stretch by region, as the pitch is.
+   What Melody hears has its own weak spots, known since the first milestone
+   (`design/melody-m1-hears.md`): syllables under 100 ms are dropped, and a
+   glide breaks into short notes.
+4. **Melody's second renderer on a low closed vowel** ("ee" from a low voice)
+   moves the first formant by 6 to 8 % where the bar is 5. The default
+   renderer is inside it. `r5_psola_on_a_low_closed_vowel`, ignored, holds the
+   figure.
+5. **Record pressed on a count-in** states the pedal and the wheel up to one
+   frame of the UI late.
+6. **What moves the interface between 44.1 and 48 kHz** is not known. The log
+   names the other programs running audio when it moves.
+7. **Keys**: the reed piano's Reed knob does next to nothing, and the electric
+   grand's Pickup does little above a quarter. `KEYS.md` lists the tone
+   model's other gaps.
+8. **Fixed-frequency operators on the DX7** bend with the rest. Whether the
+   hardware's do has not been checked against one. An emulation question, not
+   a fault anybody has heard.
+9. **LV2 plugins on Linux and FreeBSD** do not save their `state:`.
 
-1. **Hardware-like monitoring behavior: done.** `main-pending.patch` was
-   restored onto main, applied cleanly, and its test passes
-   (`a_tracking_desks_player_bends_with_the_tape_behind_a_latent_rack`).
-2. **Melody: the first milestone is decided and built.** The analysis half
-   of the `tangent-melody` crate ("Melody hears",
-   `docs/design/melody-m1-hears.md`), a workspace member nothing depends on
-   yet. Known weak spots, from the owner's own vocals: syllables under
-   100 ms are dropped, glides break into short notes, and a streamed take's
-   notes appear about 0.6 s behind the audio. Next is the render (two
-   backends behind one interface, then a listening test), which wants the
-   owner's ears.
-3. **Shared separate windows: the helper and the drumpad are built.**
-   `tangent-ui/src/detached.rs` is the one road from a panel to a window of
-   its own (`docs/design/detached-windows.md`, after section 4.3 of the
-   Melody handoff's `DESIGN-INPUTS.md`), and the drumpad is its first
-   client: a WIN chip on the drumpad's strip moves it between the canvas
-   and a borderless window, remembered per machine. It was built without a
-   window server (the tests drive it embedded) and wants the owner at the
-   machine: moving the window by its strip, focus and Space, Escape, the
-   cross, fullscreen and back, a second display, quitting with it up.
-   Still to come by the same road: the MIDI editor, Melody's editor, more
-   than one plugin face at a time, a resizable panel window.
-4. **Arrangement interactions: built.** A track is routed by dragging its
-   routing control onto another track, in both views, and an audio clip may
-   sit on any track that is not a bus
-   (`docs/design/arrangement-route-drag-and-any-clip.md`). The gesture was
-   a ruling made without the owner; the note gives the alternative. Found
-   in the same work and done since (2026-11-11): a MIDI clip on an audio
-   track was silent when played and audible when exported. The owner ruled
-   that a clip sounds wherever an instrument is, played as exported, and a
-   track's kind governs only its live input; the live render of such a desk
-   is now its export to the bit (ruling 4 of the note says how).
-5. **Reconcile older branch history when relevant.** Unchanged: old Keys,
-   performance, screenshot and scrub branches include rewritten or partially
-   equivalent history. Preserve them until their changes are reconciled.
-6. **Pitch bend on the built-in DX7: done.** Two semitones either way, the
-   range the Analog and the sampler ship with, gliding; and since
-   2026-11-11 the Analog's and the sampler's wheels glide by the same five
-   milliseconds. Left open by it: fixed-frequency operators bend with the
-   rest (an emulation question).
-7. **The pitch wheel in a MIDI clip: built**
-   (`docs/design/midi-clip-bend.md`, rulings 1 to 6). A clip holds the wheel
-   as its own list (`ArrClip::bend`), recorded with the notes, played and
-   exported as the pedal is, carried by the clip edits, cleared from the
-   clip menu, and kept in and out of `.mid`. Not in it: drawing the curve,
-   a bend range on the clip, per-note bend, any other controller. Built
-   without the owner's hands on a wheel: it wants a recorded bend played
-   back, looped, split and glued, exported, and an old session opened and
-   saved.
+Not begun, and the owner's to ask for: drawing the bend curve in the MIDI
+editor, a bend range on the clip, per-note bend, any controller beyond the
+pedal and the wheel.
 
-Found since and not done:
-
-- With the MIDI editor open on a clip that sits on an audio track, the
-  hardware keyboard plays nothing: the editor's lane takes the app's own
-  notes and no device's (`recorder::live_midi_route`), where on a MIDI track
-  the keyboard plays the editor's track. Built that way from the ruling
-  that the keyboard does not reach an audio track; the owner has not been
-  asked about this case. Two lines in `plan_inputs` if it should audition.
-- A drum pad's carry (`pad_carry`) has the shape the mixer's strip and
-  insert carries had until 2026-11-11: it lands on any frame with the
-  button up without asking whether it saw the release. Read off the code,
-  not measured.
-- In the drumpad's own window, a pad's name or a knob's number left open
-  stays open when the main window is clicked, and holds the main window's
-  shortcuts while it does. On the canvas any press commits it.
-- `close_drumpad` drops a trim drag in flight without its undo moment.
-- Turning reader mode off sets `caps.child_windows` whatever the host
-  allowed.
-- The Analog does not render the same under every call length off its
-  32-frame grid (measured on `ae288785`, before the wheel's glide). At the
-  shipped Osc Drift the wander steps once per chunk, and 1, 7 and 333-frame
-  calls differ by -20 to -32 dB; in mono a voice that falls silent inside a
-  span ticks on to the span's end, and 1 and 7-frame calls differ by
-  +5.2 dB re peak from the first note after a silence. So an Analog line
-  played and the same line exported need not be the same samples.
-- `desktop.rs::muted_out_of_the_take` counts an audio channel as live only
-  by its input, so a muted audio track that holds an instrument and clips
-  is not named as a loss during a take.
-- The three built-in wheels differ at the edges: the DX7 freezes its glide
-  through a silence and sends the wheel home on all-notes-off, the Analog
-  and the sampler land at once after a silence and do not send it home.
-  Each keeps its own copy of the 5 ms constant and no test holds them
-  equal.
-- The pedal's restatement on a loop drops a movement that falls on the
-  loop's very first instant on every pass after the first, so a looped take
-  recorded with the damper already down presses it on its first pass only.
-  The wheel, built beside it, states it on every pass; the pedal was left
-  as it is because changing it moves existing sessions.
-- A lane whose last clip is deleted in the middle of a bend or a held pedal,
-  and which is not listening, parks: the DX7 is told the return, but an
-  instrument in the rack (the Analog, the sampler, a plugin) can stay bent
-  or held.
-- The wheel and the pedal restated at a record's press (`bend_live`,
-  `pedal_live`) are kept for the whole room and not per route, so a wheel
-  held on one keyboard is stated on another keyboard's track.
-- Where two overlapping clips start within a frame of each other, the
-  engine tells them apart by start frame and glue by start second, so which
-  one's wheel speaks could differ between the two by less than a frame.
-- A launch at a 64-frame buffer logs a few dropouts in its first seconds:
-  five of the seven launches at that size in the log, against two of some
-  forty-five opens at 256. They are not a new engine's first blocks running
-  long. Measured offline on the owner's kind of desk (an armed input in a
-  folder, the denoiser on the folder's rack), the first block costs 186 us
-  and the ones after it 13, in a block that has 1,333
-  (`what_the_first_blocks_of_a_newborn_engine_cost`, ignored, in
-  `instrument.rs`). What does make them is not known. Every `audio
-  dropouts:` line in the log now ends with what the render did meanwhile,
-  so the next launch that logs one says whether a block of ours ran long.
-  A lead, not followed: of the eight dropout lines the session of
-  2026-11-11 logged in sixteen hours, four fall within a minute of another
-  program's playback on the interface stopping (the system's power log
-  keeps `coreaudiod`'s sleep assertions per device, `pmset -g log`), where
-  an instant of that session taken at random does so 3.4% of the time.
-  Three of the eight came in ten minutes with no build running and other
-  programs starting and stopping sound.
-- The fix to the vendored cpal's macOS host (`tangent-record/vendor/
-  README.md`, the seventh change) needs nothing sent upstream: cpal's
-  `master` already reads that way. It goes when the vendored version does.
-- What moves the interface's sample rate between 44.1 and 48 kHz is not
-  known. The log now names the other programs running audio when it moves.
+Outside the code, from `AUDIT-5.1-WORKLIST.md`: W33 (the licence ledger's
+backup), W34 (the fulfilment page), W41 (a hint on an empty timeline, perhaps
+quiet on purpose), W57 (a clean machine in the release path), W66.
 
 ## Recovery archive
 

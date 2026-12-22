@@ -17,8 +17,18 @@
 //! a set of sounding pitch classes and it draws. It does not detect anything.
 //! What it adds over those two is that a pitch class here has no octave and no
 //! string — the whole point of these diagrams is what survives forgetting both.
+//!
+//! **Two views of the same band.** With `Settings::theory_frames`, which is how
+//! it ships, every element stands in a moulded frame of its own and the notes in
+//! it are small parts (`moulded.rs`), under the light the rest of the window is
+//! in. Without it, it is the open view it was before there were frames: one
+//! page, a hairline between two elements, flat discs. Both are one layout. The
+//! frames stand in the margins the open view leaves, so the diagrams are the
+//! same size in the two and one hit test answers for both.
 
 use crate::fonts;
+use crate::moulded::{self, Cast, Mat, Sil};
+use crate::recorder_panel::{contrast_ratio, toward};
 use crate::settings::Settings;
 use egui::{Align2, Color32, FontId, Painter, Pos2, Rect, Stroke, StrokeKind, Vec2};
 
@@ -514,7 +524,7 @@ fn palette(s: &Settings) -> Palette {
 /// Lines are structure rather than words, so the bar is well under the 4.5:1
 /// that text answers to; what it prevents is a grid that is not there.
 fn visible_on(c: Color32, bg: Color32, floor: f32) -> Color32 {
-    if crate::recorder_panel::contrast_ratio(c, bg) >= floor {
+    if contrast_ratio(c, bg) >= floor {
         return c;
     }
     let toward = if crate::recorder_panel::wants_light_ink(bg) {
@@ -533,7 +543,7 @@ fn visible_on(c: Color32, bg: Color32, floor: f32) -> Color32 {
             f(c.g(), toward.g()),
             f(c.b(), toward.b()),
         );
-        if crate::recorder_panel::contrast_ratio(out, bg) >= floor {
+        if contrast_ratio(out, bg) >= floor {
             break;
         }
     }
@@ -552,24 +562,138 @@ fn font_light(size: f32) -> FontId {
 
 /// Divide `rect` into one cell per selected view, left to right in a fixed
 /// order so turning one off never reshuffles the others.
-pub fn cells(rect: Rect, views: &Views) -> Vec<(View, Rect)> {
+///
+/// **A framed cell is the open one's SIZE, and only its place moves.** The
+/// frames stand in the margin the open view leaves round every diagram, so a
+/// diagram is not one point smaller for having a border: see [`frame_rect`].
+/// What moves is each cell's centre, on to its frame's, and that brings the
+/// cells a fraction of a gutter closer together. Where two of them overlap
+/// there is gutter and nothing else.
+pub fn cells(rect: Rect, views: &Views, framed: bool) -> Vec<(View, Rect)> {
     let on = views.order().to_vec();
     if on.is_empty() {
         return Vec::new();
     }
-    let w = rect.width() / on.len() as f32;
+    let n = on.len() as f32;
+    let w = rect.width() / n;
+    let g = gutter(rect.height());
     on.into_iter()
         .enumerate()
         .map(|(i, v)| {
+            let along = if framed {
+                (g - g / n) * 0.5 + (rect.width() - g) / n * i as f32
+            } else {
+                w * i as f32
+            };
             (
                 v,
                 Rect::from_min_size(
-                    Pos2::new(rect.min.x + w * i as f32, rect.min.y),
+                    Pos2::new(rect.min.x + along, rect.min.y),
                     Vec2::new(w, rect.height()),
                 ),
             )
         })
         .collect()
+}
+
+/// The clear ground between two frames, and between a frame and the band's
+/// edge: one number, so four frames read as a row of four and not as two pairs.
+/// Whole points, or the gaps round to different numbers of pixels.
+fn gutter(band_h: f32) -> f32 {
+    (band_h * 0.016).clamp(3.0, 8.0).round()
+}
+
+/// The outer edge of the frame round element `i` of `n`, on the pixel grid.
+///
+/// Every edge is rounded where it stands, so each gap is the gutter exactly and
+/// what differs by a pixel between two frames is their width, which nobody can
+/// see, and not the air beside them, which anybody can.
+fn frame_rect(rect: Rect, i: usize, n: usize, px: f32) -> Rect {
+    let g = gutter(rect.height());
+    let pitch = (rect.width() - g) / n as f32;
+    let on = |v: f32| (v / px).round() * px;
+    Rect::from_min_max(
+        Pos2::new(on(rect.left() + pitch * i as f32 + g), on(rect.top() + g)),
+        Pos2::new(on(rect.left() + pitch * (i + 1) as f32), on(rect.bottom() - g)),
+    )
+}
+
+/// How wide the frame's rail is: two points in a 1440-point window, and never
+/// under two pixels, which is one lit edge and one dark one. Any less is a
+/// hairline, and a hairline is what the frame replaced.
+fn rail_width(frame: Rect, px: f32) -> f32 {
+    let w = (frame.width().min(frame.height()) * 0.0058).clamp(1.5, 3.0);
+    (w / px).round().max(2.0) * px
+}
+
+/// **The rail's colour: the theme's line, held between two contrasts with the
+/// page.** A line may be faint because there are forty of them; the one border
+/// round an element may not. And where a theme's line is nearly white, four
+/// whole frames of it are the loudest thing in the window, in a view that is
+/// about what stands inside them.
+fn rail_tone(line: Color32, bg: Color32) -> Color32 {
+    held_off(line, bg, RAIL_CONTRAST)
+}
+
+/// `c` moved the least that puts its contrast with the page between two bounds.
+fn held_off(c: Color32, bg: Color32, (least, most): (f32, f32)) -> Color32 {
+    let c = visible_on(c, bg, least);
+    (0..=30_u8)
+        .map(|i| toward(c, bg, f32::from(i) * 0.02))
+        .find(|&c| contrast_ratio(c, bg) <= most)
+        .unwrap_or(c)
+}
+
+/// The least and the most a rail's own colour stands off the page it is round.
+const RAIL_CONTRAST: (f32, f32) = (2.7, 3.4);
+
+/// The frames round the band's elements: what each is made of and where it is.
+struct Frames {
+    rail: Mat,
+    /// The shadow a frame stands in, and the shade under its top edge.
+    under: Color32,
+    shade: Color32,
+    each: Vec<(Rect, f32)>,
+}
+
+impl Frames {
+    fn new(painter: &Painter, rect: Rect, n: usize, p: &Palette) -> Self {
+        let px = moulded::pixel(painter);
+        let face = rail_tone(p.line, p.bg);
+        Self {
+            rail: Mat::new(face, face, 1.35, 1.0),
+            under: moulded::shadow_on(p.bg, 1.30),
+            shade: moulded::shadow_on(p.bg, 1.18),
+            each: (0..n)
+                .map(|i| {
+                    let frame = frame_rect(rect, i, n, px);
+                    (frame, rail_width(frame, px))
+                })
+                .collect(),
+        }
+    }
+
+    /// What frame `i` holds.
+    fn page(&self, i: usize) -> Rect {
+        let (frame, w) = self.each[i];
+        frame.shrink(w)
+    }
+
+    fn draw_shadows(&self, painter: &Painter) {
+        let mut cast = Cast::new(painter);
+        for &(frame, w) in &self.each {
+            cast.soft(&Sil::rect(frame, w * 1.5, 4), w * 1.1, w * 0.45, self.under);
+        }
+        cast.finish(painter);
+    }
+
+    fn draw_rails(&self, painter: &Painter) {
+        let mut cast = Cast::new(painter);
+        for &(frame, w) in &self.each {
+            cast.rail(frame, w * 1.5, w, &self.rail, self.shade);
+        }
+        cast.finish(painter);
+    }
 }
 
 /// What a click landed on.
@@ -587,8 +711,8 @@ pub enum Hit {
 /// The exact inverse of `draw`, and deliberately in the same file a few lines
 /// from it: a hit test that lives somewhere else is a hit test that stops
 /// matching the picture the first time the picture moves.
-pub fn hit_test(rect: Rect, views: &Views, key: i32, pos: Pos2) -> Option<Hit> {
-    let (view, cell) = cells(rect, &views)
+pub fn hit_test(rect: Rect, views: &Views, framed: bool, key: i32, pos: Pos2) -> Option<Hit> {
+    let (view, cell) = cells(rect, views, framed)
         .into_iter()
         .find(|(_, c)| c.contains(pos))?;
     let body = body_rect(cell_inner(cell));
@@ -622,11 +746,19 @@ pub fn draw(
     let p = palette(s);
     painter.rect_filled(rect, 0.0, p.bg);
 
-    let cells = cells(rect, &views);
+    let cells = cells(rect, views, s.theory_frames);
+    // **Each element in a frame of its own**: a moulded rail in the theme's line
+    // colour, standing proud of the band with the page sunk inside it. The
+    // shadows go under everything and the rails over it.
+    let frames = s.theory_frames.then(|| Frames::new(painter, rect, cells.len(), &p));
+    if let Some(f) = &frames {
+        f.draw_shadows(painter);
+    }
     for (i, (view, cell)) in cells.iter().enumerate() {
-        // A hairline between panes, so three diagrams read as three and not as
-        // one crowded one. Not drawn on the first, which has the band edge.
-        if i > 0 {
+        // In the open view, a hairline between panes, so three diagrams read as
+        // three and not as one crowded one. Not drawn on the first, which has
+        // the band edge.
+        if i > 0 && frames.is_none() {
             painter.line_segment(
                 [
                     Pos2::new(cell.min.x, cell.min.y + 6.0),
@@ -642,7 +774,7 @@ pub fn draw(
         let inner = cell_inner(*cell);
         match view {
             View::Circle => draw_circle(painter, inner, input, &p, s),
-            View::Tonnetz => draw_tonnetz(painter, inner, input, &p, s),
+            View::Tonnetz => draw_tonnetz(painter, inner, frames.as_ref().map(|f| f.page(i)), input, &p, s),
             View::Triangles => draw_triangles(painter, inner, input, &p, s),
             // The one element that needs the notes themselves rather than
             // their pitch classes: an octave is exactly what a staff is FOR,
@@ -664,6 +796,9 @@ pub fn draw(
                 crate::staff::draw(painter, body, notes, readout, s);
             }
         }
+    }
+    if let Some(f) = &frames {
+        f.draw_rails(painter);
     }
 
     // Bottom edge, the same idea as the fretboard's top edge: the bands are
@@ -765,6 +900,95 @@ fn title(painter: &Painter, rect: Rect, text: &str, legend: &str, p: &Palette) -
     body_rect(rect)
 }
 
+// ── the note, in a framed view ─────────────────────────────────────────────
+
+/// **The one mark all three diagrams share.** A note at rest is a ring on the
+/// page; a note sounding is a small part standing in it, with a wall, a lit
+/// edge and a shadow; the root wears the same part in a collar of its colour.
+struct Coins {
+    cast: Cast,
+    /// One disc, moved from note to note.
+    disc: Sil,
+    r: f32,
+    swell: f32,
+    edge: f32,
+    lit: Mat,
+    rest: Mat,
+    collar: (Color32, Color32),
+    page: Color32,
+    shadow: Color32,
+}
+
+/// The least the root's ring stands off a dark page, and off a pale one.
+///
+/// Two numbers, because the ring stands beside two different things. On a dark
+/// page the notes at rest are ringed in nearly white, and a ring at 2.4 was the
+/// faintest in the lattice: where a theme is all greys, the root read as a
+/// lesser note and not as the marked one. On a pale page the rings at rest are
+/// nearly black, a bright one is told from them at once, and deepening it any
+/// further only turns it into one of them.
+const ROOT_FLOOR: (f32, f32) = (4.0, 2.4);
+
+/// How far the lit and the shaded half of that ring step from its own colour,
+/// so the half that turns toward the page stands this much nearer to it than
+/// [`ROOT_FLOOR`] says.
+const COLLAR_BEVEL: f32 = 1.20;
+
+/// The root's colour on this page. The theme names one for both of its pages,
+/// and on 19 of the 64 the page had all but swallowed it.
+fn root_tone(root: Color32, bg: Color32) -> Color32 {
+    let dark = crate::recorder_panel::wants_light_ink(bg);
+    visible_on(root, bg, if dark { ROOT_FLOOR.0 } else { ROOT_FLOOR.1 })
+}
+
+impl Coins {
+    /// Discs of radius `r` at rest, which is to the OUTSIDE of their edge, and
+    /// `swell` more than that while they sound.
+    fn new(painter: &Painter, p: &Palette, r: f32, swell: f32) -> Self {
+        let cast = Cast::new(painter);
+        let px = cast.px();
+        Self {
+            disc: Sil::circle(Pos2::ZERO, r, px),
+            r,
+            swell,
+            // Points while there are points to spend, a pixel when there are
+            // not. The pixel has the last word, so this is no `clamp`: see
+            // `Row::new`.
+            edge: (r * 0.09).min(1.5).max(px.max(1.1)),
+            lit: Mat::new(p.lit, moulded::step(p.lit, Color32::BLACK, 1.8), 1.30, 1.10),
+            rest: Mat::new(p.bg, p.faint, 1.0, 1.0),
+            collar: moulded::tones(root_tone(p.root, p.bg), COLLAR_BEVEL),
+            page: p.bg,
+            shadow: moulded::shadow_on(p.bg, 1.35),
+            cast,
+        }
+    }
+
+    fn put(&mut self, at: Pos2, lit: bool, root: bool) {
+        let (edge, swell) = (self.edge, if lit { self.swell } else { 0.0 });
+        self.disc.move_to(at);
+        // **The root's ring at its full weight**, half of it outside the disc.
+        // A line of the page is left between the two, because on the pale pages
+        // a theme's root and its lit colour can be one brightness, and there
+        // the ring was a slightly larger disc.
+        let ring = if root { (self.r * 0.16).clamp(2.0, 3.5) } else { 0.0 };
+        let gap = if root { self.cast.px() } else { 0.0 };
+        if lit {
+            self.cast.soft(&self.disc, swell + ring * 0.5 + edge * 1.6, edge * 0.8, self.shadow);
+        }
+        if root {
+            self.cast.flat(&self.disc, swell + ring * 0.5, self.collar.0, self.collar.1);
+            self.cast.flat(&self.disc, swell - ring * 0.5, self.page, self.page);
+        }
+        let (m, bevel) = if lit { (&self.lit, edge) } else { (&self.rest, 0.0) };
+        self.cast.part(&self.disc, m, edge, bevel, swell - ring * 0.5 - gap);
+    }
+
+    fn finish(self, painter: &Painter) {
+        self.cast.finish(painter);
+    }
+}
+
 // ── circle of fifths ───────────────────────────────────────────────────────
 
 /// Angle of circle position `i`, with C at twelve o'clock and fifths
@@ -773,6 +997,9 @@ fn title(painter: &Painter, rect: Rect, text: &str, legend: &str, p: &Palette) -
 fn circle_angle(i: usize) -> f32 {
     -std::f32::consts::FRAC_PI_2 + i as f32 * std::f32::consts::TAU / 12.0
 }
+
+/// The rim and the hub of a framed circle of fifths, in points.
+const CIRCLE_EDGE: f32 = 1.75;
 
 fn draw_circle(painter: &Painter, rect: Rect, input: Input, p: &Palette, s: &Settings) {
     let rect = title(
@@ -793,6 +1020,7 @@ fn draw_circle(painter: &Painter, rect: Rect, input: Input, p: &Palette, s: &Set
     let r_min = r * 0.56;
     let r_hub = r * 0.34;
     let step = std::f32::consts::TAU / 12.0;
+    let framed = s.theory_frames;
 
     // ── the wedges: which KEYS contain everything being played ─────────────
     //
@@ -840,8 +1068,43 @@ fn draw_circle(painter: &Painter, rect: Rect, input: Input, p: &Palette, s: &Set
             Stroke::new(1.0_f32, p.line),
         );
     }
-    for ring in [r_sig, r_maj, r_min, r_hub] {
-        painter.circle_stroke(c, ring, Stroke::new(1.0_f32, p.line));
+    // In a frame the rim and the hub are the figure's own edge, and carry more
+    // weight than the two rings that only divide it.
+    let edge = if framed { CIRCLE_EDGE } else { 1.0 };
+    for (ring, w) in [(r_sig, edge), (r_maj, 1.0), (r_min, 1.0), (r_hub, edge)] {
+        painter.circle_stroke(c, ring, Stroke::new(w, p.line));
+    }
+    let name_at = |i: usize| {
+        let a = circle_angle(i);
+        c + Vec2::new(a.cos(), a.sin()) * ((r_maj + r_min) * 0.5)
+    };
+    if framed {
+        // **A key that fits has an edge of its own, ON the lines round it** and
+        // at the rim's own weight, so that it recolours them and draws no
+        // second line beside them. A circle is stroked from its radius OUT, so
+        // half a width out is where the middle of that line runs.
+        let ink = Stroke::new(CIRCLE_EDGE, toward(p.ink, p.bg, 0.40));
+        for (i, _) in full.iter().enumerate().filter(|(_, fits)| **fits) {
+            const FLATS: usize = 16;
+            let arc = |r: f32| {
+                move |k: usize| {
+                    let t = circle_angle(i) - step * 0.5 + step * k as f32 / FLATS as f32;
+                    c + Vec2::new(t.cos(), t.sin()) * r
+                }
+            };
+            let on = CIRCLE_EDGE * 0.5;
+            let edge = (0..=FLATS).map(arc(r_sig + on)).chain((0..=FLATS).rev().map(arc(r_hub + on)));
+            painter.add(egui::Shape::closed_line(edge.collect(), ink));
+        }
+        // The discs, all of them under all of the names, each INSIDE its own
+        // cell of the ring. The open view's lie across both of its lines.
+        let mut coins = Coins::new(painter, p, (r_maj - r_min) * 0.5 * 0.94, 0.0);
+        for (i, &pc) in FIFTHS.iter().enumerate() {
+            if has(input.pcs, pc) {
+                coins.put(name_at(i), true, input.root == Some(pc));
+            }
+        }
+        coins.finish(painter);
     }
 
     // ── the names ──────────────────────────────────────────────────────────
@@ -853,9 +1116,9 @@ fn draw_circle(painter: &Painter, rect: Rect, input: Input, p: &Palette, s: &Set
         // The major name, on a filled disc when THAT PITCH CLASS is sounding.
         // The disc is the same colour the piano paints a held key, which is
         // the whole point: the two displays agree by construction.
-        let at = c + dir * ((r_maj + r_min) * 0.5);
+        let at = name_at(i);
         let name_size = r * 0.135;
-        if sounding {
+        if sounding && !framed {
             painter.circle_filled(at, name_size * 0.95, p.lit);
             // The root is a sounding note WITH a ring, not a different fill —
             // so it reads as "and this one is the root" rather than as a
@@ -994,7 +1257,22 @@ struct Lattice {
     y0: f32,
 }
 
+/// How far short of its frame a framed lattice is gone, and over how much it
+/// fades before that, in spacings.
+const LATTICE_FADE: (f32, f32) = (0.12, 0.38);
+/// The least and the most the lattice past the last note stands off the page.
+/// The most is well under the least a rail comes to: half of a line that is
+/// nearly white is still as strong as the frame it runs up to.
+const LATTICE_CONTRAST: (f32, f32) = (1.4, 2.4);
+
+/// The lattice past the last note: the theme's line at half its strength.
+fn past_tone(line: Color32, bg: Color32) -> Color32 {
+    held_off(toward(line, bg, 0.5), bg, LATTICE_CONTRAST)
+}
+
 impl Lattice {
+    /// The pitch class at (0, 0). See `draw_tonnetz` for why it never moves.
+    const ORIGIN: u8 = 0;
     /// Five rows shows the vertical period — the lattice repeats every three
     /// major thirds — with a row of context above and below it.
     const ROWS: i32 = 5;
@@ -1049,6 +1327,114 @@ impl Lattice {
         })
     }
 
+    /// Every node that is drawn, row by row from the foot.
+    fn nodes(&self, rect: Rect) -> impl Iterator<Item = (i32, i32)> + '_ {
+        (0..self.rows)
+            .flat_map(|v| (0..self.cols).map(move |u| (u, v)))
+            .filter(move |&(u, v)| self.shows(rect, u, v))
+    }
+
+    /// The corners of every triad that is sounding, and whether it is minor.
+    ///
+    /// Two triangles per cell, and they are the two chord qualities: the one
+    /// pointing up is {p, p+7, p+4}, a major triad on p; the one pointing down
+    /// is {p+7, p+4, p+11}, a minor triad on p+4. That is the fact the whole
+    /// diagram is for, and it needs no table.
+    ///
+    /// Major and minor differ by TREATMENT, not by hue: solid versus outlined,
+    /// both in the note colour. They used to be blue and orange, and orange was
+    /// also the root marker, so a lit minor triad and a root note said the
+    /// same thing in the same colour while meaning different things.
+    fn sounding(&self, rect: Rect, input: Input) -> impl Iterator<Item = ([Pos2; 3], bool)> + '_ {
+        (0..self.rows)
+            .flat_map(|v| (-1..self.cols).map(move |u| (u, v)))
+            .flat_map(|(u, v)| {
+                [
+                    ([(u, v), (u + 1, v), (u, v + 1)], false),
+                    ([(u + 1, v), (u, v + 1), (u + 1, v + 1)], true),
+                ]
+            })
+            .filter(move |(corners, _)| {
+                let mask = corners
+                    .iter()
+                    .fold(0u16, |m, &(u, v)| m | 1 << tonnetz_pc(u, v, Self::ORIGIN));
+                // Only between nodes that are actually drawn. The lattice is
+                // clipped to the pane, so a triangle reaching past the last
+                // visible column used to be cut off mid-edge and read as an
+                // unfinished shape rather than a chord.
+                input.contains(mask) && corners.iter().all(|&(u, v)| self.shows(rect, u, v))
+            })
+            .map(|(corners, minor)| (corners.map(|(u, v)| self.at(u, v)), minor))
+    }
+
+    /// The lattice of a framed view, over the whole `field` its frame holds.
+    ///
+    /// Between two notes a line is an interval and is drawn as one; past the
+    /// last of them it is only the rest of the lattice, and it steps back so
+    /// that neither the notes nor the frame has to compete with it. Whole lines
+    /// and not a segment per node: the same picture for a tenth of the
+    /// triangles.
+    ///
+    /// **And it is gone before it reaches the frame.** Run under the rail, a
+    /// crossing a point or two inside it leaves a stub of two lines that meet
+    /// nothing, once per row, all the way down the border.
+    fn draw_in(&self, painter: &Painter, rect: Rect, field: Rect, p: &Palette) {
+        let past = Stroke::new(1.0_f32, past_tone(p.line, p.bg));
+        // Lighter than the rings of the notes on it, at every size.
+        let line = Stroke::new((self.a * 0.026).clamp(1.0, 1.3), p.line);
+        let rows_up = |y: f32| (self.y0 - y) / self.h;
+        let (foot, top) = (rows_up(field.bottom()), rows_up(field.top()));
+        // A guard, not a policy: `fit` already refuses to build a lattice with
+        // a spacing under sixteen points, so these counts are small.
+        for v in (foot.floor() as i32).max(-64)..=(top.ceil() as i32).min(64) {
+            let y = self.y0 - v as f32 * self.h;
+            painter.line_segment([Pos2::new(field.left(), y), Pos2::new(field.right(), y)], past);
+        }
+        for way in [1.0_f32, -1.0] {
+            // How far a slanted line has travelled sideways at the page's top
+            // and at its foot.
+            let (a, b) = (top * self.a * 0.5 * way, foot * self.a * 0.5 * way);
+            let first = ((field.left() - self.x0 - a.max(b)) / self.a).floor() as i32;
+            let last = ((field.right() - self.x0 - a.min(b)) / self.a).ceil() as i32;
+            for k in first.max(-64)..=last.min(64) {
+                let x = self.x0 + k as f32 * self.a;
+                painter.line_segment([Pos2::new(x + a, field.top()), Pos2::new(x + b, field.bottom())], past);
+            }
+        }
+        // Over half a row under the title, which it has to leave alone, and at
+        // the frame gone altogether for the last few points, where a crossing
+        // would otherwise be left as an x with one side.
+        let (up, side, off) = (self.h * 0.5, self.a * LATTICE_FADE.1, self.a * LATTICE_FADE.0);
+        let (bare, clear, q) = (p.bg, Color32::TRANSPARENT, field.shrink(off));
+        let mut fade = Cast::new(painter);
+        fade.patch(Rect::from_min_max(field.min, Pos2::new(field.right(), field.top() + up)), [bare, bare, clear, clear]);
+        fade.patch(Rect::from_min_max(Pos2::new(field.left(), q.bottom()), field.max), [bare; 4]);
+        fade.patch(Rect::from_min_max(Pos2::new(field.left(), q.bottom() - side), Pos2::new(field.right(), q.bottom())), [clear, clear, bare, bare]);
+        fade.patch(Rect::from_min_max(field.min, Pos2::new(q.left(), field.bottom())), [bare; 4]);
+        fade.patch(Rect::from_min_max(Pos2::new(q.left(), field.top()), Pos2::new(q.left() + side, field.bottom())), [bare, clear, clear, bare]);
+        fade.patch(Rect::from_min_max(Pos2::new(q.right(), field.top()), field.max), [bare; 4]);
+        fade.patch(Rect::from_min_max(Pos2::new(q.right() - side, field.top()), Pos2::new(q.right(), field.bottom())), [clear, bare, bare, clear]);
+        fade.finish(painter);
+        // From the first note of each line to the last.
+        let run = |notes: &mut dyn Iterator<Item = (i32, i32)>| {
+            let mut on = notes.filter(|&(u, v)| self.shows(rect, u, v)).map(|(u, v)| self.at(u, v));
+            if let Some(from) = on.next() {
+                if let Some(to) = on.last() {
+                    painter.line_segment([from, to], line);
+                }
+            }
+        };
+        for v in 0..self.rows {
+            run(&mut (0..self.cols).map(|u| (u, v)));
+        }
+        for u in 0..self.cols {
+            run(&mut (0..self.rows).map(|v| (u, v)));
+        }
+        for k in 0..self.cols + self.rows {
+            run(&mut (0..self.rows).map(|v| (k - v, v)));
+        }
+    }
+
     fn at(&self, u: i32, v: i32) -> Pos2 {
         Pos2::new(
             self.x0 + u as f32 * self.a + v as f32 * self.a * 0.5,
@@ -1074,7 +1460,9 @@ impl Lattice {
     }
 }
 
-fn draw_tonnetz(painter: &Painter, rect: Rect, input: Input, p: &Palette, s: &Settings) {
+/// `page` is what the frame holds, in a framed view: the lattice is cropped by
+/// that and not by the diagram's own rect.
+fn draw_tonnetz(painter: &Painter, rect: Rect, page: Option<Rect>, input: Input, p: &Palette, s: &Settings) {
     let rect = title(
         painter,
         rect,
@@ -1084,12 +1472,14 @@ fn draw_tonnetz(painter: &Painter, rect: Rect, input: Input, p: &Palette, s: &Se
     );
     // Everything below stays inside the pane. The lattice is unbounded by
     // nature, so without this it happily draws over the neighbouring diagram.
-    let painter = &painter.with_clip_rect(rect);
+    let field = page.map(|q| Rect::from_min_max(Pos2::new(q.left(), rect.top()), q.max));
+    let whole = painter;
+    let painter = &painter.with_clip_rect(field.map_or(rect, |f| f.intersect(painter.clip_rect())));
 
     let Some(l) = Lattice::fit(rect) else {
         return;
     };
-    let (rows, cols, node_r) = (l.rows, l.cols, l.node_r);
+    let node_r = l.node_r;
     // The lattice is ANCHORED at C rather than re-centred on the tonic.
     //
     // Re-centring looked clever and is wrong once the diagram is clickable:
@@ -1098,58 +1488,71 @@ fn draw_tonnetz(painter: &Painter, rect: Rect, input: Input, p: &Palette, s: &Se
     // anchoring — every pitch class appears somewhere on the grid, which
     // `the_tonnetz_still_has_a_lattice_left` asserts — and the tonic is marked
     // by the same ring it gets on the other two diagrams.
-    let origin = 0u8;
+    let origin = Lattice::ORIGIN;
     let at = |u: i32, v: i32| l.at(u, v);
+    // The root, ringed rather than recoloured: the same mark it gets on the
+    // circle of fifths, so one glance learns it once.
+    let is_root = |pc: u8| input.root == Some(pc) || (input.root.is_none() && has(input.pcs, pc) && pc == origin);
+    let name = |u: i32, v: i32| {
+        let pc = tonnetz_pc(u, v, origin);
+        draw_note(
+            painter,
+            at(u, v),
+            &note_label(pc, &input, s.prefer_flats),
+            node_r * 0.95,
+            if has(input.pcs, pc) { p.lit_text } else { p.ink },
+            false,
+            "",
+        );
+    };
 
-    // Triads first, so the nodes sit on top of their triangles.
-    //
-    // Two triangles per cell, and they are the two chord qualities: the one
-    // pointing up is {p, p+7, p+4}, a major triad on p; the one pointing down
-    // is {p+7, p+4, p+11}, a minor triad on p+4. That is the fact the whole
-    // diagram is for, and it needs no table.
-    for v in 0..rows {
-        for u in -1..cols {
-            // Major and minor differ by TREATMENT, not by hue: solid versus
-            // outlined, both in the note colour. They used to be blue and
-            // orange, and orange was also the root marker — so a lit minor
-            // triad and a root note said the same thing in the same colour
-            // while meaning different things.
-            for (corners, minor) in [
-                ([(u, v), (u + 1, v), (u, v + 1)], false),
-                ([(u + 1, v), (u, v + 1), (u + 1, v + 1)], true),
-            ] {
-                let mask = corners
-                    .iter()
-                    .fold(0u16, |m, &(u, v)| m | 1 << tonnetz_pc(u, v, origin));
-                if !input.contains(mask) {
-                    continue;
-                }
-                // Only between nodes that are actually drawn. The lattice is
-                // clipped to the pane, so a triangle reaching past the last
-                // visible column used to be cut off mid-edge and read as an
-                // unfinished shape rather than a chord.
-                if !corners.iter().all(|&(u, v)| l.shows(rect, u, v)) {
-                    continue;
-                }
-                let pts: Vec<Pos2> = corners.iter().map(|&(u, v)| at(u, v)).collect();
-                if minor {
-                    painter.add(egui::Shape::convex_polygon(
-                        pts.clone(),
-                        p.lit.gamma_multiply(0.16),
-                        Stroke::NONE,
-                    ));
-                    for k in 0..3 {
-                        painter
-                            .line_segment([pts[k], pts[(k + 1) % 3]], Stroke::new(2.0_f32, p.lit));
-                    }
-                } else {
-                    painter.add(egui::Shape::convex_polygon(
-                        pts,
-                        p.lit.gamma_multiply(0.50),
-                        Stroke::NONE,
-                    ));
-                }
+    if let Some(field) = field {
+        // The lattice first in a framed view: ruled across the triads, it
+        // greyed every edge they have.
+        l.draw_in(painter, rect, field, p);
+        // Every fill, then every outline, or half of an outline is under the
+        // fill of the triad beside it. Both kinds are outlined in the lit
+        // colour, which makes each a shape; the solid one is the major.
+        for (pts, minor) in l.sounding(rect, input) {
+            let fill = toward(p.bg, p.lit, if minor { 0.14 } else { 0.50 });
+            painter.add(egui::Shape::convex_polygon(pts.to_vec(), fill, Stroke::NONE));
+        }
+        for (pts, _) in l.sounding(rect, input) {
+            for k in 0..3 {
+                painter.line_segment([pts[k], pts[(k + 1) % 3]], Stroke::new(2.0_f32, p.lit));
             }
+        }
+        let mut coins = Coins::new(painter, p, node_r + TONNETZ_EDGE, 0.0);
+        for (u, v) in l.nodes(rect) {
+            let pc = tonnetz_pc(u, v, origin);
+            coins.put(at(u, v), has(input.pcs, pc), is_root(pc));
+        }
+        // Not under the lattice's crop. The top row stands its radius under the
+        // title and no more, and the crop took the top off its edge and its
+        // root's ring.
+        coins.finish(whole);
+        for (u, v) in l.nodes(rect) {
+            name(u, v);
+        }
+        return;
+    }
+    // Triads first, so the nodes sit on top of their triangles.
+    for (pts, minor) in l.sounding(rect, input) {
+        if minor {
+            painter.add(egui::Shape::convex_polygon(
+                pts.to_vec(),
+                p.lit.gamma_multiply(0.16),
+                Stroke::NONE,
+            ));
+            for k in 0..3 {
+                painter.line_segment([pts[k], pts[(k + 1) % 3]], Stroke::new(2.0_f32, p.lit));
+            }
+        } else {
+            painter.add(egui::Shape::convex_polygon(
+                pts.to_vec(),
+                p.lit.gamma_multiply(0.50),
+                Stroke::NONE,
+            ));
         }
     }
 
@@ -1192,38 +1595,27 @@ fn draw_tonnetz(painter: &Painter, rect: Rect, input: Input, p: &Palette, s: &Se
         }
     }
 
-    for v in 0..rows {
-        for u in 0..cols {
-            if !l.shows(rect, u, v) {
-                continue;
-            }
-            let c = at(u, v);
-            let pc = tonnetz_pc(u, v, origin);
-            let lit = has(input.pcs, pc);
-            let fill = if lit { p.lit } else { p.bg };
-            painter.circle(
-                c,
-                node_r,
-                fill,
-                Stroke::new(1.4_f32, if lit { fill } else { p.faint }),
-            );
-            // The root, ringed rather than recoloured — the same mark it gets
-            // on the circle of fifths, so one glance learns it once.
-            if input.root == Some(pc) || (input.root.is_none() && lit && pc == origin) {
-                painter.circle_stroke(c, node_r, Stroke::new(2.5_f32, p.root));
-            }
-            draw_note(
-                painter,
-                c,
-                &note_label(pc, &input, s.prefer_flats),
-                node_r * 0.95,
-                if lit { p.lit_text } else { p.ink },
-                false,
-                "",
-            );
+    for (u, v) in l.nodes(rect) {
+        let c = at(u, v);
+        let pc = tonnetz_pc(u, v, origin);
+        let lit = has(input.pcs, pc);
+        let fill = if lit { p.lit } else { p.bg };
+        painter.circle(
+            c,
+            node_r,
+            fill,
+            Stroke::new(TONNETZ_EDGE, if lit { fill } else { p.faint }),
+        );
+        if is_root(pc) {
+            painter.circle_stroke(c, node_r, Stroke::new(2.5_f32, p.root));
         }
+        name(u, v);
     }
 }
+
+/// The edge of a Tonnetz node, in points. A circle is stroked from its radius
+/// out, so this is all outside the node's.
+const TONNETZ_EDGE: f32 = 1.4;
 
 /// The lattice node under `pos`, if any.
 fn tonnetz_hit(rect: Rect, pos: Pos2) -> Option<u8> {
@@ -1332,29 +1724,44 @@ fn draw_triangles(painter: &Painter, rect: Rect, input: Input, p: &Palette, s: &
     // circles were heavy enough that the hexagram read as six buttons with
     // lines between them rather than as a figure with its chords marked.
     let node_r = r * 0.25;
-    let draw_vertex = |pos: Pos2, root: u8, minor: bool, numeral: &str| {
-        let mask = if minor {
-            minor_triad(root)
-        } else {
-            major_triad(root)
-        };
-        let lit = input.contains(mask);
-        let fill = if lit { p.lit } else { p.bg };
-        painter.circle(
-            pos,
-            node_r,
-            fill,
-            Stroke::new(
-                if lit { 2.0_f32 } else { 1.0 },
-                if lit { p.lit } else { p.faint },
-            ),
-        );
-        // The tonic, ringed, exactly as on the other two diagrams — but only
-        // on the triangle whose QUALITY matches. These vertices are CHORDS,
-        // so ringing both C and Cm said "the root is C" twice, and the unlit
-        // one read as important-but-silent.
-        if input.root == Some(root) && input.minor == minor {
-            painter.circle_stroke(pos, node_r, Stroke::new(2.5_f32, p.root));
+    // Where each chord stands, its root, whether it is minor, and its numeral.
+    let major = |k: usize| (up(k), roots[up_order[k]], false, numerals_major[up_order[k]]);
+    let minor = |k: usize| (down(k), roots[down_order[k]], true, numerals_minor[down_order[k]]);
+    let chords = [major(0), major(1), major(2), minor(0), minor(1), minor(2)];
+    let sounding = |root: u8, minor: bool| {
+        input.contains(if minor { minor_triad(root) } else { major_triad(root) })
+    };
+    // The tonic, ringed, exactly as on the other two diagrams, but only
+    // on the triangle whose QUALITY matches. These vertices are CHORDS,
+    // so ringing both C and Cm said "the root is C" twice, and the unlit
+    // one read as important-but-silent.
+    let ringed = |root: u8, minor: bool| input.root == Some(root) && input.minor == minor;
+    let framed = s.theory_frames;
+    if framed {
+        // The open view's sizes: its edge is a point wide round a chord at rest
+        // and two round one that sounds, both of them outside the radius.
+        let mut coins = Coins::new(painter, p, node_r + 1.0, 1.0);
+        for (pos, root, minor, _) in chords {
+            coins.put(pos, sounding(root, minor), ringed(root, minor));
+        }
+        coins.finish(painter);
+    }
+    for (pos, root, minor, numeral) in chords {
+        let lit = sounding(root, minor);
+        if !framed {
+            let fill = if lit { p.lit } else { p.bg };
+            painter.circle(
+                pos,
+                node_r,
+                fill,
+                Stroke::new(
+                    if lit { 2.0_f32 } else { 1.0 },
+                    if lit { p.lit } else { p.faint },
+                ),
+            );
+            if ringed(root, minor) {
+                painter.circle_stroke(pos, node_r, Stroke::new(2.5_f32, p.root));
+            }
         }
         draw_note(
             painter,
@@ -1376,13 +1783,6 @@ fn draw_triangles(painter: &Painter, rect: Rect, input: Input, p: &Palette, s: &
                 p.ink.gamma_multiply(0.85)
             },
         );
-    };
-
-    for (k, &oi) in up_order.iter().enumerate() {
-        draw_vertex(up(k), roots[oi], false, numerals_major[oi]);
-    }
-    for (k, &oi) in down_order.iter().enumerate() {
-        draw_vertex(down(k), roots[oi], true, numerals_minor[oi]);
     }
 
     // The key in the middle of its own triangle.
@@ -1506,12 +1906,12 @@ mod tests {
                     // was looking. Three, because a disc is a graphic.
                     ("lit", p.lit, 3.0),
                 ] {
-                    let r = crate::recorder_panel::contrast_ratio(fg, p.bg);
+                    let r = contrast_ratio(fg, p.bg);
                     if r < floor {
                         bad.push(format!("{} {mode}: {what} {r:.2}:1", theme.name));
                     }
                 }
-                let lit = crate::recorder_panel::contrast_ratio(p.lit_text, p.lit);
+                let lit = contrast_ratio(p.lit_text, p.lit);
                 if lit < 4.5 {
                     bad.push(format!("{} {mode}: lit text {lit:.2}:1", theme.name));
                 }
@@ -1798,7 +2198,7 @@ mod tests {
     fn the_cells_follow_the_order_and_leave_no_gap() {
         let rect = Rect::from_min_size(Pos2::new(11.0, 7.0), Vec2::new(900.0, 300.0));
         for band in every_selection() {
-            let cells = cells(rect, &band);
+            let cells = cells(rect, &band, false);
             assert_eq!(
                 cells.iter().map(|(v, _)| *v).collect::<Vec<_>>(),
                 band.order(),
@@ -1820,7 +2220,7 @@ mod tests {
     fn panes_keep_their_order_and_fill_the_band() {
         let rect = Rect::from_min_size(Pos2::ZERO, Vec2::new(900.0, 300.0));
         let all = Views::all();
-        let got = cells(rect, &all);
+        let got = cells(rect, &all, false);
         assert_eq!(
             got.iter().map(|(v, _)| *v).collect::<Vec<_>>(),
             View::ALL.to_vec()
@@ -1831,10 +2231,11 @@ mod tests {
         // Dropping the middle one keeps the outer two in the same order.
         let two = Views::of(vec![View::Circle, View::Triangles]);
         assert_eq!(
-            cells(rect, &two).iter().map(|(v, _)| *v).collect::<Vec<_>>(),
+            cells(rect, &two, false).iter().map(|(v, _)| *v).collect::<Vec<_>>(),
             vec![View::Circle, View::Triangles]
         );
-        assert!(cells(rect, &Views::default()).is_empty());
+        assert!(cells(rect, &Views::default(), false).is_empty());
+        assert!(cells(rect, &Views::default(), true).is_empty());
     }
 
     /// The band takes no height when nothing is selected — the window must not
@@ -1852,7 +2253,7 @@ mod tests {
                 let w = 1300.0_f32;
                 let band =
                     Rect::from_min_size(Pos2::ZERO, Vec2::new(w, band_height(w, &views)));
-                let cells = cells(band, &views);
+                let cells = cells(band, &views, s.theory_frames);
                 let Some((_, staff_cell)) = cells.iter().find(|(v, _)| *v == View::Staff)
                 else {
                     continue;
@@ -1930,7 +2331,8 @@ mod tests {
                 let views = Views::of(View::ALL.into_iter().take(n).collect());
                 let h = band_height(w, &views);
                 let band = Rect::from_min_size(Pos2::ZERO, Vec2::new(w, h));
-                for (_, cell) in cells(band, &views) {
+                let framed = cells(band, &views, true);
+                for (_, cell) in cells(band, &views, false).into_iter().chain(framed) {
                     // What draw() hands each diagram, and then what title()
                     // leaves below itself.
                     let inner = cell_inner(cell);
@@ -2105,7 +2507,7 @@ mod tests {
                 order.extend(View::ALL.into_iter().filter(|v| *v != View::Tonnetz).take(n - 1));
                 let views = Views::of(order);
                 let band = Rect::from_min_size(Pos2::ZERO, Vec2::new(w, band_height(w, &views)));
-                for (v, cell) in cells(band, &views) {
+                for (v, cell) in cells(band, &views, false) {
                     if v == View::Tonnetz {
                         out.push((band, cell));
                     }
@@ -2191,7 +2593,7 @@ mod tests {
         let views = Views::of(vec![View::Tonnetz]);
         for pane in real_panes() {
             let band = Rect::from_min_size(Pos2::ZERO, Vec2::new(pane.width() + 16.0, 300.0));
-            let cell = cells(band, &views)[0].1;
+            let cell = cells(band, &views, true)[0].1;
             let body = body_rect(cell_inner(cell));
             let Some(l) = Lattice::fit(body) else {
                 continue;
@@ -2204,7 +2606,7 @@ mod tests {
                     }
                     let c = l.at(u, v);
                     assert_eq!(
-                        hit_test(band, &views, 0, c),
+                        hit_test(band, &views, true, 0, c),
                         Some(Hit::Pc(tonnetz_pc(u, v, 0))),
                         "clicking the centre of node ({u},{v}) missed it"
                     );
@@ -2221,7 +2623,7 @@ mod tests {
     fn a_click_on_a_circle_name_finds_that_note() {
         let views = Views::of(vec![View::Circle]);
         let band = Rect::from_min_size(Pos2::ZERO, Vec2::new(440.0, 300.0));
-        let body = body_rect(cell_inner(cells(band, &views)[0].1));
+        let body = body_rect(cell_inner(cells(band, &views, true)[0].1));
         let c = body.center();
         let r = body.width().min(body.height()) * 0.5 - 2.0;
         for (i, &pc) in FIFTHS.iter().enumerate() {
@@ -2231,20 +2633,20 @@ mod tests {
             let major_at = c + dir * ((r * 0.80 + r * 0.56) * 0.5);
             let minor_at = c + dir * ((r * 0.56 + r * 0.34) * 0.5);
             assert_eq!(
-                hit_test(band, &views, 0, major_at),
+                hit_test(band, &views, true, 0, major_at),
                 Some(Hit::Pc(pc)),
                 "the major name at position {i} is not clickable"
             );
             // The relative-minor ring is a label. Every pitch class is
             // already reachable on the major ring, so nothing is lost.
             assert_eq!(
-                hit_test(band, &views, 0, minor_at),
+                hit_test(band, &views, true, 0, minor_at),
                 None,
                 "the relative-minor label at position {i} acts as a control"
             );
         }
         // The hub and the signature ring are labels, not controls.
-        assert_eq!(hit_test(band, &views, 0, c), None);
+        assert_eq!(hit_test(band, &views, true, 0, c), None);
     }
 
     /// Each vertex of the hexagram gives back the chord printed on it, in
@@ -2263,7 +2665,7 @@ mod tests {
     fn a_click_on_a_chord_vertex_gives_that_chord() {
         let views = Views::of(vec![View::Triangles]);
         let band = Rect::from_min_size(Pos2::ZERO, Vec2::new(440.0, 300.0));
-        let body = body_rect(cell_inner(cells(band, &views)[0].1));
+        let body = body_rect(cell_inner(cells(band, &views, true)[0].1));
         let c = body.center();
         let r = hexagram_radius(body);
         for key in -crate::staff::MAX_KEY..=crate::staff::MAX_KEY {
@@ -2271,7 +2673,7 @@ mod tests {
             let roots = [tonic, (tonic + 5) % 12, (tonic + 7) % 12];
             for (k, &oi) in HEX_UP_ORDER.iter().enumerate() {
                 assert_eq!(
-                    hit_test(band, &views, key, hex_vertex(c, r, k, false)),
+                    hit_test(band, &views, true, key, hex_vertex(c, r, k, false)),
                     Some(Hit::Triad {
                         root: roots[oi],
                         minor: false
@@ -2281,7 +2683,7 @@ mod tests {
             }
             for (k, &oi) in HEX_DOWN_ORDER.iter().enumerate() {
                 assert_eq!(
-                    hit_test(band, &views, key, hex_vertex(c, r, k, true)),
+                    hit_test(band, &views, true, key, hex_vertex(c, r, k, true)),
                     Some(Hit::Triad {
                         root: roots[oi],
                         minor: true
@@ -2330,7 +2732,7 @@ mod tests {
     fn a_click_belongs_to_the_pane_it_landed_in() {
         let all = Views::of(vec![View::Circle, View::Tonnetz, View::Triangles]);
         let band = Rect::from_min_size(Pos2::ZERO, Vec2::new(1300.0, 300.0));
-        let panes = cells(band, &all);
+        let panes = cells(band, &all, true);
         let triangles_cell = panes
             .iter()
             .find(|(v, _)| *v == View::Triangles)
@@ -2344,7 +2746,7 @@ mod tests {
         for x in (0..1300).step_by(7) {
             for y in (0..300).step_by(7) {
                 let p = Pos2::new(x as f32, y as f32);
-                match hit_test(band, &all, 0, p) {
+                match hit_test(band, &all, true, 0, p) {
                     Some(Hit::Triad { .. }) => {
                         assert!(
                             triangles_cell.contains(p),
@@ -2374,7 +2776,7 @@ mod tests {
         for x in (0..1300).step_by(53) {
             for y in (0..300).step_by(29) {
                 assert_eq!(
-                    hit_test(band, &Views::default(), 0,
+                    hit_test(band, &Views::default(), true, 0,
                         Pos2::new(x as f32, y as f32)
                     ),
                     None
@@ -2393,8 +2795,12 @@ mod tests {
         // Every label here is a real glyph, and a bare Context has no font
         // families bound, so painting one panics rather than failing.
         fonts::install(&ctx, fonts::FontChoice::default(), None);
-        let s = Settings::default();
-        for w in [40.0_f32, 120.0, 400.0, 1300.0, 2600.0] {
+        let framed = Settings::default();
+        let open = Settings { theory_frames: false, ..Settings::default() };
+        for (w, s) in [40.0_f32, 120.0, 400.0, 1300.0, 2600.0]
+            .into_iter()
+            .flat_map(|w| [(w, &framed), (w, &open)])
+        {
             for views in [
                 Views::of(vec![View::Circle]),
                 Views::of(vec![View::Tonnetz]),
@@ -2413,8 +2819,39 @@ mod tests {
                     };
                     let _ = ctx.run(Default::default(), |ctx| {
                         let painter = ctx.layer_painter(egui::LayerId::background());
-                        draw(&painter, rect, &views, input, &HashSet::new(), None, &s);
+                        draw(&painter, rect, &views, input, &HashSet::new(), None, s);
                     });
+                }
+            }
+        }
+    }
+
+    /// **And at every zoom the window can be put to**, framed and open. See
+    /// `recorder_panel`'s test of the same name: zoomed out, a pixel is wider
+    /// than the edge of a note disc is allowed to be.
+    ///
+    /// Proof it bites: put a disc's edge back in a `clamp` and it panics at
+    /// every scale under 0.67.
+    #[test]
+    fn the_band_draws_at_every_zoom() {
+        let views = Views::all();
+        for scale in moulded::ZOOMS {
+            let ctx = egui::Context::default();
+            fonts::install(&ctx, fonts::FontChoice::default(), None);
+            ctx.set_pixels_per_point(scale);
+            for across in [900.0_f32, 1440.0, 2560.0] {
+                for theory_frames in [true, false] {
+                    let s = Settings { theory_frames, ..Settings::default() };
+                    let w = across / scale;
+                    let rect = Rect::from_min_size(Pos2::ZERO, Vec2::new(w, band_height(w, &views)));
+                    let out = ctx.run(Default::default(), |ctx| {
+                        let painter = ctx.layer_painter(egui::LayerId::background());
+                        draw(&painter, rect, &views, c_major(), &HashSet::new(), None, &s);
+                    });
+                    assert_eq!(out.pixels_per_point, scale, "the test asked for another scale");
+                    let parts = moulded::vertices(&out.shapes);
+                    assert_eq!(parts.is_empty(), !theory_frames, "the wrong view at {scale}");
+                    assert!(parts.iter().all(|v| v.is_finite()), "a part is nowhere at {scale}");
                 }
             }
         }
@@ -2444,22 +2881,22 @@ mod tests {
         out
     }
 
-    /// Where the drawing puts every control inside `rect`, and what clicking it
-    /// must give back.
+    /// Where the drawing puts every control inside `rect`, how far from there it
+    /// still answers, and what clicking it must give back.
     ///
     /// Re-derived from the drawing code rather than read back out of
     /// `hit_test`, exactly like the band's own click tests: a hit test compared
     /// against itself proves nothing. If `draw_circle` moves the name ring or
     /// `draw_triangles` moves a vertex, this goes stale and the assertions
     /// below fail, which is the point.
-    fn controls(rect: Rect, views: &Views, input: Input) -> Vec<(View, Pos2, Hit)> {
+    fn controls(rect: Rect, views: &Views, framed: bool, input: Input) -> Vec<(View, Pos2, f32, Hit)> {
         let mut out = Vec::new();
-        for (view, cell) in cells(rect, views) {
+        for (view, cell) in cells(rect, views, framed) {
             let body = body_rect(cell_inner(cell));
             match view {
                 View::Circle => {
                     let c = body.center();
-                    let r = body.width().min(body.height()) * 0.5 - 2.0;
+                    let r = (body.width().min(body.height()) * 0.5 - 2.0) * DIAGRAM_FILL;
                     if r < 20.0 {
                         continue;
                     }
@@ -2467,7 +2904,7 @@ mod tests {
                         let a = circle_angle(i);
                         let dir = Vec2::new(a.cos(), a.sin());
                         // Where `draw_circle` centres the major name.
-                        out.push((view, c + dir * ((r * 0.80 + r * 0.56) * 0.5), Hit::Pc(pc)));
+                        out.push((view, c + dir * ((r * 0.80 + r * 0.56) * 0.5), r * 0.12, Hit::Pc(pc)));
                     }
                 }
                 // The sheet music has nothing to click on: it is a readout.
@@ -2479,7 +2916,7 @@ mod tests {
                     for v in 0..l.rows {
                         for u in 0..l.cols {
                             if l.shows(body, u, v) {
-                                out.push((view, l.at(u, v), Hit::Pc(tonnetz_pc(u, v, 0))));
+                                out.push((view, l.at(u, v), l.node_r, Hit::Pc(tonnetz_pc(u, v, 0))));
                             }
                         }
                     }
@@ -2497,14 +2934,14 @@ mod tests {
                             root: roots[oi],
                             minor: false,
                         };
-                        out.push((view, hex_vertex(c, r, k, false), hit));
+                        out.push((view, hex_vertex(c, r, k, false), r * 0.30, hit));
                     }
                     for (k, &oi) in HEX_DOWN_ORDER.iter().enumerate() {
                         let hit = Hit::Triad {
                             root: roots[oi],
                             minor: true,
                         };
-                        out.push((view, hex_vertex(c, r, k, true), hit));
+                        out.push((view, hex_vertex(c, r, k, true), r * 0.30, hit));
                     }
                 }
             }
@@ -2572,13 +3009,450 @@ mod tests {
         let h = band_height(w, &views);
         assert!(h > 0.0, "the theory band has no height at the window floor");
         let row = Rect::from_min_size(Pos2::ZERO, Vec2::new(w, h));
-        let at_min = controls(row, &views, c_major());
-        for view in View::ALL.into_iter().filter(|v| *v != View::Staff) {
+        for (framed, view) in [false, true]
+            .into_iter()
+            .flat_map(|f| View::ALL.into_iter().map(move |v| (f, v)))
+            .filter(|(_, v)| *v != View::Staff)
+        {
+            let at_min = controls(row, &views, framed, c_major());
             assert!(
-                at_min.iter().any(|(v, _, _)| *v == view),
+                at_min.iter().any(|(v, ..)| *v == view),
                 "{view:?} draws nothing in the theory band at the main window's \
                  floor ({w} x {h})"
             );
+        }
+    }
+
+    /// What a painter was asked for, as one number for everything that is not a
+    /// place (which shapes, their colours, their widths, their words) and one
+    /// sum for everything that is. Two, because an angle's sine differs in its
+    /// last bit from one processor to the next, and that is no difference.
+    #[derive(Default)]
+    struct Asked {
+        kind: u64,
+        place: f64,
+        n: u32,
+    }
+
+    impl Asked {
+        fn is(&mut self, bytes: &[u8]) {
+            for b in bytes {
+                self.kind = (self.kind ^ u64::from(*b)).wrapping_mul(0x0000_0100_0000_01b3);
+            }
+        }
+        fn at(&mut self, v: f32) {
+            // Weighted, so that two numbers changing places is a change.
+            self.n = self.n % 97 + 1;
+            self.place += f64::from(v) * f64::from(self.n);
+        }
+        fn point(&mut self, p: Pos2) {
+            self.at(p.x);
+            self.at(p.y);
+        }
+        fn stroke(&mut self, s: Stroke) {
+            self.is(&s.color.to_array());
+            self.is(&s.width.to_le_bytes());
+        }
+        fn shape(&mut self, clip: Rect, s: &egui::Shape) {
+            use egui::Shape;
+            self.point(clip.min.max(Pos2::ZERO));
+            self.point(clip.max.min(Pos2::new(1e4, 1e4)));
+            match s {
+                Shape::Vec(v) => v.iter().for_each(|s| self.shape(clip, s)),
+                Shape::LineSegment { points, stroke } => {
+                    self.is(b"line");
+                    points.iter().for_each(|&p| self.point(p));
+                    self.stroke(*stroke);
+                }
+                Shape::Circle(c) => {
+                    self.is(b"circle");
+                    self.point(c.center);
+                    self.at(c.radius);
+                    self.is(&c.fill.to_array());
+                    self.stroke(c.stroke);
+                }
+                Shape::Path(p) => {
+                    self.is(b"path");
+                    self.is(&[u8::from(p.closed)]);
+                    p.points.iter().for_each(|&p| self.point(p));
+                    self.is(&p.fill.to_array());
+                    self.is(format!("{:?}", p.stroke).as_bytes());
+                }
+                Shape::Rect(r) => {
+                    self.is(b"rect");
+                    self.point(r.rect.min);
+                    self.point(r.rect.max);
+                    self.is(&r.fill.to_array());
+                    self.stroke(r.stroke);
+                }
+                Shape::Text(t) => {
+                    self.is(b"text");
+                    self.is(t.galley.job.text.as_bytes());
+                    self.point(t.pos);
+                    for part in &t.galley.job.sections {
+                        self.at(part.format.font_id.size);
+                        self.is(format!("{:?}", part.format.font_id.family).as_bytes());
+                        self.is(&part.format.color.to_array());
+                    }
+                }
+                Shape::Mesh(m) => {
+                    self.is(b"mesh");
+                    for v in &m.vertices {
+                        self.point(v.pos);
+                        self.is(&v.color.to_array());
+                    }
+                }
+                Shape::Noop => {}
+                other => panic!("the theory band never drew one of these: {other:?}"),
+            }
+        }
+    }
+
+    /// **The view without frames is the view there was before there were any**,
+    /// call for call: the same shapes in the same order, in the same colours and
+    /// at the same places. Somebody who turns the frames off is asking for
+    /// exactly that and not for a new view that resembles it.
+    ///
+    /// The numbers were taken from the code as it stood before the frames, by
+    /// running this test against that file. Proof it bites: a tenth of a point
+    /// on the open Tonnetz's edge and band 1 names itself.
+    #[test]
+    fn without_frames_the_view_is_the_one_there_was() {
+        let ctx = egui::Context::default();
+        fonts::install(&ctx, fonts::FontChoice::default(), None);
+        let notes: HashSet<u8> = [48, 55, 60, 64, 67, 71, 74].into_iter().collect();
+        let input = Input {
+            pcs: [0u8, 2, 4, 7, 11].iter().fold(0, |m, pc| m | 1 << pc),
+            bass: Some(0),
+            root: Some(0),
+            minor: false,
+            spelling: None,
+        };
+        let got: Vec<(u64, f64)> = [
+            vec![View::Circle],
+            vec![View::Tonnetz],
+            vec![View::Triangles],
+            vec![View::Staff],
+            View::ALL.to_vec(),
+        ]
+        .into_iter()
+        .map(|order| {
+            let views = Views::of(order);
+            let mut asked = Asked::default();
+            for (name, dark) in [("Default", true), ("Hydra", true), ("Sandstone", false)] {
+                let mut s = Settings::default();
+                crate::theme::factory()
+                    .into_iter()
+                    .find(|t| t.name == name)
+                    .expect("a factory theme")
+                    .apply(&mut s);
+                s.dark_mode = dark;
+                s.theory_frames = false;
+                for (w, h) in [(900.0, 207.0), (1440.0, 523.0), (2560.0, 1000.0)] {
+                    let band = Rect::from_min_size(Pos2::new(0.0, 210.0), Vec2::new(w, h));
+                    let out = ctx.run(egui::RawInput::default(), |ctx| {
+                        let painter = ctx.layer_painter(egui::LayerId::background());
+                        draw(&painter, band, &views, input, &notes, None, &s);
+                    });
+                    out.shapes.iter().for_each(|c| asked.shape(c.clip_rect, &c.shape));
+                }
+            }
+            (asked.kind, asked.place)
+        })
+        .collect();
+        let want: [(u64, f64); 5] = [
+            (0x2b54_6e5d_24f1_f3ce, 730_828_967.20),
+            (0xb72f_4aed_b2c8_467b, 1_449_719_488.40),
+            (0x13d1_0877_f602_0c80, 285_308_371.72),
+            (0x4bab_a9a9_f671_62de, 687_660_418.52),
+            (0x2813_bd2d_bbdd_f1b3, 2_865_198_794.83),
+        ];
+        for (i, (got, want)) in got.iter().zip(want).enumerate() {
+            assert!(
+                got.0 == want.0 && (got.1 - want.1).abs() < 2.0,
+                "band {i} of the open view asks for something else: {got:#x?}, not {want:#x?}"
+            );
+        }
+    }
+
+    /// The bands every rule about the frames is held to: every arrangement of
+    /// one to four elements, from the smallest window to a large screen.
+    fn framed_bands() -> impl Iterator<Item = (Rect, Views)> {
+        every_selection().into_iter().filter(Views::any).flat_map(|views| {
+            [
+                (crate::settings::MIN_WINDOW.x, band_height(crate::settings::MIN_WINDOW.x, &views)),
+                (900.0, 207.0),
+                (900.0, 440.0),
+                (1440.0, 332.0),
+                (1440.0, 523.0),
+                (2560.0, 590.0),
+                (2560.0, 1000.0),
+            ]
+            .map(|(w, h)| (Rect::from_min_size(Pos2::new(0.0, 210.0), Vec2::new(w, h)), views.clone()))
+        })
+    }
+
+    /// **A frame costs its diagram nothing**: the elements are the open view's
+    /// size to the point, each is in the middle of its frame, and no frame
+    /// crosses what it holds. The clear ground between two frames is the ground
+    /// between a frame and the band's edge.
+    ///
+    /// Proof it bites: take the gutter out of a framed cell's width and the first
+    /// assertion names the band, leave the cell where the open one is and the
+    /// second does.
+    #[test]
+    fn a_frame_takes_nothing_from_what_it_holds() {
+        for (band, views) in framed_bands() {
+            for px in [1.0_f32, 0.5] {
+                let n = views.order().len();
+                let (open, framed) = (cells(band, &views, false), cells(band, &views, true));
+                let g = gutter(band.height());
+                let mut edge = band.left();
+                for (i, ((_, was), (view, cell))) in open.iter().zip(&framed).enumerate() {
+                    let at = format!("{view:?}, {i} of {n}, in {band:?} at {px}");
+                    assert!(
+                        (was.size() - cell.size()).length() < 1e-2,
+                        "{at}: {:?} was {:?}",
+                        cell.size(),
+                        was.size()
+                    );
+                    let frame = frame_rect(band, i, n, px);
+                    assert!(
+                        (frame.center().x - cell.center().x).abs() <= px,
+                        "{at}: the element is {} off the middle of its frame",
+                        cell.center().x - frame.center().x
+                    );
+                    let page = frame.shrink(rail_width(frame, px));
+                    assert!(page.contains_rect(body_rect(cell_inner(*cell))), "{at}: the frame crosses the element");
+                    assert!(page.contains_rect(cell_inner(*cell)), "{at}: the frame crosses the title");
+                    assert!((frame.left() - edge - g).abs() <= px, "{at}: a gap of {}, not {g}", frame.left() - edge);
+                    edge = frame.right();
+                }
+                assert!((band.right() - edge - g).abs() <= px, "the last gap is {}, not {g}", band.right() - edge);
+            }
+        }
+    }
+
+    /// **No part of a framed element is cut off**: a disc, its edge, its shadow
+    /// and its ring are drawn whole wherever the disc stands.
+    ///
+    /// Proof it bites: put the Tonnetz's discs back under the lattice's crop and
+    /// it names the first band whose top row is against the title.
+    #[test]
+    fn nothing_raised_is_cut_by_a_crop() {
+        let ctx = egui::Context::default();
+        fonts::install(&ctx, fonts::FontChoice::default(), None);
+        let s = Settings::default();
+        let mut seen = 0;
+        for (band, views) in framed_bands() {
+            for root in 0..12 {
+                let input = Input { root: Some(root), ..c_major() };
+                let out = ctx.run(egui::RawInput::default(), |ctx| {
+                    let painter = ctx.layer_painter(egui::LayerId::background());
+                    draw(&painter, band, &views, input, &HashSet::new(), None, &s);
+                });
+                for c in &out.shapes {
+                    if let egui::Shape::Mesh(m) = &c.shape {
+                        let (part, crop) = (m.calc_bounds(), c.clip_rect.expand(0.01));
+                        assert!(crop.contains_rect(part), "{:?} in {band:?}, root {root}: {part:?} is cut to {crop:?}", views.keys());
+                        seen += 1;
+                    }
+                }
+            }
+        }
+        assert!(seen > 1000, "only {seen} parts were looked at");
+    }
+
+    /// **Whatever is drawn answers at the place it is drawn, framed or not.**
+    ///
+    /// The names are read out of the drawing itself: every control has its own
+    /// name painted on it, and a click where that name is gives that note or
+    /// that chord, and so does one anywhere out to its edge. The frames and the
+    /// ground between them answer nothing.
+    ///
+    /// Proof it bites: hand `hit_test` the other view's cells and it names the
+    /// first element of the first band of two.
+    #[test]
+    fn a_click_lands_on_what_is_drawn_there_framed_or_not() {
+        let ctx = egui::Context::default();
+        fonts::install(&ctx, fonts::FontChoice::default(), None);
+        let mut checked = 0;
+        for (band, views) in framed_bands() {
+            for framed in [false, true] {
+                let s = Settings { theory_frames: framed, ..Settings::default() };
+                let out = ctx.run(egui::RawInput::default(), |ctx| {
+                    let painter = ctx.layer_painter(egui::LayerId::background());
+                    draw(&painter, band, &views, c_major(), &HashSet::new(), None, &s);
+                });
+                let names: Vec<(char, Pos2, f32)> = out
+                    .shapes
+                    .iter()
+                    .filter_map(|c| match &c.shape {
+                        egui::Shape::Text(t) => {
+                            let letter = t.galley.job.text.chars().next()?;
+                            Some((letter, t.pos + t.galley.rect.center().to_vec2(), t.galley.rect.height()))
+                        }
+                        _ => None,
+                    })
+                    .collect();
+                for (view, at, reach, hit) in controls(band, &views, framed, c_major()) {
+                    let (Hit::Pc(root) | Hit::Triad { root, .. }) = hit;
+                    let letters = [true, false].map(|flats| pc_name(root, flats).chars().next());
+                    let (drawn, tall) = names
+                        .iter()
+                        .filter(|(c, ..)| letters.contains(&Some(*c)))
+                        .map(|(_, p, h)| (*p, *h))
+                        .min_by(|a, b| (a.0 - at).length().total_cmp(&(b.0 - at).length()))
+                        .expect("some name with that letter");
+                    let what = format!("{view:?} framed {framed} in {band:?}: {hit:?}");
+                    assert!((drawn - at).length() < tall * 0.75, "{what} is named {} away from itself", (drawn - at).length());
+                    // A name with no accidental and no quality after it is dead
+                    // centre, so there the picture and the place are one.
+                    if [0, 2, 4, 5, 7, 9, 11].contains(&root) && !matches!(hit, Hit::Triad { minor: true, .. }) {
+                        assert!((drawn.x - at.x).abs() < 0.6, "{what} is drawn {} beside itself", drawn.x - at.x);
+                    }
+                    let ask = |p: Pos2| hit_test(band, &views, framed, 0, p);
+                    assert_eq!(ask(drawn), Some(hit), "{what}, on its name");
+                    // Out to its edge on every side and no further. The two
+                    // views' cells are three points apart at the most, which a
+                    // click on the middle of a disc never notices.
+                    for way in [Vec2::X, -Vec2::X, Vec2::Y, -Vec2::Y] {
+                        assert_eq!(ask(at + way * (reach - 0.5)), Some(hit), "{what}, {way:?} at its edge");
+                        if view != View::Circle {
+                            assert_ne!(ask(at + way * (reach + 0.5)), Some(hit), "{what}, {way:?} past its edge");
+                        }
+                    }
+                    checked += 1;
+                }
+                if framed {
+                    let n = views.order().len();
+                    for i in 0..n {
+                        let f = frame_rect(band, i, n, 1.0);
+                        for y in [f.top(), f.center().y, f.bottom()] {
+                            for x in [f.left() - 1.0, f.left() + 1.0, f.center().x, f.right() - 1.0] {
+                                if y != f.center().y || x != f.center().x {
+                                    assert_eq!(hit_test(band, &views, true, 0, Pos2::new(x, y)), None, "a frame answers");
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        assert!(checked > 10_000, "only {checked} names were looked at");
+    }
+
+    /// **Every theme's frame is seen and none of them shouts.** The rail stands
+    /// off its page by no less than [`RAIL_CONTRAST`]'s floor, or it is one more
+    /// line in a view full of lines, and by no more than its ceiling, or it is
+    /// the loudest thing in the window. The lattice past the last note is still
+    /// there, and the rail it runs up to is at least 1.3 times as strong. The
+    /// root's ring reads on both of its theme's pages, both halves of it: 3.3:1
+    /// and more on a dark one, 2.0:1 and more on a pale one.
+    ///
+    /// Proof it bites: hand back the theme's own line and 21 of the 64 pages
+    /// are under the floor and 34 over the ceiling; ring the root in the theme's
+    /// own colour and it is lost on 24, or give a dark page the pale one's floor
+    /// and it is lost on 9; leave the lattice at half of the theme's line and it
+    /// is lost on 14 and crowds the rail on 7.
+    #[test]
+    fn every_themes_frame_is_seen_and_none_of_them_shouts() {
+        let mut bad = Vec::new();
+        let mut least = [f32::MAX; 4];
+        for theme in crate::theme::factory() {
+            for dark in [false, true] {
+                let mut s = Settings::default();
+                theme.apply(&mut s);
+                s.dark_mode = dark;
+                let p = palette(&s);
+                let page = format!("{} dark {dark}", theme.name);
+                let rail = contrast_ratio(rail_tone(p.line, p.bg), p.bg);
+                if !(RAIL_CONTRAST.0 - 0.05..=RAIL_CONTRAST.1 + 0.05).contains(&rail) {
+                    bad.push(format!("{page}: the rail is {rail:.2}:1"));
+                }
+                let past = contrast_ratio(past_tone(p.line, p.bg), p.bg);
+                if past < LATTICE_CONTRAST.0 - 0.01 || rail / past < 1.3 {
+                    bad.push(format!("{page}: the lattice is {past:.2}:1 beside a rail of {rail:.2}:1"));
+                }
+                least = [least[0].min(past), least[1].min(rail / past), least[2], least[3]];
+                let ctx = egui::Context::default();
+                let _ = ctx.run(egui::RawInput::default(), |ctx| {
+                    let coins = Coins::new(&ctx.layer_painter(egui::LayerId::background()), &p, 16.0, 0.0);
+                    let floor = if dark { ROOT_FLOOR.0 } else { ROOT_FLOOR.1 } / COLLAR_BEVEL;
+                    for c in [coins.collar.0, coins.collar.1] {
+                        let ring = contrast_ratio(c, p.bg);
+                        least[2 + usize::from(dark)] = least[2 + usize::from(dark)].min(ring);
+                        if ring < floor - 0.05 {
+                            bad.push(format!("{page}: the root's ring is {ring:.2}:1"));
+                        }
+                    }
+                });
+            }
+        }
+        println!("least: lattice, rail over lattice, root's ring on a pale page and on a dark one: {least:.2?}");
+        assert!(bad.is_empty(), "{} pages\n{}", bad.len(), bad.join("\n"));
+    }
+
+    /// A rail is never under two device pixels, one lit and one shaded, and is
+    /// two points in a 1440-point window.
+    ///
+    /// Proof it bites: let it be one pixel and the smallest window is named.
+    #[test]
+    fn a_rail_is_two_points_in_a_laptops_window_and_never_under_two_pixels() {
+        let of = |w: f32, h: f32, n: usize, px: f32| {
+            let band = Rect::from_min_size(Pos2::ZERO, Vec2::new(w, h));
+            rail_width(frame_rect(band, 0, n, px), px)
+        };
+        assert_eq!(of(1440.0, 523.0, 4, 0.5), 2.0);
+        for (band, views) in framed_bands() {
+            for px in [1.0_f32, 0.5] {
+                let w = of(band.width(), band.height(), views.order().len(), px);
+                assert!(w >= 2.0 * px && w <= 3.0 + px, "{w} points at {px}");
+            }
+        }
+    }
+
+    /// **Render the band to files, so a person can look at it.** Not a test of
+    /// anything: an eye. Framed and open, on a dark page and a pale one, into
+    /// `.scratch/shots/` at the top of the checkout.
+    ///
+    ///     cargo test -p tangent-ui --lib theory_panel::tests::draw_it \
+    ///       -- --ignored --nocapture
+    #[test]
+    #[ignore = "writes a picture for a person to look at"]
+    fn draw_it() {
+        use crate::face::fit;
+        let notes: HashSet<u8> = [48, 55, 60, 64, 67].into_iter().collect();
+        for (name, dark, framed) in
+            [("Hydra", true, true), ("Hydra", true, false), ("Sandstone", false, true), ("Sandstone", false, false)]
+        {
+            let mut s = Settings::default();
+            crate::theme::factory()
+                .into_iter()
+                .find(|t| t.name == name)
+                .expect("a factory theme")
+                .apply(&mut s);
+            s.dark_mode = dark;
+            s.theory_frames = framed;
+            let ctx = fit::a_ctx(fonts::FontChoice::default());
+            let band = Rect::from_min_size(Pos2::ZERO, Vec2::new(1440.0, 523.0));
+            let window = band.size() + Vec2::new(0.0, crate::shell::CHROME_BAR_H);
+            let p = crate::recorder_panel::palette(&s);
+            let look = crate::face::FaceStyle::new(p.bg, p.lcd, p.lcd_face);
+            let (w, h, rgba) = fit::shoot(&ctx, window, "", &look.s, &mut |ui| {
+                let painter = ui.painter().with_clip_rect(band);
+                painter.rect_filled(band, 0.0, crate::piano::themed_bg(&s));
+                draw(&painter, band, &Views::all(), c_major(), &notes, None, &s);
+            });
+            let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../.scratch/shots");
+            std::fs::create_dir_all(&dir).expect("a folder for the pictures");
+            let out = dir.join(format!(
+                "theory-{name}-{}-{}.png",
+                if dark { "dark" } else { "light" },
+                if framed { "framed" } else { "open" }
+            ));
+            fit::write_png(&out, &rgba, w, h);
+            println!("wrote {}", out.display());
         }
     }
 }

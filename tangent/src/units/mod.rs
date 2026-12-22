@@ -10,7 +10,11 @@
 //! collide in this file.
 
 pub mod amp;
+/// The amp's factory presets, as data; `crate::factory` writes them out.
+#[cfg(feature = "recorder")]
+pub mod amp_presets;
 pub mod bitcrush;
+pub(crate) mod cab;
 /// Wraps DSP that lives in the recorder-gated `effects` module, so the
 /// Minimal build — which has no effects chain to borrow from — skips it.
 #[cfg(feature = "recorder")]
@@ -24,6 +28,7 @@ pub mod drive;
 #[cfg(feature = "recorder")]
 pub mod echo;
 pub mod eq;
+pub(crate) mod halfband;
 pub mod hwinsert;
 pub mod imager;
 /// Wraps DSP that lives in the recorder-gated `effects` module, so the
@@ -31,7 +36,11 @@ pub mod imager;
 #[cfg(feature = "recorder")]
 pub mod plate;
 pub mod sampler;
+pub(crate) mod spring;
 pub mod sweep;
 pub mod tape;
 pub mod trem;
+pub(crate) mod valve;
 pub mod wah;
+/// Not an insert: the pitch wheel the three built-in instruments share.
+pub mod wheel;

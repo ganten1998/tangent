@@ -116,8 +116,8 @@ pub const SECTIONS: [(&str, &[u32]); 4] = [
 ];
 
 /// The air between two sections when the window can afford it, and the
-/// first thing given up when it cannot: the amp's own figure for the air
-/// between its groups.
+/// first thing given up when it cannot: the figure the amp kept between the
+/// groups of its rows, before it had a panel to draw instead of them.
 const GROUP_AIR: f32 = 6.0;
 
 /// Where tape start and stop is set, as the pointer's second line says it:
@@ -284,7 +284,7 @@ fn caption_height(ui: &egui::Ui) -> f32 {
 }
 
 /// How tall one line of `family` at `size` lays out on this `Ui`'s fonts:
-/// the `faces_amp::amp_floor_cost` idiom, measured and never typed, because
+/// measured and never typed, because
 /// a nine-point line is ten points on one face the app ships and twelve on
 /// another.
 fn line(ui: &egui::Ui, size: f32, family: egui::FontFamily) -> f32 {
@@ -432,6 +432,7 @@ mod tests {
             preset_rows: vec![crate::ports::PresetRow {
                 name: "a saved sound".to_owned(),
                 path: "/p/a.tanfx".to_owned(),
+                ..Default::default()
             }],
             ..Default::default()
         }
@@ -1251,10 +1252,9 @@ mod tests {
             squeezed >= 4.0 * caption_h + ID_CEILING as f32 * face::ROW_H + pointer_h,
             "the squeezed panel is {squeezed:.1} points, which cannot hold four captions, {ID_CEILING} rows and the pointer"
         );
-        assert!(
-            include_str!("faces_amp.rs").contains(&format!("const GROUP_AIR: f32 = {GROUP_AIR:?};")),
-            "the tape's air between its sections is {GROUP_AIR} points, not the amp's own figure for its groups"
-        );
+        // The figure itself, so a tape with less air at any window, which
+        // still gives up "all" of it, does not pass.
+        assert_eq!(GROUP_AIR, 6.0, "the tape's air between its sections moved");
     }
 
     /// **The transport points at tape start and stop, and holds no copy of

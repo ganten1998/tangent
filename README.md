@@ -58,8 +58,7 @@ FreeBSD 15 on amd64.
   take that loses its video still keeps its audio and MIDI. macOS encodes
   natively; the Windows and Linux downloads carry their own encoder.
 - Audio Setup picks the system and the device: Core Audio on macOS, WASAPI
-  or ASIO on Windows, ALSA or JACK on Linux, and OSS (through ALSA's
-  shim) or JACK on FreeBSD.
+  or ASIO on Windows, ALSA or JACK on Linux, and OSS or JACK on FreeBSD.
 
 ### Arrange
 
@@ -121,9 +120,14 @@ FreeBSD 15 on amd64.
   Tangent Analog (an analog-style synth with an arpeggiator), Tangent Sampler,
   and Tangent Drums.
 - **Effects:** EQ, Comp, Tape, Imager, Plate, Echo, Chorus, Trem, Wah,
-  Drive, Amp (a tube amp with seven pedal slots), IR (convolution, with a
+  Drive, Amp (a tube amp with a spring, a cabinet, a microphone and seven
+  pedal slots), IR (convolution, with a
   wizard that captures impulse responses from your own gear), Denoise (a
   noise reducer that learns the noise you play it) and Bitcrush.
+- **Tangent Melody** hears the notes in a vocal take and opens them in a
+  window: drag a note to another pitch or another beat, cut it, join it, or
+  tune the whole track with three dials and a key. It changes nothing in the
+  recording.
 - **Tangent Insert** puts outboard gear in an insert slot: pick the outputs
   it sends on and the inputs it returns on, press PING to measure the round
   trip, and the rest of the session stays in time with it.
@@ -131,7 +135,7 @@ FreeBSD 15 on amd64.
 
 ### See what you play
 
-![Tangent naming a C major 13, with the circle of fifths, a Tonnetz and the harmonic triangles above it](docs/img/screenshot-theory.png)
+![Tangent naming a C major 9, with the circle of fifths, a Tonnetz and the harmonic triangles above it](docs/img/screenshot-theory.png)
 
 - **Chord naming** as you play: 95 chord patterns against all 12 roots, from
   triads to altered dominants, slash chords and rootless voicings, plus 28
@@ -142,15 +146,17 @@ FreeBSD 15 on amd64.
   The staff reads in six clefs or as a grand staff, in all fifteen key
   signatures.
 - **A guitar neck** under the piano that places what you hold where a
-  guitarist would play it, in seven tunings with a capo. With Keytoggle on
+  guitarist would play it, in twelve tunings (basses and seven- and
+  eight-string guitars among them) with a capo. With Keytoggle on
   you can click the neck to build a shape and read its chord.
 - **Teach it your names.** *Teach Chord Name...* pins your name to a voicing;
   *Correct Chord Name...* shifts how it reads similar voicings.
 
 ### Everything else
 
-- **Thirty-two themes** (`T` cycles them), each with its own palette of
-  track colours, and three bundled typefaces (`F` cycles them).
+- **Thirty-two themes** (`T` cycles them), half of them drawn from nature,
+  each with its own palette of track colours, and three bundled typefaces
+  (`F` cycles them).
 - **Stream to OBS**, the menu's name for a sender that streams the master
   over UDP to a receiver at an address you choose (this machine unless you
   change it).

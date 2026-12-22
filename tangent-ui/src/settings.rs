@@ -1304,6 +1304,11 @@ pub struct Settings {
     /// Anybody who wants it to hold still turns it off, and it stays off —
     /// which is the direction that survives being wrong.
     pub theory_follow_midi: bool,
+    /// Each element of the theory band in a moulded frame of its own. **On for
+    /// everybody**, a file from before there were frames included; off is the
+    /// open view, a hairline between two elements and nothing round them. See
+    /// `theory_panel`'s header.
+    pub theory_frames: bool,
     /// The camera preview, as a PANE OF THE WINDOW beside the theory band.
     ///
     /// **This is where the camera lives now, and it is why the video is just
@@ -1886,6 +1891,39 @@ pub struct Settings {
     /// The MIDI editor FLOATS over the lanes instead of filling the view.
     /// Off by default — the owner wants the whole area below the band.
     pub midi_editor_floating: bool,
+    /// **The MIDI editor opens in a window of its own** rather than over the
+    /// canvas: the WIN chip on its strip. The drumpad's choice
+    /// ([`Self::drumpad_window`]) on the same terms: per machine, in no
+    /// document and no undo moment, off by default, and the canvas wherever
+    /// a window is not allowed. [`Self::midi_editor_floating`] is what the
+    /// editor does while it is IN the canvas, and neither touches the other.
+    pub midi_editor_window: bool,
+    /// Where that window stood last, its outer top-left in monitor points,
+    /// and the size the hand gave it, in points. Absent until it has been
+    /// placed and until it has been resized; clamped onto a screen at the
+    /// next opening, not here.
+    pub midi_editor_window_x: Option<i64>,
+    pub midi_editor_window_y: Option<i64>,
+    pub midi_editor_window_w: Option<i64>,
+    pub midi_editor_window_h: Option<i64>,
+    /// Where the Melody window stood last and the size the hand gave it, on
+    /// the MIDI editor's terms. There is no switch beside them: it is a
+    /// window wherever one is allowed.
+    pub melody_window_x: Option<i64>,
+    pub melody_window_y: Option<i64>,
+    pub melody_window_w: Option<i64>,
+    pub melody_window_h: Option<i64>,
+    /// How this machine likes that window: each track in a lane of its own,
+    /// the magnet, the grid notes are moved on, its light or dark face, and
+    /// the seconds last left across it (0 before anybody has). None of it is
+    /// the song's: the grid TIME moves notes to is a track's, in the document.
+    pub melody_stacked: bool,
+    pub melody_snap: bool,
+    pub melody_grid_exp: i64,
+    pub melody_triplet: bool,
+    pub melody_swing_pct: f64,
+    pub melody_dark: bool,
+    pub melody_across_s: f64,
     /// The MIDI editor's own magnet, grid size and grid shape. Separate
     /// from the arrangement's on purpose: note grids run finer than clip
     /// grids, and toggling one surface must not surprise the other.
@@ -2307,7 +2345,7 @@ impl Default for Settings {
             interval_text_color: Rgb::new(0xE8, 0xDC, 0xC0),
             fx_knob_color: Rgb::new(0x6C, 0x9B, 0xD2),
             master_knob_color: Rgb::new(0xE8, 0x3A, 0x4E),
-            varispeed_color: Rgb::new(0xE8, 0xDC, 0xC0),
+            varispeed_color: STOCK_DIAL,
             velocity_loud_color: Rgb::new(0xff, 0x8d, 0x89),
             velocity_quiet_color: Rgb::new(0x40, 0xbd, 0x51),
             meter_bg_color: Rgb::new(0x0B, 0x0E, 0x0A),
@@ -2319,8 +2357,9 @@ impl Default for Settings {
             // **The struct's own answer, which is the DEFAULT theme's** —
             // every colour role above is that theme's, and a name that did
             // not match them would be a desk labelled one thing and painted
-            // another. What SHIPS is Centennial, and it is applied in
-            // [`Settings::first_launch`] where the roles move with the name.
+            // another. A theme that SHIPS other than this one would be
+            // applied in [`Settings::first_launch`], where the roles move
+            // with the name.
             theme_name: "Default".to_owned(),
             routes: crate::routing::Routes::default(),
             insert_keys: crate::routing::KeyEdges::default(),
@@ -2378,6 +2417,7 @@ impl Default for Settings {
                 .to_owned(),
             theory_order: String::new(),
             theory_follow_midi: true,
+            theory_frames: true,
             staff_set: "grand".to_owned(),
             staff_note_names: true,
             staff_key: 0,
@@ -2495,6 +2535,23 @@ impl Default for Settings {
             // Three octaves of keys, the editor's long-standing default.
             midi_keys_visible: 36,
             midi_editor_floating: false,
+            midi_editor_window: false,
+            midi_editor_window_x: None,
+            midi_editor_window_y: None,
+            midi_editor_window_w: None,
+            midi_editor_window_h: None,
+            melody_window_x: None,
+            melody_window_y: None,
+            melody_window_w: None,
+            melody_window_h: None,
+            melody_stacked: false,
+            melody_snap: true,
+            // A sixteenth: a note is moved by less than a clip is.
+            melody_grid_exp: -4,
+            melody_triplet: false,
+            melody_swing_pct: 0.0,
+            melody_dark: true,
+            melody_across_s: 0.0,
             midi_snap: true,
             // 1/4, matching the arrange grid's own default.
             // **-3, and it is the same grid it always was.** The ladder in
@@ -2748,6 +2805,18 @@ impl ResetScope {
             }
         }
     }
+}
+
+/// The pitch dial as it ships: the app's own cream.
+const STOCK_DIAL: Rgb = Rgb { r: 0xE8, g: 0xDC, b: 0xC0 };
+
+/// The pitch dial of the theme called `name`, one that ships or one that used
+/// to, or the stock one where there is no such theme: what a settings file that
+/// does not name the dial's colour means.
+fn theme_dial(name: &str) -> Rgb {
+    let named = |all: Vec<crate::theme::Theme>| all.into_iter().find(|t| t.name == name);
+    let theme = named(crate::theme::factory()).or_else(|| named(crate::theme::retired()));
+    theme.and_then(|t| t.varispeed).unwrap_or(STOCK_DIAL)
 }
 
 impl Settings {
@@ -3196,7 +3265,6 @@ impl Settings {
         take_color(&mut map, "interval_text_color", &mut s.interval_text_color);
         take_color(&mut map, "fx_knob_color", &mut s.fx_knob_color);
         take_color(&mut map, "master_knob_color", &mut s.master_knob_color);
-        take_color(&mut map, "varispeed_color", &mut s.varispeed_color);
         take_color(&mut map, "velocity_loud_color", &mut s.velocity_loud_color);
         take_color(&mut map, "velocity_quiet_color", &mut s.velocity_quiet_color);
         take_color(&mut map, "meter_bg_color", &mut s.meter_bg_color);
@@ -3227,6 +3295,10 @@ impl Settings {
                 s.theme_name = t.to_owned();
             }
         }
+        // Behind the theme's name, because a file that says nothing about the
+        // dial means the dial that theme has: see where it is written.
+        s.varispeed_color = theme_dial(&s.theme_name);
+        take_color(&mut map, "varispeed_color", &mut s.varispeed_color);
 
         if let Some(n) = map.shift_remove("monitor_width").and_then(|v| v.as_i64()) {
             // A stored width outside anything a display has is a file to
@@ -3358,6 +3430,7 @@ impl Settings {
             }
         }
         take_bool(&mut map, "theory_follow_midi", &mut s.theory_follow_midi);
+        take_bool(&mut map, "theory_frames", &mut s.theory_frames);
         if let Some(Value::Array(v)) = map.shift_remove("plugin_paths") {
             s.plugin_paths = v
                 .into_iter()
@@ -4012,15 +4085,38 @@ impl Settings {
             s.drumpad_page = (v as u8).min(crate::recorder::DRUM_PAGES as u8 - 1);
         }
         take_bool(&mut map, "drumpad_window", &mut s.drumpad_window);
+        take_bool(&mut map, "midi_editor_window", &mut s.midi_editor_window);
         // Optional, like the main window's place: absent until placed, and
         // a negative coordinate is a display to the left, not an error.
         for (key, dst) in [
             ("drumpad_window_x", &mut s.drumpad_window_x),
             ("drumpad_window_y", &mut s.drumpad_window_y),
+            ("midi_editor_window_x", &mut s.midi_editor_window_x),
+            ("midi_editor_window_y", &mut s.midi_editor_window_y),
+            ("midi_editor_window_w", &mut s.midi_editor_window_w),
+            ("midi_editor_window_h", &mut s.midi_editor_window_h),
+            ("melody_window_x", &mut s.melody_window_x),
+            ("melody_window_y", &mut s.melody_window_y),
+            ("melody_window_w", &mut s.melody_window_w),
+            ("melody_window_h", &mut s.melody_window_h),
         ] {
             if let Some(n) = map.shift_remove(key).and_then(|v| v.as_i64()) {
                 *dst = Some(n);
             }
+        }
+        take_bool(&mut map, "melody_stacked", &mut s.melody_stacked);
+        take_bool(&mut map, "melody_snap", &mut s.melody_snap);
+        take_bool(&mut map, "melody_triplet", &mut s.melody_triplet);
+        take_bool(&mut map, "melody_dark", &mut s.melody_dark);
+        if let Some(n) = map.shift_remove("melody_grid_exp").and_then(|v| v.as_i64()) {
+            s.melody_grid_exp = n.clamp(-7, 3);
+        }
+        if let Some(f) = map.shift_remove("melody_swing_pct").and_then(|v| v.as_f64()) {
+            // Straight, or an off-beat somewhere in its pair.
+            s.melody_swing_pct = if f <= 0.0 { 0.0 } else { (f.clamp(50.0, 95.0) * 10.0).round() / 10.0 };
+        }
+        if let Some(f) = map.shift_remove("melody_across_s").and_then(|v| v.as_f64()) {
+            s.melody_across_s = if f <= 0.0 { 0.0 } else { f.clamp(0.25, 600.0) };
         }
         if let Some(Value::String(v)) = map.shift_remove("media_default_dir") {
             s.media_default_dir = v;
@@ -5123,6 +5219,12 @@ impl Settings {
             "theory_follow_midi".into(),
             Value::Bool(self.theory_follow_midi),
         );
+        // **Written only once it is off**, like `drumpad_window` only once it is
+        // on: whoever has not touched it writes the file they always wrote,
+        // byte for byte, and has the frames for having said nothing.
+        if !self.theory_frames {
+            map.insert("theory_frames".into(), Value::Bool(false));
+        }
         map.insert("staff_set".into(), Value::String(self.staff_set.clone()));
         // Absent rather than null when there is none, the same rule the custom
         // tuning follows, so an older build never meets a key it cannot read.
@@ -5454,12 +5556,48 @@ impl Settings {
         if self.drumpad_window {
             map.insert("drumpad_window".into(), Value::Bool(true));
         }
+        if self.midi_editor_window {
+            map.insert("midi_editor_window".into(), Value::Bool(true));
+        }
         for (key, v) in [
             ("drumpad_window_x", self.drumpad_window_x),
             ("drumpad_window_y", self.drumpad_window_y),
+            ("midi_editor_window_x", self.midi_editor_window_x),
+            ("midi_editor_window_y", self.midi_editor_window_y),
+            ("midi_editor_window_w", self.midi_editor_window_w),
+            ("midi_editor_window_h", self.midi_editor_window_h),
+            ("melody_window_x", self.melody_window_x),
+            ("melody_window_y", self.melody_window_y),
+            ("melody_window_w", self.melody_window_w),
+            ("melody_window_h", self.melody_window_h),
         ] {
             if let Some(n) = v {
                 map.insert(key.into(), Value::Number(n.into()));
+            }
+        }
+        // How the Melody window was left, each written only where it is not
+        // what a new machine starts with: a machine that never opened one
+        // writes the file it always wrote.
+        let fresh = Settings::default();
+        for (key, now, was) in [
+            ("melody_stacked", self.melody_stacked, fresh.melody_stacked),
+            ("melody_snap", self.melody_snap, fresh.melody_snap),
+            ("melody_triplet", self.melody_triplet, fresh.melody_triplet),
+            ("melody_dark", self.melody_dark, fresh.melody_dark),
+        ] {
+            if now != was {
+                map.insert(key.into(), Value::Bool(now));
+            }
+        }
+        if self.melody_grid_exp != fresh.melody_grid_exp {
+            map.insert("melody_grid_exp".into(), Value::from(self.melody_grid_exp));
+        }
+        for (key, now, places) in [
+            ("melody_swing_pct", self.melody_swing_pct, 10.0),
+            ("melody_across_s", self.melody_across_s, 1000.0),
+        ] {
+            if now > 0.0 {
+                map.insert(key.into(), Value::from((now * places).round() / places));
             }
         }
         map.insert("me_dark".into(), Value::Bool(self.me_dark));
@@ -5832,6 +5970,15 @@ impl Settings {
         if !self.background_meters {
             map.insert("background_meters".into(), Value::Bool(false));
         }
+        // **The pitch dial's colour**, at the END like every additive key. It
+        // was read from the day it existed and never written, so a skin lost
+        // its dial at every launch. Written only when it is not the theme's
+        // own, which is what a file without it is read as: the files those
+        // builds left behind come right by themselves, and every file nobody
+        // has recoloured keeps its exact bytes.
+        if self.varispeed_color != theme_dial(&self.theme_name) {
+            map.insert("varispeed_color".into(), Value::String(self.varispeed_color.to_hex()));
+        }
         for (k, v) in &self.extra {
             map.insert(k.clone(), v.clone());
         }
@@ -6088,6 +6235,7 @@ impl Settings {
         self.palette_auto = fresh.palette_auto;
         self.arr_dark = fresh.arr_dark;
         self.me_dark = fresh.me_dark;
+        self.melody_dark = fresh.melody_dark;
         self.fretboard_wood = fresh.fretboard_wood.clone();
         // Each row's paint, as the fresh desk paints the row in its place.
         for (n, row) in self.rows.iter_mut().enumerate() {
@@ -6155,6 +6303,19 @@ impl Settings {
         self.drumpad_window = fresh.drumpad_window;
         self.drumpad_window_x = fresh.drumpad_window_x;
         self.drumpad_window_y = fresh.drumpad_window_y;
+        // And the MIDI editor's, the same question.
+        self.midi_editor_window = fresh.midi_editor_window;
+        self.midi_editor_window_x = fresh.midi_editor_window_x;
+        self.midi_editor_window_y = fresh.midi_editor_window_y;
+        self.midi_editor_window_w = fresh.midi_editor_window_w;
+        self.midi_editor_window_h = fresh.midi_editor_window_h;
+        // And Melody's, with what it was left showing.
+        self.melody_window_x = fresh.melody_window_x;
+        self.melody_window_y = fresh.melody_window_y;
+        self.melody_window_w = fresh.melody_window_w;
+        self.melody_window_h = fresh.melody_window_h;
+        self.melody_stacked = fresh.melody_stacked;
+        self.melody_across_s = fresh.melody_across_s;
     }
 
     /// How the teaching surfaces and the editors are SET UP — the tuning, the
@@ -6177,6 +6338,7 @@ impl Settings {
         self.fretboard_capo = fresh.fretboard_capo;
         self.capo_style = fresh.capo_style.clone();
         self.theory_follow_midi = fresh.theory_follow_midi;
+        self.theory_frames = fresh.theory_frames;
         self.staff_set = fresh.staff_set.clone();
         self.staff_note_names = fresh.staff_note_names;
         self.staff_key = fresh.staff_key;
@@ -6194,6 +6356,10 @@ impl Settings {
         self.midi_swing = fresh.midi_swing;
         self.midi_swing_pct = fresh.midi_swing_pct;
         self.midi_triplet = fresh.midi_triplet;
+        self.melody_snap = fresh.melody_snap;
+        self.melody_grid_exp = fresh.melody_grid_exp;
+        self.melody_triplet = fresh.melody_triplet;
+        self.melody_swing_pct = fresh.melody_swing_pct;
         // The quantize window's own knobs, here beside the grids they are
         // the other road to. `midi_quantize_pct` is the strength for both.
         self.midi_quantize_pct = fresh.midi_quantize_pct;
@@ -6362,6 +6528,40 @@ impl Settings {
     pub fn drumpad_window_pos(&self) -> Option<egui::Pos2> {
         match (self.drumpad_window_x, self.drumpad_window_y) {
             (Some(x), Some(y)) => Some(egui::Pos2::new(x as f32, y as f32)),
+            _ => None,
+        }
+    }
+
+    /// Where the MIDI editor's window stood last, on the drumpad's terms.
+    pub fn midi_editor_window_pos(&self) -> Option<egui::Pos2> {
+        match (self.midi_editor_window_x, self.midi_editor_window_y) {
+            (Some(x), Some(y)) => Some(egui::Pos2::new(x as f32, y as f32)),
+            _ => None,
+        }
+    }
+
+    /// The size the hand last gave that window, if both halves are stored.
+    /// Unclamped, like the place: `detached::birth_size` holds it between
+    /// what the editor can be drawn in and what the display can show.
+    pub fn midi_editor_window_size(&self) -> Option<egui::Vec2> {
+        match (self.midi_editor_window_w, self.midi_editor_window_h) {
+            (Some(w), Some(h)) => Some(egui::Vec2::new(w as f32, h as f32)),
+            _ => None,
+        }
+    }
+
+    /// Where the Melody window stood last, on the same terms.
+    pub fn melody_window_pos(&self) -> Option<egui::Pos2> {
+        match (self.melody_window_x, self.melody_window_y) {
+            (Some(x), Some(y)) => Some(egui::Pos2::new(x as f32, y as f32)),
+            _ => None,
+        }
+    }
+
+    /// The size the hand last gave that window, if both halves are stored.
+    pub fn melody_window_size(&self) -> Option<egui::Vec2> {
+        match (self.melody_window_w, self.melody_window_h) {
+            (Some(w), Some(h)) => Some(egui::Vec2::new(w as f32, h as f32)),
             _ => None,
         }
     }
@@ -7994,6 +8194,64 @@ mod tests {
         assert_eq!(json.matches("settings_version").count(), 1, "{json}");
     }
 
+    /// **The theory band's frames are on for everybody and off for whoever
+    /// turned them off.** A file from before there were any has them, saying
+    /// nothing about them writes nothing, and off survives the file and is
+    /// undone by the reset its neighbours are undone by.
+    ///
+    /// Proof it bites: default it to false and the first line fails, leave the
+    /// read out and "off" comes back on, leave it out of the reset and the last
+    /// line fails.
+    #[test]
+    fn the_theory_frames_are_on_unless_somebody_turned_them_off() {
+        assert!(Settings::default().theory_frames && Settings::first_launch().theory_frames);
+        assert!(Settings::from_json(r#"{"theory_follow_midi": true}"#).theory_frames);
+        assert!(!Settings::default().to_json().contains("theory_frames"), "the default writes itself down");
+
+        let off = Settings { theory_frames: false, ..Settings::default() };
+        let mut back = Settings::from_json(&off.to_json());
+        assert!(!back.theory_frames, "the open view did not survive the file");
+        assert!(!back.extra.contains_key("theory_frames"), "the key was read and not claimed");
+        back.reset(ResetScope::Playing);
+        assert!(back.theory_frames, "a reset left the frames off");
+    }
+
+    /// **A theme is still the theme after a restart**, in every one of its
+    /// colours. The pitch dial's was read from the file and never written to it,
+    /// so a skin was right on the day it was picked and had the stock cream
+    /// dial from the next launch on.
+    ///
+    /// A file those builds left behind says which theme it wore and nothing of
+    /// the dial, and gets that theme's own; a dial somebody coloured by hand is
+    /// kept, the stock cream on another theme included.
+    ///
+    /// The themes that used to ship are asked too, being still worn.
+    ///
+    /// Proof it bites, counted over the thirty-two that shipped when it was
+    /// written: leave the write out and 63 of the 96 files come back in another
+    /// dial, read an absent one as the stock cream and 31 do.
+    #[test]
+    fn a_theme_comes_back_from_the_file_in_all_its_colours() {
+        let mut bad = Vec::new();
+        for theme in crate::theme::factory().into_iter().chain(crate::theme::retired()) {
+            let mut s = Settings::default();
+            theme.apply(&mut s);
+            let colours = |s: &Settings| crate::theme::Theme::capture(&theme.name, s);
+            for dial in [s.varispeed_color, Rgb::new(1, 2, 3), Settings::default().varispeed_color] {
+                s.varispeed_color = dial;
+                let back = Settings::from_json(&s.to_json());
+                if colours(&back) != colours(&s) {
+                    bad.push(format!("{}: {:?} came back as {:?}", theme.name, colours(&s), colours(&back)));
+                }
+                assert!(!back.extra.contains_key("varispeed_color"), "the key was read and not claimed");
+            }
+        }
+        assert!(bad.is_empty(), "{} files\n{}", bad.len(), bad[0]);
+        // The default says nothing about it, so a file nobody has recoloured
+        // keeps its exact bytes.
+        assert!(!Settings::default().to_json().contains("varispeed_color"));
+    }
+
     /// **`TANGENT_SETTINGS_PATH` is process-global, and tests are not.**
     ///
     /// Two tests below point it at their own directory and take it away
@@ -8924,13 +9182,13 @@ mod tests {
     #[test]
     fn defaults_match_spec_table() {
         let s = Settings::default();
-        // **Light theory and arrange, dark editor, Centennial**: the owner's
+        // **Light theory and arrange, dark editor, Default**: the owner's
         // rulings. A settings file that names something else still wins,
         // which is what `theme_name` in the round-trip tests is for.
         assert!(!s.dark_mode && !s.arr_dark && s.me_dark);
-        // The struct's own name matches the roles beside it; the SHIPPED
-        // theme is Centennial and is applied in `first_launch`, which is
-        // also what `reset` goes back to.
+        // The struct's own name matches the roles beside it, and the
+        // SHIPPED theme is the same one: `first_launch` is where another
+        // would be applied, and is also what `reset` goes back to.
         assert_eq!(s.theme_name, "Default");
         let fresh = Settings::first_launch();
         assert_eq!(fresh.theme_name, "Default", "a fresh install wears the Default theme");

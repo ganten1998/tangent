@@ -22,8 +22,13 @@
 //! somebody threw away is a shelf nobody trusts. A file the user already has
 //! under the same name — the owner's own folders, for one — is left exactly
 //! as it is, and stamped as accounted for.
+//!
+//! The stamp is a [`Ledger`], and the units' factory presets are handed over
+//! through the same one (`crate::factory`): what they ship is written in the
+//! source rather than in files, and the rule about once each is this rule.
 
-use std::path::Path;
+use std::io::Write;
+use std::path::{Path, PathBuf};
 
 /// A pack: files by the name they ship under.
 pub type Pack = &'static [(&'static str, &'static [u8])];
@@ -62,45 +67,126 @@ pub const KITS: Pack = &[
 pub const STAMP: &str = ".shipped";
 
 /// Put a pack on a shelf, each file once. Answers how many were written.
-///
-/// A name already stamped is skipped without looking at the disk — that is
-/// the "stays deleted" half. A name not yet stamped is written only when
-/// nothing stands under it, and stamped either way. The folder is made on
-/// the way in: it is the app's own, exactly as `panel_start` treats it, and
-/// a fresh install has no other reason to have made it yet.
+/// The rules are [`Ledger`]'s.
 pub fn seed(root: &Path, pack: Pack) -> usize {
-    let stamp = root.join(STAMP);
-    let done = std::fs::read_to_string(&stamp).unwrap_or_default();
-    let mut written = 0;
-    let mut record = String::new();
-    for (name, bytes) in pack {
-        if done.lines().any(|line| line == *name) {
-            continue;
-        }
-        let target = root.join(name);
-        if !target.exists() {
-            if std::fs::create_dir_all(root).is_err() || std::fs::write(&target, bytes).is_err() {
-                // Not stamped: a shelf that could not be written gets another
-                // try next launch rather than a note saying it was done.
-                continue;
+    let mut ledger = Ledger::of(root, Vec::new());
+    pack.iter().filter(|(name, bytes)| ledger.owes(name) && ledger.hand(name, bytes)).count()
+}
+
+/// **What one folder has been handed, by file name**: the [`STAMP`] beside
+/// the files, read, and the one way anything is written into the folder and
+/// noted there.
+///
+/// A name in it is never handed over again, whatever has become of the file:
+/// that is the "stays deleted" half. A name not in it is written only when
+/// nothing stands under it, and noted either way. A file that could not be
+/// written is not noted, so a folder that was full or locked gets another
+/// try next time rather than a line saying it was done.
+pub struct Ledger {
+    root: PathBuf,
+    done: Vec<String>,
+    /// Names the folder had been given before it kept a stamp, to be written
+    /// down with the first new one.
+    unsaid: Vec<String>,
+    /// The stamp, open to be added to, once something has been due.
+    stamp: Option<std::fs::File>,
+    /// The stamp is there and cannot be read or added to. What it says is
+    /// not known, so nothing is owed: a preset less is a smaller fault than
+    /// one that was thrown away coming back.
+    shut: bool,
+}
+
+impl Ledger {
+    /// The ledger of `root`. `before` is what a folder with NO stamp is taken
+    /// to have been given already, for a folder an older build filled by
+    /// another rule; a folder that is not there has been given nothing.
+    pub fn of(root: &Path, before: Vec<String>) -> Self {
+        let mut ledger =
+            Ledger { root: root.to_owned(), done: Vec::new(), unsaid: Vec::new(), stamp: None, shut: false };
+        match std::fs::read(root.join(STAMP)) {
+            Ok(text) => ledger.done = String::from_utf8_lossy(&text).lines().map(str::to_owned).collect(),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                if root.is_dir() {
+                    ledger.done.clone_from(&before);
+                    ledger.unsaid = before;
+                }
             }
-            written += 1;
+            Err(_) => ledger.shut = true,
         }
-        record.push_str(name);
-        record.push('\n');
+        ledger
     }
-    if !record.is_empty() {
-        use std::io::Write;
-        if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(&stamp) {
-            let _ = f.write_all(record.as_bytes());
+
+    /// Whether `name` has never been handed over here.
+    pub fn owes(&self, name: &str) -> bool {
+        !self.shut && !self.done.iter().any(|d| d == name)
+    }
+
+    /// Hand `name` over: write it if nothing stands under it, and note it.
+    /// Answers whether it was written.
+    ///
+    /// The folder is made on the way: it is the app's own, exactly as
+    /// `panel_start` treats it, and a fresh install has no other reason to
+    /// have made it yet. The file is written beside and renamed, so a disk
+    /// that fills half way leaves nothing under the name that the next try
+    /// would take for the user's.
+    pub fn hand(&mut self, name: &str, bytes: &[u8]) -> bool {
+        if !self.open() {
+            return false;
+        }
+        let target = self.root.join(name);
+        // Not `exists`, which follows a link: a link of the user's to a disk
+        // that is not mounted is still theirs.
+        if target.symlink_metadata().is_ok() {
+            self.note(name);
+            return false;
+        }
+        let part = self.root.join(format!(".{name}.part"));
+        if std::fs::write(&part, bytes).and_then(|()| std::fs::rename(&part, &target)).is_err() {
+            let _ = std::fs::remove_file(&part);
+            return false;
+        }
+        self.note(name);
+        true
+    }
+
+    /// Write `name` down as accounted for, and nothing else.
+    pub fn note(&mut self, name: &str) {
+        if self.open() {
+            if let Some(stamp) = self.stamp.as_mut() {
+                let _ = writeln!(stamp, "{name}");
+            }
+            self.done.push(name.to_owned());
         }
     }
-    written
+
+    /// **The stamp is opened before anything is written into the folder**, so
+    /// a folder that cannot be noted in is given nothing it would be given
+    /// again; and it is there from the first file on, so a folder filled only
+    /// half way is not taken for one from before stamps.
+    fn open(&mut self) -> bool {
+        if self.shut {
+            return false;
+        }
+        if self.stamp.is_none() {
+            let opened = std::fs::create_dir_all(&self.root).and_then(|()| {
+                std::fs::OpenOptions::new().create(true).append(true).open(self.root.join(STAMP))
+            });
+            let Ok(mut stamp) = opened else {
+                self.shut = true;
+                return false;
+            };
+            for name in self.unsaid.drain(..) {
+                let _ = writeln!(stamp, "{name}");
+            }
+            self.stamp = Some(stamp);
+        }
+        true
+    }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{seed, IRS, KITS, STAMP};
+    use super::{seed, Ledger, IRS, KITS, STAMP};
 
     fn shelf(tag: &str) -> std::path::PathBuf {
         let root = std::env::temp_dir().join(format!(
@@ -193,6 +279,31 @@ mod tests {
                 .any(|l| l == IRS[1].0),
             "the user's file was not stamped as accounted for"
         );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// **A folder whose first filling was cut off is not taken for one from
+    /// before stamps.** The stamp is there before the first file is, so the
+    /// names an old folder would be credited with are still owed to it; and
+    /// an old folder, which has files and no stamp, is credited with them.
+    ///
+    /// Seen to fail with the stamp opened after the file is written: "the
+    /// folder was made and left without its stamp".
+    #[test]
+    fn a_first_filling_cut_off_is_finished_and_not_taken_for_an_old_folder() {
+        let root = shelf("cut-off");
+        let _ = std::fs::remove_dir_all(&root);
+        let before = || vec!["Old.txt".to_owned()];
+        let mut ledger = Ledger::of(&root, before());
+        assert!(ledger.owes("Old.txt"), "a folder that is not there has been given nothing");
+        // A name inside a folder that does not exist cannot be written, which
+        // is the disk filling up on the first file.
+        assert!(!ledger.hand("nowhere/First.txt", b"1"));
+        drop(ledger);
+        assert!(root.join(STAMP).is_file(), "the folder was made and left without its stamp");
+        assert!(Ledger::of(&root, before()).owes("Old.txt"), "a cut-off folder was taken for an old one");
+        std::fs::remove_file(root.join(STAMP)).expect("the stamp goes");
+        assert!(!Ledger::of(&root, before()).owes("Old.txt"), "an old folder was not credited with its files");
         let _ = std::fs::remove_dir_all(&root);
     }
 }
