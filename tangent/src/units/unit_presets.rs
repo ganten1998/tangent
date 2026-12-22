@@ -29,8 +29,7 @@ pub enum Place {
 }
 
 impl Place {
-    /// The word its line has to say, and the group it stands in once a person
-    /// has so many presets of their own that the menu is grouped.
+    /// The word its line has to say.
     pub const fn word(self) -> &'static str {
         match self {
             Place::Track => "track",
@@ -38,7 +37,17 @@ impl Place {
             Place::Send => "send",
         }
     }
+
+    /// The group it stands in, one of [`CATEGORIES`], once a person has so
+    /// many presets of their own that the menu is grouped.
+    pub const fn category(self) -> &'static str {
+        CATEGORIES[self as usize]
+    }
 }
+
+/// The categories of every one of these plugins, in the menu's order: where
+/// the preset goes, which is the first thing to know about it.
+pub const CATEGORIES: [&str; 3] = ["On a track", "On a mix", "On a send"];
 
 /// One shipped preset.
 pub struct UnitPreset {
@@ -83,6 +92,7 @@ impl Shelf {
             .map(|p| Sound {
                 unit: self.path.to_owned(),
                 name: p.name,
+                category: p.place.category(),
                 about: p.about,
                 values: self.values(p).into_iter().map(|(s, v)| (s.to_owned(), f64::from(v))).collect(),
                 state: Vec::new(),

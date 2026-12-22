@@ -538,7 +538,8 @@ fn read_out(path: &str, presets: &[Tried], common: Take, wavs: Option<&std::path
     }
 }
 
-/// The bench. See the top of this file.
+/// The bench. See the top of this file. The laws below read the same file,
+/// so a candidate that has a name in a shelf can be held to them as well.
 #[test]
 #[ignore = "a tool: it reads UNIT_PRESETS and prints, and holds nothing"]
 fn voice_the_candidates() {
@@ -603,7 +604,7 @@ fn all_on(law: &Law, take: impl Fn(usize) -> Take + Sync, tail: f32) -> Vec<(Vec
             .iter()
             .enumerate()
             .map(|(i, p)| {
-                let values: Vec<f32> = law.shelf.values(p).into_iter().map(|(_, v)| v).collect();
+                let values = law.values(p.name);
                 let dry = take(i).dry();
                 scope.spawn(move || {
                     let heard = hear(law.shelf.path, &values, dry, tail);
@@ -616,6 +617,25 @@ fn all_on(law: &Law, take: impl Fn(usize) -> Take + Sync, tail: f32) -> Vec<(Vec
 }
 
 impl Law {
+    /// Every knob of the preset called `name`, in the plugin's order: the
+    /// shelf's, or, while a set is being voiced, what the file `UNIT_PRESETS`
+    /// names has under that name. So a value that is being tried is held to
+    /// the whole of the law, and to what its line promises, without a build.
+    pub fn values(&self, name: &str) -> Vec<f32> {
+        static TRIED: OnceLock<Option<serde_json::Value>> = OnceLock::new();
+        let file = TRIED.get_or_init(|| {
+            let text = std::fs::read_to_string(std::env::var("UNIT_PRESETS").ok()?).expect("the file of candidates");
+            Some(serde_json::from_str(&text).expect("JSON"))
+        });
+        let said = file.as_ref().and_then(|f| f["units"][self.shelf.path]["presets"].as_array());
+        if let Some(said) = said.into_iter().flatten().find(|p| p["name"] == name) {
+            return tried(self.shelf.path, said).values;
+        }
+        let preset = self.shelf.presets.iter().find(|p| p.name == name);
+        let preset = preset.unwrap_or_else(|| panic!("{} ships no {name}", self.shelf.path));
+        self.shelf.values(preset).into_iter().map(|(_, v)| v).collect()
+    }
+
     /// **Every preset is spelled in the panel's own words**: the shelf has a
     /// place for every knob there is and for no other; what a preset names is
     /// one of them, once, on the dial and on a position where there are
@@ -734,7 +754,7 @@ impl Law {
                 name: p.name.to_owned(),
                 take: *take,
                 also: Vec::new(),
-                values: self.shelf.values(p).into_iter().map(|(_, v)| v).collect(),
+                values: self.values(p.name),
             })
             .collect();
         read_out(self.shelf.path, &presets, self.common, Some(wavs));
