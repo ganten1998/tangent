@@ -174,6 +174,11 @@ Versions 1.x are the original Python/Qt app; 2.x is the Rust rewrite.
   up (Insert Media, Open, Load Kit) could close the whole program, with
   whatever was not saved. It now waits its turn and is acted on when the
   panel has gone.
+- **The panels under the gear, the cassette and the record button no longer
+  close Tangent in a narrow window.** With the window at its narrowest and
+  the zoom at 150% or more, opening one of them, or zooming in with one open,
+  took the whole program down. They are now as wide as the window when it has
+  less room than they would like.
 - **An import that fails because the disk is full says so.** Bringing in a
   compressed file on a full disk ended in "ExtAudioFileWrite failed (-40)",
   and the file stayed refused after you had made room, until the project was
@@ -369,7 +374,11 @@ Versions 1.x are the original Python/Qt app; 2.x is the Rust rewrite.
   with them; a lit one is brighter, or deeper on the pale skins, by enough to
   tell without the colour, in every skin. The cassette is a cassette, TAP is a
   key in the tempo knob's orange, and in a small window the detail goes and
-  the signs stay.
+  the signs stay. They answer the hand as well: a thin lip lights round the one
+  the pointer is on, and a pressed one goes down into its well and darkens
+  until you let go. Nothing lights where a click would not get to the button,
+  as under a window or a menu, or on TAP while the tempo is held, and a
+  recorded video never shows it.
 - **The theory band's elements are framed.** The circle of fifths, the
   Tonnetz, the harmonic triangles and the sheet music each stand in a frame of
   their own, with clear ground between them, in the skin's own line colour.

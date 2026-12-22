@@ -2484,6 +2484,14 @@ pub fn fit_preview(into: Rect, source_px: Vec2) -> Rect {
     Rect::from_center_size(into.center(), size)
 }
 
+/// **The hand on the transport row**: the button it is on, by what that button
+/// does, and whether the button is down. What [`RecorderView::touch`] carries.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct RowTouch {
+    pub on: Hit,
+    pub down: bool,
+}
+
 // ── what a click means ─────────────────────────────────────────────────────
 
 /// What is under a click. The app turns one of these into a request and
@@ -2808,6 +2816,22 @@ impl Hit {
         matches!(
             self,
             Hit::SetFx(..) | Hit::SetTempo(_) | Hit::SetMaster(_) | Hit::SetVarispeed(_)
+        )
+    }
+
+    /// Whether this is one of the transport row's buttons: the moulded ones,
+    /// which answer a hand ([`RowTouch`]).
+    pub fn is_row_button(self) -> bool {
+        matches!(
+            self,
+            Hit::TapTempo
+                | Hit::Record
+                | Hit::Play
+                | Hit::Stop
+                | Hit::Pause
+                | Hit::Capture
+                | Hit::ProjectMenu
+                | Hit::OpenSetup
         )
     }
 
@@ -3930,6 +3954,41 @@ const ROW_REACH: (f32, f32) = (0.13, 2.5);
 /// The near-black moulding every knob on the panel is made of.
 const MOULDING: Color32 = Color32::from_rgb(0x14, 0x12, 0x12);
 
+/// **The lip of the well a button stands in**, which shows only under a hand:
+/// how far it stands off the band at its foot and at its top. The light is
+/// straight above, so a lip lighter than the band catches it along the foot,
+/// and one darker than a pale band is darkest along the top.
+const LIP: (f32, f32) = (2.6, 1.9);
+
+/// The clear band between a button's outline and its lip, and the lip's own
+/// width, which is the width of the buttons' walls: fractions of the square,
+/// each a whole number of pixels and one at the least.
+const LIP_AT: (f32, f32) = (0.07, 0.055);
+
+/// How far the well stands under the band while its button is down in it: on a
+/// dark band, and on a pale one, whose dark lip has to stand off the well too.
+const WELL: (f32, f32) = (1.7, 1.42);
+
+/// How far a button goes down, as a fraction of its square: whole pixels.
+const SINK: f32 = 0.05;
+
+/// How much darker a pressed face is than its own.
+const DOWN: f32 = 1.25;
+
+/// The same where darker is the way to the button's other state: a lit one
+/// going toward its resting face on a dark band, a resting one toward its lit
+/// face on a pale one. The well and the light say the rest.
+const DOWN_LAMP: f32 = 1.12;
+
+/// How far a button's paint may leave its square while a hand is on it: a
+/// fraction of the square's side, and as many device pixels again for the
+/// floors under the lip and the gap. It is the lip that goes out so far. Where
+/// that is less than [`ROW_REACH`], which is only in a window zoomed far in,
+/// the button's own shadow is still the furthest.
+/// `no_touched_button_paints_past_its_reach` holds it there.
+#[cfg(test)]
+const TOUCHED_REACH: (f32, f32) = (0.165, 2.5);
+
 /// How far the word TAP stands off the key it is printed on, at the least.
 const TAP_INK_FLOOR: f32 = 3.6;
 
@@ -4018,6 +4077,30 @@ fn tap_ink(bg: Color32, held: bool) -> TapInk {
     TapInk { key, collar: toward(TEMPO_CAP, bg, sink), word: toward(word, bg, sink) }
 }
 
+/// The well a pressed button is down in, on this band. See [`WELL`].
+fn well(bg: Color32) -> Color32 {
+    moulded::step(bg, Color32::BLACK, if wants_light_ink(bg) { WELL.0 } else { WELL.1 })
+}
+
+/// The lip on this band, at its foot and at its top. See [`LIP`].
+fn lip(bg: Color32) -> (Color32, Color32) {
+    if wants_light_ink(bg) {
+        (moulded::step(bg, INK_LIGHT, LIP.0), moulded::step(bg, INK_LIGHT, LIP.1))
+    } else {
+        (moulded::step(bg, INK_DARK, LIP.1), moulded::step(bg, INK_DARK, LIP.0))
+    }
+}
+
+/// What the hand is doing to the button being drawn.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Touch {
+    Off,
+    /// Over it: the lip, and the button as it is.
+    Over,
+    /// Holding it down: the lip, and the button down in its well.
+    Down,
+}
+
 /// The row being drawn: one mesh, and the measures every part in it shares.
 /// `d` is the side of the square the layout gives each button.
 struct Row<'a> {
@@ -4029,6 +4112,10 @@ struct Row<'a> {
     /// How far a part's shadow reaches, or its light.
     reach: f32,
     shadow: Color32,
+    /// What the hand is doing to the button being drawn, and whether that
+    /// button is one that lights. Both are [`Row::under_hand`]'s to say.
+    touch: Touch,
+    lamp: bool,
 }
 
 impl<'a> Row<'a> {
@@ -4046,16 +4133,107 @@ impl<'a> Row<'a> {
             // where the two have crossed.
             reach: (d * 0.06).min(1.6).max(px.max(0.9)),
             shadow: moulded::shadow_on(p.bg, 1.45),
+            touch: Touch::Off,
+            lamp: false,
             cast,
         }
+    }
+
+    /// **Button `on` is the next to be drawn, with this hand on the row**: the
+    /// lip and the well round it, where the hand is on it, and where in the
+    /// row it then stands. With the hand elsewhere that is nothing at all, and
+    /// the square it was given.
+    ///
+    /// **Over, only the lip is new.** The button is drawn as it is without a
+    /// hand, so that what the row says about its machines does not change
+    /// under one. Down, the well falls into shade and the button goes into it.
+    fn under_hand(&mut self, on: Hit, r: Rect, hand: Option<RowTouch>) -> Rect {
+        self.lamp = matches!(on, Hit::Record | Hit::Play | Hit::Stop | Hit::Pause | Hit::Capture);
+        self.touch = match hand.filter(|h| h.on == on) {
+            None => Touch::Off,
+            Some(h) if h.down => Touch::Down,
+            Some(_) => Touch::Over,
+        };
+        if self.touch == Touch::Off {
+            return r;
+        }
+        let s = self.outline(on, r);
+        let (gap, w) = (self.pixels(LIP_AT.0), self.pixels(LIP_AT.1));
+        if self.touch == Touch::Down {
+            // To the middle of the lip's inner edge, so no band shows between.
+            let deep = well(self.p.bg);
+            self.cast.flat(&s, gap + self.cast.px() * 0.5, deep, deep);
+        }
+        let (foot, top) = lip(self.p.bg);
+        self.cast.line(&s, gap, w, |n| toward(top, foot, 0.5 + 0.5 * n.y));
+        r.translate(Vec2::new(0.0, self.sink()))
+    }
+
+    /// `f` of the square as a whole number of pixels, one at the least.
+    fn pixels(&self, f: f32) -> f32 {
+        let px = self.cast.px();
+        (self.d * f / px).round().max(1.0) * px
+    }
+
+    /// How far down the button being drawn has gone.
+    fn sink(&self) -> f32 {
+        if self.touch == Touch::Down { self.pixels(SINK) } else { 0.0 }
+    }
+
+    /// The outline of a whole sign, for the lip to follow: one line round both
+    /// bars of a pause, and a circle round the gear's teeth. Its corners open
+    /// out as the lip leaves them, so they are cut finer than the sign's own.
+    fn outline(&self, on: Hit, r: Rect) -> Sil {
+        let (c, d, px) = (r.center(), self.d, self.cast.px());
+        match on {
+            Hit::Record => Sil::circle(c, d * 0.5, px * 0.5),
+            Hit::Play => self.triangle(c, 5),
+            Hit::Stop => Sil::rect(self.sit(c, 0.90, 0.90), d * 0.06, 4),
+            Hit::Pause => {
+                let [a, b] = self.bars(c);
+                Sil::rect(a.union(b), d * 0.08, 4)
+            }
+            Hit::Capture => Sil::rect(self.sit(c, 1.04, 0.74), d * 0.09, 4),
+            Hit::ProjectMenu => self.tabbed(self.sit(c, 1.0, 0.80), 4),
+            Hit::OpenSetup => Sil::circle(self.cog_middle(c), d * 0.53, px * 0.5),
+            _ => Sil::rect(moulded::snap(r, px), 3.0, 4),
+        }
+    }
+
+    /// `m` as the hand has it: held down, its face is darker and its light is
+    /// turned over.
+    fn held(&self, m: Mat, lit: bool) -> Mat {
+        if self.touch != Touch::Down {
+            return m;
+        }
+        let down = Mat::new(self.pressed(m.face, lit), m.wall, 1.45, 1.12);
+        // A lamp stays a lamp while it is held down. Its glow is at the foot of
+        // the cap then, like the rest of its light.
+        if lit && wants_light_ink(self.p.bg) { down.glowing(LIT_TOP).turned() } else { down.turned() }
+    }
+
+    /// A face held down. See [`DOWN`].
+    fn pressed(&self, face: Color32, lit: bool) -> Color32 {
+        if self.lamp && lit == wants_light_ink(self.p.bg) {
+            return moulded::step(face, Color32::BLACK, DOWN_LAMP);
+        }
+        // Half the way to black and no further: with no room left under its
+        // face a part has no slopes, and is a hole.
+        let room = contrast_ratio(face, Color32::BLACK) - 1.0;
+        moulded::step(face, Color32::BLACK, DOWN.min(1.0 + room * 0.5))
     }
 
     fn small(&self) -> bool {
         self.d / self.cast.px() < ROW_SMALL
     }
 
-    /// What the button in colour `c` is made of.
+    /// What the button in colour `c` is made of, as the hand has it.
     fn mat(&self, c: Color32, lit: bool) -> Mat {
+        self.held(self.own_mat(c, lit), lit)
+    }
+
+    /// The same with no hand on it.
+    fn own_mat(&self, c: Color32, lit: bool) -> Mat {
         let bg = self.p.bg;
         let (rest, on) = sign_faces(c, bg);
         if lit {
@@ -4075,7 +4253,18 @@ impl<'a> Row<'a> {
     }
 
     /// The shadow a part stands in, or the light it throws while it is lit.
+    ///
+    /// Down in its well it throws no shadow on the band. There is the shade on
+    /// the wall above it, as deep as the part has gone, and less of its light
+    /// gets out.
     fn seat(&mut self, s: &Sil, light: Option<Color32>) {
+        if self.touch == Touch::Down {
+            if let Some(c) = light {
+                self.cast.soft(s, self.reach, 0.0, c.gamma_multiply(0.30));
+            }
+            self.cast.flat_at(s, -self.sink(), moulded::step(well(self.p.bg), Color32::BLACK, 1.9));
+            return;
+        }
         match light {
             Some(c) => self.cast.soft(s, self.reach * 1.25, 0.0, c.gamma_multiply(0.36)),
             None => self.cast.soft(s, self.reach, self.reach * 0.5, self.shadow),
@@ -4105,21 +4294,26 @@ impl<'a> Row<'a> {
             // wide is two pixels wide on a slant.
             m = m.walled(toward(m.wall, m.face, 0.55));
         }
-        let (c, d) = (r.center(), self.d);
+        let s = self.triangle(r.center(), 2);
+        self.seat(&s, lit.then_some(m.face));
+        self.part(&s, &m);
+    }
+
+    /// The play sign about `c`, its corners cut in `flats`.
+    fn triangle(&self, c: Pos2, flats: usize) -> Sil {
+        let d = self.d;
         // Off the middle to the right, as far as a triangle's weight is off the
         // middle of its box to the left.
         let (left, right, half, round) = (c.x - d * 0.38, c.x + d * 0.54, d * 0.52, d * 0.05);
-        let s = Sil::poly(
+        Sil::poly(
             &[
                 (Pos2::new(left, c.y - half), round),
                 (Pos2::new(right, c.y), round),
                 (Pos2::new(left, c.y + half), round),
             ],
-            2,
+            flats,
             Pos2::new(c.x - d * 0.06, c.y),
-        );
-        self.seat(&s, lit.then_some(m.face));
-        self.part(&s, &m);
+        )
     }
 
     /// **0.90 of the square and not all of it**: a square of the record
@@ -4139,21 +4333,25 @@ impl<'a> Row<'a> {
         if self.small() {
             m = m.walled(toward(m.wall, m.face, 0.55));
         }
-        // The pair is placed as one thing, so the gap is a whole number of
-        // pixels and the bars are one width. Never under two pixels of gap:
-        // the light of the two bars meets in one, and the sign is a tile.
-        let (c, px) = (r.center(), self.cast.px());
-        let bar = self.sit(c, 0.32, 0.92);
-        let gap = (self.d * 0.14 / px).round().max(2.0) * px;
-        let left = ((c.x - bar.width() - gap * 0.5) / px).round() * px;
-        let bars = [left, left + bar.width() + gap]
-            .map(|x| Sil::rect(Rect::from_min_size(Pos2::new(x, bar.top()), bar.size()), self.d * 0.08, 2));
+        let bars = self.bars(r.center()).map(|bar| Sil::rect(bar, self.d * 0.08, 2));
         for s in &bars {
             self.seat(s, lit.then_some(m.face));
         }
         for s in &bars {
             self.part(s, &m);
         }
+    }
+
+    /// The two bars of a pause about `c`.
+    fn bars(&self, c: Pos2) -> [Rect; 2] {
+        // The pair is placed as one thing, so the gap is a whole number of
+        // pixels and the bars are one width. Never under two pixels of gap:
+        // the light of the two bars meets in one, and the sign is a tile.
+        let px = self.cast.px();
+        let bar = self.sit(c, 0.32, 0.92);
+        let gap = (self.d * 0.14 / px).round().max(2.0) * px;
+        let left = ((c.x - bar.width() - gap * 0.5) / px).round() * px;
+        [left, left + bar.width() + gap].map(|x| Rect::from_min_size(Pos2::new(x, bar.top()), bar.size()))
     }
 
     /// **The cassette: dimmed at rest, and LIT while a take is capturing.** It
@@ -4206,10 +4404,28 @@ impl<'a> Row<'a> {
         let front = self.mat(self.p.ink, false);
         let (d, px) = (self.d, self.cast.px());
         let all = self.sit(r.center(), 1.0, 0.80);
+        let s = self.tabbed(all, 2);
+        self.seat(&s, None);
+        if self.small() {
+            self.part(&s, &front);
+            return;
+        }
+        let back = Mat::new(moulded::step(front.face, Color32::BLACK, 1.5), front.wall, 1.45, 1.05);
+        self.part(&s, &if self.touch == Touch::Down { back.turned() } else { back });
+        let leaf = Rect::from_min_max(
+            Pos2::new(all.left(), all.top() + (d * 0.28 / px).round() * px),
+            all.max,
+        );
+        self.part(&Sil::rect(leaf, d * 0.05, 2), &front);
+    }
+
+    /// The folder's outline in `all`, its corners cut in `flats`.
+    fn tabbed(&self, all: Rect, flats: usize) -> Sil {
+        let (d, px) = (self.d, self.cast.px());
         let round = d * 0.05;
         let shoulder = all.top() + (d * 0.14 / px).round().max(1.0) * px;
         let (tab, slope) = (all.left() + d * 0.40, (d * 0.10).max(px));
-        let s = Sil::poly(
+        Sil::poly(
             &[
                 (all.left_top(), round),
                 (Pos2::new(tab, all.top()), round),
@@ -4218,21 +4434,9 @@ impl<'a> Row<'a> {
                 (all.right_bottom(), round),
                 (all.left_bottom(), round),
             ],
-            2,
+            flats,
             Pos2::new(all.left() + d * 0.25, all.center().y),
-        );
-        self.seat(&s, None);
-        if self.small() {
-            self.part(&s, &front);
-            return;
-        }
-        let back = Mat::new(moulded::step(front.face, Color32::BLACK, 1.5), front.wall, 1.45, 1.05);
-        self.part(&s, &back);
-        let leaf = Rect::from_min_max(
-            Pos2::new(all.left(), all.top() + (d * 0.28 / px).round() * px),
-            all.max,
-        );
-        self.part(&Sil::rect(leaf, round, 2), &front);
+        )
     }
 
     /// **The cog: solid, with stubby teeth.** The first cut drew a thin ring
@@ -4243,13 +4447,10 @@ impl<'a> Row<'a> {
     fn cog(&mut self, r: Rect) {
         const TEETH: usize = 8;
         let mut m = self.mat(self.p.ink, false);
-        let (mut c, d, px) = (r.center(), self.d, self.cast.px());
+        let (c, d, px) = (self.cog_middle(r.center()), self.d, self.cast.px());
         if self.small() {
-            // Teeth two pixels wide cannot also carry an outline, and they are
-            // four teeth and four smudges unless the gear is centred ON a
-            // pixel.
+            // Teeth two pixels wide cannot also carry an outline.
             m = m.walled(toward(m.wall, m.face, 0.75));
-            c = Pos2::new(((c.x / px).floor() + 0.5) * px, ((c.y / px).floor() + 0.5) * px);
         }
         let (tip, root) = (d * 0.53, d * 0.40);
         let mut v = [(c, 0.0_f32); TEETH * 4];
@@ -4264,9 +4465,21 @@ impl<'a> Row<'a> {
         let s = Sil::poly(&v, 1, c);
         self.seat(&s, None);
         self.part(&s, &m);
-        // Bored through: the band behind it, in the shade of the wall above.
+        // Bored through: the band behind it, in the shade of the wall above, or
+        // the well it is down in.
         let hole = Sil::circle(c, d * 0.155, px);
-        self.cast.flat(&hole, 0.0, toward(self.p.bg, m.wall, 0.6), self.p.bg);
+        let behind = if self.touch == Touch::Down { well(self.p.bg) } else { self.p.bg };
+        self.cast.flat(&hole, 0.0, toward(behind, m.wall, 0.6), behind);
+    }
+
+    /// Where a gear meant for `c` is centred. A small one is four teeth and
+    /// four smudges unless that is ON a pixel.
+    fn cog_middle(&self, c: Pos2) -> Pos2 {
+        if !self.small() {
+            return c;
+        }
+        let px = self.cast.px();
+        Pos2::new(((c.x / px).floor() + 0.5) * px, ((c.y / px).floor() + 0.5) * px)
     }
 
     /// The TAP key, in a collar of the tempo's own orange so that it and the
@@ -4275,7 +4488,17 @@ impl<'a> Row<'a> {
         let px = self.cast.px();
         let s = Sil::rect(moulded::snap(r, px), 3.0, 2);
         self.seat(&s, None);
-        self.cast.part(&s, &Mat::new(ink.key, ink.collar, 1.45, 1.12), 1.25_f32.max(px), px, 0.0);
+        let m = self.held(Mat::new(ink.key, ink.collar, 1.45, 1.12), false);
+        self.cast.part(&s, &m, 1.25_f32.max(px), px, 0.0);
+    }
+
+    /// The word on it, which stands as far off the key held down as off the key
+    /// at rest.
+    fn tap_word(&self, ink: &TapInk) -> Color32 {
+        if self.touch != Touch::Down {
+            return ink.word;
+        }
+        distinct_surface_at(ink.word, self.pressed(ink.key, false), TAP_INK_FLOOR)
     }
 }
 
@@ -4285,6 +4508,8 @@ impl<'a> Row<'a> {
 /// the transport rolls, record while the arrangement records, stop while there
 /// is something for it to stop, the cassette while a take runs. One row says
 /// which of its machines is live, in one grammar.
+///
+/// A hand on one of them is [`Row::under_hand`]'s, and changes that one only.
 fn draw_row(painter: &Painter, l: &Layout, view: &RecorderView<'_>, p: &Palette) {
     // The side of the row's square, from whichever button is seated: an export
     // seats only two of them.
@@ -4297,45 +4522,56 @@ fn draw_row(painter: &Painter, l: &Layout, view: &RecorderView<'_>, p: &Palette)
     // until then read as a press that had not registered. The Pause lit with
     // it is the one that takes it back.
     let playing = view.playing || view.play_pending;
+    let hand = view.touch;
     let mut row = Row::new(Cast::new(painter), p, d);
     if l.record.is_positive() {
-        row.record(l.record, view.arr_recording);
+        let at = row.under_hand(Hit::Record, l.record, hand);
+        row.record(at, view.arr_recording);
     }
     if l.play.is_positive() {
-        row.play(l.play, playing);
+        let at = row.under_hand(Hit::Play, l.play, hand);
+        row.play(at, playing);
     }
     if l.stop.is_positive() {
         // Lit while there is something for it to stop - the transport or the
         // arrangement record. Not the take: the cassette ends that.
-        row.stop(l.stop, view.playing || view.arr_recording);
+        let at = row.under_hand(Hit::Stop, l.stop, hand);
+        row.stop(at, view.playing || view.arr_recording);
     }
     if l.pause.is_positive() {
-        row.pause(l.pause, playing);
+        let at = row.under_hand(Hit::Pause, l.pause, hand);
+        row.pause(at, playing);
     }
     if l.capture.is_positive() {
-        row.cassette(l.capture, view.state.is_active());
+        let at = row.under_hand(Hit::Capture, l.capture, hand);
+        row.cassette(at, view.state.is_active());
     }
     if l.project.is_positive() {
-        row.folder(l.project);
+        let at = row.under_hand(Hit::ProjectMenu, l.project, hand);
+        row.folder(at);
     }
     // Below its floor the teeth merge into the body and it is a smudge of a
     // circle, so nothing is drawn at all rather than something that reads as a
     // fault. The layout asks the same question - see `cog_fits`.
     if !l.rolling && cog_fits(l.setup) {
-        row.cog(l.setup);
+        let at = row.under_hand(Hit::OpenSetup, l.setup, hand);
+        row.cog(at);
     }
-    let tap = tap_ink(p.bg, view.tempo_held);
+    let mut word = None;
     if l.tempo_tap.is_positive() {
-        row.tap(l.tempo_tap, &tap);
+        let tap = tap_ink(p.bg, view.tempo_held);
+        let at = row.under_hand(Hit::TapTempo, l.tempo_tap, hand);
+        row.tap(at, &tap);
+        word = Some((at, row.tap_word(&tap)));
     }
     row.cast.finish(painter);
-    if l.tempo_tap.is_positive() {
+    if let Some((at, ink)) = word {
         painter.text(
-            l.tempo_tap.center(),
+            at.center(),
             Align2::CENTER_CENTER,
             "TAP",
-            FontId::new((l.tempo_tap.height() * 0.62).clamp(7.0, 10.0), fonts::courier()),
-            tap.word,
+            FontId::new((at.height() * 0.62).clamp(7.0, 10.0), fonts::courier()),
+            ink,
         );
     }
 }
@@ -7924,6 +8160,47 @@ mod tests {
         let _ = met_hit_test(tiny, anchor, Pos2::new(5.0, 5.0));
     }
 
+    /// **Every panel the band opens is laid out and drawn in a window of any
+    /// size, and stays on it.** Each has a width it would rather not go under,
+    /// and `clamp` panics where that is more than the window has.
+    ///
+    /// Proof it bites: the floor of `SetupLayout`'s width, or of
+    /// `VariLayout`'s, not bowed to the window's.
+    #[test]
+    fn the_bands_panels_fit_a_window_of_any_width() {
+        let ctx = egui::Context::default();
+        fonts::install(&ctx, fonts::FontChoice::default(), None);
+        let (view, set) = (idle(), Settings::default());
+        for w in [30.0, 112.0, 199.0, 200.0, 300.0, 373.0, 379.0, 380.0, 381.0, 560.0, 1300.0] {
+            for h in [20.0, 64.0, 213.0, 320.0, 900.0] {
+                let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(w, h));
+                for across in [0.0, 0.5, 1.0] {
+                    let anchor = Rect::from_center_size(Pos2::new(w * across, h * 0.2), Vec2::splat(12.0));
+                    let on = |what: &str, panel: Rect| {
+                        assert!(screen.expand(0.01).contains_rect(panel), "{what} is at {panel:?} in {w} by {h}");
+                    };
+                    let _ = ctx.run(egui::RawInput { screen_rect: Some(screen), ..Default::default() }, |ctx| {
+                        let p = Painter::new(ctx.clone(), egui::LayerId::background(), screen);
+                        for shape in [SetupShape::Machine, SetupShape::Take, SetupShape::Rolling] {
+                            on("the setup", setup_popup_rect(screen, anchor, shape));
+                            draw_setup(&p, screen, anchor, &view, &set, shape);
+                            let _ = setup_hit_test(screen, anchor, &view, screen.center(), shape);
+                        }
+                        on("the range", vari_popup_rect(screen, anchor));
+                        let (v, ss) = (crate::varispeed::Varispeed::default(), crate::motor::StartStop::default());
+                        draw_vari_range(&p, screen, anchor, v, ss, None, &set);
+                        let _ = vari_hit_test(screen, anchor, screen.center());
+                        for fx in Fx::ALL {
+                            on("an effect", fx_popup_rect(screen, anchor));
+                            draw_fx(&p, screen, anchor, fx, &|_| 0.5, &|_| String::new(), None, false, &set);
+                        }
+                        on("the metronome", met_popup_rect(screen, anchor));
+                    });
+                }
+            }
+        }
+    }
+
     /// **BEATS and NOTE fit every size the panel takes, and nothing in
     /// those two rows overlaps.**
     ///
@@ -11394,18 +11671,18 @@ mod tests {
         }
     }
 
-    type OneButton = (&'static str, fn(&mut Row<'_>, Rect, bool));
+    type OneButton = (&'static str, Hit, fn(&mut Row<'_>, Rect, bool));
 
     /// Each button of the row by itself.
     const BUTTONS: [OneButton; 8] = [
-        ("record", |row, r, lit| row.record(r, lit)),
-        ("play", |row, r, lit| row.play(r, lit)),
-        ("stop", |row, r, lit| row.stop(r, lit)),
-        ("pause", |row, r, lit| row.pause(r, lit)),
-        ("cassette", |row, r, lit| row.cassette(r, lit)),
-        ("folder", |row, r, _| row.folder(r)),
-        ("cog", |row, r, _| row.cog(r)),
-        ("tap", |row, r, held| {
+        ("record", Hit::Record, |row, r, lit| row.record(r, lit)),
+        ("play", Hit::Play, |row, r, lit| row.play(r, lit)),
+        ("stop", Hit::Stop, |row, r, lit| row.stop(r, lit)),
+        ("pause", Hit::Pause, |row, r, lit| row.pause(r, lit)),
+        ("cassette", Hit::Capture, |row, r, lit| row.cassette(r, lit)),
+        ("folder", Hit::ProjectMenu, |row, r, _| row.folder(r)),
+        ("cog", Hit::OpenSetup, |row, r, _| row.cog(r)),
+        ("tap", Hit::TapTempo, |row, r, held| {
             let ink = tap_ink(row.p.bg, held);
             row.tap(r, &ink);
         }),
@@ -11426,7 +11703,7 @@ mod tests {
             t.apply(&mut set);
             let p = palette(&set);
             for (d, px) in row_sizes().step_by(if t.name == "Default" { 1 } else { 23 }) {
-                for (name, draw) in BUTTONS {
+                for (name, _, draw) in BUTTONS {
                     for lit in [false, true] {
                         // Off the pixel grid, where the layout puts most of them.
                         let r = Rect::from_min_size(Pos2::new(100.3, 50.7), Vec2::splat(d));
@@ -11464,6 +11741,285 @@ mod tests {
             w += 1.0;
         }
         println!("the least clear band between two of them is {least:.1} points");
+    }
+
+    /// One button by itself on a pixel of `px` points, with this hand on it:
+    /// the square it was given, all its paint, and how many of the paint's
+    /// vertices are the lip's and the well's.
+    fn under_a_hand(
+        p: &Palette,
+        (d, px): (f32, f32),
+        (_, on, draw): OneButton,
+        lit: bool,
+        down: bool,
+    ) -> (Rect, Cast, usize) {
+        // Off the pixel grid, where the layout puts most of them.
+        let r = Rect::from_min_size(Pos2::new(100.3, 50.7), Vec2::splat(d));
+        let mut row = Row::new(Cast::at_pixel(px), p, d);
+        let at = row.under_hand(on, r, Some(RowTouch { on, down }));
+        let round = row.cast.mesh().vertices.len();
+        draw(&mut row, at, lit);
+        (r, row.cast, round)
+    }
+
+    /// The row's square and the screen's pixel at three windows, on both kinds
+    /// of screen and at every zoom.
+    fn zoomed_sizes() -> impl Iterator<Item = (f32, f32)> {
+        moulded::ZOOMS.into_iter().flat_map(|scale| {
+            [900.0_f32, 1440.0, 2560.0].map(|across| {
+                let stop = Layout::new(band(across / scale), &idle()).stop;
+                (stop.width().min(stop.height()), 1.0 / scale)
+            })
+        })
+    }
+
+    /// **A touched button has a reach of its own**, [`TOUCHED_REACH`], beside
+    /// the resting one's: at rest, lit, under a hand and held down, at every
+    /// size and every zoom. And at every width the window allows, what it
+    /// paints ends before the button beside it begins to paint. A window at its
+    /// narrowest and then zoomed in has fewer points than the layout has a
+    /// floor for, and there the two may share the last half pixel, in which
+    /// the lip's edge and the shadow's are both fading out.
+    ///
+    /// Proof it bites: a gap of 0.12 of the square, and it names the cassette.
+    #[test]
+    fn no_touched_button_paints_past_its_reach() {
+        let mut furthest = 0.0_f32;
+        for t in crate::theme::factory() {
+            let mut set = Settings::default();
+            t.apply(&mut set);
+            let p = palette(&set);
+            for size in row_sizes().step_by(if t.name == "Default" { 1 } else { 23 }).chain(zoomed_sizes()) {
+                let resting = (size.0 * ROW_REACH.0).max(ROW_REACH.1);
+                let reach = (size.0 * TOUCHED_REACH.0 + size.1 * TOUCHED_REACH.1).max(resting);
+                for one in BUTTONS {
+                    for (lit, down) in [(false, false), (true, false), (false, true), (true, true)] {
+                        let (r, cast, _) = under_a_hand(&p, size, one, lit, down);
+                        let paint = cast.bounds();
+                        let out = (paint.min - r.min).min(r.max - paint.max);
+                        furthest = furthest.max(-out.min_elem() / reach);
+                        assert!(
+                            r.expand(reach).contains_rect(paint),
+                            "{} (lit {lit}, down {down}) at {size:?} on {} paints {paint:?}, its square is {r:?}",
+                            one.0,
+                            t.name
+                        );
+                    }
+                }
+            }
+        }
+        let p = palette(&Settings::default());
+        for (zoom, native) in [(1.0_f32, 1.0_f32), (1.0, 2.0), (0.6, 1.0), (0.8, 1.0), (1.25, 1.0), (1.5, 1.0), (1.5, 2.0)] {
+            let mut least = (f32::MAX, String::new());
+            let px = 1.0 / (zoom * native);
+            let mut w = crate::settings::MIN_WINDOW.x / zoom;
+            while w <= 2600.0 / zoom {
+                let l = Layout::new(band(w), &idle());
+                let d = l.stop.width().min(l.stop.height());
+                let seats = [
+                    (l.tempo_tap, 7),
+                    (l.record, 0),
+                    (l.play, 1),
+                    (l.stop, 2),
+                    (l.pause, 3),
+                    (l.capture, 4),
+                    (l.project, 5),
+                    (l.setup, 6),
+                ];
+                let paint = |(r, i): (Rect, usize), hand: Option<bool>| {
+                    let (_, on, draw) = BUTTONS[i];
+                    let mut row = Row::new(Cast::at_pixel(px), &p, d);
+                    let at = row.under_hand(on, r, hand.map(|down| RowTouch { on, down }));
+                    draw(&mut row, at, true);
+                    row.cast.bounds()
+                };
+                let seated: Vec<_> = seats.into_iter().filter(|s| s.0.is_positive()).collect();
+                for pair in seated.windows(2) {
+                    let (a, b) = (paint(pair[0], None), paint(pair[1], None));
+                    for down in [false, true] {
+                        let clear = (b.left() - paint(pair[0], Some(down)).right())
+                            .min(paint(pair[1], Some(down)).left() - a.right());
+                        if clear < least.0 {
+                            let names = (BUTTONS[pair[0].1].0, BUTTONS[pair[1].1].0);
+                            least = (clear, format!("{names:?} at {w} points"));
+                        }
+                    }
+                }
+                w += 7.0;
+            }
+            let share = if zoom > 1.0 { px * 0.5 } else { 0.0 };
+            println!("at a zoom of {zoom} on {native}x the least clear band is {:.2} points, {}", least.0, least.1);
+            assert!(least.0 > -share, "at a zoom of {zoom} a touched button paints on the next: {least:?}");
+        }
+        println!("furthest out: {furthest:.2} of the reach");
+    }
+
+    /// **A hand over a button changes nothing the button says.** The lip is new
+    /// and the button is the resting one, vertex for vertex, unlit and lit, so
+    /// the two are as far apart under a hand as `LIT_STEP` puts them without
+    /// one.
+    ///
+    /// Proof it bites: turn the light over for a hand that is only over it.
+    #[test]
+    fn a_hand_over_a_button_adds_a_lip_and_changes_nothing_else() {
+        for t in crate::theme::factory() {
+            let mut set = Settings::default();
+            t.apply(&mut set);
+            let p = palette(&set);
+            for size in row_sizes().step_by(29).chain(zoomed_sizes()) {
+                for one in BUTTONS {
+                    for lit in [false, true] {
+                        let (r, over, lip) = under_a_hand(&p, size, one, lit, false);
+                        let mut row = Row::new(Cast::at_pixel(size.1), &p, size.0);
+                        (one.2)(&mut row, r, lit);
+                        let what = format!("{} (lit {lit}) at {size:?} on {}", one.0, t.name);
+                        assert!(lip > 0, "{what} has no lip");
+                        assert!(over.mesh().vertices[lip..] == row.cast.mesh().vertices[..], "{what} is another button");
+                    }
+                }
+            }
+        }
+    }
+
+    /// **Under a hand and held down, on every theme's band, at every zoom**:
+    /// the lip is there to be seen all the way round, the well is darker than
+    /// the band and the lip stands off it, and a pressed button is a darker one
+    /// that is still told from its other state, lit from resting and resting
+    /// from lit, by brightness alone. TAP is as easy to read held down as not.
+    ///
+    /// Proof it bites: `DOWN_LAMP` at `DOWN`, and it names the record, play and
+    /// cassette of one theme after another; `LIP` at 1.5, and every band.
+    #[test]
+    fn a_touched_button_is_seen_and_still_says_what_it_is() {
+        let mut bad = std::collections::BTreeSet::new();
+        let mut least: std::collections::BTreeMap<&str, f32> = std::collections::BTreeMap::new();
+        for t in crate::theme::factory() {
+            let mut set = Settings::default();
+            t.apply(&mut set);
+            let p = palette(&set);
+            let dark = wants_light_ink(p.bg);
+            let mut holds = |what: &'static str, of: &str, got: f32, floor: f32| {
+                let l = least.entry(what).or_insert(f32::MAX);
+                *l = l.min(got);
+                if got < floor {
+                    bad.insert(format!("{}: {what} is {got:.2}:1 {of}, under {floor}", t.name));
+                }
+            };
+            let deep = well(p.bg);
+            holds("the well off the band", "", contrast_ratio(deep, p.bg), 1.29);
+            for size in zoomed_sizes() {
+                for one in BUTTONS {
+                    for down in [false, true] {
+                        let (_, cast, round) = under_a_hand(&p, size, one, true, down);
+                        let all = &cast.mesh().vertices;
+                        assert!(all.iter().all(|v| v.pos.is_finite()), "{} is nowhere at {size:?}", one.0);
+                        let solid = || all[..round].iter().filter(|v| v.color.a() == 255);
+                        let (top, foot) = solid().fold((None, None), |(top, foot): (Option<&egui::epaint::Vertex>, Option<&egui::epaint::Vertex>), v| {
+                            (
+                                Some(top.filter(|t| t.pos.y <= v.pos.y).unwrap_or(v)),
+                                Some(foot.filter(|f| f.pos.y >= v.pos.y).unwrap_or(v)),
+                            )
+                        });
+                        let (top, foot) = (top.expect("a lip"), foot.expect("a lip"));
+                        // The lit side of it, and the other.
+                        let (near, far) = if dark { (foot, top) } else { (top, foot) };
+                        holds("the lip off the band", one.0, contrast_ratio(near.color, p.bg), 2.55);
+                        holds("the lip's other side", one.0, contrast_ratio(far.color, p.bg), 1.85);
+                        assert_eq!(solid().any(|v| v.color == deep), down, "{}: the well (down {down})", one.0);
+                        if down {
+                            for v in solid().filter(|v| v.color != deep) {
+                                holds("the lip off the well", one.0, contrast_ratio(v.color, deep), 1.30);
+                            }
+                        }
+                    }
+                }
+            }
+            for (on, c) in [
+                (Hit::Record, p.rec),
+                (Hit::Play, PLAY_GREEN),
+                (Hit::Stop, p.ink),
+                (Hit::Pause, PLAY_GREEN),
+                (Hit::Capture, TAPE_AMBER),
+            ] {
+                let (rest, lit) = sign_faces(c, p.bg);
+                let mut row = Row::new(Cast::at_pixel(1.0), &p, 14.0);
+                row.under_hand(on, Rect::from_min_size(Pos2::ZERO, Vec2::splat(14.0)), Some(RowTouch { on, down: true }));
+                let (up, down) = (row.mat(c, false).face, row.mat(c, true).face);
+                let of = format!("{on:?}");
+                holds("pressed lit off resting", &of, contrast_ratio(down, rest), 1.30);
+                holds("pressed resting off lit", &of, contrast_ratio(up, lit), 1.30);
+                // Which side of each other they are on is the whole signal.
+                assert_eq!(luminance(down) > luminance(rest), dark, "{}: {of} pressed lit", t.name);
+                assert_eq!(luminance(lit) > luminance(up), dark, "{}: {of} pressed resting", t.name);
+                assert!(luminance(up) < luminance(rest), "{}: {of} is no darker held down", t.name);
+                assert!(luminance(down) <= luminance(lit), "{}: {of} is lighter held down", t.name);
+            }
+            let ink = tap_ink(p.bg, false);
+            let on = Hit::TapTempo;
+            let mut row = Row::new(Cast::at_pixel(1.0), &p, 14.0);
+            row.under_hand(on, Rect::from_min_size(Pos2::ZERO, Vec2::splat(14.0)), Some(RowTouch { on, down: true }));
+            let key = row.pressed(ink.key, false);
+            holds("TAP on its pressed key", "", contrast_ratio(row.tap_word(&ink), key), TAP_INK_FLOOR);
+            assert!(luminance(key) < luminance(ink.key), "{}: TAP's key is no darker held down", t.name);
+        }
+        println!("least: {least:.2?}");
+        assert!(bad.is_empty(), "{}", bad.into_iter().collect::<Vec<_>>().join("\n"));
+    }
+
+    /// **What the band is told is what it draws, on that button and no other.**
+    /// Each of the eight, over and down, through `draw`: the paint round it is
+    /// different, down is different from over, everything else on the band is
+    /// what it was, and TAP's word goes down with its key.
+    ///
+    /// Proof it bites: leave `under_hand` off any one of them in `draw_row`.
+    #[test]
+    fn a_hand_on_one_button_changes_that_one_only() {
+        let drawn = |on: Hit| BUTTONS.iter().any(|b| b.1 == on);
+        assert!(Hit::ALL.into_iter().all(|h| !h.is_row_button() || drawn(h)), "a button nobody draws a hand on");
+        for w in [900.0_f32, 1440.0] {
+            let r = band(w);
+            let paint = |touch: Option<RowTouch>, at: Rect| {
+                let shapes = band_shapes(r, &RecorderView { touch, ..furnished() });
+                let mut near = Vec::new();
+                let mut far = Vec::new();
+                let mut word = None;
+                for s in shapes {
+                    match s {
+                        egui::Shape::Mesh(m) => {
+                            for v in &m.vertices {
+                                let v = (v.pos.x, v.pos.y, v.color);
+                                if at.contains(Pos2::new(v.0, v.1)) { near.push(v) } else { far.push(v) }
+                            }
+                        }
+                        egui::Shape::Text(t) if t.galley.text() == "TAP" => word = Some(t.pos),
+                        other => far.push((0.0, 0.0, Color32::from_black_alpha((format!("{other:?}").len() % 251) as u8))),
+                    }
+                }
+                (near, far, word.expect("TAP"))
+            };
+            let l = Layout::new(r, &furnished());
+            let d = l.stop.width().min(l.stop.height());
+            for (on, seat) in [
+                (Hit::TapTempo, l.tempo_tap),
+                (Hit::Record, l.record),
+                (Hit::Play, l.play),
+                (Hit::Stop, l.stop),
+                (Hit::Pause, l.pause),
+                (Hit::Capture, l.capture),
+                (Hit::ProjectMenu, l.project),
+                (Hit::OpenSetup, l.setup),
+            ] {
+                assert!(seat.is_positive() && on.is_row_button(), "{on:?} at {w}");
+                let at = seat.expand(d * TOUCHED_REACH.0 + TOUCHED_REACH.1);
+                let (rest, elsewhere, word) = paint(None, at);
+                let (over, over_far, over_word) = paint(Some(RowTouch { on, down: false }), at);
+                let (down, down_far, down_word) = paint(Some(RowTouch { on, down: true }), at);
+                assert!(rest != over && over != down && rest != down, "{on:?} at {w} does not show the hand");
+                assert!(elsewhere == over_far && elsewhere == down_far, "{on:?} at {w} changes something else");
+                assert_eq!(over_word, word, "{on:?} at {w}: a hand over it moved TAP's word");
+                assert_eq!(down_word.y > word.y, on == Hit::TapTempo, "{on:?} at {w}: TAP's word");
+            }
+        }
     }
 
     /// **The band draws at every zoom the window can be put to.** Cmd with minus
@@ -11509,7 +12065,7 @@ mod tests {
             let d = Layout::new(band(w), &idle()).stop.height();
             let all: usize = BUTTONS
                 .iter()
-                .map(|(_, draw)| {
+                .map(|(_, _, draw)| {
                     let mut row = Row::new(Cast::at_pixel(px), &p, d);
                     draw(&mut row, Rect::from_min_size(Pos2::new(100.0, 50.0), Vec2::splat(d)), true);
                     row.cast.triangles()
@@ -11518,6 +12074,68 @@ mod tests {
             println!("the row at {w} ({d} points): {all} triangles, {was} before");
             assert!(all * 4 <= was * 5, "at {w} the row is {all} triangles, and was {was}");
         }
+    }
+
+    /// **With no hand on it the row is the row there was before a hand could
+    /// be seen on it**, call for call: the same mesh, corner for corner and
+    /// tone for tone, and the same word on TAP, at rest and lit and held.
+    ///
+    /// The numbers were taken from the code as it stood before, by running this
+    /// test against that file. They cover every factory theme, so they were
+    /// taken anew, from that same old code, when Centennial came back into the
+    /// menu for Moorland: the places stayed, the colours moved. Proof it bites: a hundredth on `ROW_REST` and
+    /// every view names itself.
+    #[test]
+    fn with_no_hand_on_it_the_row_is_the_one_there_was() {
+        let views = [
+            ("at rest", idle()),
+            ("playing", RecorderView { playing: true, ..idle() }),
+            ("playing and recording", RecorderView { playing: true, arr_recording: true, ..idle() }),
+            ("under a take", rolling()),
+            ("a held tempo", RecorderView { tempo_held: true, ..idle() }),
+        ];
+        let got = views.each_ref().map(|(_, view)| {
+            let mut asked = moulded::Asked::default();
+            for px in [1.0_f32, 2.0] {
+                let ctx = egui::Context::default();
+                fonts::install(&ctx, fonts::FontChoice::default(), None);
+                ctx.set_pixels_per_point(px);
+                for t in crate::theme::factory() {
+                    let mut set = Settings::default();
+                    t.apply(&mut set);
+                    let p = palette(&set);
+                    for w in [900.0_f32, 1440.0, 2560.0] {
+                        let out = ctx.run(egui::RawInput::default(), |ctx| {
+                            let painter = ctx.layer_painter(egui::LayerId::background());
+                            draw_row(&painter, &Layout::new(band(w), view), view, &p);
+                        });
+                        for c in &out.shapes {
+                            asked.shape(c.clip_rect, &c.shape);
+                            if let egui::Shape::Mesh(m) = &c.shape {
+                                m.indices.iter().for_each(|i| asked.is(&i.to_le_bytes()));
+                            }
+                        }
+                    }
+                }
+            }
+            asked.sum()
+        });
+        let want: [(u64, f64); 5] = [
+            (0xe5b8_e15b_2771_ff37, 15_157_636_185.57),
+            (0xc76a_2df9_914f_ca89, 15_157_290_046.18),
+            (0x01df_2c2c_3d20_a250, 15_157_118_321.71),
+            (0xd285_24a0_b360_0cd3, 7_180_263_085.89),
+            (0x7eb9_8199_5fcd_101b, 15_157_636_185.57),
+        ];
+        // Every view that differs, not the first: a change to the set of themes
+        // moves all five, and they are taken anew together.
+        let mut bad = Vec::new();
+        for (((what, _), got), want) in views.iter().zip(got).zip(want) {
+            if got.0 != want.0 || (got.1 - want.1).abs() >= 2.0 {
+                bad.push(format!("{what}: ({:#x}, {:.2}), not ({:#x}, {:.2})", got.0, got.1, want.0, want.1));
+            }
+        }
+        assert!(bad.is_empty(), "the row asks for something else:\n{}", bad.join("\n"));
     }
 
     /// **On every theme's band, in both modes, lit is told from resting by
@@ -11995,6 +12613,110 @@ mod tests {
         }
     }
 
+    /// **Render the row under a hand to files, so a person can look at it.** An
+    /// eye, as [`draw_the_row`] is. Each theme's band has the row unlit and
+    /// then lit, at rest, hovered and pressed, on both kinds of screen; and
+    /// whole bands at their true size with one button touched. Into
+    /// `.scratch/shots/`.
+    ///
+    ///     cargo test -p tangent-ui --lib recorder_panel::tests::draw_the_row_under_a_hand \
+    ///       -- --ignored --nocapture
+    #[test]
+    #[ignore = "writes pictures for a person to look at"]
+    fn draw_the_row_under_a_hand() {
+        use crate::face::fit;
+        const THEMES: [&str; 8] =
+            ["Default", "Hydra", "Storm", "Pinewood", "Orchid", "Stillwater", "Meltwater", "Sandstone"];
+        const CELL: Vec2 = Vec2::new(262.0, 34.0);
+        let dressed = |name: &str| {
+            let mut set = Settings::default();
+            crate::theme::factory().into_iter().find(|t| t.name == name).expect("a factory theme").apply(&mut set);
+            set
+        };
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../.scratch/shots");
+        std::fs::create_dir_all(&dir).expect("a folder for the pictures");
+        let shot = |name: String, scale: f32, size: Vec2, set: &Settings, body: &dyn Fn(&Painter)| {
+            let p = palette(set);
+            let look = crate::face::FaceStyle::new(p.bg, p.lcd, p.lcd_face);
+            let window = size + Vec2::new(0.0, crate::shell::CHROME_BAR_H);
+            let ctx = fit::a_ctx(fonts::FontChoice::default());
+            let (w, h, rgba) = fit::shoot_at(&ctx, scale, window, "", &look.s, &mut |ui| body(ui.painter()));
+            let out = dir.join(name);
+            fit::write_png(&out, &rgba, w, h);
+            println!("wrote {}", out.display());
+        };
+        let r = band(1440.0);
+        let l = Layout::new(r, &idle());
+        let seats = [
+            (l.tempo_tap, 7),
+            (l.record, 0),
+            (l.play, 1),
+            (l.stop, 2),
+            (l.pause, 3),
+            (l.capture, 4),
+            (l.project, 5),
+            (l.setup, 6),
+        ];
+        let d = l.stop.width().min(l.stop.height());
+        let highest = seats.iter().map(|s| s.0.top()).fold(f32::MAX, f32::min);
+        for scale in [1.0_f32, 2.0] {
+            let size = Vec2::new(CELL.x * 3.0, CELL.y * 2.0 * THEMES.len() as f32);
+            shot(format!("hand-{scale}x.png"), scale, size, &Settings::default(), &|painter| {
+                for (row, name) in THEMES.iter().enumerate() {
+                    let p = palette(&dressed(name));
+                    for (col, hand) in [None, Some(false), Some(true)].into_iter().enumerate() {
+                        for lit in [false, true] {
+                            let line = row * 2 + usize::from(lit);
+                            let corner = Pos2::new(CELL.x * col as f32, CELL.y * line as f32);
+                            let painter = painter.with_clip_rect(Rect::from_min_size(corner, CELL));
+                            painter.rect_filled(Rect::from_min_size(corner, CELL), 0.0, p.bg);
+                            // The seats the window gives them, drawn together by
+                            // whole points so each stays where it is on the grid.
+                            let mut x = 12.0_f32;
+                            let mut all = Row::new(Cast::new(&painter), &p, d);
+                            let mut word = None;
+                            for (seat, i) in seats {
+                                let at = Pos2::new(
+                                    corner.x + x + (seat.left() - l.tempo_tap.left()).fract(),
+                                    corner.y + 9.0 + highest.fract() + (seat.top() - highest),
+                                );
+                                x += (seat.width() + 13.0).ceil();
+                                let (_, on, draw) = BUTTONS[i];
+                                let hand = hand.map(|down| RowTouch { on, down });
+                                let at = all.under_hand(on, Rect::from_min_size(at, seat.size()), hand);
+                                // TAP's other state is held, which no hand is on.
+                                draw(&mut all, at, lit && on != Hit::TapTempo);
+                                if on == Hit::TapTempo {
+                                    word = Some((at, all.tap_word(&tap_ink(p.bg, false))));
+                                }
+                            }
+                            all.cast.finish(&painter);
+                            let (at, ink) = word.expect("TAP");
+                            let font = FontId::new((at.height() * 0.62).clamp(7.0, 10.0), fonts::courier());
+                            painter.text(at.center(), Align2::CENTER_CENTER, "TAP", font, ink);
+                        }
+                    }
+                }
+            });
+        }
+        let over = |on| Some(RowTouch { on, down: false });
+        let rolls = || RecorderView { playing: true, arr_recording: true, ..idle() };
+        for (scale, theme, what, view) in [
+            (1.0, "Default", "rest", idle()),
+            (1.0, "Default", "stop-hover", RecorderView { touch: over(Hit::Stop), ..idle() }),
+            (1.0, "Default", "stop-press", RecorderView { touch: Some(RowTouch { on: Hit::Stop, down: true }), ..idle() }),
+            (1.0, "Sandstone", "record-hover", RecorderView { touch: over(Hit::Record), ..idle() }),
+            (1.0, "Storm", "play-hover", RecorderView { touch: over(Hit::Play), ..rolls() }),
+            (2.0, "Default", "stop-hover", RecorderView { touch: over(Hit::Stop), ..idle() }),
+            (2.0, "Default", "stop-press", RecorderView { touch: Some(RowTouch { on: Hit::Stop, down: true }), ..idle() }),
+        ] {
+            let set = dressed(theme);
+            // To the picture's corner: `band` stands a way down the window.
+            let at = r.translate(-r.min.to_vec2());
+            shot(format!("band-{scale}x-{theme}-{what}.png"), scale, r.size(), &set, &|p| draw(p, at, &view, &set));
+        }
+    }
+
     /// **The metronome panel's TEMPO row dims with the knob** - the other
     /// road to the same number wears the same rule.
     #[test]
@@ -12330,6 +13052,9 @@ mod tests {
                                 scope: RecorderView::empty().scope,
                                 analyzer: RecorderView::empty().analyzer,
                                 pointer: None,
+                                // Over one of the row's buttons on one pass
+                                // and holding it down on the other.
+                                touch: Some(RowTouch { on: Hit::Capture, down: dark }),
                                 prefer_flats: false,
                                 project_dest: "",
                                 export_dest: "",
@@ -13079,7 +13804,11 @@ impl SetupLayout {
         if !screen.is_positive() {
             return Self::NONE;
         }
-        let w = (screen.width() * SETUP_W.0).clamp(SETUP_W.1, SETUP_W.2.min(screen.width()));
+        // The floor bows to the window, for the reason `MetLayout::new` gives:
+        // a window at its narrowest, zoomed in to one and a half, is 373
+        // points wide, and `clamp` panics on a floor above its ceiling.
+        let w = (screen.width() * SETUP_W.0)
+            .clamp(SETUP_W.1.min(screen.width()), SETUP_W.2.min(screen.width()));
         // **Each shape is as tall as the rows it actually shows, AT THE SAME
         // ROW SIZE.** A take panel with the machine's height would be two
         // thirds empty, which reads as a panel that failed to load; a panel
@@ -13828,7 +14557,8 @@ impl VariLayout {
         }
         // Narrower and shorter than an effect's: two rows, not four, and
         // nothing in them but a word and a number.
-        let w = (screen.width() * 0.16).clamp(200.0, 300.0_f32.min(screen.width()));
+        // The floor bows to the window here too, see `MetLayout::new`.
+        let w = (screen.width() * 0.16).clamp(200.0_f32.min(screen.width()), 300.0_f32.min(screen.width()));
         // **One section's height, and the panel is two sections.** The range
         // keeps the top one on the proportions it always had, and the tape's
         // start and stop takes the same proportions in the one below. The

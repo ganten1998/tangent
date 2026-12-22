@@ -1608,6 +1608,9 @@ pub struct TangentApp {
     /// readout. Sampled once at the top of `frame` so every view built in
     /// the frame agrees, and `None` whenever the hand is elsewhere.
     band_pointer: Option<Pos2>,
+    /// The hand on the band's transport row: the button it is over or holding
+    /// down, read beside `band_pointer`. See `app_touch.rs`.
+    row_hand: app_touch::RowHand,
     /// **Did this frame's primary click complete a PAIR?** See
     /// `decide_primary_pair`, which is the only writer, and which every
     /// double-click gesture in this app reads instead of egui's own flag.
@@ -4981,6 +4984,7 @@ impl TangentApp {
                 a
             },
             band_pointer: None,
+            row_hand: app_touch::RowHand::default(),
             primary_paired: false,
             click_anchor: None,
             click_pass: None,
@@ -8257,6 +8261,7 @@ impl TangentApp {
             scope: &self.scope,
             analyzer: &self.analyzer,
             pointer: self.band_pointer,
+            touch: self.row_hand.touch,
             prefer_flats: self.settings.prefer_flats,
             // **From the settings, not from a copy on `recorder`.** The dial
             // is a persisted preference like the eight beside it; a second
@@ -8749,19 +8754,21 @@ impl TangentApp {
     /// right-click now falls through to the band's menu as it does over any
     /// other part of the strip.
     fn heart_press(&mut self, pos: Pos2, recorder_rect: Option<Rect>) -> bool {
-        if !self.license.is_supporter() || !self.settings.show_heart {
+        let on = recorder_rect.is_some_and(|r| self.heart_at(r, &self.recorder_layout_view(), pos));
+        if on {
+            self.settings.heart_animate = !self.settings.heart_animate;
+            self.save_settings();
+        }
+        on
+    }
+
+    /// Whether `pos` is on the heart in the band at `band`.
+    fn heart_at(&self, band: Rect, view: &recorder::RecorderView<'_>, pos: Pos2) -> bool {
+        if !self.license.is_supporter() || !self.settings.show_heart || !band.contains(pos) {
             return false;
         }
-        let Some(r) = recorder_rect.filter(|r| r.contains(pos)) else {
-            return false;
-        };
-        let hr = recorder_panel::heart_rect(r, &self.recorder_layout_view());
-        if !hr.is_positive() || !hr.expand(3.0).contains(pos) {
-            return false;
-        }
-        self.settings.heart_animate = !self.settings.heart_animate;
-        self.save_settings();
-        true
+        let hr = recorder_panel::heart_rect(band, view);
+        hr.is_positive() && hr.expand(3.0).contains(pos)
     }
 
 
@@ -9207,6 +9214,11 @@ impl TangentApp {
                 // button has to work whether or not the user has turned on
                 // clicking the piano to place notes.
                 if let Some(r) = recorder_rect.filter(|r| r.contains(pos)) {
+                    // **What it takes is `band_press`'s to say**, which is also
+                    // asked what lights under the hand, so the two agree. Who
+                    // has the pointer instead of the band has been answered
+                    // above, each in its own way, and is answered there again.
+                    //
                     // The heart takes the press before the band's own hit
                     // test looks at it. It sits in a strip carved off the
                     // instrument column, so the two can never contend — but
@@ -9223,22 +9235,20 @@ impl TangentApp {
                     // is the wrong one: right-click means "the menu about
                     // this" everywhere else on this band, and a plain click
                     // is what anybody tries on a small toggle first.
-                    if self.heart_press(pos, recorder_rect) {
-                        return;
-                    }
-                    // The LCD's part cells: a press takes the number by
-                    // the unit under the hand, and the drag below turns it.
-                    if let Some((row, part)) =
-                        recorder_panel::lcd_part_at(r, &self.recorder_layout_view(), pos)
-                    {
-                        self.lcd_drag = Some((row, part, pos.y));
-                        return;
-                    }
-                    let hit = recorder_panel::hit_test(
-                        r,
-                        &self.recorder_layout_view(),
-                        pos,
-                    );
+                    let hit = match self.band_press(ctx, r, pos) {
+                        None => return,
+                        Some(app_touch::BandPress::Heart) => {
+                            self.heart_press(pos, recorder_rect);
+                            return;
+                        }
+                        // The LCD's part cells: a press takes the number by
+                        // the unit under the hand, and the drag above turns it.
+                        Some(app_touch::BandPress::Lcd(row, part)) => {
+                            self.lcd_drag = Some((row, part, pos.y));
+                            return;
+                        }
+                        Some(app_touch::BandPress::Control(hit)) => hit,
+                    };
                     // **Empty-LOOKING panels are the window's handle too,
                     // borderless.** Two targets cover large panels that are
                     // often showing nothing: the camera pane with no picture
@@ -37018,6 +37028,7 @@ fn matches_stock(d: &crate::arrangement::DeskSnap, shipped: &[(usize, &str)]) ->
                 };
                 let view = self.recorder_layout_view();
                 if let Some(hit) = recorder_panel::hit_test(panel, &view, point) {
+                    self.show_key_press(ctx, hit);
                     self.apply_recorder_hit(hit);
                 }
             }
@@ -37211,10 +37222,9 @@ fn matches_stock(d: &crate::arrangement::DeskSnap, shipped: &[(usize, &str)]) ->
         // Export dialog's tempo arrives by its own road and is held there
         // (`hold_dialog_tempo`), and Reset Devices and Folders and a reset's
         // Undo, which put the tempo back, wait for it (`reset_settings`,
-        // `undo_the_reset`).
-        if self.recorder.tempo_held()
-            && matches!(hit, Hit::SetTempo(_) | Hit::TapTempo | Hit::Type(recorder::NumField::Tempo))
-        {
+        // `undo_the_reset`). `band_refuses` says which hits, because a button
+        // that refuses does not light under the hand either.
+        if self.band_refuses(hit) {
             return;
         }
         match hit {
@@ -43777,6 +43787,8 @@ impl TangentApp {
         self.band_pointer = ctx
             .input(|i| i.pointer.hover_pos())
             .filter(|p| self.last_band.contains(*p));
+        // And what that hand is doing to the transport row.
+        self.sense_row(ctx);
         self.tend_click_word();
         // The input chips' words, refreshed before anything borrows a view
         // — and only when the words can have changed. Thirty-two `format!`s
@@ -44188,6 +44200,7 @@ impl TangentApp {
                     scope: &self.scope,
                     analyzer: &self.analyzer,
                     pointer: None,
+                    touch: None,
                     prefer_flats: self.settings.prefer_flats,
                     // **The varispeed and the loudness, from the same two
                     // places the window reads them.**
@@ -96809,6 +96822,7 @@ mod lane_refs_tests {
         ("dbg_fret_last", Exempt("frets")),
         ("messages", Exempt("notifications")),
         ("pressed_on", Exempt("where a press landed")),
+        ("row_hand", Exempt("a transport button of the band, by what it does")),
         ("fx_open", Exempt("a band effect's panel")),
         ("fx_defaults", Exempt("effect defaults")),
         ("export_progress", Exempt("a render's progress")),
@@ -97049,6 +97063,11 @@ mod bus_tests;
 /// `melody_panel.rs`.
 #[path = "app_melody.rs"]
 mod app_melody;
+
+/// The hand on the band's transport row: which button it is on and for how
+/// long a press is shown.
+#[path = "app_touch.rs"]
+mod app_touch;
 
 /// Two arrangement interactions through the app's own roads: a track routed
 /// into another by one road every gesture takes, and an audio clip allowed

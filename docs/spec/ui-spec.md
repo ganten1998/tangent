@@ -446,6 +446,39 @@ after the tempo knob and TAP. `recorder_panel.rs`, `draw_row`.
 - Under 20 device pixels a side the folder is one shape with a tab, the
   cassette is two holes and no window, and the gear's teeth and the pause bars
   lose their outline.
+- **Under a hand** a button stands in a well, and what shows is the well's lip:
+  one line round the button's own outline, clear of it by 0.07 of the square and
+  0.055 of it wide, each a whole number of device pixels and one at the least.
+  Its lit side stands 2.6:1 off the band and its other side 1.9:1; it is lighter
+  than a dark band and darker than a pale one. The button itself is the resting
+  one, vertex for vertex, so what the row says does not change under a hand.
+- **Held down**, the lip stays, the well inside it falls into shade (1.7:1 under
+  a dark band, 1.42:1 under a pale one), and the button goes down into it by
+  0.05 of the square: its light turns over, it throws no shadow on the band, and
+  its face is 1.25:1 darker, or 1.12:1 where darker is the way to its other
+  state. Pressed and lit is still at least 1.3:1 from resting, and pressed and
+  resting from lit, in every theme; TAP's word keeps its 3.6:1.
+- A touched button's paint has a reach of its own, 0.165 of the square and two
+  and a half device pixels, and it never meets the next button's paint either.
+  Only a window at its narrowest that is then zoomed in lets the two share a
+  third of a pixel, where both are fading out.
+- **What lights is what would take a press.** `TangentApp::band_press` says what
+  a press at a point takes, for the press handler and for the light both, and
+  `band_refuses` which buttons turn a press down (TAP while the tempo is held).
+  So nothing lights under a dialog, a menu, the drum pads or one of the band's
+  own panels; nor while a mouse button is down from a press that began anywhere
+  else, nor with another window of ours over the band. What the host will make
+  of the press is not asked: Play lights while the song rolls and Pause while it
+  is stopped, though there is nothing left for either to do, because a button
+  that lay dead under the hand would look broken.
+- The buttons act on the press, and go down on that frame. A press is shown
+  until the button is let go, wherever the hand has slid to, and for 100 ms at
+  the least; one frame is asked for, at the end of that. It ends by itself when
+  the release goes to somebody else: when the focus is lost (a click that brings
+  the window forward may come before the focus does), with the window, under the
+  cover over a long job, or when the system says that no button is down. A
+  focused button pressed from the keyboard goes down for the same 100 ms.
+- A take's picture and a stream never show the hand.
 
 ### 16.2 The theory band
 

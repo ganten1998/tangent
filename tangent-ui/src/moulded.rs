@@ -180,6 +180,12 @@ impl Mat {
         Self { crown_hi: toward(self.face, Color32::WHITE, t), ..self }
     }
 
+    /// The same part pushed in: a hollow is lit along its foot, where the light
+    /// still reaches, and dark along its top.
+    pub fn turned(self) -> Self {
+        Self { hi: self.lo, lo: self.hi, crown_hi: self.crown_lo, crown_lo: self.crown_hi, ..self }
+    }
+
     /// The same part in another wall.
     pub fn walled(self, wall: Color32) -> Self {
         Self { wall, ..self }
@@ -243,6 +249,12 @@ impl Cast {
             r.extend_with(v.pos);
             r
         })
+    }
+
+    /// The paint itself, for a test to read the tones off.
+    #[cfg(test)]
+    pub fn mesh(&self) -> &Mesh {
+        &self.mesh
     }
 
     #[cfg(test)]
@@ -311,6 +323,35 @@ impl Cast {
         let b = self.ring(s, h - grow, 0.0, |v, _| toward(foot, top, 0.5 - 0.5 * v.y));
         self.bridge(a, b, n);
         self.cap(b, n, s.c, toward(top, foot, 0.5));
+    }
+
+    /// A silhouette in one colour, `dy` lower than it is. Behind a part that
+    /// has gone down into a well, and a little above it, this is the shade on
+    /// the wall it has left.
+    pub fn flat_at(&mut self, s: &Sil, dy: f32, c: Color32) {
+        let (n, h) = (s.pts.len(), self.px * 0.5);
+        let a = self.ring(s, -h, dy, |_, _| Color32::TRANSPARENT);
+        let b = self.ring(s, h, dy, |_, _| c);
+        self.bridge(a, b, n);
+        self.cap(b, n, s.c + Vec2::new(0.0, dy), c);
+    }
+
+    /// **A line round a silhouette**, `gap` clear of it and `w` wide, each
+    /// place on it in the tone of the way it faces. Both belong on the pixel
+    /// grid, as a rail's width does.
+    pub fn line(&mut self, s: &Sil, gap: f32, w: f32, tone: impl Fn(Vec2) -> Color32) {
+        let (n, h, px) = (s.pts.len(), self.px * 0.5, self.px);
+        let mut last = self.ring(s, -(gap + w + h), 0.0, |_, _| Color32::TRANSPARENT);
+        let mut to = |me: &mut Self, out: f32, tone: &dyn Fn(Vec2) -> Color32| {
+            let r = me.ring(s, -out, 0.0, |v, _| tone(v));
+            me.bridge(last, r, n);
+            last = r;
+        };
+        to(self, gap + w - h, &tone);
+        if w > px * 1.5 {
+            to(self, gap + h, &tone);
+        }
+        to(self, gap - h, &|_| Color32::TRANSPARENT);
     }
 
     /// The part itself: wall, chamfer, face. `grow` moves the whole of it
@@ -415,6 +456,97 @@ pub(crate) fn vertices(shapes: &[egui::epaint::ClippedShape]) -> Vec<Pos2> {
         _ => None,
     });
     meshes.flat_map(|m| m.vertices.iter().map(|v| v.pos)).collect()
+}
+
+/// What a painter was asked for, as one number for everything that is not a
+/// place (which shapes, their colours, their widths, their words) and one
+/// sum for everything that is. Two, because an angle's sine differs in its
+/// last bit from one processor to the next, and that is no difference.
+#[cfg(test)]
+#[derive(Default)]
+pub(crate) struct Asked {
+    kind: u64,
+    place: f64,
+    n: u32,
+}
+
+#[cfg(test)]
+impl Asked {
+    /// Both numbers, for a test to hold on to.
+    pub(crate) fn sum(&self) -> (u64, f64) {
+        (self.kind, self.place)
+    }
+
+    pub(crate) fn is(&mut self, bytes: &[u8]) {
+        for b in bytes {
+            self.kind = (self.kind ^ u64::from(*b)).wrapping_mul(0x0000_0100_0000_01b3);
+        }
+    }
+    fn at(&mut self, v: f32) {
+        // Weighted, so that two numbers changing places is a change.
+        self.n = self.n % 97 + 1;
+        self.place += f64::from(v) * f64::from(self.n);
+    }
+    fn point(&mut self, p: Pos2) {
+        self.at(p.x);
+        self.at(p.y);
+    }
+    fn stroke(&mut self, s: egui::Stroke) {
+        self.is(&s.color.to_array());
+        self.is(&s.width.to_le_bytes());
+    }
+    pub(crate) fn shape(&mut self, clip: Rect, s: &Shape) {
+        self.point(clip.min.max(Pos2::ZERO));
+        self.point(clip.max.min(Pos2::new(1e4, 1e4)));
+        match s {
+            Shape::Vec(v) => v.iter().for_each(|s| self.shape(clip, s)),
+            Shape::LineSegment { points, stroke } => {
+                self.is(b"line");
+                points.iter().for_each(|&p| self.point(p));
+                self.stroke(*stroke);
+            }
+            Shape::Circle(c) => {
+                self.is(b"circle");
+                self.point(c.center);
+                self.at(c.radius);
+                self.is(&c.fill.to_array());
+                self.stroke(c.stroke);
+            }
+            Shape::Path(p) => {
+                self.is(b"path");
+                self.is(&[u8::from(p.closed)]);
+                p.points.iter().for_each(|&p| self.point(p));
+                self.is(&p.fill.to_array());
+                self.is(format!("{:?}", p.stroke).as_bytes());
+            }
+            Shape::Rect(r) => {
+                self.is(b"rect");
+                self.point(r.rect.min);
+                self.point(r.rect.max);
+                self.is(&r.fill.to_array());
+                self.stroke(r.stroke);
+            }
+            Shape::Text(t) => {
+                self.is(b"text");
+                self.is(t.galley.job.text.as_bytes());
+                self.point(t.pos);
+                for part in &t.galley.job.sections {
+                    self.at(part.format.font_id.size);
+                    self.is(format!("{:?}", part.format.font_id.family).as_bytes());
+                    self.is(&part.format.color.to_array());
+                }
+            }
+            Shape::Mesh(m) => {
+                self.is(b"mesh");
+                for v in &m.vertices {
+                    self.point(v.pos);
+                    self.is(&v.color.to_array());
+                }
+            }
+            Shape::Noop => {}
+            other => panic!("neither painter ever drew one of these: {other:?}"),
+        }
+    }
 }
 
 #[cfg(test)]

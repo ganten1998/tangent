@@ -681,6 +681,46 @@ fn viewport_id(id: &str) -> egui::ViewportId {
     egui::ViewportId::from_hash_of(id)
 }
 
+/// Where [`surface`] keeps whether a window of ours floats over the main one.
+fn floats_id(viewport: egui::ViewportId) -> egui::Id {
+    egui::Id::new((viewport, "floats"))
+}
+
+/// **Whether another window of ours stands over `at`**, a point of the main
+/// one, so that the hand there is not on this window at all.
+///
+/// For what lights under a hand, and never for a press: a press arrives at the
+/// window it lands on, and a movement does not have to. macOS tells the window
+/// that has the keyboard about every move of the pointer inside its own
+/// rectangle, whatever is standing over it there.
+///
+/// A dialog, a menu or a face floats, so it is over the main window whenever
+/// it covers the point. A panel in an ordinary window of its own
+/// (`detached`) can be behind it as well, and is taken to be while the main
+/// window has the focus. Windows egui did not make, a plugin's own editor
+/// among them, are not known here.
+pub fn window_over(ctx: &egui::Context, at: Pos2) -> bool {
+    let (over, focused) = ctx.input(|i| {
+        let windows = &i.raw.viewports;
+        let origin = windows.get(&egui::ViewportId::ROOT).and_then(|v| v.inner_rect).map(|r| r.min.to_vec2());
+        let over: Vec<egui::ViewportId> = origin
+            .map(|o| at + o)
+            .into_iter()
+            .flat_map(|at| {
+                windows.iter().filter(move |(id, v)| {
+                    **id != egui::ViewportId::ROOT
+                        && v.minimized != Some(true)
+                        && v.outer_rect.or(v.inner_rect).is_some_and(|r| r.contains(at))
+                })
+            })
+            .map(|(id, _)| *id)
+            .collect();
+        (over, i.focused)
+    });
+    over.into_iter()
+        .any(|id| !focused || ctx.memory(|m| m.data.get_temp(floats_id(id))).unwrap_or(false))
+}
+
 /// Draw `add` into a surface, as an OS window or in the canvas.
 ///
 /// **This is the only place in `tangent-ui` that decides between the two.** The
@@ -851,8 +891,11 @@ pub fn surface(
                 if revealing || spec.raise || sent != Some(want_level) {
                     ui.ctx()
                         .send_viewport_cmd(egui::ViewportCommand::WindowLevel(want_level));
-                    ui.ctx()
-                        .memory_mut(|m| m.data.insert_temp(level_id, want_level));
+                    let floats = want_level == egui::WindowLevel::AlwaysOnTop;
+                    ui.ctx().memory_mut(|m| {
+                        m.data.insert_temp(level_id, want_level);
+                        m.data.insert_temp(floats_id(viewport_id(spec.id)), floats);
+                    });
                 }
                 // **Focus, separately, and only for surfaces that want it.**
                 // `with_active` is creation-time and an invisible window is not
