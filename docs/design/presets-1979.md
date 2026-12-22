@@ -21,44 +21,91 @@ a song, a label or an instrument's maker.
 - The menu lists factory presets and the user's own in one list, as now. If
   the row can say what a preset is (its `about` line, on hover), it should.
 
-## An amp preset carries its pedals
+## An amp preset carries its pedals (built, lane amp-presets)
 
 A tone from these records is a compressor and a chorus as much as an amp. So
-an amp preset remembers the board: for each of the seven seats, what stands
+an amp preset remembers the board: for each of the seven places, what stands
 there, whether it is on, and its knobs. In the file that is `state`, one
-entry per seat (`board:0` to `board:6`), append-only like everything there.
+entry a place, `board:0` to `board:6` from the guitar's end:
 
-- Loading one sets the amp and the board as one undo moment, and the knobs
-  land as knobs do (on what is ringing, without a click).
-- A preset with no board (saved before this, or by hand) leaves the pedals
-  alone.
-- **A hosted plugin on the board is never thrown away by a factory preset
-  without a way back**: undo restores it with its settings, as removing it by
-  hand does.
-- Saving an amp preset writes the board as it stands. A seat holding a hosted
-  plugin is written by its path only, and says so nowhere it would confuse.
+    @tangent-comp
+    on
+    threshold=0.62
+    ratio=0.463
 
-## The amp's (12 to 16)
+The path, the switch, then a line per knob by its symbol. An empty text is an
+empty place. A knob this build does not know is skipped, one the file does
+not name stands at its default, so files go both ways between builds
+(`tangent_ui::preset::BoardSeat`).
 
-Clean first, because the amp is. By purpose, to be named by whoever voices
-them:
+- **Loading one is one undo moment**, the amp and every pedal
+  (`tangent-ui/src/app_board.rs`). A pedal that is standing in its place is
+  turned where it is and keeps its tail; one that is not is seated on the
+  preset's settings. Undo and redo carry every setting the load moved, as it
+  stood when the key was pressed, so a knob turned after the load is still
+  turned after an undo and a redo.
+- **Nothing clicks.** The amp's own knobs always travelled; the seven pedals'
+  now do too, over 480 frames, and so does the switch of any of our units
+  that answers its input at once. A pedal that is swapped for another changes
+  over as it does by hand.
+- **A preset with no board** (saved before this) turns the amp and leaves the
+  pedals alone.
+- **A pedal this machine does not have** leaves its place empty and the load
+  says which, once. A preset file can come from anybody, so a hosted plugin
+  is only ever loaded from the list of plugins this machine has scanned.
+- **A hosted plugin on the board is never thrown away without a way back**:
+  undo brings it back with its settings, as after removing it by hand.
+- **Saving writes the board as it stands.** A built-in with its knobs; a
+  convolver with its impulse and a denoiser with what it learned; a hosted
+  plugin by its path and its switch only, its settings staying its own. A
+  sampler's file and an insert's jacks belong to a session and are not read
+  back from a preset.
 
-1. the plain amp, a touch of spring
-2. direct-to-desk session clean: compressor on, close and dry, no cabinet
-   colour beyond the 1x12
-3. wide chorus arpeggios
-4. tight sixteenth-note rhythm: bright, short, compressed
-5. lead that sings: drive low into a full amp, a little echo
-6. the smooth overdriven solo of a late-70s session date: mid-forward, long
-   sustain, plate
-7. jazz box through a small combo: dark, no bright, mic at the edge
-8. nylon-warm chord melody for bossa and samba
-9. tremolo ballad
-10. auto-wah funk
-11. rolling country-rock rhythm at the edge of breaking up
-12. night drive: clean, echo in dotted time, wide
-13. slide or sustain with the spring up
-14. pushed: the amp at full, no pedals
+## The amp's (built: seventeen)
+
+Clean first, because the amp is. `tangent/src/units/amp_presets.rs`:
+
+| Preset | The board | What it is for |
+|---|---|---|
+| Room Twelve | nothing on | the plain amp, a touch of spring |
+| Morning Downbeat | comp | direct session clean, close and dry, one twelve |
+| Seventeenth Floor | comp, chorus, plate | wide arpeggios |
+| Ticket Gate | comp | tight sixteenths: bright, short, one twelve |
+| Parking Level Two | comp, echo | a muted line with one hard repeat |
+| Saturday Market | nothing on | samba with the thumb: dry, middle up |
+| Afternoon Shade | comp, plate | bossa chord melody, round and soft |
+| Downstairs Bar | nothing on | a jazz box in a small combo, microphone at the edge |
+| Ceiling Fan | nothing on | a ballad on the amp's own vibrato |
+| Cabin Lights | chorus, tremolo, plate | chords that cross the speakers and hang |
+| Outer Loop | comp, chorus, echo | night drive: clean and wide, a dotted eighth |
+| Arcade Floor | comp, wah | auto-wah funk |
+| Dry Lake | comp | slide and held pairs, the spring well up |
+| Low Water Crossing | comp | rolling country rock, at the edge |
+| Hillside Drive | drive, echo | a lead that sings: little drive, full amp |
+| Long Shadows | comp, drive, plate | the smooth late solo, middle and sustain |
+| Standing Room | comp as a clean push | the amp full up, whole chords |
+
+They were voiced by measurement on a guitar the bench plays
+(`audition::guitar`: a plucked string with a pickup near the neck or the
+bridge, at the level a part is recorded at), each on its own part and all of
+them on one verse. Held by the tests in the same file:
+
+- on their own parts and on the verse they lie within 2.9 dB of each other,
+  and no two are nearer than 3.0 dB in tone, ring and motion (Afternoon Shade
+  and Downstairs Bar);
+- the highest true peak is -5.1 dBFS;
+- a hard chord comes back with 0.5 to 2.4 % of other notes in it from the
+  clean ones, 4 % from Low Water Crossing, and 19 to 42 % from the three that
+  are pushed;
+- every knob of the amp and of every pedal is in the file, so none of them is
+  read as an amp from before the spring and the cabinet.
+
+Output is what levels them; Volume is tone. The echoes are in seconds, not
+beats: Outer Loop's dotted eighth is one at 112 beats a minute, and its Time
+is there to be turned. Each was then measured on a real guitar played
+straight in, one tuned low with most of its power under 200 Hz. All stay under
+full scale on it, but they lie 9 dB apart there, the bass-heavy ones loudest
+and Arcade Floor, whose filter takes the low strings out, quietest.
 
 ## The keyboards'
 

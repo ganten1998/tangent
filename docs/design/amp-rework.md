@@ -185,3 +185,16 @@ pedal can also be dragged along the board, by the trade a rack's bays make;
 the seven seeded pedals wear a small mark of what they do to a wave; past an
 empty seat the cable hangs on to the next pedal there is; and there is no
 wheel manner to keep, because no dial in the kit answers the wheel.
+
+## Presets, and the board in them (lane amp-presets)
+
+The amp ships seventeen presets and its presets carry the seven pedals: what
+stands in each place, its switch and its knobs. The format, what a load does
+to the board and to undo, and the seventeen with their measurements are in
+[presets-1979.md](presets-1979.md).
+
+Two things a load asked of the pedals hold for a hand on them too. A pedal's
+knob travels to where it is put over 480 frames instead of stepping there at
+the next block, and its footswitch fades over the same time instead of
+cutting. And a knob turned on a pedal that is off, or on an amp that is
+bypassed, is where it was left when it comes back on.
