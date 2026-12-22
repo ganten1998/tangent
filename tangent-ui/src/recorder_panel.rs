@@ -11520,6 +11520,63 @@ mod tests {
         }
     }
 
+    /// **With no hand on it the row is the row there was before a hand could
+    /// be seen on it**, call for call: the same mesh, corner for corner and
+    /// tone for tone, and the same word on TAP, at rest and lit and held.
+    ///
+    /// The numbers were taken from the code as it stood before, by running this
+    /// test against that file. Proof it bites: a hundredth on `ROW_REST` and
+    /// every view names itself.
+    #[test]
+    fn with_no_hand_on_it_the_row_is_the_one_there_was() {
+        let views = [
+            ("at rest", idle()),
+            ("playing", RecorderView { playing: true, ..idle() }),
+            ("playing and recording", RecorderView { playing: true, arr_recording: true, ..idle() }),
+            ("under a take", rolling()),
+            ("a held tempo", RecorderView { tempo_held: true, ..idle() }),
+        ];
+        let got = views.each_ref().map(|(_, view)| {
+            let mut asked = moulded::Asked::default();
+            for px in [1.0_f32, 2.0] {
+                let ctx = egui::Context::default();
+                fonts::install(&ctx, fonts::FontChoice::default(), None);
+                ctx.set_pixels_per_point(px);
+                for t in crate::theme::factory() {
+                    let mut set = Settings::default();
+                    t.apply(&mut set);
+                    let p = palette(&set);
+                    for w in [900.0_f32, 1440.0, 2560.0] {
+                        let out = ctx.run(egui::RawInput::default(), |ctx| {
+                            let painter = ctx.layer_painter(egui::LayerId::background());
+                            draw_row(&painter, &Layout::new(band(w), view), view, &p);
+                        });
+                        for c in &out.shapes {
+                            asked.shape(c.clip_rect, &c.shape);
+                            if let egui::Shape::Mesh(m) = &c.shape {
+                                m.indices.iter().for_each(|i| asked.is(&i.to_le_bytes()));
+                            }
+                        }
+                    }
+                }
+            }
+            asked.sum()
+        });
+        let want: [(u64, f64); 5] = [
+            (0xe2f7_b7bc_58a1_bd01, 15_157_636_185.57),
+            (0x175a_b47c_32e0_e5f3, 15_157_290_046.18),
+            (0x2fc9_3cce_ef14_640a, 15_157_118_321.71),
+            (0x3c6a_b0d8_47ae_30dd, 7_180_263_085.89),
+            (0x9ac9_00c5_842a_b149, 15_157_636_185.57),
+        ];
+        for (((what, _), got), want) in views.iter().zip(got).zip(want) {
+            assert!(
+                got.0 == want.0 && (got.1 - want.1).abs() < 2.0,
+                "{what}, the row asks for something else: {got:#x?}, not {want:#x?}"
+            );
+        }
+    }
+
     /// **On every theme's band, in both modes, lit is told from resting by
     /// brightness alone**, by [`LIT_STEP`] at the least and with no exception,
     /// for each of the four colours the row is made of; what rests is still

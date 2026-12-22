@@ -3023,91 +3023,6 @@ mod tests {
         }
     }
 
-    /// What a painter was asked for, as one number for everything that is not a
-    /// place (which shapes, their colours, their widths, their words) and one
-    /// sum for everything that is. Two, because an angle's sine differs in its
-    /// last bit from one processor to the next, and that is no difference.
-    #[derive(Default)]
-    struct Asked {
-        kind: u64,
-        place: f64,
-        n: u32,
-    }
-
-    impl Asked {
-        fn is(&mut self, bytes: &[u8]) {
-            for b in bytes {
-                self.kind = (self.kind ^ u64::from(*b)).wrapping_mul(0x0000_0100_0000_01b3);
-            }
-        }
-        fn at(&mut self, v: f32) {
-            // Weighted, so that two numbers changing places is a change.
-            self.n = self.n % 97 + 1;
-            self.place += f64::from(v) * f64::from(self.n);
-        }
-        fn point(&mut self, p: Pos2) {
-            self.at(p.x);
-            self.at(p.y);
-        }
-        fn stroke(&mut self, s: Stroke) {
-            self.is(&s.color.to_array());
-            self.is(&s.width.to_le_bytes());
-        }
-        fn shape(&mut self, clip: Rect, s: &egui::Shape) {
-            use egui::Shape;
-            self.point(clip.min.max(Pos2::ZERO));
-            self.point(clip.max.min(Pos2::new(1e4, 1e4)));
-            match s {
-                Shape::Vec(v) => v.iter().for_each(|s| self.shape(clip, s)),
-                Shape::LineSegment { points, stroke } => {
-                    self.is(b"line");
-                    points.iter().for_each(|&p| self.point(p));
-                    self.stroke(*stroke);
-                }
-                Shape::Circle(c) => {
-                    self.is(b"circle");
-                    self.point(c.center);
-                    self.at(c.radius);
-                    self.is(&c.fill.to_array());
-                    self.stroke(c.stroke);
-                }
-                Shape::Path(p) => {
-                    self.is(b"path");
-                    self.is(&[u8::from(p.closed)]);
-                    p.points.iter().for_each(|&p| self.point(p));
-                    self.is(&p.fill.to_array());
-                    self.is(format!("{:?}", p.stroke).as_bytes());
-                }
-                Shape::Rect(r) => {
-                    self.is(b"rect");
-                    self.point(r.rect.min);
-                    self.point(r.rect.max);
-                    self.is(&r.fill.to_array());
-                    self.stroke(r.stroke);
-                }
-                Shape::Text(t) => {
-                    self.is(b"text");
-                    self.is(t.galley.job.text.as_bytes());
-                    self.point(t.pos);
-                    for part in &t.galley.job.sections {
-                        self.at(part.format.font_id.size);
-                        self.is(format!("{:?}", part.format.font_id.family).as_bytes());
-                        self.is(&part.format.color.to_array());
-                    }
-                }
-                Shape::Mesh(m) => {
-                    self.is(b"mesh");
-                    for v in &m.vertices {
-                        self.point(v.pos);
-                        self.is(&v.color.to_array());
-                    }
-                }
-                Shape::Noop => {}
-                other => panic!("the theory band never drew one of these: {other:?}"),
-            }
-        }
-    }
-
     /// **The view without frames is the view there was before there were any**,
     /// call for call: the same shapes in the same order, in the same colours and
     /// at the same places. Somebody who turns the frames off is asking for
@@ -3138,7 +3053,7 @@ mod tests {
         .into_iter()
         .map(|order| {
             let views = Views::of(order);
-            let mut asked = Asked::default();
+            let mut asked = moulded::Asked::default();
             for (name, dark) in [("Default", true), ("Hydra", true), ("Sandstone", false)] {
                 let mut s = Settings::default();
                 crate::theme::factory()
@@ -3157,7 +3072,7 @@ mod tests {
                     out.shapes.iter().for_each(|c| asked.shape(c.clip_rect, &c.shape));
                 }
             }
-            (asked.kind, asked.place)
+            asked.sum()
         })
         .collect();
         let want: [(u64, f64); 5] = [
