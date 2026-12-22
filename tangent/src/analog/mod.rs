@@ -16,7 +16,7 @@
 //! - [`voice`] — one voice: the signal path from oscillators to pan.
 //! - [`ensemble`] — the three-line bucket brigade.
 //! - [`arp`] — the arpeggiator and the transport it reads.
-//! - [`presets`] — the twenty-four factory sounds, by symbol.
+//! - [`presets`] — the factory sounds, by symbol.
 //! - [`measure`] — the ruler the tests and the bench share.
 //!
 //! **Real-time contract.** Everything the audio thread touches is
@@ -2727,7 +2727,13 @@ mod tests {
             ("the shipped defaults", vec![Vec::new()], 14_250_307_722_208_609_389, 18_030_756_686_642_344_875, false),
             (
                 "the twenty-four factory sounds",
-                presets::FACTORY.iter().map(presets::Factory::by_id).collect(),
+                // The first set, which is what the hashes were taken of: a
+                // sound added since was never rendered before the wheel.
+                presets::FACTORY
+                    .iter()
+                    .filter(|f| presets::BEFORE_THE_STAMP.contains(&f.name))
+                    .map(presets::Factory::by_id)
+                    .collect(),
                 11_912_837_716_491_361_385,
                 11_993_354_864_516_132_364,
                 false,

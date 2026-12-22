@@ -37,6 +37,20 @@ Versions 1.x are the original Python/Qt app; 2.x is the Rust rewrite.
   size. In fullscreen and in screen-reader mode the editor stays in the main
   window and the chip is not shown. The button beside the cross, which
   floats the editor over the lanes, works as it did.
+- **Factory presets for Tangent Keys, and more for Tangent Analog.** The
+  Keys come with thirty, spread over all ten sounds, and the Analog gets
+  thirteen beside its twenty-four. They are after the keyboards of city
+  pop, Brazilian popular song and American AOR of the 1970s and 80s: bright
+  tine pianos with a bell and dark ones with a bark, a deep stereo throb, a
+  clav muted nearly to a click, a hard-hammered grand for a chorus and a
+  soft one for a bossa, chorus brass, a string machine, a gliding lead, a
+  slapped bass. The Keys menu lists the presets of the sound you have
+  chosen, so pick a sound first; every one has at least two. Rest the
+  pointer on a preset in any menu and it says what it is. They are ordinary
+  files in your Presets folder and yours to change: each arrives once, one
+  you delete does not come back, and a preset of your own with the same
+  name is left alone. From now on presets added in an update arrive in a
+  folder you already have, which the Analog's could not do before.
 
 - **A track is routed by dragging its routing button onto another track.**
   In the arrangement, press a track's routing button, drag, and let go over

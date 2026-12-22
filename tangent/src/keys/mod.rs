@@ -42,6 +42,7 @@ pub mod guitar;
 pub mod hammer;
 pub mod modal;
 pub mod pickup;
+pub mod presets;
 pub mod reed;
 pub mod reed_amp;
 pub mod string;

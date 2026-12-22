@@ -14,6 +14,14 @@ mod desktop;
 /// What the app ships onto the user's shelves — impulse responses and drum
 /// kits — and the once-only seeding that puts them there at launch.
 mod shipped;
+/// The factory presets of the units that ship some, as preset files, handed
+/// to each unit's folder once each.
+#[cfg(feature = "recorder")]
+mod factory;
+/// The phrases a preset is judged by and the numbers read off them. In the
+/// tests and the two instrument benches; the app plays none of them.
+#[cfg(test)]
+mod audition;
 /// How much of the screen the OS leaves for a window. One number, asked of
 /// the platform, so the layout can be made to FIT a laptop rather than run
 /// off the bottom of it.
@@ -74,8 +82,10 @@ mod builtin_fx;
 #[cfg(feature = "recorder")]
 mod wavread;
 /// Loudness to BS.1770-4, for the ladder beside the master. Inside
-/// `recorder` because the only thing that feeds it is the engine's output.
-#[cfg(feature = "recorder")]
+/// `recorder` because the only thing that feeds it is the engine's output;
+/// and in the tests of either build, where the presets are balanced by it.
+#[cfg(any(feature = "recorder", test))]
+#[cfg_attr(not(feature = "recorder"), allow(dead_code))]
 mod loudness;
 /// True varispeed: the resampler that sits between the program clock and the
 /// device's. Inside `recorder` for the same reason — there is no device in a

@@ -50971,6 +50971,7 @@ mod tests {
         let row = |name: &str| crate::ports::PresetRow {
             name: name.to_owned(),
             path: format!("/Presets/Tangent Keys/{name}.tangentpreset"),
+            ..Default::default()
         };
         let listed = |app: &TangentApp| match &app.dialog {
             Some(Dialog::KeysPatch { preset_rows, .. }) => {
@@ -51050,6 +51051,7 @@ mod tests {
         let row = |name: &str| crate::ports::PresetRow {
             name: name.to_owned(),
             path: format!("/Presets/Tangent Keys/{name}.tangentpreset"),
+            ..Default::default()
         };
         app.set_preset_rows("keys:1".to_owned(), vec![row("Bell Tree")]);
         app.set_preset_rows("keys:3".to_owned(), vec![row("Throb")]);
@@ -59260,6 +59262,7 @@ mod tests {
             vec![crate::ports::PresetRow {
                 name: "Warm".to_owned(),
                 path: "/somewhere/Warm.tangentpreset".to_owned(),
+                ..Default::default()
             }],
         );
         assert_eq!(app.preset_rows("@tangent-eq").len(), 1);

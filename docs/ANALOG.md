@@ -197,7 +197,8 @@ compiles on its own through `tools/analogrig`, which includes the module by
 
     cargo run --release -- report          every gate in the brief's §9, as numbers
     cargo run --release -- perf            what each stage costs, per voice-sample
-    cargo run --release -- presets out/    every factory preset to a WAV, with its peak
+    cargo run --release -- presets out/    every factory preset to a WAV on a part made
+                                           for it: loudness, peak, centroid, attack, fall
     cargo run --release -- sweep s.wav     a filter sweep at four emphases
     cargo run --release -- restrike r.wav  a note restruck under the pedal
 
@@ -250,13 +251,32 @@ input.
 
 ## Presets
 
-Twenty-four ship, seeded as ordinary files into `Presets/Tangent Analog/` the
-first time that folder is asked for, whole (every dial by symbol) and tagged
-`factory` so `head` can tell them from yours. From then on they are yours:
-rename, delete, save over. A deleted file stays deleted; delete the folder and
-the set comes back. Five leads, five basses, three brass, four pads, three
-plucks, two string ensembles, two arpeggios; every one auditioned on the bench
-and held between −18 and −1 dBFS.
+Thirty-seven ship, as ordinary files in `Presets/Tangent Analog/`, whole
+(every dial by symbol), tagged `factory` so `head` can tell them from yours,
+and with an `about` line the menu shows when the pointer rests on the row.
+From then on they are yours: rename, delete, save over.
+
+**They arrive once each, by name.** The folder keeps a `.shipped` stamp of
+what it has been handed (`shipped::Ledger`; the tables are in `factory`). So a
+preset a new version adds lands in a folder that has been there for months, a
+deleted one stays deleted, and a file of your own by the same name is never
+written over. A folder with no stamp was filled by the rule before it, which
+wrote the whole set the first time the folder was made: it is taken to have
+had the first twenty-four, and none of those comes back. Delete the folder
+whole and the full set returns.
+
+The first twenty-four are the instrument's spread: five leads, five basses,
+three brass, four pads, three plucks, two string ensembles, two arpeggios,
+every one auditioned on the bench and held between −18 and −1 dBFS. The
+thirteen after them are one theme, shared with the Keys' presets, the
+polysynths of city pop, Brazilian popular song and American AOR in the 1970s
+and 80s: Skyline Brass, Velvet Brass, Rooftop Strings, Slow Dusk Pad, Sea Air
+Pad, Coast Road Lead, Breath Lead, Paper Flute, Round Bass, Thumb Bass,
+Poolside Bell, Soft Mallet and Muted Double. On the part each was made for
+(`tangent/src/audition.rs`) they lie within 3 dB of one another in loudness,
+−20.1 to −22.7 LUFS. The first set was never balanced that way and is left as
+it shipped: on parts of the same kind it runs from −17 (Whistle) to −37
+(Harp). The leads' vibrato is on the mod wheel, as everywhere here.
 
 ## What is unfinished
 

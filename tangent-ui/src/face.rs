@@ -2311,6 +2311,7 @@ pub(crate) mod fit {
             preset_rows: vec![crate::ports::PresetRow {
                 name: "a saved sound".to_owned(),
                 path: "/p/a.tanfx".to_owned(),
+                ..Default::default()
             }],
             preset_name: "typed".to_owned(),
             ir_root: "/m/IRs".to_owned(),
