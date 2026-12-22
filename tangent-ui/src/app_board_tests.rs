@@ -212,3 +212,127 @@ fn an_amp_with_no_board_takes_the_knobs_alone() {
     assert_eq!(app.settings.plugins, bays);
     assert_eq!(app.take_bay_settings().len(), 1);
 }
+
+/// **An amp that opens on `Start`**, on the board of [`an_amp_with_a_board`]:
+/// what the host pushes for it, with `saved` in the folder.
+fn a_start(saved: &[(&str, PresetLoaded)]) -> crate::ports::PresetSounds {
+    let mut board = vec![SeatLoaded::default(); recorder::AMP_PEDALS];
+    board[0] = seat(COMP, true, 0.6, 0.4);
+    board[1] = seat(ECHO, false, 0.3, 0.9);
+    board[2] = SeatLoaded { path: HOSTED.to_owned(), on: true, ..Default::default() };
+    let start = PresetLoaded {
+        unit: AMP_PATH.to_owned(),
+        name: "Start".to_owned(),
+        values: vec![("a".to_owned(), 0.7), ("b".to_owned(), 0.2)],
+        board: Some(board),
+        ..Default::default()
+    };
+    crate::ports::PresetSounds {
+        saved: saved.iter().map(|(name, p)| PresetLoaded { name: (*name).to_owned(), ..p.clone() }).collect(),
+        start: Some(start),
+    }
+}
+
+/// **The strip names the preset the panel is on, by where it stands and not
+/// by what was loaded last.** A knob, a pedal's switch, a pedal's knob or a
+/// pedal gone takes the name away and putting it back brings it back; a move
+/// to another bay of the track, with the undo of it, keeps it; and the
+/// window says it. The start is said first, and with no file of its own; a
+/// name the user gave its file is said instead, and a preset of the user's
+/// that is called what it is called and is something else is not claimed.
+///
+/// Undone (the pedals left out of `stands_on`), a pedal switched in keeps
+/// the name.
+#[test]
+fn the_strip_names_the_preset_the_panel_is_on() {
+    let (ctx, mut app, amp, pedals) = an_amp_with_a_board();
+    let on = |app: &TangentApp, bay: SeatBay| app.preset_standing(bay);
+    assert_eq!(on(&app, amp), None, "a name before the host has pushed any");
+    app.set_preset_sounds(AMP_PATH.to_owned(), a_start(&[]));
+    let start = Some("Start".to_owned());
+    assert_eq!(on(&app, amp), start, "no file, no name");
+
+    app.set_bay_param(amp, 0, 0.71);
+    assert_eq!(on(&app, amp), None, "a knob");
+    app.set_bay_param(amp, 0, 0.7);
+    assert_eq!(on(&app, amp), start);
+    app.set_bay_bypass(pedals[1], false);
+    assert_eq!(on(&app, amp), None, "a pedal switched in");
+    app.set_bay_bypass(pedals[1], true);
+    assert_eq!(on(&app, amp), start);
+    app.set_bay_param(pedals[0], 1, 0.9);
+    assert_eq!(on(&app, amp), None, "a pedal's knob");
+    app.set_bay_param(pedals[0], 1, 0.4);
+    assert_eq!(on(&app, amp), start);
+    app.set_plugin(pedals[4], Some(DRIVE));
+    assert_eq!(on(&app, amp), None, "a pedal more");
+    app.set_plugin(pedals[4], None);
+    assert_eq!(on(&app, amp), start);
+
+    frame(&ctx, &mut app);
+    let Some(Dialog::InsertFace { live, .. }) = &app.dialog else { panic!("the window closed") };
+    assert_eq!((live.preset_on.as_str(), live.preset_start.as_str()), ("Start", "Start"), "the window does not say it");
+
+    let loud = PresetLoaded { values: vec![("a".to_owned(), 0.9), ("b".to_owned(), 0.2)], ..a_start(&[]).start.expect("it") };
+    let same = a_start(&[]).start.expect("it");
+    let mut said = |saved: &[(&str, PresetLoaded)]| {
+        app.set_preset_sounds(AMP_PATH.to_owned(), a_start(saved));
+        on(&app, amp)
+    };
+    assert_eq!(said(&[("Loud", loud.clone()), ("Aardvark", same.clone()), ("Start", same.clone())]), start);
+    assert_eq!(said(&[("Loud", loud.clone()), ("Mine", same.clone())]).as_deref(), Some("Mine"), "a file renamed");
+    assert_eq!(said(&[("Start", loud.clone())]), None, "the user's own Start is something else");
+    assert_eq!(said(&[("Loud", loud)]), start, "the file deleted");
+
+    // Moved, with its knobs, to the next bay along, and back.
+    let next = app.strip_slot_bay(recorder::StripRef::Row(0), 1).expect("the next bay");
+    app.trade_bays(amp, next);
+    app.set_bay_face(next, face(AMP_PATH, 0.7, 0.2));
+    assert_eq!((on(&app, next), on(&app, amp)), (start.clone(), None), "a move lost the name");
+    app.undo();
+    app.set_bay_face(amp, face(AMP_PATH, 0.7, 0.2));
+    assert_eq!((on(&app, amp), on(&app, next)), (start, None), "its undo lost the name");
+}
+
+/// **Init on a unit that opens on a preset is that preset landed**: one
+/// moment for the amp and its pedals, nothing at all when it is on it
+/// already, and the knobs alone where there is no board. A unit of any other
+/// kind has its own start's knobs put back.
+///
+/// Undone (`FaceStart` answered with the amp's knobs alone), the board stays
+/// where the hand had it.
+#[test]
+fn init_lands_the_start_with_its_pedals_as_one_moment() {
+    let (_ctx, mut app, amp, pedals) = an_amp_with_a_board();
+    app.set_preset_sounds(AMP_PATH.to_owned(), a_start(&[]));
+    let moments = app.history.len();
+    let init = |app: &mut TangentApp, bay: SeatBay| app.apply_dialog_action(DialogAction::FaceStart { bay });
+    init(&mut app, amp);
+    assert_eq!(app.history.len(), moments, "an Init that changes nothing is a moment");
+
+    app.set_bay_param(amp, 1, 0.95);
+    app.set_bay_bypass(pedals[1], false);
+    app.set_plugin(pedals[2], None);
+    app.commit_undo_moment();
+    let _ = host(&mut app);
+    let moments = app.history.len();
+    init(&mut app, amp);
+    assert_eq!(app.preset_standing(amp).as_deref(), Some("Start"));
+    assert_eq!(app.plugin(pedals[2]), Some(HOSTED));
+    assert_eq!(app.history.len(), moments + 1, "one Init is not one moment");
+    let _ = host(&mut app);
+    app.undo();
+    let _ = host(&mut app);
+    assert_eq!(app.bay_face(amp).map(|f| f.params[1].value), Some(0.95));
+    assert_eq!((app.bay_bypassed(pedals[1]), app.plugin(pedals[2])), (false, None), "half of it was undone");
+
+    let master = app.strip_slot_bay(recorder::StripRef::Master, 0).expect("the master's first bay");
+    app.set_plugin(master, Some(ECHO));
+    app.set_bay_face(master, face(ECHO, 0.1, 0.1));
+    init(&mut app, master);
+    assert_eq!(app.bay_face(master).map(|f| f.params[0].value), Some(0.1), "a unit with no start was moved");
+    let start = PresetLoaded { unit: ECHO.to_owned(), ..a_start(&[]).start.expect("it") };
+    app.set_preset_sounds(ECHO.to_owned(), crate::ports::PresetSounds { start: Some(start), saved: Vec::new() });
+    init(&mut app, master);
+    assert_eq!(app.bay_face(master).map(|f| (f.params[0].value, f.params[1].value)), Some((0.7, 0.2)));
+}

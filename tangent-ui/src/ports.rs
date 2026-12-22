@@ -1235,6 +1235,18 @@ pub struct PresetLoaded {
     pub board: Option<Vec<SeatLoaded>>,
 }
 
+/// **Where every one of a unit's presets stands**, pushed with its rows, for
+/// the strip to say which of them the panel is on: each is what loading it
+/// would answer with.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct PresetSounds {
+    /// The one a fresh unit opens on, for a unit that has one. The build's
+    /// own, so it is here whatever became of the file.
+    pub start: Option<PresetLoaded>,
+    /// The ones in the folder, in the order of the rows.
+    pub saved: Vec<PresetLoaded>,
+}
+
 /// One place of the board a preset carries: see [`PresetLoaded::board`].
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct SeatLoaded {
