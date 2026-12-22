@@ -51,6 +51,8 @@ const PIECE_S: f64 = 0.120;
 const FAINT: f32 = 0.4;
 /// The least agreement at the seam that still counts as a voice.
 const AGREES: f32 = 0.35;
+/// What the longest round there could be is worth, in agreement at its seam.
+const LONGER: f32 = 0.1;
 /// The most a stretch is raised or lowered to level the round.
 const MOST_GAIN: f32 = 4.0;
 
@@ -284,6 +286,10 @@ fn agreement(x: &[f32], a: usize, b: usize, n: usize) -> f32 {
 /// **Where a voice is cut for its round**: the two places in its steady part
 /// that agree best over the whole fade, the further apart the better. `None`
 /// when no two do, or when the part is too short to hold a round at all.
+///
+/// Never nearer than the fade is long, or the round would fade into itself. A
+/// voice agrees best with the period it has just sung, so the search has to
+/// begin there: a best place that is then turned down leaves none at all.
 fn seam(x: &[f32], rate: u32, steady: Span<usize>, period: f64) -> Option<Seam> {
     let len = steady.len() as f64;
     if len < 3.0 * period {
@@ -293,7 +299,7 @@ fn seam(x: &[f32], rate: u32, steady: Span<usize>, period: f64) -> Option<Seam> 
     // and never more than a third of what there is.
     let turns = (FADE_S * f64::from(rate) / period).max(2.0).min((len / 3.0 / period).floor()).max(1.0).floor();
     let fade = (turns * period).round() as usize;
-    let least = ((2.0 * period).min(len - fade as f64 - period).max(period)).round() as usize;
+    let least = (((2.0 * period).min(len - fade as f64 - period).max(period)).round() as usize).max(fade);
     let most = ((LONGEST_S * f64::from(rate)) as usize).min(steady.len().saturating_sub(fade)).max(least);
 
     // **Coarse first**: some sixteen samples to a period hold everything the
@@ -306,12 +312,12 @@ fn seam(x: &[f32], rate: u32, steady: Span<usize>, period: f64) -> Option<Seam> 
     let step = (steady.len() / 5 / by / 3).max(1);
     for k in 0..4 {
         let Some(b) = end.checked_sub(k * step) else { break };
-        let (near, far) = ((least / by).max(1), (most / by).max(1));
+        let (near, far) = (least.div_ceil(by), (most / by).max(least.div_ceil(by)));
         for apart in near..=far {
             let Some(a) = b.checked_sub(apart).filter(|a| *a >= n) else { break };
-            // A long round is worth a little: of two seams as good as each
-            // other the one less often heard.
-            let worth = agreement(&small, a, b, n) + 0.05 * (apart as f32 / far as f32);
+            // A long round is worth something: a short one is the same few
+            // periods over and over, which no voice is.
+            let worth = agreement(&small, a, b, n) + LONGER * (apart as f32 / far as f32);
             if best.is_none_or(|(w, ..)| worth > w) {
                 best = Some((worth, a, b));
             }
@@ -322,10 +328,10 @@ fn seam(x: &[f32], rate: u32, steady: Span<usize>, period: f64) -> Option<Seam> 
     let b = steady.start + b * by;
     let near = steady.start + a * by;
     let floor = steady.start + fade;
-    let (a, alike) = (near.saturating_sub(by + 1).max(floor)..=(near + by + 1).min(b.saturating_sub(1)))
+    let (a, alike) = (near.saturating_sub(by + 1).max(floor)..=(near + by + 1).min(b.saturating_sub(fade)))
         .map(|a| (a, agreement(x, a, b, fade)))
         .max_by(|p, q| p.1.total_cmp(&q.1))?;
-    (alike >= AGREES && b > a && b - a >= fade).then_some(Seam { a, b, fade, alike })
+    (alike >= AGREES).then_some(Seam { a, b, fade, alike })
 }
 
 #[cfg(test)]
@@ -468,6 +474,35 @@ mod tests {
                 let (lo, hi) = swing(tail, 48 * 60);
                 assert!(hi - lo < 2.5, "{how:?} at {cents} for {s} s: the held voice swings by {} dB", hi - lo);
             }
+        }
+    }
+
+    /// **A voice that changes as it is sung is held as a voice** and not woven
+    /// like a breath: it agrees best with the period it has just sung, which
+    /// is nearer than a round may be short.
+    ///
+    /// Revert check, performed: with a place nearer than the fade let win and
+    /// then turned down, the one at 247 Hz is woven.
+    #[test]
+    fn a_voice_that_moves_is_still_held_as_one() {
+        for (hz, up) in [(130.8, 1.06), (246.9, 1.09), (392.0, 1.04)] {
+            let mut phase = 0.0;
+            let mono: Vec<f32> = (0..RATE as usize * 7 / 10)
+                .map(|i| {
+                    let x = i as f64 / (0.7 * f64::from(RATE));
+                    phase += std::f64::consts::TAU * hz * f64::powf(up, x) / f64::from(RATE);
+                    // The vowel opens as the pitch goes up.
+                    ((1..=8).map(|k| (phase * f64::from(k)).sin() * f64::powi(0.35 + 0.4 * x, k)).sum::<f64>() * 0.3) as f32
+                })
+                .collect();
+            let n = mono.len();
+            let period = f64::from(RATE) / (hz * f64::sqrt(up));
+            let held = hold(&stereo(&mono), 2, RATE, n / 10..n - n / 10, Some(period));
+            let round = held.samples.len() / 2 - held.wrap;
+            assert!(round < RATE as usize * 9 / 10, "{hz} Hz is held for a breath");
+            let out = play(&held, 2, 5.0);
+            let (lo, hi) = swing(&out[held.wrap..], 48 * 60);
+            assert!(hi - lo < 1.0, "{hz} Hz: the held level swings by {} dB", hi - lo);
         }
     }
 
