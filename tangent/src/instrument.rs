@@ -40221,6 +40221,9 @@ mod tests {
             e.published_max_latency_for_test()
         };
         let pedal_seat = tangent_ui::desk_legacy::amp_pedal_seat(6, 3);
+        // The amp's own delay, its oversampler's, is on the lane as well.
+        let amp = crate::units::amp::Amp::new(48_000.0).latency();
+        assert!(amp > 0, "the amp reports no delay of its own");
         // A lookahead pedal behind a seated amp: the lane pays it.
         let with_amp = render(&|e| {
             e.load_insert(6, 0, Some(Path::new(crate::builtin_fx::AMP_PATH)), None)
@@ -40228,7 +40231,7 @@ mod tests {
                 .expect("seated");
             e.set_seat_latency_for_test(pedal_seat, 0, 64);
         });
-        assert_eq!(with_amp, 64, "an amp lane's pedal latency went uncounted");
+        assert_eq!(with_amp, 64 + amp, "an amp lane's pedal latency went uncounted");
         // The same figure on the same seat with NO amp is a rack that
         // never runs, and counting it would hold the whole desk late.
         let without_amp = render(&|e| {
@@ -40255,7 +40258,7 @@ mod tests {
                 .expect("seated");
             e.set_seat_latency_for_test(pedal_seat, 0, 64);
         });
-        assert_eq!(group_first, 64, "a group's board went uncounted");
+        assert_eq!(group_first, 64 + amp, "a group's board went uncounted");
         // An amp in the group's SECOND rack — bays 3..5, seated past every
         // pad block — arms the same board and costs the same.
         let group_extra = grouped(&|e| {
@@ -40270,7 +40273,7 @@ mod tests {
             e.set_seat_latency_for_test(pedal_seat, 0, 64);
         });
         assert_eq!(
-            group_extra, 64,
+            group_extra, 64 + amp,
             "an amp in a group's bays 3..5 paid nothing for the board it wears"
         );
         // And a group with NO amp in either rack pays nothing, exactly as a
@@ -40390,7 +40393,9 @@ mod tests {
             (TAPE_PATH, "Tangent Tape", 13),
             (COMP_PATH, "Tangent Comp", 7),
             (DENOISE_PATH, "Tangent Denoise", 9),
-            (AMP_PATH, "Tangent Amp", 9),
+            // Nine until the spring, the cabinet, the microphone's two and
+            // the output were appended.
+            (AMP_PATH, "Tangent Amp", 14),
             (DRIVE_PATH, "Tangent Drive", 4),
             (TREM_PATH, "Tangent Trem", 3),
             (CHORUS_PATH, "Tangent Chorus", 5),

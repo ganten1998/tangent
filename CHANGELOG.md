@@ -35,6 +35,24 @@ Versions 1.x are the original Python/Qt app; 2.x is the Rust rewrite.
   already feeds this one, or one it already goes to), and letting go there
   makes nothing and says why. A click on the button still opens the routing
   window.
+- **The amp is an amp now, with a speaker, a spring and a microphone in
+  it.** Tangent Amp has a new inside. The two gain stages, the output pair
+  and its supply are worked out from the published behaviour of the valves
+  in them, so a clean note carries a little second harmonic, a hard strum
+  leans on the output stage and comes back, and turning it up breaks it up
+  by degrees instead of all at once. The speaker pushes back on the output
+  stage the way a real one does. It is still a clean amp first: at its
+  defaults a guitar recorded straight in stays clean and warms when you dig
+  in. There are five new controls. Reverb is a three-spring tank that rings
+  for two to three seconds. Cabinet is an open-backed 1x12 or 2x12, or off
+  when an impulse response follows the amp. Mic moves the microphone from
+  the centre of the cone to its edge, Distance from the cloth to 30 cm, and
+  Output is 12 dB either way after everything. An amp in a song you already
+  have opens with the reverb and the cabinet off and sounds as it did, to
+  within a decibel on a clean guitar; played hard at a high volume it
+  compresses and breaks up earlier than it used to, and is quieter there.
+  The amp now delays its track by 4 frames (0.08 ms at 48 kHz), which
+  Tangent makes up for on every other track, bypassed or not.
 - **A MIDI clip keeps the pitch wheel.** A part recorded with the wheel
   played back and exported without it, and a `.mid` brought in lost its
   bends at the door. The wheel is now recorded into the clip with the notes,
@@ -52,6 +70,9 @@ Versions 1.x are the original Python/Qt app; 2.x is the Rust rewrite.
 
 ### Fixed
 
+- **The amp's vibrato reads right.** The Vibrato switch gave its value as a
+  speed in Hz and the Speed knob its own as a percentage. The switch reads
+  off or on, and Speed reads in Hz.
 - **Live monitoring through one interface is a buffer closer.** On macOS,
   with the input and the output on the same interface, Tangent kept one
   spare buffer of the live input between the two that it never needed, so a
