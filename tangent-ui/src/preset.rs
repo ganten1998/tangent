@@ -28,6 +28,7 @@
 use serde_json::{Map, Value};
 
 use crate::dialogs::{KEYS_PARAMS, KEYS_PARAM_SPECS, KEYS_PATCHES};
+use crate::recorder::AMP_PEDALS;
 
 /// The extension a saved preset wears. Ours alone — `.preset` and `.json`
 /// belong to everybody, and a scan that has to open every file to know
@@ -225,6 +226,93 @@ pub fn safe_stem(name: &str) -> String {
     }
 }
 
+// ── the amp's board in a preset ─────────────────────────────────────────────
+
+/// **One of the seven places in front of the amp, as a preset carries it.**
+///
+/// An amp's tone is the pedals too, so its preset writes the board it was
+/// saved with into [`Preset::state`], a key per place ([`board_key`]). The
+/// text is the grammar a bay's own settings are saved in, a line each:
+///
+/// ```text
+/// @tangent-comp
+/// on
+/// threshold=0.7
+/// ratio=0.463
+/// ```
+///
+/// What stands there by the path the bays go by, whether its switch is down,
+/// then its knobs by symbol. An empty place is an empty text, so a preset can
+/// say "nothing here". A hosted plugin is its path and its switch: its
+/// settings are its own and are not written.
+///
+/// **Append-only, as the symbols are.** A line this build does not know is
+/// kept as a line and skipped by whoever asks for a knob by its symbol, and a
+/// knob the file does not name reads as its default
+/// (`builtin_fx::preset_values` in the binary).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct BoardSeat {
+    /// What stands there; empty for an empty place.
+    pub path: String,
+    /// In circuit.
+    pub on: bool,
+    /// `(symbol, value)` as written: a knob's number, or the text of a
+    /// setting that is not a knob (a convolver's impulse).
+    pub lines: Vec<(String, String)>,
+}
+
+impl BoardSeat {
+    /// The text a preset file holds for this place.
+    pub fn text(&self) -> String {
+        // A line break in a path would read back as another line.
+        if self.path.is_empty() || self.path.contains('\n') {
+            return String::new();
+        }
+        let mut text = format!("{}\n{}\n", self.path, if self.on { "on" } else { "off" });
+        for (symbol, value) in self.lines.iter().filter(|(s, v)| !s.contains(['=', '\n']) && !v.contains('\n')) {
+            text.push_str(&format!("{symbol}={value}\n"));
+        }
+        text
+    }
+
+    /// [`BoardSeat::text`] read back. Anything can be in a file, so nothing
+    /// here fails: a line that is no switch and no `symbol=value` is skipped.
+    pub fn read(text: &str) -> Self {
+        let mut lines = text.lines();
+        let path = lines.next().unwrap_or_default().trim().to_owned();
+        if path.is_empty() {
+            return Self::default();
+        }
+        let mut seat = Self { path, on: true, lines: Vec::new() };
+        for line in lines {
+            match line.split_once('=') {
+                Some((symbol, value)) => seat.lines.push((symbol.trim().to_owned(), value.trim().to_owned())),
+                None if line.trim() == "off" => seat.on = false,
+                None => {}
+            }
+        }
+        seat
+    }
+}
+
+/// The key place `seat` of the board goes by in [`Preset::state`].
+pub fn board_key(seat: usize) -> String {
+    format!("board:{seat}")
+}
+
+/// **The board a preset carries**, or `None` for one that says nothing about
+/// it: every amp preset saved before the board was, which must leave the
+/// pedals alone. In one that does, a place it does not name is empty, and a
+/// place past the board (a newer build's) is not there to fill.
+pub fn board_of(state: &[(String, String)]) -> Option<[BoardSeat; AMP_PEDALS]> {
+    let seats: [Option<&(String, String)>; AMP_PEDALS] =
+        std::array::from_fn(|n| state.iter().find(|(key, _)| *key == board_key(n)));
+    seats
+        .iter()
+        .any(Option::is_some)
+        .then(|| seats.map(|s| s.map(|(_, text)| BoardSeat::read(text)).unwrap_or_default()))
+}
+
 // ── a Keys sound's preset ───────────────────────────────────────────────────
 //
 // The built-ins name a knob by the symbol their `ParamSpec` table carries. A
@@ -303,6 +391,48 @@ pub fn keys_knobs(sound: usize, values: &[(String, f64)]) -> [f32; KEYS_PARAMS] 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// **A board goes into a preset file and comes back seat for seat**: a
+    /// pedal with its knobs and its switch, one out of circuit, a hosted
+    /// plugin by its path, an impulse by its text, an empty place. And a
+    /// place's text is the grammar the doc says, since other builds read it.
+    #[test]
+    fn a_board_goes_into_a_preset_and_comes_back_seat_for_seat() {
+        let knob = |s: &str, v: &str| (s.to_owned(), v.to_owned());
+        let mut board: [BoardSeat; AMP_PEDALS] = Default::default();
+        board[0] = BoardSeat {
+            path: "@tangent-comp".to_owned(),
+            on: true,
+            lines: vec![knob("threshold", "0.7"), knob("ratio", "0.463")],
+        };
+        board[2] = BoardSeat { path: "/Library/Audio/Plug-Ins/VST3/Room.vst3".to_owned(), on: false, lines: Vec::new() };
+        board[6] = BoardSeat { path: "@tangent-ir".to_owned(), on: true, lines: vec![knob("ir_path", "/IRs/A = B.wav")] };
+        let p = Preset {
+            unit: "@tangent-amp".to_owned(),
+            state: board.iter().enumerate().map(|(n, s)| (board_key(n), s.text())).collect(),
+            ..Preset::default()
+        };
+        let back = Preset::from_json(&p.to_json()).expect("a preset");
+        assert_eq!(board_of(&back.state), Some(board));
+        assert_eq!(back.state[0].1, "@tangent-comp\non\nthreshold=0.7\nratio=0.463\n");
+        assert_eq!(back.state[1].1, "", "an empty place is not written as empty");
+    }
+
+    /// **A preset that names no place says nothing about the board**, which is
+    /// every one saved before the board was; one that names some has the rest
+    /// empty; and what another build wrote is read for what this one knows.
+    #[test]
+    fn a_board_is_read_leniently_and_an_old_preset_has_none() {
+        assert_eq!(board_of(&[]), None);
+        assert_eq!(board_of(&[("ir_path".to_owned(), "/x.wav".to_owned())]), None);
+        let newer = "@tangent-echo\noff\nsomething new\nmix=0.4\nsync=1\n".to_owned();
+        let board = board_of(&[(board_key(5), newer), (board_key(9), "@tangent-comp\non\n".to_owned())])
+            .expect("a board");
+        assert_eq!(board[5].path, "@tangent-echo");
+        assert!(!board[5].on);
+        assert_eq!(board[5].lines, [("mix".to_owned(), "0.4".to_owned()), ("sync".to_owned(), "1".to_owned())]);
+        assert!(board.iter().enumerate().all(|(n, s)| n == 5 || s.path.is_empty()));
+    }
 
     #[test]
     fn a_preset_round_trips_with_every_knob_where_it_was() {
