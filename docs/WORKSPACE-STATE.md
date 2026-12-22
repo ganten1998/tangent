@@ -50,9 +50,8 @@ try is in the last column. The files to listen to are in
    late only past its whole length, and the system gives up at about 94.5
    percent of it.
 
-   So the log line was made to say what held the block up, and that is the
-   whole of what has been done about them. `blockwatch.rs` is the record a
-   late callback leaves and the words made of it. After
+   So the log line was made to say what held the block up. `blockwatch.rs` is
+   the record a late callback leaves and the words made of it. After
    `audio dropouts: N since this stream opened (+M just now)` the line has,
    for up to four late blocks, oldest first:
    - how long before the line it was, and how late it was called (what our own

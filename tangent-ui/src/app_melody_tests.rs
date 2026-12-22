@@ -736,3 +736,47 @@ fn nothing_that_happens_leaves_a_note_held() {
         }
     }
 }
+
+/// **A release nobody heard is a release.** In fullscreen Melody is drawn on
+/// the canvas, and the cover of a save or a load keeps every button and key
+/// from it: a note held when it comes up is over, by the mouse and by L, and
+/// is not back when it goes. And where the host says no hand is on the button,
+/// the note is let go whatever egui believes.
+///
+/// Revert check, performed: with the cover left out of what makes the canvas
+/// live, both are still held two hundred frames after it is gone; with
+/// `no_button_is_down` not called, so is the last.
+#[test]
+fn a_release_nobody_heard_ends_the_hold() {
+    let l = |pressed| Event::Key { key: egui::Key::L, physical_key: None, pressed, repeat: false, modifiers: Modifiers::NONE };
+    for (what, by_key, cover) in [("the mouse under the cover", false, true), ("L under the cover", true, true), ("the mouse, by the host", false, false)] {
+        let (ctx, mut app) = song("melody-held-unheard");
+        app.open_bay_face(bay(0));
+        frame(&ctx, &mut app, vec![], Look::FULL);
+        frame(&ctx, &mut app, vec![], Look::FULL);
+        assert!(app.melody_on_canvas(), "{what}: it is not on the canvas");
+        let (at, _) = note(&mut app, 1);
+        press(&ctx, &mut app, at, true, Look::FULL);
+        if by_key {
+            press(&ctx, &mut app, at, false, Look::FULL);
+            frame(&ctx, &mut app, vec![l(true)], Look::FULL);
+        }
+        for _ in 0..12 {
+            frame(&ctx, &mut app, vec![], Look::FULL);
+        }
+        assert!(app.melody_hold().is_some(), "{what}: nothing was held");
+        app.set_splash_up(cover);
+        if !cover {
+            app.set_host_gesture(crate::host::Gesture { mouse_known: true, mouse_down: false, ..Default::default() });
+        }
+        for i in 0..5 {
+            frame(&ctx, &mut app, vec![], Look::FULL);
+            assert_eq!(app.melody_hold(), None, "{what}: held {i} frames on");
+        }
+        app.set_splash_up(false);
+        for i in 0..200 {
+            frame(&ctx, &mut app, vec![Event::PointerMoved(at + egui::vec2((i % 7) as f32, 0.0))], Look::FULL);
+            assert_eq!(app.melody_hold(), None, "{what}: it came back, {i} frames after");
+        }
+    }
+}

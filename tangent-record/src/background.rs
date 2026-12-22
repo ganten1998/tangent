@@ -180,10 +180,11 @@ mod tests {
 
     /// The threads that are started with one, and which: a class is a
     /// decision, so changing one is changing this.
-    const CLASSED: [(&str, &str, Class); 5] = [
+    const CLASSED: [(&str, &str, Class); 6] = [
         ("tangent-record/src/encode/ffmpeg.rs", "tangent-encode", Class::Utility),
         ("tangent/src/desktop.rs", "tangent-ir", Class::UserInitiated),
         ("tangent/src/melody_host.rs", "melody-{n}", Class::UserInitiated),
+        ("tangent/src/melody_host/hold.rs", "melody-hold", Class::UserInitiated),
         ("tangent/src/record.rs", "tangent-writer", Class::UserInitiated),
         ("tangent/src/record.rs", "tangent-instrument-writer", Class::UserInitiated),
     ];

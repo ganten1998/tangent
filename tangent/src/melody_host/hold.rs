@@ -90,6 +90,9 @@ struct Bench {
     order: Mutex<(Option<Box<Order>>, bool)>,
     bell: Condvar,
     made: Mutex<Vec<Made>>,
+    /// The class its thread answered to while it made something.
+    #[cfg(test)]
+    was: Mutex<Vec<Option<Class>>>,
 }
 
 /// A press as the host sees it.
@@ -251,9 +254,12 @@ impl HoldDesk {
     fn hand(&mut self, order: Order, wake: &egui::Context) {
         if !self.hired {
             let (bench, wake) = (Arc::clone(&self.bench), wake.clone());
-            let hired = std::thread::Builder::new().name("melody-hold".to_owned()).spawn(move || {
+            // Somebody is holding a button down and listening for it.
+            let hired = background::spawn("melody-hold", Class::UserInitiated, move || {
                 let mut maker = Maker::default();
                 while let Some(order) = bench.next() {
+                    #[cfg(test)]
+                    locked(&bench.was).push(background::own_class());
                     maker.serve(&order, &mut |made| {
                         locked(&bench.made).push(made);
                         wake.request_repaint();

@@ -2494,6 +2494,12 @@ impl Panel {
         self.press = Some(press);
     }
 
+    /// The host says no hand is on the button: a note held by it is let go,
+    /// whatever this window has or has not been told.
+    pub fn no_button_is_down(&mut self) {
+        self.press = self.press.take().filter(|p| p.by != By::Button);
+    }
+
     /// The note held this frame, taken: see [`Panel::held`].
     pub fn take_held(&mut self) -> Option<Held> {
         self.held.take()
