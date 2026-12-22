@@ -238,6 +238,80 @@ pub fn stream_instant_nanos(t: cpal::StreamInstant) -> Option<Nanos> {
 }
 
 // ───────────────────────────────────────────────────────────────────────────
+// What the input callback cost
+// ───────────────────────────────────────────────────────────────────────────
+
+/// **A number no other running thread has**, cheap enough for an audio
+/// callback: the thread's own handle, no system call and nothing allocated.
+pub fn this_thread() -> u64 {
+    #[cfg(unix)]
+    {
+        extern "C" {
+            // A pointer or an unsigned long, by the platform; one word on all.
+            fn pthread_self() -> usize;
+        }
+        // SAFETY: takes nothing and answers the calling thread's handle.
+        (unsafe { pthread_self() }) as u64
+    }
+    #[cfg(windows)]
+    {
+        extern "system" {
+            fn GetCurrentThreadId() -> u32;
+        }
+        // SAFETY: takes nothing and answers the calling thread's number.
+        u64::from(unsafe { GetCurrentThreadId() })
+    }
+}
+
+/// **The input callback's time, left for the next output callback.**
+///
+/// On one device the two run in turn on the device's thread, inside one
+/// block's time, and the system counts them together. The output callback is
+/// where a block is judged (`tangent`'s `blockwatch`), so the input leaves
+/// here what it took and the output takes it: its own block's input when the
+/// device calls the input first, the last block's when it calls the output
+/// first. An input on a device of its own
+/// runs on another thread and beside the output: the thread is kept with the
+/// time, and [`InputCost::take`] answers nothing for it.
+///
+/// Relaxed throughout: where the time is taken it was written by the same
+/// thread, and anywhere else it is not read.
+#[derive(Debug, Default)]
+pub struct InputCost {
+    thread: AtomicU64,
+    took_ns: AtomicU64,
+}
+
+impl InputCost {
+    pub const fn new() -> Self {
+        Self { thread: AtomicU64::new(0), took_ns: AtomicU64::new(0) }
+    }
+
+    /// An input callback on this thread took `ns`. Adds up, because a device
+    /// may hand over its input in two pieces for one block of output.
+    pub fn note(&self, ns: u64) {
+        let me = this_thread();
+        if self.thread.load(Ordering::Relaxed) != me {
+            self.thread.store(me, Ordering::Relaxed);
+            self.took_ns.store(0, Ordering::Relaxed);
+        }
+        self.took_ns.fetch_add(ns, Ordering::Relaxed);
+    }
+
+    /// What the input callbacks on THIS thread have taken since the last
+    /// time it was asked, or `None` when there were none.
+    pub fn take(&self) -> Option<u64> {
+        if self.thread.load(Ordering::Relaxed) != this_thread() {
+            return None;
+        }
+        Some(self.took_ns.swap(0, Ordering::Relaxed)).filter(|ns| *ns > 0)
+    }
+}
+
+/// The running input stream's. See [`InputCost`].
+pub static INPUT_COST: InputCost = InputCost::new();
+
+// ───────────────────────────────────────────────────────────────────────────
 // Device identity
 // ───────────────────────────────────────────────────────────────────────────
 
@@ -3570,6 +3644,7 @@ where
                 let host_ns = timebase.now();
                 let device_ns = stream_instant_nanos(info.timestamp().capture);
                 source.accept(data, device_ns, host_ns);
+                INPUT_COST.note(u64::try_from(timebase.now() - host_ns).unwrap_or(0));
             },
             move |err| {
                 // Never panic here: this can run on the audio thread, and on
@@ -3593,6 +3668,25 @@ mod tests {
     use cpal::{StreamInstant, SupportedBufferSize};
 
     const RATE: f64 = 48_000.0;
+
+    /// **The input's time reaches the output callback of its own thread, once,
+    /// and no other's.** Two pieces of input add up; the second reading finds
+    /// nothing; and an input on another device's thread answers nothing here,
+    /// or its time would be counted into a block it ran beside. Revert check:
+    /// with the thread not compared, the last assertion reads the other
+    /// thread's 9,000 ns.
+    #[test]
+    fn the_inputs_time_is_taken_once_and_only_on_its_own_thread() {
+        let cost = Arc::new(InputCost::new());
+        assert_eq!(cost.take(), None, "no input has run");
+        cost.note(3_000);
+        cost.note(2_000);
+        assert_eq!(cost.take(), Some(5_000));
+        assert_eq!(cost.take(), None, "one block's input was counted into the next as well");
+        let theirs = Arc::clone(&cost);
+        std::thread::spawn(move || theirs.note(9_000)).join().expect("the other device's thread");
+        assert_eq!(cost.take(), None, "another device's input was counted into this block");
+    }
 
     /// **The host is built once per system choice, not once per call.**
     ///
