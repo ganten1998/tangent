@@ -158,6 +158,12 @@ Versions 1.x are the original Python/Qt app; 2.x is the Rust rewrite.
   own track.** A pedal or a pitch wheel held down when you pressed record
   was written at the start of every armed MIDI track, whichever keyboard it
   was on. It is now written only on the tracks that keyboard plays.
+- **The Analog sounds the same at every buffer size.** Its slow oscillator
+  drift moved a little further each time the audio was cut into smaller
+  pieces, so a part could differ slightly between your speakers and the
+  export, or between two buffer sizes. The same part now renders the same
+  to the last bit, whatever the buffer. Every preset keeps its level to
+  within a quarter of a dB, and its tone.
 - **Overlapping MIDI clips that start almost together glue as they play.**
   Where two clips with pitch bends started within one sample of each other,
   playback could follow one clip's wheel and glue the other's.

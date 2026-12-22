@@ -421,13 +421,15 @@ impl Voice {
     ///
     /// That made the instrument's sound depend on the buffer size, measured
     /// at -15.5 dBFS against a peak of -17.1 between a 128-frame buffer and
-    /// a 512-frame one on the same notes. See
-    /// `is_a_builtin_instrument_the_same_at_any_buffer_size`.
+    /// a 512-frame one on the same notes.
     ///
-    /// Stepped once per chunk with the chunk's REAL length, so the walk is
-    /// a function of elapsed time and nothing else. The one-pole's
-    /// coefficient is built from `frames` rather than from the `CHUNK`
-    /// constant for the same reason: a short chunk must move it less.
+    /// **Stepped on the lines of the instrument's own grid and nowhere
+    /// else** (`Analog::render_chunk`), every [`CHUNK`] frames. A step for
+    /// every chunk rendered, short ones moved by less, was a function of
+    /// time in its size and not in its number: each draws once from the
+    /// seeded run of numbers, so one more cut anywhere sent the walk
+    /// somewhere else from there on. Held by
+    /// `the_same_phrase_renders_the_same_however_its_calls_fall`.
     pub fn wander_step(&mut self, frames: usize, rate: f32) {
         if frames == 0 {
             return;

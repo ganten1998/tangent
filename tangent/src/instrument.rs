@@ -67629,6 +67629,12 @@ mod strikes {
     /// cut at the pedal's two moves. The sampler's and the kit's did not
     /// move: the sampler's burst has died by the release, and a kit takes no
     /// pedal. aarch64 macOS only, like the goldens.
+    ///
+    /// The Analog's four were pinned again on 2026-12-21 for the reason and
+    /// by the measure given at `clip_wheel_pin`: they were d96f2f13a441db10,
+    /// a338621cb9e5ddd9, d753c8d99b76b84c and d0151dd86973d3a8.
+    /// Level and every third-octave band within 0.005 dB of what they were,
+    /// the samples apart by at most -39 dB re peak.
     #[test]
     #[cfg_attr(
         not(all(target_arch = "aarch64", target_os = "macos")),
@@ -67636,10 +67642,10 @@ mod strikes {
     )]
     fn the_analog_the_sampler_and_the_kit_render_what_they_did() {
         let takes: [(Other, &str, usize, f64, u64, bool, Option<(usize, u8)>, &str); 12] = [
-            (Other::Analog, "export", 1024, 0.0, 0, false, None, "d96f2f13a441db10"),
-            (Other::Analog, "playback 256 AUTO from 15,100", 256, -1.0, 15_100, false, None, "a338621cb9e5ddd9"),
-            (Other::Analog, "playback 64 off from 1,100", 64, 0.0, 1_100, false, None, "d753c8d99b76b84c"),
-            (Other::Analog, "listening 256, a live key 100 frames into call 30", 256, -1.0, 15_100, true, Some((30, 100)), "d0151dd86973d3a8"),
+            (Other::Analog, "export", 1024, 0.0, 0, false, None, "ea6f691532911e53"),
+            (Other::Analog, "playback 256 AUTO from 15,100", 256, -1.0, 15_100, false, None, "ca097b42d1e40429"),
+            (Other::Analog, "playback 64 off from 1,100", 64, 0.0, 1_100, false, None, "2796fb0132c74dc5"),
+            (Other::Analog, "listening 256, a live key 100 frames into call 30", 256, -1.0, 15_100, true, Some((30, 100)), "a05a41b0a572f6fc"),
             (Other::Sampler, "export", 1024, 0.0, 0, false, None, "f0516660fc2a84d7"),
             (Other::Sampler, "playback 256 AUTO from 15,100", 256, -1.0, 15_100, false, None, "ef21339aa62b43da"),
             (Other::Sampler, "playback 64 off from 1,100", 64, 0.0, 1_100, false, None, "c33f946434cbacb8"),
@@ -68980,6 +68986,16 @@ mod clip_wheel_pin {
     /// hold a wheel (7d46975f), where the other seven came out as they are
     /// below.
     ///
+    /// **The Analog's four were pinned again on 2026-12-21**, when its wander
+    /// stepped on its own 32-frame grid and a voice ended on its own frame
+    /// (`analog`'s `the_same_phrase_renders_the_same_however_its_calls_fall`).
+    /// They were 5da9cf242af06334, b25a5b4f8d5c9a74, 4c6ed46478059297 and
+    /// e6c30c50e85eb871, and the engine as it is now, with the Analog as it
+    /// was, renders those four. Measured, each new take against its old:
+    /// level and every third-octave band within 0.005 dB, the samples
+    /// apart by at most -41 dB re peak, from where the wander first stood
+    /// somewhere else.
+    ///
     /// Revert check, run: today's road made to state a centre at the head of
     /// every listening span failed both listening takes: "Dx7, listening
     /// 256, the live wheel swept under a live key: 82c5f1eadcbbab65 (was
@@ -68996,10 +69012,10 @@ mod clip_wheel_pin {
             ("Dx7, playback 256 AUTO from 15,100", "73dfbd1172b2409d"),
             ("Dx7, playback 64 off from 1,100", "6ad9747708958095"),
             ("Dx7, listening 256, the live wheel swept under a live key", "26eb7d027608c601"),
-            ("Analog, export", "5da9cf242af06334"),
-            ("Analog, playback 256 AUTO from 15,100", "b25a5b4f8d5c9a74"),
-            ("Analog, playback 64 off from 1,100", "4c6ed46478059297"),
-            ("Analog, listening 256, the live wheel swept under a live key", "e6c30c50e85eb871"),
+            ("Analog, export", "8930e8ae5320db48"),
+            ("Analog, playback 256 AUTO from 15,100", "02ac8211aefcc2ff"),
+            ("Analog, playback 64 off from 1,100", "be240e528c9e2923"),
+            ("Analog, listening 256, the live wheel swept under a live key", "9a585f4319f7bfdd"),
         ];
         let got = takes();
         assert_eq!(got.len(), want.len());
