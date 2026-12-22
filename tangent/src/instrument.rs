@@ -6433,7 +6433,18 @@ pub(crate) struct Rack {
     /// knows the room has already run the lane's chain this chunk, and
     /// stands past it rather than clock it twice (`mix_pad_lane`).
     told: (u64, u64),
+    /// **How far into circuit each bay's unit is**, 1 in and 0 bypassed, on
+    /// its way from one to the other over [`SWITCH_FRAMES`] when its switch
+    /// is thrown (`run_rack`). `None` until its first block: a unit that
+    /// arrives starts where its switch stands and fades from nothing.
+    wet: [Option<f32>; INSERTS],
 }
+
+/// **How long a unit takes to go into or out of circuit**, in frames: ten
+/// milliseconds at 48 kHz. A bypass was a cut between two different signals
+/// in the middle of a wave, which clicks under anything that is ringing, and
+/// an amp's preset throws up to seven of them at once.
+const SWITCH_FRAMES: f32 = 480.0;
 
 impl Rack {
     /// How many frames this rack's chain delays its output by.
@@ -6505,6 +6516,7 @@ impl Rack {
                 continue;
             };
             let old = std::mem::replace(&mut self.slots[i], next);
+            self.wet[i] = None;
             // Cannot fail: the room was checked one line above and this is the
             // only producer. Still not `unwrap` — a panic here is a panic on
             // the audio thread.
@@ -12818,10 +12830,30 @@ fn run_rack(
         //
         // One relaxed load per FILLED bay, after the empty-bay early-out
         // above: an empty bay has nothing to bypass and pays nothing.
-        if shared
+        //
+        // **And its switch does not click.** One of our own units that
+        // answers its input at once goes on running for [`SWITCH_FRAMES`]
+        // after it is taken out, faded into what it was handed, and comes in
+        // the same way; at rest either way it is the wire, or the unit, to
+        // the bit. A unit that keeps its delay has its own dry line and its
+        // own arm below, and a hosted plugin's block is not run past the
+        // moment it was switched out.
+        let to = if shared
             .seat_cell(SeatKind::Bypass, seat * INSERTS + bay)
             .is_some_and(|c| c.load(Ordering::Relaxed) != 0)
         {
+            0.0
+        } else {
+            1.0
+        };
+        let fades = !p.voice && matches!(&p.backend, Backend::Builtin(u) if !u.keeps_its_delay_when_bypassed());
+        let from = if fades { rack.wet[bay].unwrap_or(to) } else { to };
+        let wet_at = |f: usize| {
+            let gone = f as f32 / SWITCH_FRAMES;
+            if to > from { (from + gone).min(to) } else { (from - gone).max(to) }
+        };
+        rack.wet[bay] = Some(wet_at(frames));
+        if to == 0.0 && from == 0.0 {
             // **A bypassed bay that keeps its delay keeps it here**
             // (`BuiltinUnit::keeps_its_delay_when_bypassed`): the dry signal,
             // as late as the latency the bay reports, so an A/B against
@@ -13090,7 +13122,15 @@ fn run_rack(
             let Some(dst) = planar.get_mut(c) else {
                 continue;
             };
-            dst[..frames].copy_from_slice(&src[..frames]);
+            if from == to {
+                dst[..frames].copy_from_slice(&src[..frames]);
+            } else {
+                // Its switch was just thrown: `dst` still holds what the
+                // unit was handed.
+                for (f, (d, s)) in dst[..frames].iter_mut().zip(&src[..frames]).enumerate() {
+                    *d += wet_at(f + 1) * (s - *d);
+                }
+            }
         }
         // **And the dry stem, for a voice only**, taken from `planar` for the
         // reason the line below takes its tap there: it is the one buffer
@@ -27957,6 +27997,7 @@ fn new_rack() -> (Rack, [Handoff; INSERTS]) {
         incoming: std::array::from_fn(|_| inc.next().expect("one per insert")),
         retiring: std::array::from_fn(|_| ret.next().expect("one per insert")),
         told: (u64::MAX, 0),
+        wet: [None; INSERTS],
     };
     (rack, std::array::from_fn(|_| ends.next().expect("one per insert")))
 }
@@ -29629,6 +29670,7 @@ impl Engine {
                 incoming: std::array::from_fn(|_| inc.next().expect("one per insert")),
                 retiring: std::array::from_fn(|_| ret.next().expect("one per insert")),
                 told: (u64::MAX, 0),
+                wet: [None; INSERTS],
             }
         }).collect();
         let mut rack_ends = rack_ends.into_iter();
@@ -37257,6 +37299,7 @@ mod tests {
             incoming: std::array::from_fn(|_| inc.next().expect("one per insert")),
             retiring: std::array::from_fn(|_| ret.next().expect("one per insert")),
             told: (u64::MAX, 0),
+            wet: [None; INSERTS],
         }
     }
 
@@ -37289,6 +37332,7 @@ mod tests {
                 incoming: std::array::from_fn(|_| inc.next().expect("one per insert")),
                 retiring: std::array::from_fn(|_| ret.next().expect("one per insert")),
                 told: (u64::MAX, 0),
+                wet: [None; INSERTS],
             }
         }).collect();
         let (racks, spine) = spine_from_bank(racks, LEGACY_GEN);
@@ -38135,6 +38179,7 @@ mod tests {
             incoming: std::array::from_fn(|_| inc.next().expect("one per insert")),
             retiring: std::array::from_fn(|_| ret.next().expect("one per insert")),
             told: (u64::MAX, 0),
+            wet: [None; INSERTS],
         };
 
         // Bay 0's retiring ring is full — the UI thread timed out and never
@@ -38198,6 +38243,7 @@ mod tests {
             incoming: std::array::from_fn(|_| inc.next().expect("one per insert")),
             retiring: std::array::from_fn(|_| ret.next().expect("one per insert")),
             told: (u64::MAX, 0),
+            wet: [None; INSERTS],
         };
         rack.retiring[0]
             .push(PluginBox(None))
@@ -41784,6 +41830,52 @@ mod tests {
             bypassed, bare,
             "a bypassed bay altered the audio it was supposed to walk past"
         );
+    }
+
+    /// **Throwing a unit's switch under a sound that is standing does not
+    /// step it**, in or out: the level crosses over [`SWITCH_FRAMES`], and
+    /// once it has, a bypassed bay is the empty bay's audio to the bit
+    /// again. A constant 0.9 through a deep compressor, so the only thing
+    /// that can move the output is the switch. With the switch a cut, as it
+    /// was, the frame after it jumped the whole way, 0.87, in one step.
+    #[test]
+    fn a_bypass_thrown_under_a_standing_sound_does_not_step_it() {
+        let seat = MASTER_SEAT;
+        let run = |load: bool| {
+            let mut e = Engine::offline(48_000, Timebase::new()).expect("offline");
+            if load {
+                e.load_insert(seat, 0, Some(Path::new(crate::builtin_fx::COMP_PATH)), Some(&fast_deep_comp_state()))
+                    .expect("the comp loads")
+                    .expect("the bay reports it");
+            }
+            let mut play = |e: &mut Engine, blocks: usize| {
+                let mut got = Vec::new();
+                for _ in 0..blocks {
+                    let mut out = vec![0.0f32; 256 * 2];
+                    e.render_offline(&mut out);
+                    got.extend(out.chunks_exact(2).map(|f| f[0]));
+                }
+                got
+            };
+            play(&mut e, 8);
+            e.set_clips(vec![flat_clip(2, 0.9)]);
+            e.set_transport(1, 0);
+            e.set_rolling(true);
+            play(&mut e, 40);
+            let standing = play(&mut e, 1);
+            e.set_insert_bypass(&[(seat, 0)]);
+            let out = play(&mut e, 6);
+            e.set_insert_bypass(&[]);
+            let back = play(&mut e, 6);
+            (standing, out, back)
+        };
+        let ((_, dry, _), (standing, out, back)) = (run(false), run(true));
+        let moved = (standing[255] - out[out.len() - 1]).abs();
+        assert!(moved > 0.1, "the switch changed nothing, so nothing here means anything: {moved}");
+        let all: Vec<f32> = [standing, out.clone(), back].concat();
+        let step = all.windows(2).map(|w| (w[1] - w[0]).abs()).fold(0.0f32, f32::max);
+        assert!(step < moved / 200.0, "the switch stepped the sound by {step} of the {moved} it moved it");
+        assert_eq!(out[1024..], dry[1024..], "a bypassed bay is not a wire once its switch has settled");
     }
 
     // ── the clip and its lane's rack ───────────────────────────────────────
@@ -60332,6 +60424,7 @@ mod sampler_road {
             incoming: std::array::from_fn(|_| inc.next().expect("one per insert")),
             retiring: std::array::from_fn(|_| ret.next().expect("one per insert")),
             told: (u64::MAX, 0),
+            wet: [None; INSERTS],
         }
     }
 
