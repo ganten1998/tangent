@@ -1,0 +1,132 @@
+# Melody, the rest of it: render, model, window, host
+
+Written 2026-12-21. M1 (`melody-m1-hears.md`) is built. This is the contract
+for M2 to M5. The handoff's `DESIGN-INPUTS.md` was deleted on 2026-12-10, so
+what it ruled is restated here from what survives: the crate's own contracts
+(`tangent-melody/src/{model,plan,scale}.rs`, `render/`), the M1 page and the
+owner's rulings of 2026-10-25. Where this page fills a gap it says "decided
+here", and the owner may overrule it.
+
+## The owner's rulings (2026-10-25), which nothing below may contradict
+
+- A Melody unit sits on a track like any built-in insert. Every track that
+  carries one appears together in ONE Melody window.
+- Edits are remembered per session. There is NO listening pass: the unit
+  reads its track's clips.
+- A clip appears as good as instantly after it is recorded.
+- The melody is plotted against a grid, and the grid is the one the other
+  views use.
+- The Melody window is an OS window of its own, not bound to the main one.
+- Notes can be sliced, lengthened and shortened. `g` toggles the snap.
+- Three macros by percentage, reversible and bound to the unit: pitch
+  centering, pitch correction, rhythm quantize. They act on the whole track
+  or on the selected notes (a per-note override).
+- Tracks are overlaid, with a toggle to stacked lanes.
+- Targets are chromatic; a key and scale is optional and suggested.
+- Correction flattens drift and keeps vibrato, with a per-track option to
+  flatten the vibrato too.
+- An original design. No commercial pitch editor is studied, imitated or
+  named, and no GPL, LGPL, AGPL or MPL source is read.
+
+## The laws (R1 to R10), each a named test
+
+- **R1, identity is the same pointer.** No edits and neutral macros play the
+  decoded `Arc` itself: `render` answers `None`, the host allocates nothing.
+- **R2, outside every region the bits are the source's**, on every channel.
+- **R3, reversible.** Any macro back at zero and any note back at its
+  snapshot give R1 again, from any order of edits.
+- **R4, no step at a region's edge**: no sample-to-sample jump larger than
+  the source's own neighbourhood has, at any edge, for any delta.
+- **R5, the vowel keeps its formants.** Shifting the synthetic singer by up
+  to 4 semitones moves the measured envelope's F1 and F2 by less than 6 %,
+  and by up to 7 semitones less than 10 %.
+- **R6, the shift is the shift.** Re-analysing a render gives the planned
+  pitch: median error under 5 cents and the 95th percentile under 20 on
+  voiced hops in each note's core, for shifts to 7 semitones both ways.
+- **R7, deterministic**: the same bits from any worker count and any run.
+- **R8, centering and correction commute**, and correction at 100 % with
+  vibrato kept leaves the vibrato's extent within 10 % of what was sung.
+- **R9, the epochs**: jitter no more than twice the f0 track's, on chest,
+  falsetto and creaky voices; an inverted copy gives the same marks to 0.1 ms.
+- **R10, heard is exported.** The live render and the export's are one plan:
+  at another rate the plan and the analysis are rescaled, never remade.
+
+## M2, the render (lane melody-render: `src/render/**` only)
+
+Both backends behind `render::render`, the vocoder the default, laws R1, R2,
+R4, R5, R6, R7, R9 in `tests/m2_renders.rs`, each for BOTH backends at 44.1,
+48 and 96 kHz where the law is about sound. Stereo keeps its image: one set
+of marks and one ratio per hop for every channel. Speed: three minutes at
+48 kHz stereo with every note shifted renders in under 6 s in release on one
+core (report the figure). `examples/bend.rs` renders a WAV-less `.f32` take
+through a flat shift, or a snap to the nearest semitone, on either backend,
+for listening pairs.
+
+## M3, the model (lane melody-model: `src/{model,plan,scale}.rs`, `analysis.rs` for one method)
+
+Every `todo!()` in the three files, as their MERGE-ME notes say, with laws
+R3, R8 and the JSON fixed point in `tests/m3_edits.rs`. Two additions,
+decided here for R10:
+
+- `Analysis::at_rate(&self, rate: u32, frames: u64) -> Analysis`: the same
+  curves (hops are seconds) with every frame rescaled; `self` when it fits.
+- `Plan::at_rate(&self, from: u32, to: u32) -> Plan`, the same for a plan.
+
+And one for the drag in the window: `ClipEdits::move_notes(&mut self, notes:
+&[usize], delta: i64) -> bool`, the start and end targets of the listed notes
+together, neighbours absorbing, never crossing.
+
+The math, per note `n` and voiced hop `t`: `Delta_n(t) = m_n + p (T_n - (c_n
++ m_n)) - q g_n(t) D_n(t)`, where `m` is the manual shift, `c` the centre,
+`T` the target of `c + m`, `p` centering, `q` correction, `D` the drift
+(plus the vibrato when the track flattens it), and `g` a gate: zero over the
+attack and release, a raised cosine to one over 30 ms. Unvoiced hops take
+zero. Between two notes sung without a gap, the deltas of the two cores meet
+in a raised-cosine blend across the voiced transition. The rhythm macro
+moves each note's anchor point `o` to `o + r (G(o) - o)` in HEARD time.
+A plan's time anchors keep the first 40 ms of a moved note at its own speed,
+hold the per-segment factor to 0.5 to 2, and pin untouched neighbours.
+
+## M4 and M5, the window and the host
+
+Decided after M2 and M3 are in, on the seams below.
+
+**The unit.** `@tangent-melody`: an effect in the picker like the others.
+On the audio thread it is a wire with no delay. Opening it opens the Melody
+window rather than a plugin face. Bypassed, or removed, its track plays as
+recorded; the edits stay in the document and act again when it is back.
+
+**The document.** `ArrClip.extra["melody"]` and `Arrangement.extra["melody"]`
+exactly as `model.rs` writes them. One gesture is one undo moment. A split,
+a duplicate and a paste carry the clip's entry; glue and freeze render it in
+and mark the result `baked`.
+
+**The host.** The render is a stage in front of the warp:
+
+    decode -> melody pitch render -> warp (the plan's time anchors composed
+    with the clip's own map) -> stretch
+
+in both roads that resolve a clip's audio (`clip_audio` for the live path
+and the pictures, `stretched_clip_audio` for export, glue, freeze and
+normalize), so nothing can be heard that is not exported. The analysis and
+the render run on the crew, never on the UI thread, keyed by the file, its
+content, the range and `ALGO` (analysis) and by `Plan::pitch_sig` on top
+(render). While a render is owed the clip plays what it played last, and the
+window draws the plan at once. Rapid changes render only what the hand
+stopped on (`stretch_step`'s rule).
+
+**The window.** A client of `detached.rs`, resizable, its size and place
+remembered per machine; in fullscreen and reader mode it is a panel in the
+canvas. Every track with a live Melody is in it: overlaid in the tracks' own
+colours, or stacked by a toggle. Down the left a pitch column (keys, in-key
+rows shaded); across the top the arrangement's own bar ruler; the playhead
+runs through it. Per clip: the waveform faint behind, the detected pitch
+curve, each note a bar at its centre with its target tick, and what the plan
+will do drawn over what was sung. Along the bottom the three macros for the
+selected track (or the selected notes), key and scale, vibrato, range, grid.
+
+Gestures: click selects, drag moves a note's pitch (snapping to semitones or
+the key; Alt free) or its time once the drag goes sideways first, edge drags
+set length, double-click slices at the pointer, `j` joins, Delete marks "not
+a note", arrows nudge, `g` toggles the snap, Space plays, undo and redo are
+the desk's. Every one of them is on the help card.
