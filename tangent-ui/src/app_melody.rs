@@ -350,4 +350,4 @@ impl MelodySong {
 
 #[cfg(test)]
 #[path = "app_melody_tests.rs"]
-mod tests;
+pub(super) mod tests;

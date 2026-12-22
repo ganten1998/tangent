@@ -170,6 +170,18 @@ Versions 1.x are the original Python/Qt app; 2.x is the Rust rewrite.
   already, so turning the knob down leaves that one alone. In the middle,
   where it ships, both sounds are exactly what they were, and so is every
   song and preset that never touched it.
+- **A plugin's window drags as smoothly as Melody's, on macOS.** Most plugin
+  windows lagged behind a drag. Each was tied to the main window, so that it
+  stays in front of it, and watched, so that macOS could not move it between
+  workspaces, and that held it back under the hand. Now it is let off while
+  you drag it by its bar or size it by its corner, a third-party plugin's own
+  window as well, and tied again when it has come to rest. An open plugin
+  window also no longer asks for sixty repaints a second of every window
+  Tangent has while you drag it.
+- **A plugin's window you let go of stays where you let go.** The guard that
+  puts a window back when macOS moves it between workspaces could take the
+  end of a quick drag for such a move, most easily on a third-party plugin's
+  own window.
 - **The MIDI editor's piano column has white keys on the light skins.** They
   were drawn in the panel's ink, which on a pale panel is near black, so they
   could hardly be told from the black ones; and a drum's name on a sounding

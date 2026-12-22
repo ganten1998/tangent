@@ -22220,6 +22220,7 @@ impl DesktopApp {
             frame,
             &|w| app.aspect_height_at(w),
             app.aspect_width_floor(),
+            app.question_up(),
         )
     }
 
