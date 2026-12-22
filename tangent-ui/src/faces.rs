@@ -806,22 +806,28 @@ fn preset_bar_on(
         // palette. Handed the strip's style, the menu's ground is the
         // surface's and its rows wear the surface's ink, as the strip does.
         let dressed = egui::style::StyleModifier::from((**ui.style()).clone());
+        let says = if !on.name.is_empty() {
+            on.name
+        } else if rows.is_empty() {
+            NONE_SAVED
+        } else {
+            LOAD
+        };
         // The preset the panel is on, cut to the room the row counted for
         // the menu, or it would push Save and Init onto a line nobody
         // reserved.
-        let closed = if !on.name.is_empty() {
-            let room = (combo_w - icon - pad).max(closed_menu_least(ui));
-            cut_to(ui, on.name, bold(10.0), room)
-        } else if rows.is_empty() {
-            NONE_SAVED.to_owned()
+        let closed = if on.name.is_empty() {
+            says.to_owned()
         } else {
-            LOAD.to_owned()
+            let room = (combo_w - icon - pad).max(closed_menu_least(ui));
+            crate::drumpad_panel::cut_text(ui.painter(), room, says, &bold(10.0))
         };
+        let whole = closed == says;
         let picked = egui::ComboBox::from_id_salt("face-presets")
             .popup_style(dressed)
             .selected_text(egui::RichText::new(closed).font(bold(10.0)).color(s.ink))
             .width((combo_w - icon - pad).max(24.0));
-        picked.show_ui(ui, |ui| {
+        let menu = picked.show_ui(ui, |ui| {
             for row_ in rows {
                 // **What the preset is, on hover**, when its file says: a
                 // name is all the row has room for, and a list of factory
@@ -865,6 +871,19 @@ fn preset_bar_on(
                 });
             }
         });
+        // **Said as what it is, and in full.** egui gives a menu no name and
+        // reads out the words on it, so a screen reader heard a bare "load…",
+        // and of a long name only as much as had fitted. A reader keeps the
+        // last it is given. The eye gets the rest of a cut name on hover.
+        let menu = menu.response;
+        menu.widget_info(|| {
+            let mut info = egui::WidgetInfo::labeled(egui::WidgetType::ComboBox, menu.enabled(), "preset");
+            info.current_text_value = Some(says.to_owned());
+            info
+        });
+        if !whole {
+            menu.on_hover_text(says);
+        }
         let edit = egui::TextEdit::singleline(&mut *name)
             .hint_text("name…")
             .font(bold(10.0))
@@ -918,18 +937,6 @@ fn closed_menu_least(ui: &egui::Ui) -> f32 {
     let font = egui::FontId::new(10.0, crate::fonts::courier_bold());
     let wide = |text: &str| ui.painter().layout_no_wrap(text.to_owned(), font.clone(), egui::Color32::WHITE).rect.width();
     wide(NONE_SAVED).max(wide(LOAD))
-}
-
-/// `text` as it is where it fits in `room`, and with its end cut off for an
-/// ellipsis where it does not.
-fn cut_to(ui: &egui::Ui, text: &str, font: egui::FontId, room: f32) -> String {
-    let fits = |t: &str| ui.painter().layout_no_wrap(t.to_owned(), font.clone(), egui::Color32::WHITE).rect.width() <= room;
-    if fits(text) {
-        return text.to_owned();
-    }
-    let ends: Vec<usize> = text.char_indices().map(|(i, _)| i).collect();
-    let cut = |end: &usize| format!("{}…", text[..*end].trim_end());
-    ends.iter().rev().map(cut).find(|t| fits(t)).unwrap_or_else(|| "…".to_owned())
 }
 
 /// The narrowest the preset menu may be drawn: enough for "load…" and the
@@ -4858,6 +4865,62 @@ mod tests {
             }
         }
         assert!(bad.is_empty(), "the strip:\n  {}", bad.join("\n  "));
+    }
+
+    /// **A screen reader is told which preset the panel is on, whole**, in a
+    /// strip too narrow to print it too, and that it is the preset it is
+    /// being told; and with none, what the closed menu says.
+    ///
+    /// Undone (the menu left as egui says it), it has no name at all: a reader
+    /// hears "Front Door" and not of what.
+    #[test]
+    fn a_reader_hears_the_whole_name_of_the_preset() {
+        let st = a_test_style();
+        let rows = [PresetRow { name: "Warm Felt".to_owned(), path: "/p/warm".to_owned(), ..Default::default() }];
+        for (name, rows, said) in [
+            ("Front Door", &rows[..], "Front Door"),
+            ("Seventeenth Floor", &rows[..], "Seventeenth Floor"),
+            ("", &rows[..], LOAD),
+            ("", &[][..], NONE_SAVED),
+        ] {
+            for w in [180.0, 600.0] {
+                let ctx = a_test_ctx();
+                // Tabbed onto, frame by frame, until the menu has the focus:
+                // that is when what a reader says of it can be read here.
+                let mut heard = None;
+                for _ in 0..6 {
+                    let press = |pressed| egui::Event::Key {
+                        key: egui::Key::Tab,
+                        physical_key: None,
+                        pressed,
+                        repeat: false,
+                        modifiers: egui::Modifiers::NONE,
+                    };
+                    let mut typed = String::new();
+                    let out = ctx.run(
+                        egui::RawInput {
+                            screen_rect: Some(Rect::from_min_size(egui::pos2(0.0, 0.0), Vec2::new(w, 200.0))),
+                            events: vec![press(true), press(false)],
+                            ..Default::default()
+                        },
+                        |ctx| {
+                            egui::CentralPanel::default().frame(egui::Frame::NONE).show(ctx, |ui| {
+                                let on = Standing { name, start: "" };
+                                preset_bar_on(ui, &st.s, rows, &mut typed, FACE_VERBS, on);
+                            });
+                        },
+                    );
+                    heard = heard.or(out.platform_output.events.iter().rev().find_map(|e| match e {
+                        egui::output::OutputEvent::FocusGained(info) if info.typ == egui::WidgetType::ComboBox => {
+                            Some((info.label.clone(), info.current_text_value.clone()))
+                        }
+                        _ => None,
+                    }));
+                }
+                let (label, value) = heard.expect("the menu never had the focus");
+                assert_eq!((label.as_deref(), value.as_deref()), (Some("preset"), Some(said)), "{name:?}, {w} wide");
+            }
+        }
     }
 
     /// **Init asks for the preset the unit opens on where there is one**, and
