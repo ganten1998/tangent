@@ -416,6 +416,8 @@ guard that goes with it (`guard_child_frames`). Three things follow, all in
   them. For every window of ours, Melody's and the main one included, winit
   now hears of a move when the window has stood still for a tenth of a
   second. That one pass is what a window's remembered place is written from.
+  Only while a mouse button is down: a window manager's moves are told one by
+  one as before, because the guard below looks between them.
 - **The guard knows a hand by its press** (`Watched`), and not by the button
   at the moment of the look, which is up again at the first look after a
   drag. It took the last stretch of a drag for a move nobody asked for and

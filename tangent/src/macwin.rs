@@ -582,6 +582,11 @@ type DidMove = unsafe extern "C-unwind" fn(*mut AnyObject, Sel, *mut AnyObject);
 /// its windows are. What moves on its own, a meter or the playhead, goes on
 /// asking for its frames as before.
 ///
+/// **Only while a button is down.** A window manager moves windows too, one
+/// after another when a workspace is left or come back to, and
+/// [`guard_child_frames`] tells the main window's move from a child's by
+/// looking between the two. Those are told at once, as winit does it.
+///
 /// `TANGENT_MOVE_HOOK=0` leaves winit as it was, for a comparison by hand.
 fn install_move_hook() {
     thread_local! {
@@ -617,7 +622,17 @@ fn tell_moves_at_rest(cls: &AnyClass) -> bool {
     true
 }
 
-/// Starts the wait again: a window that is still moving is not told of.
+/// Whether a hand is on the mouse, asked of the whole machine: winit hears
+/// nothing of the button during a drag the window server is carrying.
+fn button_down() -> bool {
+    #[cfg(test)]
+    if let Some(pretend) = move_hook_tests::BUTTON.with(std::cell::Cell::get) {
+        return pretend;
+    }
+    NSEvent::pressedMouseButtons() != 0
+}
+
+/// Starts the wait again: a window still moving under a hand is not told of.
 ///
 /// # Safety
 ///
@@ -631,6 +646,9 @@ unsafe extern "C-unwind" fn did_move(this: *mut AnyObject, _cmd: Sel, _note: *mu
     // SAFETY: see above; both are `NSObject`'s own.
     unsafe {
         let () = msg_send![objc2::class!(NSObject), cancelPreviousPerformRequestsWithTarget: this, selector: rest, object: none];
+        if !button_down() {
+            return came_to_rest(this, rest, none);
+        }
         let () = msg_send![this, performSelector: rest, withObject: none, afterDelay: MOVE_SETTLES];
     }
 }
@@ -1181,7 +1199,7 @@ fn look_at_carried(windows: &objc2_foundation::NSArray<NSWindow>) {
     if CARRIED.with(|c| c.borrow().is_empty()) {
         return;
     }
-    let button = NSEvent::pressedMouseButtons() != 0;
+    let button = button_down();
     let at = std::time::Instant::now();
     CARRIED.with(|c| {
         c.borrow_mut().retain_mut(|c| {
@@ -1277,7 +1295,7 @@ fn guard_child_frames(main: &NSWindow) {
         m.set(Some(main_now));
         moved
     });
-    let button = NSEvent::pressedMouseButtons() != 0;
+    let button = button_down();
     let Some(children) = main.childWindows() else {
         WATCHED.with(|w| w.borrow_mut().clear());
         return;
@@ -1556,6 +1574,11 @@ mod move_hook_tests {
 
     static TOLD: AtomicUsize = AtomicUsize::new(0);
 
+    thread_local! {
+        /// The button as the test says it is; the real one is somebody's.
+        pub(super) static BUTTON: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
+    }
+
     /// winit's `windowDidMove:`, as far as this goes: one `Moved` a call.
     unsafe extern "C-unwind" fn tell(_this: *mut AnyObject, _cmd: Sel, _note: *mut AnyObject) {
         TOLD.fetch_add(1, Ordering::Relaxed);
@@ -1609,6 +1632,8 @@ mod move_hook_tests {
             let () = msg_send![&*window, windowDidMove: std::ptr::null_mut::<AnyObject>()];
         };
         let turn = |seconds: f64| unsafe { CFRunLoopRunInMode(kCFRunLoopDefaultMode, seconds, 0) };
+        let button = |down| BUTTON.with(|b| b.set(Some(down)));
+        button(true);
         for _ in 0..60 {
             step();
             turn(0.001);
@@ -1619,6 +1644,18 @@ mod move_hook_tests {
         step();
         turn(MOVE_SETTLES * 3.0);
         assert_eq!(TOLD.load(Ordering::Relaxed), 2, "and again after the next drag");
+        // The last step can come after the release, and says it at once; the
+        // wait the drag had started says nothing more.
+        step();
+        button(false);
+        step();
+        assert_eq!(TOLD.load(Ordering::Relaxed), 3, "let go");
+        // A window manager's moves, one after another with no hand on anything.
+        step();
+        step();
+        assert_eq!(TOLD.load(Ordering::Relaxed), 5, "each of a window manager's moves is told, as before");
+        turn(MOVE_SETTLES * 3.0);
+        assert_eq!(TOLD.load(Ordering::Relaxed), 5, "and nothing is told twice");
         // SAFETY: made above, and nothing waits on it any more.
         unsafe {
             let () = msg_send![&*window, release];
