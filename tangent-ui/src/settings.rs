@@ -1901,6 +1901,24 @@ pub struct Settings {
     pub midi_editor_window_y: Option<i64>,
     pub midi_editor_window_w: Option<i64>,
     pub midi_editor_window_h: Option<i64>,
+    /// Where the Melody window stood last and the size the hand gave it, on
+    /// the MIDI editor's terms. There is no switch beside them: it is a
+    /// window wherever one is allowed.
+    pub melody_window_x: Option<i64>,
+    pub melody_window_y: Option<i64>,
+    pub melody_window_w: Option<i64>,
+    pub melody_window_h: Option<i64>,
+    /// How this machine likes that window: each track in a lane of its own,
+    /// the magnet, the grid notes are moved on, its light or dark face, and
+    /// the seconds last left across it (0 before anybody has). None of it is
+    /// the song's: the grid TIME moves notes to is a track's, in the document.
+    pub melody_stacked: bool,
+    pub melody_snap: bool,
+    pub melody_grid_exp: i64,
+    pub melody_triplet: bool,
+    pub melody_swing_pct: f64,
+    pub melody_dark: bool,
+    pub melody_across_s: f64,
     /// The MIDI editor's own magnet, grid size and grid shape. Separate
     /// from the arrangement's on purpose: note grids run finer than clip
     /// grids, and toggling one surface must not surprise the other.
@@ -2515,6 +2533,18 @@ impl Default for Settings {
             midi_editor_window_y: None,
             midi_editor_window_w: None,
             midi_editor_window_h: None,
+            melody_window_x: None,
+            melody_window_y: None,
+            melody_window_w: None,
+            melody_window_h: None,
+            melody_stacked: false,
+            melody_snap: true,
+            // A sixteenth: a note is moved by less than a clip is.
+            melody_grid_exp: -4,
+            melody_triplet: false,
+            melody_swing_pct: 0.0,
+            melody_dark: true,
+            melody_across_s: 0.0,
             midi_snap: true,
             // 1/4, matching the arrange grid's own default.
             // **-3, and it is the same grid it always was.** The ladder in
@@ -4042,10 +4072,28 @@ impl Settings {
             ("midi_editor_window_y", &mut s.midi_editor_window_y),
             ("midi_editor_window_w", &mut s.midi_editor_window_w),
             ("midi_editor_window_h", &mut s.midi_editor_window_h),
+            ("melody_window_x", &mut s.melody_window_x),
+            ("melody_window_y", &mut s.melody_window_y),
+            ("melody_window_w", &mut s.melody_window_w),
+            ("melody_window_h", &mut s.melody_window_h),
         ] {
             if let Some(n) = map.shift_remove(key).and_then(|v| v.as_i64()) {
                 *dst = Some(n);
             }
+        }
+        take_bool(&mut map, "melody_stacked", &mut s.melody_stacked);
+        take_bool(&mut map, "melody_snap", &mut s.melody_snap);
+        take_bool(&mut map, "melody_triplet", &mut s.melody_triplet);
+        take_bool(&mut map, "melody_dark", &mut s.melody_dark);
+        if let Some(n) = map.shift_remove("melody_grid_exp").and_then(|v| v.as_i64()) {
+            s.melody_grid_exp = n.clamp(-7, 3);
+        }
+        if let Some(f) = map.shift_remove("melody_swing_pct").and_then(|v| v.as_f64()) {
+            // Straight, or an off-beat somewhere in its pair.
+            s.melody_swing_pct = if f <= 0.0 { 0.0 } else { (f.clamp(50.0, 95.0) * 10.0).round() / 10.0 };
+        }
+        if let Some(f) = map.shift_remove("melody_across_s").and_then(|v| v.as_f64()) {
+            s.melody_across_s = if f <= 0.0 { 0.0 } else { f.clamp(0.25, 600.0) };
         }
         if let Some(Value::String(v)) = map.shift_remove("media_default_dir") {
             s.media_default_dir = v;
@@ -5489,9 +5537,38 @@ impl Settings {
             ("midi_editor_window_y", self.midi_editor_window_y),
             ("midi_editor_window_w", self.midi_editor_window_w),
             ("midi_editor_window_h", self.midi_editor_window_h),
+            ("melody_window_x", self.melody_window_x),
+            ("melody_window_y", self.melody_window_y),
+            ("melody_window_w", self.melody_window_w),
+            ("melody_window_h", self.melody_window_h),
         ] {
             if let Some(n) = v {
                 map.insert(key.into(), Value::Number(n.into()));
+            }
+        }
+        // How the Melody window was left, each written only where it is not
+        // what a new machine starts with: a machine that never opened one
+        // writes the file it always wrote.
+        let fresh = Settings::default();
+        for (key, now, was) in [
+            ("melody_stacked", self.melody_stacked, fresh.melody_stacked),
+            ("melody_snap", self.melody_snap, fresh.melody_snap),
+            ("melody_triplet", self.melody_triplet, fresh.melody_triplet),
+            ("melody_dark", self.melody_dark, fresh.melody_dark),
+        ] {
+            if now != was {
+                map.insert(key.into(), Value::Bool(now));
+            }
+        }
+        if self.melody_grid_exp != fresh.melody_grid_exp {
+            map.insert("melody_grid_exp".into(), Value::from(self.melody_grid_exp));
+        }
+        for (key, now, places) in [
+            ("melody_swing_pct", self.melody_swing_pct, 10.0),
+            ("melody_across_s", self.melody_across_s, 1000.0),
+        ] {
+            if now > 0.0 {
+                map.insert(key.into(), Value::from((now * places).round() / places));
             }
         }
         map.insert("me_dark".into(), Value::Bool(self.me_dark));
@@ -6120,6 +6197,7 @@ impl Settings {
         self.palette_auto = fresh.palette_auto;
         self.arr_dark = fresh.arr_dark;
         self.me_dark = fresh.me_dark;
+        self.melody_dark = fresh.melody_dark;
         self.fretboard_wood = fresh.fretboard_wood.clone();
         // Each row's paint, as the fresh desk paints the row in its place.
         for (n, row) in self.rows.iter_mut().enumerate() {
@@ -6193,6 +6271,13 @@ impl Settings {
         self.midi_editor_window_y = fresh.midi_editor_window_y;
         self.midi_editor_window_w = fresh.midi_editor_window_w;
         self.midi_editor_window_h = fresh.midi_editor_window_h;
+        // And Melody's, with what it was left showing.
+        self.melody_window_x = fresh.melody_window_x;
+        self.melody_window_y = fresh.melody_window_y;
+        self.melody_window_w = fresh.melody_window_w;
+        self.melody_window_h = fresh.melody_window_h;
+        self.melody_stacked = fresh.melody_stacked;
+        self.melody_across_s = fresh.melody_across_s;
     }
 
     /// How the teaching surfaces and the editors are SET UP — the tuning, the
@@ -6232,6 +6317,10 @@ impl Settings {
         self.midi_swing = fresh.midi_swing;
         self.midi_swing_pct = fresh.midi_swing_pct;
         self.midi_triplet = fresh.midi_triplet;
+        self.melody_snap = fresh.melody_snap;
+        self.melody_grid_exp = fresh.melody_grid_exp;
+        self.melody_triplet = fresh.melody_triplet;
+        self.melody_swing_pct = fresh.melody_swing_pct;
         // The quantize window's own knobs, here beside the grids they are
         // the other road to. `midi_quantize_pct` is the strength for both.
         self.midi_quantize_pct = fresh.midi_quantize_pct;
@@ -6417,6 +6506,22 @@ impl Settings {
     /// what the editor can be drawn in and what the display can show.
     pub fn midi_editor_window_size(&self) -> Option<egui::Vec2> {
         match (self.midi_editor_window_w, self.midi_editor_window_h) {
+            (Some(w), Some(h)) => Some(egui::Vec2::new(w as f32, h as f32)),
+            _ => None,
+        }
+    }
+
+    /// Where the Melody window stood last, on the same terms.
+    pub fn melody_window_pos(&self) -> Option<egui::Pos2> {
+        match (self.melody_window_x, self.melody_window_y) {
+            (Some(x), Some(y)) => Some(egui::Pos2::new(x as f32, y as f32)),
+            _ => None,
+        }
+    }
+
+    /// The size the hand last gave that window, if both halves are stored.
+    pub fn melody_window_size(&self) -> Option<egui::Vec2> {
+        match (self.melody_window_w, self.melody_window_h) {
             (Some(w), Some(h)) => Some(egui::Vec2::new(w as f32, h as f32)),
             _ => None,
         }
