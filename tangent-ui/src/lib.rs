@@ -109,6 +109,12 @@ pub mod confetti;
 /// The names a MIDI assignment is saved by: which control, which knob of the
 /// controller, and how the one moves the other.
 pub mod control_name;
+/// What a frame's messages from a controller mean: pickup, encoders, pairs
+/// and presses. Pure.
+pub mod control_brain;
+/// What is assigned: the app's list, the project's, and the table the MIDI
+/// callback and the audio thread read.
+pub mod control_map;
 pub mod splash;
 pub mod staff;
 pub mod shell;
