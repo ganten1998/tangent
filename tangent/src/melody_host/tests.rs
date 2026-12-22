@@ -358,7 +358,7 @@ fn regions_assembled_are_the_whole_render() {
     let played = desk.rest().remove(&id).expect("the clip");
     let (_, decoded) = desk.source(&on_take(0.0));
     let sung = desk.host.singers[&id].sung.clone().expect("an edit");
-    let whole = tangent_melody::render::render(
+    let whole = render::render(
         &decoded.audio().samples,
         STEREO,
         RATE,
