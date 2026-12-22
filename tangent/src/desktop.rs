@@ -8756,16 +8756,12 @@ impl DesktopApp {
     /// which files it leaves off.
     fn push_preset_rows(&mut self, unit: &str) {
         let dir = self.unit_preset_dir(unit);
-        // **The analog's factory sounds arrive as ordinary files, once.**
-        // The first time its folder is asked for and is not there, it is
-        // made and the twenty-four are written into it; from then on they
-        // are the user's — renamed, deleted, saved over — and a deleted
-        // file stays deleted, because the rule is "folder absent", not "file
-        // absent", which is what lets it need no settings key and no
-        // marker. Delete the whole folder and the set comes back.
-        if unit == crate::builtin_fx::ANALOG_PATH && !dir.exists() {
-            seed_factory_presets(unit, &dir);
-        }
+        // **A unit's factory presets arrive as ordinary files, once each**,
+        // before the scan, so the first list anybody sees holds them. From
+        // then on they are the user's: renamed, deleted, saved over, and a
+        // deleted one stays deleted (`factory`). Delete the whole folder,
+        // its stamp with it, and the set comes back.
+        crate::factory::seed(unit, &dir);
         self.app.set_preset_rows(unit.to_owned(), preset_rows_in(&dir, unit));
     }
 
@@ -8787,6 +8783,10 @@ impl DesktopApp {
         values: &[(String, f64)],
         state: &[(String, String)],
     ) {
+        // Before the folder can be made by this save: one the Presets folder
+        // has just been moved away from would then look like a folder that
+        // had its factory presets before stamps were kept.
+        crate::factory::seed(unit, &self.unit_preset_dir(unit));
         let preset = tangent_ui::preset::Preset {
             version: tangent_ui::preset::PRESET_VERSION,
             unit: unit.to_owned(),
@@ -18334,50 +18334,6 @@ enum PanelDir {
 /// for — a newer build's unit — still gets a stable folder of its own: the
 /// sanitized identity, `@` shed. Never raw user text: everything joined
 /// onto the root here has been through a table lookup or the sanitizer.
-/// **Write the analog's factory presets into `dir`**, one file each, in the
-/// same format a save from the face writes, with a `factory` line so a
-/// reader (or a person with `head`) can tell them from the user's own.
-/// Every value of every dial goes in, by symbol — a preset is a whole
-/// sound, and `Factory::values` fills in the defaults. A file that already
-/// exists is left alone, so this is safe to call on a folder that is only
-/// half seeded. Quiet on failure: a preset folder that cannot be written is
-/// a folder with no factory sounds in it, which the panel shows honestly as
-/// an empty list, and the save road will say the same thing louder.
-#[cfg(feature = "recorder")]
-fn seed_factory_presets(unit: &str, dir: &std::path::Path) {
-    if std::fs::create_dir_all(dir).is_err() {
-        return;
-    }
-    for f in &crate::analog::presets::FACTORY {
-        let stem = tangent_ui::preset::safe_stem(f.name);
-        let path = dir.join(format!("{stem}.{}", tangent_ui::preset::PRESET_EXT));
-        if path.exists() {
-            continue;
-        }
-        let mut extra = serde_json::Map::new();
-        extra.insert("factory".to_owned(), serde_json::Value::from(true));
-        extra.insert("about".to_owned(), serde_json::Value::from(f.about));
-        let preset = tangent_ui::preset::Preset {
-            version: tangent_ui::preset::PRESET_VERSION,
-            unit: unit.to_owned(),
-            name: f.name.to_owned(),
-            // A shipped preset carries knobs only; nothing factory-made
-            // names a file on this disk.
-            state: Vec::new(),
-            values: f
-                .values()
-                .into_iter()
-                .map(|(s, v)| (s.to_owned(), f64::from(v)))
-                .collect(),
-            extra,
-        };
-        let tmp = path.with_extension("tmp");
-        if std::fs::write(&tmp, preset.to_json()).is_ok() {
-            let _ = std::fs::rename(&tmp, &path);
-        }
-    }
-}
-
 #[cfg(feature = "recorder")]
 fn preset_subfolder(unit: &str) -> String {
     if unit == "keys" || unit.starts_with("keys:") {
@@ -18446,6 +18402,27 @@ fn preset_file(path: &std::path::Path) -> Option<tangent_ui::preset::Preset> {
     tangent_ui::preset::Preset::from_json(&text).ok()
 }
 
+/// Every preset in `dir`, as whose it is and what the menu calls it.
+#[cfg(feature = "recorder")]
+pub(crate) fn presets_named_in(dir: &std::path::Path) -> Vec<(String, String)> {
+    preset_files_in(dir)
+        .into_iter()
+        .filter_map(|path| preset_file(&path).map(|p| (p.unit, preset_shown_name(&path, &p.name))))
+        .collect()
+}
+
+/// **What a preset says about itself**, for the menu to show on hover: the
+/// `about` line a factory preset carries, or one somebody wrote into a file
+/// by hand, and nothing for a preset that has none. One line of it, and a
+/// line's length: a preset can come from anybody.
+#[cfg(feature = "recorder")]
+fn preset_about(p: &tangent_ui::preset::Preset) -> String {
+    const LONGEST: usize = 160;
+    let about = p.extra.get("about").and_then(serde_json::Value::as_str).unwrap_or_default();
+    let line = about.trim().lines().next().unwrap_or_default().replace(char::is_control, " ");
+    line.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(LONGEST).collect()
+}
+
 /// **What a preset is called**: the name inside the file, or the file's
 /// stem when it gives none, the fallback a renamed theme gets. One rule for
 /// the list, the load and the save, because a save that read a nameless
@@ -18472,7 +18449,7 @@ fn preset_shown_name(path: &std::path::Path, name: &str) -> String {
 /// presets under another's, and requiring the match here is what lets a
 /// delete know, from the file alone, whose list to refresh.
 #[cfg(feature = "recorder")]
-fn preset_rows_in(dir: &std::path::Path, unit: &str) -> Vec<tangent_ui::ports::PresetRow> {
+pub(crate) fn preset_rows_in(dir: &std::path::Path, unit: &str) -> Vec<tangent_ui::ports::PresetRow> {
     preset_files_in(dir)
         .into_iter()
         .filter_map(|path| {
@@ -18480,6 +18457,7 @@ fn preset_rows_in(dir: &std::path::Path, unit: &str) -> Vec<tangent_ui::ports::P
             Some(tangent_ui::ports::PresetRow {
                 name: preset_shown_name(&path, &p.name),
                 path: path.to_string_lossy().into_owned(),
+                about: preset_about(&p),
             })
         })
         .collect()
@@ -27957,6 +27935,7 @@ mod tests {
             vec![tangent_ui::ports::PresetRow {
                 name: "Warm Throb".to_owned(),
                 path: path.to_string_lossy().into_owned(),
+                about: String::new(),
             }],
             "the sound's list is not its one preset"
         );
@@ -28063,6 +28042,31 @@ mod tests {
         let _ = std::fs::remove_dir_all(root.parent().expect("the scratch"));
     }
 
+    /// **A row carries the file's own line about itself, and one line of
+    /// it.** A preset can come from anybody, and its `about` is drawn over
+    /// the panel on hover, so what is not text is a space and a page of it
+    /// is cut to a line's length. A preset with none has an empty one.
+    ///
+    /// Seen to fail with the text handed over as the file has it.
+    #[test]
+    fn a_preset_row_carries_one_line_of_what_its_file_says() {
+        let root = preset_scratch("about-line");
+        let dir = root.join("Tangent Keys");
+        let said = |about: Option<&str>| {
+            let mut p = keys_preset(3, "Night Harbour", &[0.5; 8]);
+            if let Some(about) = about {
+                p.extra.insert("about".to_owned(), about.into());
+            }
+            write_unit_preset(&dir, &p).expect("written");
+            preset_rows_in(&dir, "keys:3").remove(0).about
+        };
+        assert_eq!(said(None), "");
+        assert_eq!(said(Some("deep and wide")), "deep and wide");
+        assert_eq!(said(Some("  deep\tand\u{7} wide\nand a second line")), "deep and wide");
+        assert_eq!(said(Some(&"long ".repeat(400))).chars().count(), 160);
+        let _ = std::fs::remove_dir_all(root.parent().expect("the scratch"));
+    }
+
     /// **The host's preset roads go through the functions held above**, and
     /// the Keys window's list request is answered with a scan. A
     /// `DesktopApp` cannot be built to show it, so this reads the source:
@@ -28095,6 +28099,22 @@ mod tests {
             body("fn push_preset_rows(").contains("preset_rows_in(&dir, unit)"),
             "the list no longer scans through preset_rows_in"
         );
+        // The factory presets are handed over before the scan, or the first
+        // list somebody sees is one without them; and before a save can make
+        // the folder, which without its stamp reads as one from before
+        // stamps were kept.
+        let push = body("fn push_preset_rows(");
+        let comes_first = |body: &str, seed: &str, then: &str| {
+            matches!((body.find(seed), body.find(then)), (Some(a), Some(b)) if a < b)
+        };
+        let mut late = Vec::new();
+        if !comes_first(push, "crate::factory::seed(unit, &dir)", "preset_rows_in(&dir, unit)") {
+            late.push("a unit's list is read");
+        }
+        if !comes_first(save, "crate::factory::seed(", "write_unit_preset(") {
+            late.push("a save can make its folder");
+        }
+        assert!(late.is_empty(), "the factory presets are not handed over before {}", late.join(" and before "));
         assert!(
             body("fn load_unit_preset(").contains("read_unit_preset(unit, path)"),
             "the load no longer reads through read_unit_preset"
@@ -28331,49 +28351,6 @@ mod tests {
                 );
             }
         }
-    }
-
-    /// **The suite's two tables are one list.** The UI's `SUITE_UNITS`
-    /// routes faces and fills the picker; the engine's `UNITS` seats the
-    /// sound. A path in one and not the other is a face over an empty bay
-    /// or a bay no picker can reach — both silent, both fatal to the whole
-    /// idea, so the build refuses instead.
-    /// **The factory sounds seed as real preset files, once, whole, and
-    /// never over a user's.** Twenty-four files that parse as presets for
-    /// the analog with every dial spelled by symbol; a second seeding
-    /// changes nothing; a user's edit to one of them survives it.
-    #[test]
-    fn the_analogs_factory_presets_seed_into_an_empty_folder_and_stay_the_users() {
-        let dir = std::env::temp_dir().join(format!("tangent-analog-seed-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        seed_factory_presets(crate::builtin_fx::ANALOG_PATH, &dir);
-        let mut files: Vec<std::path::PathBuf> = std::fs::read_dir(&dir)
-            .expect("the folder was made")
-            .filter_map(|e| e.ok().map(|e| e.path()))
-            .filter(|p| p.extension().and_then(|e| e.to_str()) == Some(tangent_ui::preset::PRESET_EXT))
-            .collect();
-        files.sort();
-        assert_eq!(files.len(), crate::analog::presets::FACTORY.len(), "{files:?}");
-        let spec = crate::builtin_fx::spec_for(crate::builtin_fx::ANALOG_PATH).unwrap();
-        for path in &files {
-            let text = std::fs::read_to_string(path).unwrap();
-            let p = tangent_ui::preset::Preset::from_json(&text).expect("a preset");
-            assert_eq!(p.unit, crate::builtin_fx::ANALOG_PATH);
-            assert!(crate::analog::presets::FACTORY.iter().any(|f| f.name == p.name), "{} is not a factory name", p.name);
-            assert_eq!(p.values.len(), spec.params.len(), "{}: not every dial is spelled", p.name);
-            for (s, _) in &p.values {
-                assert!(spec.params.iter().any(|q| q.symbol == s), "{}: {s} is not a dial", p.name);
-            }
-            assert_eq!(p.extra.get("factory"), Some(&serde_json::Value::from(true)));
-        }
-        // A user's edit survives a second seeding.
-        let mine = &files[0];
-        std::fs::write(mine, "not a preset any more").unwrap();
-        seed_factory_presets(crate::builtin_fx::ANALOG_PATH, &dir);
-        assert_eq!(std::fs::read_to_string(mine).unwrap(), "not a preset any more");
-        let again = std::fs::read_dir(&dir).unwrap().count();
-        assert_eq!(again, files.len(), "a second seeding added files");
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// **A sampler preset names its sample by an absolute path, so it plays
@@ -29288,6 +29265,11 @@ mod tests {
         );
     }
 
+    /// **The suite's two tables are one list.** The UI's `SUITE_UNITS`
+    /// routes faces and fills the picker; the engine's `UNITS` seats the
+    /// sound. A path in one and not the other is a face over an empty bay
+    /// or a bay no picker can reach — both silent, both fatal to the whole
+    /// idea, so the build refuses instead.
     #[test]
     fn the_suite_faces_and_the_suite_units_are_the_same_list() {
         for (path, name, about) in tangent_ui::faces::SUITE_UNITS {

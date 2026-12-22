@@ -761,9 +761,15 @@ pub(crate) fn preset_bar(
             .width((combo_w - icon - pad).max(24.0));
         picked.show_ui(ui, |ui| {
             for row_ in rows {
+                // **What the preset is, on hover**, when its file says: a
+                // name is all the row has room for, and a list of factory
+                // sounds is only a list of names until one of them is
+                // loaded. Words on hover and nothing on the row, so the
+                // menu is the width, the ink and the target it was.
                 let load = |ui: &mut egui::Ui| {
-                    ui.selectable_label(false, egui::RichText::new(&row_.name).font(bold(10.0)))
-                        .clicked()
+                    let row = ui.selectable_label(false, egui::RichText::new(&row_.name).font(bold(10.0)));
+                    let row = if row_.about.is_empty() { row } else { row.on_hover_text(&row_.about) };
+                    row.clicked()
                 };
                 if !verbs.delete {
                     if load(ui) {
@@ -3018,6 +3024,7 @@ mod tests {
             preset_rows: vec![PresetRow {
                 name: "a saved sound".to_owned(),
                 path: "/p/a.tanfx".to_owned(),
+                ..Default::default()
             }],
             preset_name: "typed".to_owned(),
             ir_root: "/m/IRs".to_owned(),
@@ -4613,6 +4620,7 @@ mod tests {
         let saved = vec![PresetRow {
             name: "Warm Felt".to_owned(),
             path: "/Presets/Tangent Keys/Warm Felt.tangentpreset".to_owned(),
+            ..Default::default()
         }];
         let mut bad: Vec<String> = Vec::new();
         let mut wrapped = 0;
@@ -4720,6 +4728,7 @@ mod tests {
             .map(|name| PresetRow {
                 name: (*name).to_owned(),
                 path: format!("/Presets/Tangent Keys/{name}.tangentpreset"),
+                ..Default::default()
             })
             .collect();
         let ink_of = |t: &egui::epaint::TextShape| {
@@ -4833,6 +4842,108 @@ mod tests {
         }
         bad.dedup();
         assert!(bad.is_empty(), "the preset menu is not dressed as its strip:\n  {}", bad.join("\n  "));
+    }
+
+    /// **A preset says what it is when the pointer rests on its row**, on a
+    /// face's strip and on the Keys window's, and the menu is otherwise the
+    /// menu it was: a preset whose file says nothing shows nothing, resting
+    /// on a row asks for nothing, the rows do not move while the words are
+    /// up, and a press through them still loads.
+    ///
+    /// The menu is opened by a real press and release and read off the
+    /// shape stream. Undone (the row drawn without its hover), it fails with
+    /// "resting on Night Harbour says nothing".
+    #[test]
+    fn a_preset_row_says_what_it_is_on_hover_and_loads_as_before() {
+        let line = "the two speakers trading every chord";
+        let rows = vec![
+            PresetRow { name: "Night Harbour".to_owned(), path: "/p/night".to_owned(), about: line.to_owned() },
+            PresetRow { name: "My Own".to_owned(), path: "/p/own".to_owned(), ..Default::default() },
+        ];
+        for verbs in [FACE_VERBS, KEYS_VERBS] {
+            let ctx = a_test_ctx();
+            ctx.style_mut(|s| {
+                s.animation_time = 0.0;
+                s.interaction.tooltip_delay = 0.0;
+                s.interaction.show_tooltips_only_when_still = false;
+            });
+            let st = a_test_style();
+            let mut name = String::new();
+            let mut clock = 0.0;
+            let mut frame = |events: Vec<egui::Event>| {
+                clock += 0.1;
+                let mut ask = None;
+                let out = ctx.run(
+                    egui::RawInput {
+                        screen_rect: Some(Rect::from_min_size(egui::pos2(0.0, 0.0), Vec2::new(520.0, 400.0))),
+                        time: Some(clock),
+                        events,
+                        ..Default::default()
+                    },
+                    |ctx| {
+                        egui::CentralPanel::default().frame(egui::Frame::NONE).show(ctx, |ui| {
+                            ask = preset_bar(ui, &st.s, &rows, &mut name, verbs);
+                        });
+                    },
+                );
+                let words: Vec<(String, Rect)> = out
+                    .shapes
+                    .iter()
+                    .filter_map(|cs| match &cs.shape {
+                        egui::Shape::Text(t) => {
+                            Some((t.galley.text().to_owned(), Rect::from_min_size(t.pos, t.galley.rect.size())))
+                        }
+                        _ => None,
+                    })
+                    .collect();
+                (ask, words)
+            };
+            let find = |words: &[(String, Rect)], text: &str| {
+                words.iter().find(|(w, _)| w == text).map(|(_, r)| *r)
+            };
+            let press = |pos: egui::Pos2, pressed: bool| {
+                vec![
+                    egui::Event::PointerMoved(pos),
+                    egui::Event::PointerButton {
+                        pos,
+                        button: egui::PointerButton::Primary,
+                        pressed,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ]
+            };
+            let (_, shut) = frame(Vec::new());
+            let menu = find(&shut, "load\u{2026}").expect("the strip has no menu").center();
+            let _ = frame(press(menu, true));
+            let _ = frame(press(menu, false));
+            let _ = frame(Vec::new());
+            let (_, open) = frame(Vec::new());
+            let [first, second] = ["Night Harbour", "My Own"].map(|n| find(&open, n).expect("the menu did not open"));
+
+            let mut rest = |at: egui::Pos2| {
+                let mut last = (None, Vec::new());
+                for _ in 0..4 {
+                    last = frame(vec![egui::Event::PointerMoved(at)]);
+                    assert!(last.0.is_none(), "resting on a row asked for something");
+                }
+                last.1
+            };
+            let over = rest(first.center());
+            assert!(find(&over, line).is_some(), "resting on Night Harbour says nothing: {over:?}");
+            assert_eq!(find(&over, "Night Harbour"), Some(first), "the row moved under its own words");
+            assert_eq!(find(&over, "My Own"), Some(second), "the row below moved");
+            let over = rest(second.center());
+            assert!(find(&over, line).is_none(), "one preset's words stand over another");
+            assert_eq!(over.len(), open.len(), "a preset that says nothing shows something: {over:?}");
+
+            let _ = rest(first.center());
+            let (down, _) = frame(press(first.center(), true));
+            let (up, _) = frame(press(first.center(), false));
+            assert!(
+                matches!(down.or(up), Some(PresetAsk::Load(path)) if path == "/p/night"),
+                "a press on a row with its words up did not load it"
+            );
+        }
     }
 
     /// **The list does not flinch when it is pressed.**

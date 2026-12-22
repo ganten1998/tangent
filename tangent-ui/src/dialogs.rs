@@ -23981,6 +23981,7 @@ at: None,
             .map(|name| crate::ports::PresetRow {
                 name: (*name).to_owned(),
                 path: format!("/Presets/Tangent Keys/{name}.tangentpreset"),
+                ..Default::default()
             })
             .collect();
         let keys = || Dialog::KeysPatch {
@@ -25307,6 +25308,7 @@ mod keys_window_tests {
             .map(|name| crate::ports::PresetRow {
                 name: (*name).to_owned(),
                 path: format!("/Presets/Tangent Keys/{name}.tangentpreset"),
+                ..Default::default()
             })
             .collect()
     }

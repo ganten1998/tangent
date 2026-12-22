@@ -432,6 +432,7 @@ mod tests {
             preset_rows: vec![crate::ports::PresetRow {
                 name: "a saved sound".to_owned(),
                 path: "/p/a.tanfx".to_owned(),
+                ..Default::default()
             }],
             ..Default::default()
         }

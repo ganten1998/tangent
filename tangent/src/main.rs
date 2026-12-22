@@ -14,6 +14,10 @@ mod desktop;
 /// What the app ships onto the user's shelves — impulse responses and drum
 /// kits — and the once-only seeding that puts them there at launch.
 mod shipped;
+/// The factory presets of the units that ship some, as preset files, handed
+/// to each unit's folder once each.
+#[cfg(feature = "recorder")]
+mod factory;
 /// The phrases a preset is judged by and the numbers read off them. In the
 /// tests and the two instrument benches; the app plays none of them.
 #[cfg(test)]

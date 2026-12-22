@@ -1191,6 +1191,10 @@ pub struct PresetRow {
     pub name: String,
     /// The file, absolute, for a later `LoadPreset`/`DeletePreset` to name.
     pub path: String,
+    /// What the preset says about itself in a line, for the menu to show on
+    /// hover. Every factory preset has one; the user's own have none unless
+    /// they write it into the file.
+    pub about: String,
 }
 
 /// A preset the host has read back, for the app to apply to `unit`.
