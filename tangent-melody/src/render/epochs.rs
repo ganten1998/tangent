@@ -194,8 +194,8 @@ impl<'a> Ears<'a> {
                 // A hop's worth at a time, each one vote of at most its own
                 // spikiness: neither the loudest vowel nor one damaged
                 // sample speaks for the phrase.
-                let e: f64 = r.iter().map(|v| f64::from(*v).powi(2)).sum();
-                let c: f64 = r.iter().map(|v| f64::from(*v).powi(3)).sum();
+                let e: f64 = r.iter().map(|v| f64::from(*v)).map(|v| v * v).sum();
+                let c: f64 = r.iter().map(|v| f64::from(*v)).map(|v| v * v * v).sum();
                 if e > 0.0 { c / (e * e.sqrt()) } else { 0.0 }
             })
             .sum();
@@ -407,7 +407,7 @@ fn top(a: f64, b: f64, c: f64) -> f64 {
 /// periods match. A tridiagonal system, solved in one sweep down and one up.
 fn settle(near: &[f64], gaps: &[Gap]) -> Vec<f64> {
     let n = near.len();
-    let hold: Vec<f64> = gaps.iter().map(|g| (LOOSE * g.alike.max(0.1)).powi(2)).collect();
+    let hold: Vec<f64> = gaps.iter().map(|g| LOOSE * g.alike.max(0.1)).map(|h| h * h).collect();
     let mut diag = vec![1.0; n];
     let mut at = near.to_vec();
     for (i, (h, g)) in hold.iter().zip(gaps).enumerate() {
