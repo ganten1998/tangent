@@ -1932,6 +1932,11 @@ pub struct DesktopApp {
     /// wherever the set is.
     #[cfg(feature = "recorder")]
     refused_why: std::collections::HashMap<std::path::PathBuf, String>,
+    /// The least that has been free where a decode unpacks since one was
+    /// refused for want of room, and when that was last looked at. `None`
+    /// when no refusal standing is about room. See `retry_refusals_for_room`.
+    #[cfg(feature = "recorder")]
+    no_room: Option<(u64, std::time::Instant)>,
     /// Warp and stretch renders, by [`StretchKey`] - see there for the two
     /// shapes.
     ///
@@ -3266,6 +3271,47 @@ fn cartridge_info(
         voices: cart.names(),
         error: error.to_owned(),
         on_default,
+    }
+}
+
+/// Whether a disk that was full has room worth trying again with: a quarter
+/// of a gigabyte more than the least it had. A decode unpacks to float stereo
+/// first, and with less than that found the same file would fail the same way
+/// and be tried every few seconds.
+#[cfg(feature = "recorder")]
+fn room_came_back(was: u64, free: u64) -> bool {
+    free >= was.saturating_add(256 << 20)
+}
+
+/// Forget every refusal that was about room and none that was about the file.
+/// Answers how many.
+#[cfg(feature = "recorder")]
+fn forget_no_room(
+    refused: &mut std::collections::HashSet<std::path::PathBuf>,
+    why: &mut std::collections::HashMap<std::path::PathBuf, String>,
+) -> usize {
+    let before = why.len();
+    why.retain(|path, said| {
+        let about_the_file = !tangent_record::decode::is_no_room(said);
+        if !about_the_file {
+            refused.remove(path);
+        }
+        about_the_file
+    });
+    before - why.len()
+}
+
+/// **A refusal is said in the log**, once, with the file and the reason: the
+/// day every import failed there was nothing in it to read. One that was about
+/// the disk also leaves how much was free in `no_room`, for
+/// `retry_refusals_for_room`. A free function because one of the two roads is
+/// inside a walk of the document.
+#[cfg(feature = "recorder")]
+fn note_refusal(no_room: &mut Option<(u64, std::time::Instant)>, path: &std::path::Path, why: &str) {
+    log::warn!("decode: {} was refused: {why}", path.display());
+    if tangent_record::decode::is_no_room(why) {
+        let free = crate::record::available_bytes(&std::env::temp_dir()).unwrap_or(0);
+        *no_room = Some((free, std::time::Instant::now()));
     }
 }
 
@@ -13705,6 +13751,32 @@ impl DesktopApp {
         }
     }
 
+    /// **Files refused for want of room are asked for again when there is
+    /// some.** A refusal is an answer and stands until the project is left,
+    /// which is right for a file that is not audio and wrong for a disk that
+    /// was full: the clip stayed silent after the space was found. Looks
+    /// every [`DISK_RECHECK`] and only while such a refusal stands;
+    /// everything else refused stays refused.
+    fn retry_refusals_for_room(&mut self) {
+        let Some((was, looked)) = self.no_room else { return };
+        if looked.elapsed() < DISK_RECHECK {
+            return;
+        }
+        let free = crate::record::available_bytes(&std::env::temp_dir()).unwrap_or(0);
+        if !room_came_back(was, free) {
+            self.no_room = Some((was.min(free), std::time::Instant::now()));
+            return;
+        }
+        self.no_room = None;
+        let again = forget_no_room(&mut self.warm_refused, &mut self.refused_why);
+        if again > 0 {
+            log::info!("decode: the disk has room again, asking for {again} refused file(s)");
+            self.clips_owed = true;
+            self.pads_owed = true;
+            self.sampler_owed = true;
+        }
+    }
+
     /// Decode ONE file the next reload will need, and hold that reload back
     /// until there are none left.
     ///
@@ -13739,6 +13811,7 @@ impl DesktopApp {
         if let Some(e) = self.recorder.engine.as_mut() {
             e.retire_tick();
         }
+        self.retry_refusals_for_room();
         // What the crew finished since last frame goes into the caches
         // first; a landed clip is a schedule the engine has not heard.
         if self.land_decodes(ctx) {
@@ -14034,6 +14107,7 @@ impl DesktopApp {
                 // folder that did not exist spawned seventeen children a
                 // pass on the UI thread until the window starved.
                 (Warm::Clip(path) | Warm::Pad(path) | Warm::Sampler(path), Err(why)) => {
+                    note_refusal(&mut self.no_room, &path, &why);
                     self.refused_why.insert(path.clone(), why);
                     self.warm_refused.insert(path);
                 }
@@ -14258,6 +14332,7 @@ impl DesktopApp {
                         // Remembered like the warm-up's refusals, and for the
                         // same reason: an answer that is not written down is
                         // asked for again next frame.
+                        note_refusal(&mut self.no_room, &path, &e);
                         self.refused_why.insert(path.clone(), e.clone());
                         self.warm_refused.insert(path.clone());
                         error = e;
@@ -22090,6 +22165,8 @@ impl DesktopApp {
             #[cfg(feature = "recorder")]
             refused_why: std::collections::HashMap::new(),
             #[cfg(feature = "recorder")]
+            no_room: None,
+            #[cfg(feature = "recorder")]
             stretch_cache: std::collections::HashMap::new(),
             #[cfg(feature = "recorder")]
             pad_cache: std::collections::HashMap::new(),
@@ -26673,6 +26750,54 @@ mod tests {
             (work.len(), work.len()),
             "the meter reached full on the frame the work did"
         );
+    }
+
+    /// **A file refused because the disk was full is asked for again when
+    /// there is room, and a file refused for itself is not.** Every import
+    /// failed on 2026-12-16 with the disk full, and stayed failed after the
+    /// space was found, because a refusal stands until the project is left.
+    #[test]
+    fn a_full_disk_is_forgiven_when_there_is_room_and_a_bad_file_is_not() {
+        use std::path::PathBuf;
+        let (full, bad) = (PathBuf::from("/t/long.flac"), PathBuf::from("/t/notes.txt"));
+        let mut refused: std::collections::HashSet<_> = [full.clone(), bad.clone()].into();
+        let mut why: std::collections::HashMap<_, _> = [
+            (full.clone(), tangent_record::decode::NO_ROOM.to_owned()),
+            (bad.clone(), "that file is not audio this can read".to_owned()),
+        ]
+        .into();
+        assert_eq!(forget_no_room(&mut refused, &mut why), 1);
+        assert!(!refused.contains(&full) && !why.contains_key(&full));
+        assert!(refused.contains(&bad) && why.contains_key(&bad), "the bad file is asked again");
+        assert_eq!(forget_no_room(&mut refused, &mut why), 0);
+
+        // Half a gigabyte free is where it failed: the same again, or a few
+        // megabytes more, must not set the decoder off every five seconds.
+        let was = 563 << 20;
+        assert!(!room_came_back(was, was));
+        assert!(!room_came_back(was, was + (50 << 20)));
+        assert!(room_came_back(was, was + (256 << 20)));
+        assert!(!room_came_back(u64::MAX, u64::MAX - 1), "no overflow");
+    }
+
+    /// **Both roads a refusal arrives by say it in the log and mind the
+    /// disk, and the retry runs every frame the app does**, whether or not
+    /// the band is open. A source scan: `DesktopApp` cannot be built here.
+    #[test]
+    fn every_refusal_is_noted_and_the_retry_is_on_the_frame() {
+        let src = include_str!("desktop.rs");
+        let body = &src[..src.find("mod tests {").expect("the test module")];
+        for (noted, kept) in [
+            ("note_refusal(&mut self.no_room, &path, &why);", "self.warm_refused.insert(path);"),
+            ("note_refusal(&mut self.no_room, &path, &e);", "self.warm_refused.insert(path.clone());"),
+        ] {
+            let at = body.find(kept).expect(kept);
+            assert!(body[..at].trim_end().lines().rev().take(3).any(|l| l.trim() == noted), "{noted}");
+        }
+        assert_eq!(body.matches("self.warm_refused.insert(").count(), 2, "a third road notes nothing");
+        let warm = &body[body.find("fn run_warm(").expect("run_warm")..];
+        let retry = warm.find("self.retry_refusals_for_room();").expect("the retry");
+        assert!(retry < warm.find("return;").expect("the early out"), "nothing owed must not stop it");
     }
 
     /// **A device change forgets every refusal**, or one bad decode is

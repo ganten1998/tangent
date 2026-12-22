@@ -1792,10 +1792,17 @@ pub fn pick_input_config(
         });
         let rate = match want_rate {
             Some(r) if rate_hits => SampleRate(r),
-            // Not the minimum: a device whose range starts at 8 kHz would give a
-            // telephone-quality take rather than an obviously broken one, and
-            // obviously broken is easier to report.
-            _ => range.max_sample_rate(),
+            // The nearest the range comes to what was wanted, which is never the
+            // bottom of a range that starts at 8 kHz: a range missed from above
+            // gives its top. With nothing wanted at all, 48 kHz stands in. It
+            // was the top of the range in every case, and a driver may put
+            // anything there: ALSA's shim over OSS says 4,294,967,295 Hz.
+            _ => SampleRate(
+                want_rate
+                    .unwrap_or(48_000)
+                    .max(range.min_sample_rate().0)
+                    .min(range.max_sample_rate().0),
+            ),
         };
         let channels_hit = want_channels == Some(range.channels());
         let candidate = (
@@ -4048,6 +4055,28 @@ C   77      0      0    ---     ---   ---   ---     0                  alsa_play
         .unwrap();
         assert_eq!(chosen.sample_rate(), SampleRate(48_000));
         assert_eq!(chosen.sample_format(), SampleFormat::I16);
+    }
+
+    /// **A range that misses the wanted rate gives its nearest end, and one
+    /// with no honest top is not taken at its word.** The top of the range
+    /// stood in for both, and ALSA's shim over OSS reports `u32::MAX` there.
+    #[test]
+    fn a_rate_out_of_reach_falls_to_the_nearest_the_device_has() {
+        let pick = |lo, hi, want| {
+            pick_input_config(
+                [range(2, lo, hi, SampleFormat::F32)],
+                &ConfigWish { sample_rate: want, ..ConfigWish::default() },
+                None,
+            )
+            .expect("a readable range")
+            .sample_rate()
+            .0
+        };
+        assert_eq!(pick(8_000, 44_100, Some(96_000)), 44_100, "missed from above: the top, never 8 kHz");
+        assert_eq!(pick(88_200, 192_000, Some(48_000)), 88_200, "missed from below: the nearest");
+        assert_eq!(pick(8_000, u32::MAX, None), 48_000, "nothing wanted and no honest top");
+        assert_eq!(pick(8_000, 44_100, None), 44_100);
+        assert_eq!(pick(96_000, 192_000, None), 96_000);
     }
 
     #[test]

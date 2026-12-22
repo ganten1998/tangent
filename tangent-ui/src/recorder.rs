@@ -3494,10 +3494,11 @@ impl ExportSpec {
 
     /// How many simultaneous video encoders this spec runs.
     ///
-    /// Shown in the dialog because three 1080p30 encodes is free on
-    /// VideoToolbox and Media Foundation and genuinely expensive on Linux's
-    /// software encoder, and the user deserves to know which machine they are
-    /// on before they find out during a take.
+    /// Shown in the dialog because three 1080p30 encodes are close to free on
+    /// a Mac's hardware encoder and genuinely expensive everywhere else, where
+    /// the encoder is software (libx264, on Windows and Linux both), and the
+    /// user deserves to know which machine they are on before they find out
+    /// during a take.
     pub fn encoder_count(&self) -> usize {
         match self.video {
             VideoMode::None => 0,

@@ -111,6 +111,22 @@ pub fn ceiling_text(rate: u32) -> String {
     hours_minutes(MAX_FRAMES as u64 / 60 / u64::from(rate.max(1)))
 }
 
+/// **The one refusal for a disk with no room to unpack a file onto.**
+///
+/// It says what is wrong and what to do about it, and promises that nothing
+/// has to be imported again: the app asks for these files once more when room
+/// appears (`desktop::retry_refusals_for_room`), which it can do because
+/// [`is_no_room`] tells this refusal from one about the file itself.
+pub const NO_ROOM: &str = "the disk is full, so there is no room to unpack this file. \
+                       Free some space and it loads by itself";
+
+/// Whether `why`, a refusal [`decode`] gave, is about the disk and not about
+/// the file: worth asking again when there is room, where any other answer
+/// stays the answer.
+pub fn is_no_room(why: &str) -> bool {
+    why == NO_ROOM
+}
+
 /// `186` minutes as "3 h 6 min", `48` as "48 min".
 fn hours_minutes(minutes: u64) -> String {
     if minutes >= 60 {
@@ -624,6 +640,9 @@ fn read_wav(path: &Path, rate: u32) -> Result<Vec<u8>, String> {
         if afconvert_refused_the_length(&why) {
             return Err(too_long(None, rate));
         }
+        if afconvert_ran_out_of_room(&why) {
+            return Err(NO_ROOM.to_owned());
+        }
         let why = why.lines().last().unwrap_or("").trim().to_owned();
         return Err(if why.is_empty() {
             "that file is not audio this can read".to_owned()
@@ -647,9 +666,41 @@ fn afconvert_refused_the_length(stderr: &str) -> bool {
     stderr.contains("estimated duration") || stderr.contains("'off?'")
 }
 
+/// **Whether `afconvert` stopped because the disk filled up under it.**
+///
+/// It writes the whole file out as float stereo first, about 1.3 GB for an
+/// hour, and on a full disk says `Error: ExtAudioFileWrite failed (-40)`:
+/// every import failed that way on 2026-12-16 with half a gigabyte free, and
+/// the user was shown that line. Any failure to WRITE is taken as this one.
+/// The destination is raw float in a folder of our own, so no codec, format or
+/// permission can refuse a write part way through; what is wrong with the
+/// SOURCE fails to open or to read, in other words.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn afconvert_ran_out_of_room(stderr: &str) -> bool {
+    stderr.contains("ExtAudioFileWrite failed")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// **A full disk is said as a full disk, and is told from a bad file.**
+    /// The line is `afconvert`'s own, copied from the day every import failed.
+    #[test]
+    fn a_full_disk_is_not_a_file_that_cannot_be_read() {
+        assert!(afconvert_ran_out_of_room("Error: ExtAudioFileWrite failed (-40)\n"));
+        for about_the_file in [
+            "Error: AudioFileOpen failed ('typ?')\n",
+            "Error: ExtAudioFileRead failed ('bada')\n",
+            "Error: couldn't set destination file's estimated duration ('off?')\n",
+            "",
+        ] {
+            assert!(!afconvert_ran_out_of_room(about_the_file), "{about_the_file}");
+        }
+        assert!(is_no_room(NO_ROOM));
+        assert!(!is_no_room(&too_long(None, 48_000)));
+        assert!(!is_no_room("that file is not audio this can read"));
+    }
 
     /// Children `read_wav` has started on the calling thread.
     fn child_spawns() -> usize {
