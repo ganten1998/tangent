@@ -7656,43 +7656,38 @@ impl DesktopApp {
                 self.recorder.inserts_loaded.insert(at, RELOAD.to_owned());
             }
         }
+        // **The pasted track's settings are what the source is PLAYING**, not
+        // what its file last held (`carry_relabels`, whose sources a paste's
+        // are): a knob writes no file, so a track copied after a preset was
+        // loaded on its amp, or anything was turned, came up as it stood at
+        // the last save, or new if there had been none.
         if let Some((from, to)) = self.app.take_insert_state_copy_ids() {
-            use tangent_ui::desk_id::{slot_key, Node};
-            // **All SIX slots, through the display-slot resolver.** A
-            // track's 3..5 live in its second rack, so a loop over one rack
-            // copied the states of half of it and left the other half's
-            // plugins coming up at their defaults. `paste_track` writes all
-            // six.
-            for slot in 0..2 * tangent_ui::desk_id::BAYS {
-                let (Some(src), Some(dst)) = (slot_key(Node::Track(from), slot), slot_key(Node::Track(to), slot))
-                else {
-                    continue;
-                };
-                let held = self.app.plugin(dst).map(str::to_owned);
-                let at = self.bridge.engine_bay(dst);
-                // A bay the source never used leaves the destination's own
-                // file alone rather than deleting it: the paste has already
-                // cleared that bay through `set_insert`, and a stale file
-                // whose owner does not match is ignored by
-                // `shelf::saved_state` anyway.
-                if let Some((owner, state)) = crate::shelf::owner_and_state(&crate::shelf::state_path(src)) {
-                    crate::shelf::write_state(dst, &owner, &state);
-                    // The pasted plugin's file is the newest word on it in
-                    // this bay; an earlier tenant of the same bundle shelved
-                    // here must not outrank it. See `incoming_state`.
-                    if let Some(b) = held.clone() {
-                        self.displaced_states.remove(&(dst, b));
-                    }
-                }
-                // **And the bay is rebuilt even when its NAME did not
-                // change.** A paste that overwrites a live track can land
-                // the same plugin in the same bay the target already held —
-                // the settings then read the same on both sides of the
-                // paste, the reconcile finds no mismatch, and the instance
-                // goes on playing its own settings with the state just
-                // copied sitting unread beside it. The marker is
-                // `force_insert_reload`'s, for the same reason.
-                if let (Some(_), Some(at)) = (held, at) {
+            let copies = crate::engine_bridge::track_copy_bays(from, to);
+            let written = crate::engine_bridge::carry_relabels(
+                &self.app,
+                &self.bridge,
+                self.recorder.engine.as_ref(),
+                &self.displaced_states,
+                &copies,
+                &crate::shelf::global_dir(),
+            );
+            // The pasted plugin's file is the newest word on it in this bay;
+            // an earlier tenant of the same bundle shelved here must not
+            // outrank it. See `incoming_state`. A bay whose source had no
+            // settings to give keeps the destination's own file: a stale one
+            // whose owner does not match is ignored by the read anyway.
+            for pasted in written {
+                self.displaced_states.remove(&pasted);
+            }
+            // **And the bay is rebuilt even when its NAME did not change.**
+            // A paste that overwrites a live track can land the same plugin
+            // in the same bay the target already held: the desk then reads
+            // the same on both sides of the paste, the reconcile finds no
+            // mismatch, and the instance goes on playing its own settings
+            // with the state just copied sitting unread beside it. The marker
+            // is `force_insert_reload`'s, for the same reason.
+            for dst in copies.iter().map(|c| c.to).filter(|dst| self.app.plugin(*dst).is_some()) {
+                if let Some(at) = self.bridge.engine_bay(dst) {
                     self.recorder.inserts_loaded.insert(at, RELOAD.to_owned());
                 }
             }
@@ -32642,12 +32637,17 @@ mod tests {
                 && carry.contains("RELOAD"),
             "the relabel carry no longer forgets an older shelved state, or no longer rebuilds what it wrote"
         );
-        let copy = &scan[scan.find("crate::shelf::write_state(dst, &owner, &state);").expect("the Paste Track copy")..];
-        let copy = &copy[..copy.find("// **And the bay is rebuilt even when").expect("the copy's end")];
+        let copy = &scan[scan.find("crate::engine_bridge::track_copy_bays(from, to)").expect("the Paste Track copy")..];
+        let copy = &copy[..copy.find("// **What the desk wants in every bay").expect("the copy's end")];
         assert!(
-            copy.contains("self.displaced_states.remove("),
+            copy.contains("crate::engine_bridge::carry_relabels(") && copy.contains("&copies,"),
+            "Paste Track no longer copies what the source is playing"
+        );
+        assert!(
+            copy.contains("self.displaced_states.remove(&pasted);"),
             "the Paste Track state copy leaves an older shelved state outranking the pasted file"
         );
+        assert!(copy.contains("RELOAD"), "a paste over the same plugin no longer rebuilds it");
         // And the shelf is keyed by the bay, never by a seat a reorder moves.
         assert!(
             include_str!("shelf.rs").contains(

@@ -685,6 +685,9 @@ pub fn app_seat_of(ids: &[TrackId], sb: SeatBay) -> Option<(usize, usize)> {
 /// caller lets go of any displaced copy for it (`incoming_state` must not
 /// prefer an older one) and marks the bay to rebuild even when its NAME did
 /// not change (two bays holding the same unit trade settings, not names).
+///
+/// A pasted track's bays are read and written the same way
+/// ([`track_copy_bays`]), though nothing left its bay there.
 pub(crate) fn carry_relabels(
     app: &TangentApp,
     bridge: &Bridge,
@@ -712,6 +715,18 @@ pub(crate) fn carry_relabels(
     moving
         .into_iter()
         .filter_map(|(to, bundle, state)| crate::shelf::write_state_in(shelf, to, &bundle, &state).then_some((to, bundle)))
+        .collect()
+}
+
+/// **The bays a pasted track's settings come from and go to**, for
+/// [`carry_relabels`]: all six slots of a track, through the display-slot
+/// resolver. A track's 3..5 live in its second rack, so a loop over one rack
+/// copied the settings of half of it and left the other half's plugins at
+/// their defaults. By identity, whichever rows the two stand on now.
+pub(crate) fn track_copy_bays(from: TrackId, to: TrackId) -> Vec<tangent_ui::desk_id::BayRelabel> {
+    use tangent_ui::desk_id::{slot_key, BayRelabel, BAYS};
+    (0..2 * BAYS)
+        .filter_map(|slot| Some(BayRelabel { from: slot_key(Node::Track(from), slot)?, to: slot_key(Node::Track(to), slot)? }))
         .collect()
 }
 
@@ -4197,6 +4212,183 @@ mod tests {
         let _ = std::fs::remove_dir_all(shelf.parent().expect("the scratch"));
     }
 
+    /// **One host frame over every bay the desk seats**, and over the pedals
+    /// `track` may have had: the bridge's plan, the settings landed, the bays
+    /// loaded, their faces pushed.
+    fn whole_frame(
+        app: &mut TangentApp,
+        p: &mut Bridge,
+        e: &mut Engine,
+        displaced: &mut crate::shelf::DisplacedShelf,
+        shelf: &Path,
+        track: Node,
+    ) {
+        p.sync(app, e);
+        let bays: Vec<SeatBay> = app.plugins().keys().copied().collect();
+        let mut held = bays.clone();
+        held.extend((0..7).map(|n| SeatBay::new(track, Rack::Pedal(n), 0)).filter(|b| !bays.contains(b)));
+        host_frame(app, p, e, displaced, shelf, &held);
+        for sb in bays {
+            let (rack, _) = p.engine_bay(sb).expect("a bay with a lane");
+            crate::desktop::push_builtin_faces(app, e, (sb.seat, rack));
+        }
+    }
+
+    /// The knobs the amp in `sb` is playing at, in their order.
+    fn amp_plays(p: &Bridge, e: &Engine, sb: SeatBay) -> Vec<f32> {
+        let at = p.engine_bay(sb).expect("a bay with a lane");
+        let (spec, v) = e.builtin_insert_at(at.0, at.1).expect("a built-in");
+        assert_eq!(spec.path, crate::builtin_fx::AMP_PATH);
+        v.to_vec()
+    }
+
+    /// **A copied track's amp stands where the source stands**: one nobody
+    /// has touched on the preset it opened on, name and all, and one turned
+    /// since, with nothing saved in between, turned; and a track copied after
+    /// it was saved and turned again, as it is and not as it was saved.
+    ///
+    /// Undone (the sources read from their files alone, as a paste did), the
+    /// second copy opens as a new amp.
+    #[test]
+    fn a_copied_tracks_amp_stands_where_the_source_does() {
+        use crate::builtin_fx::AMP_PATH;
+        let shelf = scratch("copied").join("state");
+        let mut s = blank();
+        kind(&mut s, &[0], ChannelKind::Audio);
+        let track = row(&s, 0);
+        let mut app = app_with(s);
+        let mut e = Engine::offline(RATE, Timebase::new()).expect("an offline engine");
+        let mut p = Bridge::new();
+        p.sync(&app, &mut e);
+        let mut displaced = crate::shelf::DisplacedShelf::new();
+        let empty = shelf.join("no presets");
+        app.set_preset_sounds(AMP_PATH.to_owned(), crate::desktop::preset_sounds_in(&empty, AMP_PATH, &|_| false));
+        let amp = SeatBay::new(track, Rack::Chain(0), 1);
+        app.set_plugin(amp, Some(AMP_PATH));
+        whole_frame(&mut app, &mut p, &mut e, &mut displaced, &shelf, track);
+
+        for (into, volume, saved, name) in [(1, None, false, Some("Front Door")), (2, Some(0.33), true, None), (3, Some(0.44), false, None)] {
+            if let Some(v) = volume {
+                let at = p.engine_bay(amp).expect("the amp");
+                assert!(e.set_insert_param_at(at.0, at.1, 1, v), "the volume");
+            }
+            app.copy_track(0);
+            app.paste_track(into);
+            let (from, to) = app.take_insert_state_copy_ids().expect("a paste asks for the settings");
+            assert_eq!((Node::Track(from), Node::Track(to)), (track, Node::Track(app.track_ids()[into])));
+            for pasted in carry_relabels(&app, &p, Some(&e), &displaced, &track_copy_bays(from, to), &shelf) {
+                displaced.remove(&pasted);
+            }
+            let copy = SeatBay::new(Node::Track(to), Rack::Chain(0), 1);
+            // The empty row's lane goes home before the copy has one.
+            for _ in 0..8 {
+                p.sync(&app, &mut e);
+                if p.engine_bay(copy).is_some() {
+                    break;
+                }
+                take_handoffs(&mut e);
+            }
+            whole_frame(&mut app, &mut p, &mut e, &mut displaced, &shelf, track);
+            assert_eq!(amp_plays(&p, &e, copy), amp_plays(&p, &e, amp), "copy {into} is another sound");
+            assert_eq!(app.preset_standing(copy).as_deref(), name, "copy {into}");
+            if saved {
+                let at = p.engine_bay(amp).expect("the amp");
+                let state = e.save_insert_state_at(at.0, at.1).expect("its settings");
+                assert!(crate::shelf::write_state_in(&shelf, amp, AMP_PATH, &state));
+            }
+        }
+        let _ = std::fs::remove_dir_all(shelf.parent().expect("the scratch"));
+    }
+
+    /// **An amp put in and taken back out by Cmd+Z comes back the same fresh
+    /// amp**, board and name and all, by the step forward; and a second one
+    /// beside it is on the preset too, with the board they share, and has an
+    /// Init of its own that leaves the first where it was turned to.
+    #[test]
+    fn an_amp_undone_and_redone_and_a_second_beside_it_are_on_the_preset() {
+        use crate::builtin_fx::AMP_PATH;
+        use tangent_ui::dialogs::DialogAction;
+        let shelf = scratch("again").join("state");
+        let mut s = blank();
+        kind(&mut s, &[0], ChannelKind::Audio);
+        let track = row(&s, 0);
+        let mut app = app_with(s);
+        let mut e = Engine::offline(RATE, Timebase::new()).expect("an offline engine");
+        let mut p = Bridge::new();
+        p.sync(&app, &mut e);
+        let mut displaced = crate::shelf::DisplacedShelf::new();
+        let empty = shelf.join("no presets");
+        app.set_preset_sounds(AMP_PATH.to_owned(), crate::desktop::preset_sounds_in(&empty, AMP_PATH, &|_| false));
+        let start: Vec<f32> =
+            crate::factory::start(AMP_PATH).expect("a start").values.iter().map(|(_, v)| *v as f32).collect();
+        key(&mut app, egui::Key::F24, egui::Modifiers::NONE);
+        key(&mut app, egui::Key::Escape, egui::Modifiers::NONE);
+        app.commit_undo_moment();
+        let [first, second] = [0, 1].map(|bay| SeatBay::new(track, Rack::Chain(0), bay));
+        let seated = |app: &TangentApp| app.plugins().len();
+        app.set_plugin(first, Some(AMP_PATH));
+        whole_frame(&mut app, &mut p, &mut e, &mut displaced, &shelf, track);
+        key(&mut app, egui::Key::Z, egui::Modifiers::COMMAND);
+        host_frame(&mut app, &p, &mut e, &mut displaced, &shelf, &[first]);
+        whole_frame(&mut app, &mut p, &mut e, &mut displaced, &shelf, track);
+        assert_eq!((seated(&app), app.preset_standing(first)), (0, None), "one step back is not the whole of it");
+        key(&mut app, egui::Key::Z, egui::Modifiers::COMMAND | egui::Modifiers::SHIFT);
+        whole_frame(&mut app, &mut p, &mut e, &mut displaced, &shelf, track);
+        assert_eq!((seated(&app), app.preset_standing(first).as_deref()), (8, Some("Front Door")));
+        assert_eq!(amp_plays(&p, &e, first), start);
+
+        app.set_plugin(second, Some(AMP_PATH));
+        whole_frame(&mut app, &mut p, &mut e, &mut displaced, &shelf, track);
+        assert_eq!(seated(&app), 9, "a second amp brought a second board");
+        assert_eq!(amp_plays(&p, &e, second), start);
+        for (sb, v) in [(first, 0.2), (second, 0.3)] {
+            assert_eq!(app.preset_standing(sb).as_deref(), Some("Front Door"));
+            let at = p.engine_bay(sb).expect("an amp");
+            assert!(e.set_insert_param_at(at.0, at.1, 1, v), "the volume");
+        }
+        whole_frame(&mut app, &mut p, &mut e, &mut displaced, &shelf, track);
+        app.apply_dialog_action(DialogAction::FaceStart { bay: second });
+        whole_frame(&mut app, &mut p, &mut e, &mut displaced, &shelf, track);
+        assert_eq!(amp_plays(&p, &e, second), start);
+        assert_eq!(app.preset_standing(second).as_deref(), Some("Front Door"));
+        assert_eq!((amp_plays(&p, &e, first)[1], app.preset_standing(first)), (0.2, None), "the neighbour was put back too");
+        let _ = std::fs::remove_dir_all(shelf.parent().expect("the scratch"));
+    }
+
+    /// **An amp in an older song opens as it was, on no preset**, by the road
+    /// a song's bays open by: one from before the amp had a spring, a cabinet
+    /// or an output, and one a build ago saved without a knob of it touched.
+    ///
+    /// Undone (the amp's second line out of `builtin_fx::absent_reads_as`),
+    /// the first one's microphone and output are a fresh amp's.
+    #[test]
+    fn an_older_songs_amp_opens_as_it_was() {
+        use crate::builtin_fx::AMP_PATH;
+        let shelf = scratch("older").join("state");
+        let mut s = blank();
+        kind(&mut s, &[0, 1], ChannelKind::Audio);
+        let bays = [0, 1].map(|n| SeatBay::new(row(&s, n), Rack::Chain(0), 0));
+        let nine = "bright=0\nvolume=0.7\ntreble=0.5\nmiddle=0.5\nbass=0.5\nvib_on=0\nvib_speed=0.35\nvib_depth=0\nvib_stereo=0\n";
+        let (first, last) = (format!("tangentfx 1\n{nine}"), "reverb=0.22\ncab=1\nmic_pos=0.35\nmic_dist=0.15\noutput=0.5\n");
+        for (sb, text) in bays.iter().zip([first.clone(), format!("{first}{last}")]) {
+            s.plugins.insert(*sb, AMP_PATH.to_owned());
+            assert!(crate::shelf::write_state_in(&shelf, *sb, AMP_PATH, text.as_bytes()));
+        }
+        let mut app = app_with(s);
+        let mut e = Engine::offline(RATE, Timebase::new()).expect("an offline engine");
+        let mut p = Bridge::new();
+        let mut displaced = crate::shelf::DisplacedShelf::new();
+        let empty = shelf.join("no presets");
+        app.set_preset_sounds(AMP_PATH.to_owned(), crate::desktop::preset_sounds_in(&empty, AMP_PATH, &|_| false));
+        whole_frame(&mut app, &mut p, &mut e, &mut displaced, &shelf, bays[0].seat.node);
+        let mut was = vec![0.0, 0.7, 0.5, 0.5, 0.5, 0.0, 0.35, 0.0, 0.0, 0.0, 0.0, 0.35, 0.15, 0.5];
+        assert_eq!(amp_plays(&p, &e, bays[0]), was, "the oldest");
+        (was[9], was[10]) = (0.22, 1.0);
+        assert_eq!(amp_plays(&p, &e, bays[1]), was, "last build's");
+        assert_eq!(bays.map(|sb| app.preset_standing(sb)), [None, None]);
+        let _ = std::fs::remove_dir_all(shelf.parent().expect("the scratch"));
+    }
+
     /// **A fresh amp is on its preset wherever it is put down, and Init
     /// brings it back**, through the app, the host's landing and the engine.
     ///
@@ -4236,22 +4428,9 @@ mod tests {
             SeatBay::new(Node::Fx, Rack::Chain(0), 0),
         ];
         let frame = |app: &mut TangentApp, p: &mut Bridge, e: &mut Engine, displaced: &mut crate::shelf::DisplacedShelf| {
-            p.sync(app, e);
-            let bays: Vec<SeatBay> = app.plugins().keys().copied().collect();
-            let mut held = bays.clone();
-            held.extend((0..7).map(|n| SeatBay::new(track, Rack::Pedal(n), 0)).filter(|b| !bays.contains(b)));
-            host_frame(app, p, e, displaced, &shelf, &held);
-            for sb in bays {
-                let (rack, _) = p.engine_bay(sb).expect("a bay with a lane");
-                crate::desktop::push_builtin_faces(app, e, (sb.seat, rack));
-            }
+            whole_frame(app, p, e, displaced, &shelf, track);
         };
-        let plays = |p: &Bridge, e: &Engine, sb: SeatBay| -> Vec<f32> {
-            let at = p.engine_bay(sb).expect("a bay with a lane");
-            let (spec, v) = e.builtin_insert_at(at.0, at.1).expect("a built-in");
-            assert_eq!(spec.path, AMP_PATH);
-            v.to_vec()
-        };
+        let plays = amp_plays;
         let start: Vec<f32> =
             crate::factory::start(AMP_PATH).expect("a start").values.iter().map(|(_, v)| *v as f32).collect();
         for sb in seats {
