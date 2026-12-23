@@ -203,10 +203,16 @@ ms to 1.5 s apart) 554 peaked over 1.5 dB and 216 do now. 188 of those are what
 they were, and not the glide's doing: mended whole, 186 of them still stand
 there. Of the rest 22 are no more than 1.5 dB over the two sounds added up, and
 6, at D2 and from A#2 to F3, are neither (3.9 dB at the most, 4.0 before). It is
-a rule of thumb and not a measurement of the peak: 43 strikes that were no
-spike lost more than 0.4 dB, 1.8 at the most. Every strike from silence is what it
-was, to the bit, and so is every strike on EP Suitcase, whose gain rises with
-velocity. A held note costs about 1 % more, and so do fast repeats
+a rule of thumb and not a measurement of the peak: 43 strikes whose peak was no
+spike lost more than 0.4 dB of it, 1.8 at the most, nearly all of them strikes
+whose first 10 ms stood more than 1 dB over the louder of the two. From one key
+to the next the mended strikes step no further than the old ones did: on the
+mean of 12 landings spread over a period, a harder strike stands 2.0 dB over the
+louder at the most at any of the 88 keys, 12.0 before. A rest position still on
+its way from a strike a few milliseconds earlier, BARK having been turned
+between them, stops where the new strike finds it. Every strike from silence is
+what it was, to the bit, and so is every strike on EP Suitcase, whose gain rises
+with velocity. A held note costs under 1 % more, and fast repeats about 1 %
 (instructions, one voice).
 
 ## Why a model and not a recording
@@ -645,12 +651,16 @@ the lane reports in the study folder have the tables.
     2026-12-22 (see "So does a strike on an EP Mk.1 tine"). The most is the
     same strike twice, 30 ms apart: 5.4 dB at D2 on EP Mk.1 (v110) and 4.5 at
     E4 on EP Suitcase. In the bass that is more than the two sounds added up
-    come to, and it is not the glide. Knobs turned between two strikes on one
-    key can leave more on EP Mk.1: 7 of 3,000 random ones stood over 6 dB, 89
-    before. On EP Suitcase a very soft strike (v18 or less) on what the damper
-    has left of a loud bass note can stand up to 9 dB over it, at 45 to 60 dB
-    under full scale. Measured and left alone, as are the others. The guitar
-    reads 1.9. The grands read
+    come to, and it is not the glide: a strike may throw a tine that still
+    swings up to a quarter past its own throw, which the coil alone, without
+    knock or bell, makes up to 3.4 dB of (2.5 at that D2), and the knock of the
+    second strike meets that swing at another place than it does from silence.
+    From 20 ms on such a pair is 2.4 dB louder than one at the most. Knobs
+    turned between two strikes on one key can leave more on EP Mk.1: 7 of 3,000
+    random ones stood over 6 dB, 89 before. On EP Suitcase a very soft strike
+    (v18 or less) on what the damper has left of a loud bass note can stand up
+    to 9 dB over it, at 45 to 60 dB under full scale. Measured and left alone,
+    as are the others. The guitar reads 1.9. The grands read
     up to 4.3, the electric grand 4.6 and the clav 3.8, nearly all of it the
     same strike repeated, or a soft one on a loud note, where two sounds of a
     size add up. The wah reads 6.8, its filter opening on the second strike.
