@@ -314,15 +314,16 @@ impl Blend {
         if w0 == 0.0 {
             *self = Self::default();
         }
-        let mut acc = [[0.0f32; 8]; 3];
-        for (a, b) in a.chunks_exact(8).zip(b.chunks_exact(8)) {
-            for i in 0..8 {
+        // Half of the chunk says as much of either as the whole.
+        let mut acc = [[0.0f32; 4]; 3];
+        for (a, b) in a[..C / 2].chunks_exact(4).zip(b[..C / 2].chunks_exact(4)) {
+            for i in 0..4 {
                 acc[0][i] = mla(a[i], a[i], acc[0][i]);
                 acc[1][i] = mla(b[i], b[i], acc[1][i]);
                 acc[2][i] = mla(a[i], b[i], acc[2][i]);
             }
         }
-        let [aa, bb, ab] = acc.map(|v| v.iter().sum::<f32>());
+        let [aa, bb, ab] = acc.map(|v| (v[0] + v[2]) + (v[1] + v[3]));
         let l0 = self.over(w0);
         self.hear(KEEP, [ga * ga * aa, gb * gb * bb, ga * gb * ab]);
         let w1 = w0 + 1.0 / FADE as f32;
