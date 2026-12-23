@@ -47,10 +47,10 @@ pub mod trem;
 /// beside it, and `crate::factory` writes them out.
 #[cfg(feature = "recorder")]
 pub mod unit_presets;
+pub(crate) mod valve;
 /// Six of the small sets: Trem, Chorus, Echo, Plate, Wah, Bitcrush.
 #[cfg(feature = "recorder")]
 pub mod unit_presets_b;
-pub(crate) mod valve;
 pub mod wah;
 /// Not an insert: the pitch wheel the three built-in instruments share.
 pub mod wheel;
