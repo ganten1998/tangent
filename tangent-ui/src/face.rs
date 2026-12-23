@@ -1993,7 +1993,9 @@ pub fn eq_curve(
     if ui.input(|i| i.pointer.primary_released()) {
         *drag = None;
     }
-    if action.is_none() {
+    // Not in a window that is asleep: the wheel is no widget's, so nothing else
+    // stops it there.
+    if action.is_none() && ui.is_enabled() {
         if let Some(node) = hovered_node {
             let wheel = ui.input(|i| i.raw_scroll_delta.y);
             if wheel.abs() > 0.0 {
@@ -2558,29 +2560,7 @@ pub(crate) mod fit {
         let w = (room.x * scale).round() as usize;
         let h = (room.y * scale).round() as usize;
         let screen = Rect::from_min_size(egui::pos2(0.0, 0.0), room);
-        let mut atlas: Option<(usize, usize, Vec<f32>)> = None;
-        let soak = |d: &egui::TexturesDelta, atlas: &mut Option<(usize, usize, Vec<f32>)>| {
-            for (id, img) in &d.set {
-                if *id != egui::TextureId::Managed(0) {
-                    continue;
-                }
-                let egui::ImageData::Color(c) = &img.image;
-                let cov: Vec<f32> = c.pixels.iter().map(|p| f32::from(p.a()) / 255.0).collect();
-                match (img.pos, atlas.as_mut()) {
-                    (Some([px, py]), Some((aw, _, ref mut a))) => {
-                        for row in 0..c.size[1] {
-                            for col in 0..c.size[0] {
-                                let dst = (py + row) * *aw + px + col;
-                                if dst < a.len() {
-                                    a[dst] = cov[row * c.size[0] + col];
-                                }
-                            }
-                        }
-                    }
-                    _ => *atlas = Some((c.size[0], c.size[1], cov)),
-                }
-            }
-        };
+        let mut atlas = Atlas::default();
         let run = |body: &mut dyn FnMut(&mut egui::Ui)| {
             ctx.run(
                 egui::RawInput {
@@ -2609,17 +2589,65 @@ pub(crate) mod fit {
             )
         };
         let first = run(body);
-        soak(&first.textures_delta, &mut atlas);
+        atlas.soak(&first.textures_delta);
         let out = run(body);
-        soak(&out.textures_delta, &mut atlas);
+        atlas.soak(&out.textures_delta);
 
+        let rgba = raster(ctx, scale, (w, h), s.bg, out.shapes, &atlas);
+        (w, h, rgba)
+    }
+
+    /// The font's atlas, gathered over every pass that sent a part of it.
+    #[derive(Default)]
+    pub struct Atlas(Option<(usize, usize, Vec<f32>)>);
+
+    impl Atlas {
+        pub fn soak(&mut self, d: &egui::TexturesDelta) {
+            for (id, img) in &d.set {
+                if *id != egui::TextureId::Managed(0) {
+                    continue;
+                }
+                let egui::ImageData::Color(c) = &img.image;
+                let cov: Vec<f32> = c.pixels.iter().map(|p| f32::from(p.a()) / 255.0).collect();
+                match (img.pos, self.0.as_mut()) {
+                    (Some([px, py]), Some((aw, _, ref mut a))) => {
+                        for row in 0..c.size[1] {
+                            for col in 0..c.size[0] {
+                                let dst = (py + row) * *aw + px + col;
+                                if dst < a.len() {
+                                    a[dst] = cov[row * c.size[0] + col];
+                                }
+                            }
+                        }
+                    }
+                    _ => self.0 = Some((c.size[0], c.size[1], cov)),
+                }
+            }
+        }
+    }
+
+    /// **What a pass drew, as the card would draw it**, on `ground`: any
+    /// window's, for whoever ran the pass itself.
+    pub fn raster(
+        ctx: &egui::Context,
+        scale: f32,
+        (w, h): (usize, usize),
+        ground: Color32,
+        shapes: Vec<egui::epaint::ClippedShape>,
+        atlas: &Atlas,
+    ) -> Vec<u8> {
         // The ground first, so a shot of a panel that paints nothing is the
         // panel's own colour rather than black.
-        let mut buf = vec![[s.bg.r(), s.bg.g(), s.bg.b()]; w * h];
-        for prim in &ctx.tessellate(out.shapes, scale) {
+        let mut buf = vec![[ground.r(), ground.g(), ground.b()]; w * h];
+        for prim in &ctx.tessellate(shapes, scale) {
             let egui::epaint::Primitive::Mesh(m) = &prim.primitive else {
                 continue;
             };
+            // A picture of the app's own is not in the font's atlas, and
+            // there is nothing here to sample it from.
+            if m.texture_id != egui::TextureId::Managed(0) {
+                continue;
+            }
             // What the card's scissor does: a painter narrowed to its own cell
             // is relied on not to reach the next one, and a picture that let it
             // showed faults the window does not have.
@@ -2692,7 +2720,7 @@ pub(crate) mod fit {
                         // and text samples a glyph.
                         let is_glyph = col(|p| p.uv.x) > 1e-4 || col(|p| p.uv.y) > 1e-4;
                         if let (true, Some((aw, ah, px_a))) =
-                            (is_glyph, atlas.as_ref().map(|a| (a.0, a.1, &a.2)))
+                            (is_glyph, atlas.0.as_ref().map(|a| (a.0, a.1, &a.2)))
                         {
                             // BILINEAR, because a glyph is a coverage map and
                             // point-sampling one turns letters into blocks.
@@ -2724,7 +2752,7 @@ pub(crate) mod fit {
         for p in &buf {
             rgba.extend_from_slice(&[p[0], p[1], p[2], 255]);
         }
-        (w, h, rgba)
+        rgba
     }
 
     /// **A shot blends the way the screen does.** A white disc on a white
