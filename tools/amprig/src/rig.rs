@@ -19,6 +19,8 @@ pub const PEDALS: [&str; 7] = ["comp", "wah", "drive", "chorus", "trem", "echo",
 #[derive(Clone, Default)]
 pub struct Tone {
     pub name: String,
+    /// It came out of a candidate file and not out of the app.
+    pub candidate: bool,
     pub category: String,
     pub about: String,
     /// The part it is for, as `audition::AMP_PARTS` has it.
@@ -33,6 +35,7 @@ impl Tone {
         let own = |set: &[(&str, f32)]| set.iter().map(|(s, v)| ((*s).to_owned(), *v)).collect::<Vec<_>>();
         Self {
             name: f.name.to_owned(),
+            category: f.category.to_owned(),
             about: f.about.to_owned(),
             amp: own(f.amp),
             board: std::array::from_fn(|i| f.board[i].on.then(|| own(f.board[i].set))),
@@ -134,4 +137,30 @@ pub fn play(t: &Tone, dry: &[f32], still: bool) -> Vec<f32> {
         }
     }
     out
+}
+
+/// Where a preset's wah stands while something sounds, Hz: the tenth, the
+/// half and the ninetieth hundredth of it, a millisecond at a time, as the
+/// tests of the presets that have one read it.
+pub fn corner(t: &Tone, dry: &[f32]) -> Option<[f32; 3]> {
+    t.board[1].as_ref()?;
+    let (mut hz, mut shut) = (Vec::new(), None);
+    let mut chain = chain(t, false);
+    let mut out = dry.to_vec();
+    for buf in out.chunks_exact_mut(48 * 2) {
+        for unit in &mut chain {
+            match unit {
+                Unit::Comp(k, p) => k.process(buf, 48, 2, p, None),
+                Unit::Wah(k, p) => {
+                    let rest = *shut.get_or_insert_with(|| k.corner_hz(p));
+                    k.process(buf, 48, 2, p);
+                    hz.extend(Some(k.corner_hz(p)).filter(|v| *v > rest * 1.05));
+                    break;
+                }
+                _ => {}
+            }
+        }
+    }
+    hz.sort_by(f32::total_cmp);
+    (!hz.is_empty()).then(|| [1, 5, 9].map(|tenth| hz[hz.len() * tenth / 10]))
 }

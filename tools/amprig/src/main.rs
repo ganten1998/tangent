@@ -1,8 +1,10 @@
 //! **The ear for the amp's presets**: every one of them over a guitar, off
 //! line, as sound files and as the figures its tests hold it to.
 //!
-//!     amprig presets <dir> [candidates.json]    every preset as WAVs
-//!     amprig measure [candidates.json] [name..] what the tests ask of each
+//!     amprig presets <dir> [candidates.json] [name..]  each preset as WAVs
+//!     amprig measure [candidates.json] [name..]        what the tests ask
+//!
+//! With names after it, only those.
 //!
 //! A candidate file is a list of presets in the words of the panels, each
 //! knob it moves and no other, as `units/amp_presets.rs` has them:
@@ -85,6 +87,7 @@ fn candidates(path: &str) -> Vec<Tone> {
             let phrase = *PARTS.iter().find(|p| format!("{p:?}") == phrase).unwrap_or_else(|| panic!("{name}: no part {phrase}"));
             let pickup = if c["part"][1].as_str() == Some("Bridge") { Pickup::Bridge } else { Pickup::Neck };
             Tone {
+                candidate: true,
                 category: word("category"),
                 about: word("about"),
                 part: Some((phrase, pickup)),
@@ -265,12 +268,11 @@ fn kept(dir: Option<&std::path::Path>, bench: &Bench, t: &Tone) -> Read {
     r
 }
 
-/// The room the shipped ones leave on each part: from the loudest less 3 dB
-/// to the quietest plus 3, and where the true peak may reach.
+/// The room the presets that are not on trial leave on each part: from the
+/// loudest of them less 3 dB to the quietest plus 3.
 fn room(all: &[Tone], got: &[Read]) -> [[f32; 2]; 3] {
-    let shipped = units::amp_presets::FACTORY.len();
     std::array::from_fn(|k| {
-        let l = all.iter().zip(got).take(shipped).map(|(t, r)| r.lufs[k] + output_db(t));
+        let l = all.iter().zip(got).filter(|(t, _)| !t.candidate).map(|(t, r)| r.lufs[k] + output_db(t));
         let (lo, hi) = l.fold((f32::MAX, f32::MIN), |(lo, hi), v| (lo.min(v), hi.max(v)));
         [hi - 3.0, lo + 3.0]
     })
@@ -321,6 +323,13 @@ fn measure(file: Option<&str>, only: &[String]) {
             near[2].1
         );
     }
+    for t in all.iter().filter(|t| t.board[1].is_some() && (only.is_empty() || only.contains(&t.name))) {
+        let (phrase, pickup) = t.part.expect("a part of its own");
+        let own = guitar(phrase, pickup);
+        let soft: Vec<f32> = own.iter().map(|v| v * 0.355).collect();
+        let [own, soft, low] = [&own, &soft, &bench.low].map(|x| rig::corner(t, x).unwrap_or_default());
+        println!("{}: the wah at {own:.0?} Hz on its part, {soft:.0?} picked 9 dB softer, {low:.0?} on the low guitar", t.name);
+    }
     for (k, what) in ["its own part", "the verse", "the low guitar"].iter().enumerate() {
         let mut l: Vec<(f32, &str)> = got.iter().zip(&all).map(|(r, t)| (r.lufs[k] + output_db(t), t.name.as_str())).collect();
         l.sort_by(|a, b| a.0.total_cmp(&b.0));
@@ -332,22 +341,17 @@ fn measure(file: Option<&str>, only: &[String]) {
 /// **Every preset as sound**, a folder a category: its own part, and the
 /// same three for all of them, each let ring until it is gone (or eight
 /// seconds of it).
-fn presets(dir: &str, file: Option<&str>) {
+fn presets(dir: &str, file: Option<&str>, only: &[String]) {
     let all = tones(file);
     let dry = [
         ("2 a verse", guitar(Phrase::Verse, Pickup::Neck)),
         ("3 a picked line", guitar(Phrase::Solo, Pickup::Neck)),
         ("4 low strings played hard", low_guitar()),
     ];
-    let mut order: Vec<&str> = Vec::new();
-    for t in &all {
-        if !order.contains(&t.category.as_str()) {
-            order.push(&t.category);
-        }
-    }
-    let folder = |category: &str| {
-        let at = order.iter().position(|c| *c == category).expect("it is there") + 1;
-        std::path::Path::new(dir).join(format!("{at} {}", category.replace('/', " and ")))
+    let folder = |t: &Tone| {
+        let at = units::amp_presets::CATEGORIES.iter().position(|c| *c == t.category);
+        let at = at.unwrap_or_else(|| panic!("{}: there is no category called {:?}", t.name, t.category)) + 1;
+        std::path::Path::new(dir).join(format!("{at} {}", t.category.replace('/', " and ")))
     };
     let guitars = std::path::Path::new(dir).join("0 the guitar alone");
     std::fs::create_dir_all(&guitars).expect("the folder");
@@ -355,8 +359,9 @@ fn presets(dir: &str, file: Option<&str>) {
     for (what, x) in &dry {
         write(guitars.join(format!("{what}.wav")), x);
     }
-    each(&all, |t| {
-        let to = folder(&t.category);
+    let asked: Vec<&Tone> = all.iter().filter(|t| only.is_empty() || only.contains(&t.name)).collect();
+    each(&asked, |t| {
+        let to = folder(t);
         std::fs::create_dir_all(&to).expect("the folder");
         let (phrase, pickup) = t.part.expect("a part of its own");
         let own = guitar(phrase, pickup);
@@ -374,19 +379,33 @@ fn presets(dir: &str, file: Option<&str>) {
             write(to.join(format!("{}, {what}.wav", t.name)), &heard);
         }
     });
-    println!("{} presets in {dir}", all.len());
+    let mut said = String::new();
+    for category in units::amp_presets::CATEGORIES {
+        said += &format!("{category}\n");
+        for t in all.iter().filter(|t| t.category == category) {
+            said += &format!("    {:<22} {}\n", t.name, t.about);
+        }
+    }
+    std::fs::write(std::path::Path::new(dir).join("what each one is for.txt"), said).expect("the list");
+    println!("{} presets in {dir}", asked.len());
 }
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    let words: Vec<&str> = args.iter().map(String::as_str).collect();
-    let file = |at: usize| words.get(at).copied().filter(|w| w.ends_with(".json"));
-    match words.first() {
-        Some(&"measure") => {
-            let rest = if file(1).is_some() { 2 } else { 1 };
-            measure(file(1), &args[rest.min(args.len())..]);
+    // A candidate file, if there is one at `at`, and the names after it.
+    let rest = |at: usize| {
+        let file = args.get(at).map(String::as_str).filter(|w| w.ends_with(".json"));
+        (file, args.get(at + usize::from(file.is_some())..).unwrap_or_default())
+    };
+    match args.first().map(String::as_str) {
+        Some("measure") => {
+            let (file, names) = rest(1);
+            measure(file, names);
         }
-        Some(&"presets") => presets(words.get(1).copied().unwrap_or("presets"), file(2)),
-        _ => eprintln!("amprig presets <dir> [candidates.json] | amprig measure [candidates.json] [name..]"),
+        Some("presets") if args.len() > 1 => {
+            let (file, names) = rest(2);
+            presets(&args[1], file, names);
+        }
+        _ => eprintln!("amprig presets <dir> [candidates.json] [name..] | amprig measure [candidates.json] [name..]"),
     }
 }

@@ -197,6 +197,12 @@ was voiced again. Held by the tests in the same file:
 - every knob of the amp and of every pedal is in the file, so none of them is
   read as an amp from before the spring and the cabinet.
 
+The first eighteen have been played by the owner: the spirit is right. The
+later sixteen have been heard by nobody and are not the last word. Of the 34,
+21 have the compressor on and 22 the amp's own spring to be heard, and none a
+phaser, so they are to be made again with more between them once there is a
+phaser and a reverb with more than one kind of room.
+
 Output is what levels them; Volume is tone. The echoes are in seconds, not
 beats: Outer Loop's dotted eighth is one at 112 beats a minute, and its Time
 is there to be turned. On the real guitar the first seventeen lay 2.7 dB apart
