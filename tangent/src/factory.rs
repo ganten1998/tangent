@@ -454,10 +454,11 @@ mod tests {
     /// every one of the unit's defaults, and an amp's board is the seven
     /// pedals a new amp arrives with, each as it ships and none in circuit
     /// (`recorder::AMP_DEFAULT_BOARD`, `TangentApp::seed_amp_board`). Any
-    /// unit given a start is held to it here, and the amp is the only one
-    /// there is: every other opens on its own defaults, a flat EQ among them,
-    /// whether it ships presets or not, and none of their presets says in its
-    /// file that it is a start, which would put it over every category.
+    /// unit given a start is held to it here, and the amp and the phaser are
+    /// the two there are: every other opens on its own defaults, a flat EQ
+    /// among them, whether it ships presets or not, and none of their presets
+    /// says in its file that it is a start, which would put it over every
+    /// category.
     ///
     /// Undone (one default back where it was), it names the knob; with one of
     /// the Comp's marked as a start and its table saying nothing of it, it
@@ -496,7 +497,7 @@ mod tests {
         }
         assert!(held > 0, "no unit opens on a preset");
         let opens_on_one: Vec<&str> = crate::builtin_fx::UNITS.iter().map(|u| u.path).filter(|u| start(u).is_some()).collect();
-        assert_eq!(opens_on_one, [AMP]);
+        assert_eq!(opens_on_one, [AMP, crate::builtin_fx::PHASER_PATH]);
     }
 
     /// **A folder that has the seventeen gets the new one, once**, at the top
