@@ -290,7 +290,7 @@ pub static BITCRUSH: Shelf = Shelf {
             set: &[("bits", 0.2609), ("rate", 0.6206), ("drive", 0.6875), ("output", 0.3125), ("dither", 1.0), ("aa", 1.0)],
         },
         UnitPreset {
-            name: "Bass Grit",
+            name: "Gravel Bass",
             about: "on a bass track: a rough edge on top and the note untouched below",
             place: Place::Track,
             set: &[("bits", 0.1739), ("rate", 0.5466), ("drive", 0.6875), ("mix", 0.25), ("output", 0.432)],
@@ -395,7 +395,7 @@ mod tests {
                 ("Slow Clock", Take::Guitar),
                 ("Dirty Half", Take::Drums),
                 ("Old Broadcast", Take::Voice),
-                ("Bass Grit", Take::Bass),
+                ("Gravel Bass", Take::Bass),
             ],
             meant: &[],
             common: Take::Drums,
@@ -684,17 +684,17 @@ mod tests {
     }
 
     /// **What the Bitcrusher leaves alone**: the two octaves a bass stands on
-    /// under Bass Grit, to 1 dB, and silence under every one of them but Old
+    /// under Gravel Bass, to 1 dB, and silence under every one of them but Old
     /// Broadcast, whose line says it hisses.
     ///
-    /// Seen to fail with Bass Grit's Output left at unity, its bottom 3.2 dB
+    /// Seen to fail with Gravel Bass's Output left at unity, its bottom 3.2 dB
     /// up, and with the dither on under Twelve Bit Drums.
     #[test]
     fn the_crushers_leave_the_bottom_and_the_silence_alone() {
         let dry = Take::Bass.dry();
-        let (was, is) = (octaves(dry), octaves(&play("Bass Grit", dry, 0.0)));
+        let (was, is) = (octaves(dry), octaves(&play("Gravel Bass", dry, 0.0)));
         for k in 1..3 {
-            assert!((is[k] - was[k]).abs() < 1.0, "Bass Grit moves the octave at {} Hz by {:+.1} dB", 31 << k, is[k] - was[k]);
+            assert!((is[k] - was[k]).abs() < 1.0, "Gravel Bass moves the octave at {} Hz by {:+.1} dB", 31 << k, is[k] - was[k]);
         }
         for p in BITCRUSH.presets {
             let still = level(&play(p.name, &[0.0; 48_000], 0.0), 0.1, 0.4);
