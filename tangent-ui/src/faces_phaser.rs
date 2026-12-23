@@ -20,6 +20,7 @@
 
 use egui::{Align2, Painter, Pos2, Rect, Sense, Stroke, Vec2};
 
+use crate::control_report::{report, Drawn};
 use crate::face::{self, lcd_glass, lcd_ink, lcd_text, FaceStyle, LcdTier};
 use crate::faces::{ask_to_action, FaceAction, FaceLive};
 use crate::fonts;
@@ -275,6 +276,7 @@ pub fn draw_phaser(ui: &mut egui::Ui, st: &FaceStyle, live: &mut FaceLive) -> Op
 
 fn stages_row(ui: &mut egui::Ui, painter: &Painter, st: &FaceStyle, live: &FaceLive, row: Rect) -> Option<FaceAction> {
     let p = live.face.params.iter().find(|p| p.id == P_STAGES)?;
+    report(ui, Drawn::Param(P_STAGES), row);
     // The name over the first dial's width, so it lines up with the names
     // under it, and the choice over the rest.
     let name = Rect::from_min_size(row.min, Vec2::new(row.width() / DIALS.len() as f32, row.height()));
@@ -304,6 +306,7 @@ fn dial_row(ui: &mut egui::Ui, painter: &Painter, st: &FaceStyle, live: &FaceLiv
     for (k, &(id, name, tip)) in DIALS.iter().enumerate() {
         let Some(p) = live.face.params.iter().find(|p| p.id == id) else { continue };
         let cell = Rect::from_min_size(Pos2::new(row.left() + k as f32 * w, row.top()), Vec2::new(w, row.height()));
+        report(ui, Drawn::Param(id), cell);
         let d = face::Dial {
             pt,
             typed: true,

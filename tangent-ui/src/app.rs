@@ -1622,6 +1622,12 @@ pub struct TangentApp {
     /// The hand on the band's transport row: the button it is over or holding
     /// down, read beside `band_pointer`. See `app_touch.rs`.
     row_hand: app_touch::RowHand,
+    /// The MIDI controllers: what is assigned, and what the frame's messages
+    /// come to. See `app_controls.rs`.
+    controls: app_controls::Controls,
+    /// What the host says of hosted plugins' own parameters. See
+    /// `app_hosted.rs`.
+    hosted: app_hosted::HostedParams,
     /// **Did this frame's primary click complete a PAIR?** See
     /// `decide_primary_pair`, which is the only writer, and which every
     /// double-click gesture in this app reads instead of egui's own flag.
@@ -5020,6 +5026,8 @@ impl TangentApp {
             },
             band_pointer: None,
             row_hand: app_touch::RowHand::default(),
+            controls: app_controls::Controls::default(),
+            hosted: app_hosted::HostedParams::default(),
             primary_paired: false,
             click_anchor: None,
             click_pass: None,
@@ -5187,6 +5195,7 @@ impl TangentApp {
         if let Some(why) = me.settings.desk_notice.take() {
             me.notify(crate::notify::Kind::Error, why);
         }
+        me.adopt_controls();
         me
     }
 
@@ -5228,7 +5237,9 @@ impl TangentApp {
         }
     }
 
-    /// **Every MIDI device the desk wants open right now.**
+    /// **Every MIDI device the desk wants for itself right now**, the
+    /// controllers' apart (`wanted_midi_ports`, in `app_control_ports.rs`,
+    /// adds those).
     ///
     /// The union of what the tracks ask for, resolved against the ports that
     /// are actually there. A track listening to every device (the default)
@@ -5240,21 +5251,12 @@ impl TangentApp {
     /// single priority-chain pick is already standing and still feeds the
     /// chord display, and widening that to every port on a desk nobody has
     /// asked anything of would be a change nobody wanted.
-    ///
-    /// `-p NAME` overrides the lot — see `connect_midi_named`.
-    pub fn wanted_midi_ports(&self) -> Vec<String> {
-        if let Some(one) = self.midi_port_override.as_ref() {
-            return vec![one.clone()];
-        }
+    fn ports_the_desk_wants(&self) -> Vec<String> {
         let kinds: Vec<_> = (0..self.desk_extent())
             .map(|ch| self.channel_kind(ch))
             .collect();
         if !kinds.iter().any(|k| *k == Some(recorder::ChannelKind::Midi)) {
-            return self
-                .ports
-                .as_ref()
-                .map(|p| p.open_ports())
-                .unwrap_or_default();
+            return self.ports_kept_open();
         }
         self.midi_ports_seen
             .iter()
@@ -5284,6 +5286,12 @@ impl TangentApp {
     /// rather than being a box somebody clicks away that says nothing about
     /// whether the next attempt worked.
     pub fn reconcile_midi_ports(&mut self) {
+        self.open_wanted_midi_ports();
+        // After the ports, which may just have been given their slots.
+        self.note_the_slots();
+    }
+
+    fn open_wanted_midi_ports(&mut self) {
         // **Nothing until the ports have been asked once.** Before
         // `midi_auto_connect` runs, `midi_ports_seen` is empty because it has
         // not been READ, not because nothing is plugged in — and acting on
@@ -5293,6 +5301,11 @@ impl TangentApp {
             return;
         }
         let want = self.wanted_midi_ports();
+        // Whose each one is, kept from the same readings `want` was made of
+        // and before any of it is opened or closed.
+        let midi_desk =
+            (0..self.desk_extent()).any(|ch| self.channel_kind(ch) == Some(recorder::ChannelKind::Midi));
+        self.note_lent_ports(midi_desk);
         // **Compared against what was ASKED FOR, not against what is open.**
         //
         // A device that will not open is never in `open_ports`, so comparing
@@ -5331,21 +5344,15 @@ impl TangentApp {
     /// remembered answer, so it can be said every frame without re-opening
     /// anything. See `reconcile_midi_ports`.
     fn say_midi_open_failure(&mut self) {
-        let failed = self.midi_open_failed.clone();
-        match failed.first() {
+        // The first one somebody needs: see `midi_open_failure_text`.
+        let text = self.midi_open_failed.iter().find_map(|(name, why)| self.midi_open_failure_text(name, why));
+        match text {
             None => self.notify_lower(MIDI_PORT_KEY),
             // `notify_raise` and not `insist`: this is a per-frame re-check,
             // so a dismissal has to stick — the refusal is never silence,
             // because the next frame says it again. See `notify_insist` for
             // which callers want the other door.
-            Some((name, why)) => self.notify_raise(
-                MIDI_PORT_KEY,
-                crate::notify::Kind::Error,
-                format!(
-                    "Could not open the MIDI device \u{201c}{name}\u{201d}: {why}. \
-                     Its track hears nothing until it comes back."
-                ),
-            ),
+            Some(text) => self.notify_raise(MIDI_PORT_KEY, crate::notify::Kind::Error, text),
         }
     }
 
@@ -8515,6 +8522,7 @@ impl TangentApp {
             caps: self.caps,
             tuning: self.settings.fretboard_spec().tuning.name.to_string(),
             capo: self.settings.fretboard_spec().capo,
+            assigning: self.assigning().is_some(),
             next_font: {
                 use crate::fonts::FontChoice;
                 // The face the next click will actually give you. Same method
@@ -11404,6 +11412,7 @@ impl TangentApp {
             // The tape's start and stop: the live desk says it, as every
             // late field, so a save always writes it.
             start_stop: Some(s.start_stop),
+            controls: &s.desk_midi_controls,
             click: Some(crate::arrangement::ClickRef {
                 div: s.metronome_div,
                 in_take: s.metronome_in_take,
@@ -11693,6 +11702,11 @@ impl TangentApp {
         // always does, so undo puts back exactly what it took. Its times
         // cannot be held outside the reach, so what is said lands as it is.
         self.settings.start_stop = d.start_stop.unwrap_or_default();
+        // **And so is what its controls are assigned to**, on the same terms:
+        // a desk that does not say has none, and an undo puts back what the
+        // moment held.
+        self.settings.desk_midi_controls = d.controls.clone();
+        self.adopt_controls();
         if let Some(c) = d.click.as_ref() {
             // 0 is "once a bar"; anything past 8 is a buzz, not a click —
             // the settings reader's own bound, in its own words.
@@ -14061,6 +14075,7 @@ impl TangentApp {
             k.seat = rekey.bay(k.seat);
             k.from = rekey.node(k.from);
         }
+        s.desk_midi_controls.rekey(&rekey);
         for r in &mut s.routes.0 {
             r.from = rekey.node(r.from);
             if let crate::routing::Target::Node(n) = &mut r.target {
@@ -14098,6 +14113,7 @@ impl TangentApp {
                 .collect();
             self.arrangement.automation = crate::automation::Automation::from_curves(curves);
         }
+        self.adopt_controls();
         self.retarget_bay_aims(&rekey);
     }
 
@@ -15186,8 +15202,11 @@ fn matches_stock(d: &crate::arrangement::DeskSnap, shipped: &[(usize, &str)]) ->
             // and stop, which is the project's and off until switched on
             // (`apply_desk_snapshot`). A document like this never switched it
             // on, and the live switch carried the motor of whichever session
-            // had it into the project, and into its next save.
+            // had it into the project, and into its next save. And what the
+            // last project's controls were assigned to, for the same reason.
             self.settings.start_stop = crate::motor::StartStop::default();
+            self.settings.desk_midi_controls = crate::control_map::ControlList::default();
+            self.adopt_controls();
         }
         // And the window onto it: this document's, never the last one's.
         self.adopt_doc_viewport();
@@ -19380,6 +19399,7 @@ fn matches_stock(d: &crate::arrangement::DeskSnap, shipped: &[(usize, &str)]) ->
         // and no two rows wearing one id.
         let dangling = self.settings.model_view().check();
         assert!(dangling.is_empty(), "a gesture left the desk with dangling entries: {dangling:?}");
+        self.controls_sentinel();
     }
 
     /// **The commit at a click's release on a row that jumps to the
@@ -19427,6 +19447,7 @@ fn matches_stock(d: &crate::arrangement::DeskSnap, shipped: &[(usize, &str)]) ->
     fn undo_reset(&mut self) {
         // The load, New, a template: the desk was replaced.
         self.touch_desk_index();
+        self.forget_controls();
         // A fresh line of time is also a fresh baseline for "unsaved": every
         // road into a document — open, save-as, new, launch — ends here, so
         // this is the one place that cannot be forgotten. One moment serves
@@ -19662,6 +19683,9 @@ fn matches_stock(d: &crate::arrangement::DeskSnap, shipped: &[(usize, &str)]) ->
         // A preset stepped to a moment ago, and not on its bay yet, is what
         // this takes back, and not the edit before it.
         self.land_presets();
+        // A knob still in motion ends here: what it has done is the step this
+        // takes back.
+        self.end_movement();
         self.undo_commit();
         if self.hist_at == 0 {
             return;
@@ -19677,6 +19701,8 @@ fn matches_stock(d: &crate::arrangement::DeskSnap, shipped: &[(usize, &str)]) ->
         }
         // One stepped to and not landed is an edit, with nothing after it.
         self.land_presets();
+        // And here: a movement is new work, and there is no way forward from it.
+        self.end_movement();
         if self.hist_at + 1 >= self.history.len() {
             return;
         }
@@ -24681,6 +24707,7 @@ fn matches_stock(d: &crate::arrangement::DeskSnap, shipped: &[(usize, &str)]) ->
                 self.drumpad_window_input(&here, r);
             }
             self.kit_arrows(ui, r, held);
+            self.light_the_pads(ui);
         });
         self.drumpad_window_answers(ctx, report);
     }
@@ -25281,6 +25308,7 @@ fn matches_stock(d: &crate::arrangement::DeskSnap, shipped: &[(usize, &str)]) ->
             self.desk_index_dirty();
             self.send_relabels(&set);
             self.relabels_since_moment = crate::desk_id::compose_relabels(&self.relabels_since_moment, &set);
+            self.controls_follow(&set);
         }
         self.save_settings();
         self.drumpad_edited();
@@ -27079,6 +27107,7 @@ fn matches_stock(d: &crate::arrangement::DeskSnap, shipped: &[(usize, &str)]) ->
             self.midi_edit_window_rect = r.is_positive().then_some(r);
             self.midi_editor_window_input(&here, r, held);
             self.draw_midi_editor_window_help(ui, held);
+            crate::control_lights::nothing_here(ui);
         });
         self.midi_editor_window_answers(ctx, report);
     }
@@ -27817,7 +27846,7 @@ fn matches_stock(d: &crate::arrangement::DeskSnap, shipped: &[(usize, &str)]) ->
                     self.me_fit_clip();
                 }
             }
-            if ctx.input(|i| i.modifiers.command && i.key_pressed(egui::Key::A)) {
+            if ctx.input(|i| i.modifiers.command && !i.modifiers.shift && i.key_pressed(egui::Key::A)) {
                 self.me_select_all();
             }
             if ctx.input(|i| i.modifiers.command && i.key_pressed(egui::Key::D)) {
@@ -33193,9 +33222,24 @@ fn matches_stock(d: &crate::arrangement::DeskSnap, shipped: &[(usize, &str)]) ->
         param: crate::automation::AutoParam,
         v: f64,
     ) {
-        let armed = self.auto_row(lane, param).is_some_and(|row| self.arr_auto_armed.contains(&row));
-        if !self.recorder.playing || !armed {
-            return;
+        if self.auto_point_if_armed(lane, param, v) {
+            self.arr_save_edits();
+        }
+    }
+
+    /// Whether a move of this control is written down now: its row is armed
+    /// and the transport rolls. See [`Self::auto_write_if_armed`].
+    fn auto_writes_now(&self, lane: AutoLane, param: crate::automation::AutoParam) -> bool {
+        self.recorder.playing && self.auto_row(lane, param).is_some_and(|row| self.arr_auto_armed.contains(&row))
+    }
+
+    /// **The point alone**, without the moment, for a caller whose movement
+    /// is not over (`control_doors.rs`): a controller sends a hundred values,
+    /// and a moment for each would push the rest of the history out. Answers
+    /// whether one was written.
+    fn auto_point_if_armed(&mut self, lane: AutoLane, param: crate::automation::AutoParam, v: f64) -> bool {
+        if !self.auto_writes_now(lane, param) {
+            return false;
         }
         // NOT snapped: a written point records when the hand actually moved.
         // Snapping it to the grid would be a lie about the performance, and
@@ -33209,7 +33253,7 @@ fn matches_stock(d: &crate::arrangement::DeskSnap, shipped: &[(usize, &str)]) ->
         self.arrangement.automation.entry(lane, param).put(
             crate::automation::Point { at_s, value: v.clamp(0.0, 1.0), shape },
         );
-        self.arr_save_edits();
+        true
     }
 
     /// **What to call an automated parameter on this lane.**
@@ -33889,6 +33933,10 @@ fn matches_stock(d: &crate::arrangement::DeskSnap, shipped: &[(usize, &str)]) ->
         if self.overlay_owns_pointer(ctx) || self.melody_owns(ctx.pointer_interact_pos()) {
             return true;
         }
+        // And the controllers' two windows, where they are drawn in here.
+        if self.assign_windows_own(ctx) {
+            return true;
+        }
         // **A question raised BY the stacked window is still a question.**
         //
         // The pedal window is an ordinary plugin window and leaves the desk
@@ -34052,6 +34100,11 @@ fn matches_stock(d: &crate::arrangement::DeskSnap, shipped: &[(usize, &str)]) ->
         if (self.drumpad_windowed || self.midi_edit_windowed || self.melody_windowed())
             && !ctx.input(|i| i.focused)
         {
+            return true;
+        }
+        // The list of assignments has fields to type in, and drawn in here it
+        // shares this window's keyboard, as a dialog does.
+        if self.the_list_has_the_keys(ctx) {
             return true;
         }
         // A question raised by the stacked window, for
@@ -37054,7 +37107,10 @@ fn matches_stock(d: &crate::arrangement::DeskSnap, shipped: &[(usize, &str)]) ->
     /// stop on a control nobody can see is a press on it with Enter, and Tab
     /// went round every one of them before it came to a note.
     fn canvas_is_read(&self) -> bool {
-        self.reader_mode() && !self.melody_on_canvas()
+        // While a controller is being assigned the lit controls are the stops
+        // (`app_assign.rs`), and these would be a second set under them whose
+        // keys move things.
+        self.reader_mode() && !self.melody_on_canvas() && self.assigning().is_none()
     }
 
     /// Lay this frame's nodes over a panel, and notice if one has focus.
@@ -37651,6 +37707,7 @@ fn matches_stock(d: &crate::arrangement::DeskSnap, shipped: &[(usize, &str)]) ->
         self.clips_dirty = true;
         self.desk_index_dirty();
         let mid_drag = self.met_drag
+            || self.controls.moves_tempo()
             || self
                 .grabbed
                 .is_some_and(|g| g.hit.is_same_control(recorder_panel::Hit::SetTempo(0.0)));
@@ -39059,6 +39116,7 @@ fn matches_stock(d: &crate::arrangement::DeskSnap, shipped: &[(usize, &str)]) ->
             ];
             self.send_relabels(&set);
             self.relabels_since_moment = crate::desk_id::compose_relabels(&self.relabels_since_moment, &set);
+            self.controls_follow(&set);
         }
         if !carried.is_empty() {
             let mut all = self.arrangement.automation.curves().to_vec();
@@ -40948,6 +41006,8 @@ fn matches_stock(d: &crate::arrangement::DeskSnap, shipped: &[(usize, &str)]) ->
                 self.menu_state = None;
                 self.save_settings();
             }
+            MenuAction::AssignMidi => self.toggle_assigning(),
+            MenuAction::MidiAssignments => self.open_assignments(),
             // **The background switch**, remembered at once: the owner's
             // ruling is that it ships on, and somebody who turns it off has
             // said how their window should rest for good. The next frame's
@@ -41106,6 +41166,7 @@ fn matches_stock(d: &crate::arrangement::DeskSnap, shipped: &[(usize, &str)]) ->
         // other write to the settings file.
         let undoable = self.caps.persist_global_settings && self.settings.write_backup();
         self.settings.reset(scope);
+        self.adopt_controls();
         gate_to_caps(&mut self.settings, &self.caps);
         // **And the explorer STANDING somewhere goes with the setting.**
         //
@@ -41273,6 +41334,7 @@ fn matches_stock(d: &crate::arrangement::DeskSnap, shipped: &[(usize, &str)]) ->
         let font = crate::fonts::FontChoice::from_key(&back.font_choice);
         let custom = back.custom_font_path.clone();
         self.settings = back;
+        self.adopt_controls();
         self.detector
             .set_note_preference(self.settings.prefer_flats);
         crate::fonts::install(ctx, font, custom.as_deref());
@@ -41549,6 +41611,7 @@ fn matches_stock(d: &crate::arrangement::DeskSnap, shipped: &[(usize, &str)]) ->
     pub fn apply_dialog_action(&mut self, action: DialogAction) {
         // Moves a fact the desk index reads; see `desk_index_dirty`.
         self.desk_index_dirty();
+        self.note_the_hand(&action);
         match action {
             DialogAction::SetInsertParam { bay, id, value } => {
                 if !self.face_param_automated(bay, id) {
@@ -44036,6 +44099,9 @@ impl TangentApp {
         // stale, which is what stops an arrow key moving a fader that is no
         // longer on screen.
         self.a11y_on = None;
+        // What was pressed while assigning a controller, and what the windows
+        // are to show of it, before any of them is drawn.
+        self.tend_assigning(ctx);
         // **The transport stopping is what lets a Latch go.** Watched for
         // rather than told, because the host writes the recorder's state
         // straight into this app and there is no call to hang it on.
@@ -44060,6 +44126,9 @@ impl TangentApp {
         crate::shell::viewport_ui(ctx, |ui| self.paint(ui));
         // ...and acted on after it, once every panel has had its turn.
         self.nudge_focused(ctx);
+        // A controller that has come to rest is one step back, and before the
+        // frame's own commit, which waits while it moves.
+        self.rest_controls(ctx);
         // **And the timeline's own grid and window, the editor's feel and
         // the view on show, if one of them moved.** AFTER the paint, because
         // that is where they are moved from. See `commit_view_change`.
@@ -44213,6 +44282,9 @@ impl TangentApp {
     /// one that carries `View` fields says so itself: an audio Apply in the
     /// quantize window marks its knobs committed (`apply_quantize_window`),
     /// and the host's warp moment takes them when it lands, frames later.
+    ///
+    /// And a controller in motion, which is a hand too
+    /// (`Controls::moving`).
     fn commit_view_change(&mut self) {
         self.settings.open_view = if self.arrangement_open {
             2
@@ -44224,15 +44296,7 @@ impl TangentApp {
         let shown = self.settings.open_view;
         let desk = Self::desk_view(&self.settings);
         let (now, feel) = (desk.view, desk.feel);
-        let carrying = self.arr_drag.is_some()
-            || self.arr_gesture_dirty
-            || self.grabbed.is_some()
-            || self.mixer_grab.is_some()
-            || self.met_drag
-            || self.fx_drag.is_some()
-            || self.drumpad_grab.is_some()
-            || self.midi_edit.as_ref().is_some_and(|m| m.drag.is_some());
-        if carrying {
+        if self.hand_carries() || self.controls.moving() {
             // Whatever it is now is not what it will be when the hand lets
             // go, so it is not remembered either - or the release would
             // find nothing changed and commit nothing.
@@ -44244,6 +44308,19 @@ impl TangentApp {
         }
         self.view_committed = now;
         self.undo_commit();
+    }
+
+    /// **Whether a hand is in the middle of something**: any drag that writes
+    /// the document as it goes, and commits at its release.
+    fn hand_carries(&self) -> bool {
+        self.arr_drag.is_some()
+            || self.arr_gesture_dirty
+            || self.grabbed.is_some()
+            || self.mixer_grab.is_some()
+            || self.met_drag
+            || self.fx_drag.is_some()
+            || self.drumpad_grab.is_some()
+            || self.midi_edit.as_ref().is_some_and(|m| m.drag.is_some())
     }
 
     /// Paint the display bands into `rect`, for the video compositor.
@@ -47388,6 +47465,21 @@ impl TangentApp {
             }) {
                 self.request_recorder(recorder::RecorderRequest::Toggle);
             }
+            // **Ctrl/Cmd+Shift+A: assign MIDI**, and again to stop. With
+            // shift, because the letter with Ctrl alone is taken on the
+            // timeline and in the MIDI editor. Its menu row opens from a
+            // right-click, which not everybody can make.
+            // The press alone: a key that is held repeats, and would go in and
+            // out for as long as it was.
+            if ctx.input(|i| {
+                i.events.iter().any(|e| {
+                    matches!(e, egui::Event::Key { key: egui::Key::A, pressed: true, repeat: false, modifiers, .. }
+                        if (modifiers.ctrl || modifiers.command) && modifiers.shift && !modifiers.alt)
+                })
+            }) {
+                self.toggle_assigning();
+                ctx.request_repaint();
+            }
             // **Shift+1/2/3: theory, arrange, mixer** — the ctrl chords
             // retired because Windows' Ctrl+V is PASTE and a view key on
             // top of it was a fight nobody wins.
@@ -47502,6 +47594,9 @@ impl TangentApp {
                 // to; see the binding in `midi_editor_input`.
                 && self.humanize_menu.is_none(),
         );
+        // **What can be given to a controller, lit**, while somebody is
+        // giving: over everything the canvas has drawn but the card.
+        self.light_the_canvas(ui);
         if help > 0.0 {
             let face = self.panel_face();
             keys::draw_help(
@@ -47844,6 +47939,7 @@ impl TangentApp {
             }
         }
         self.show_parked_faces(&ctx, placement, &mut key_forwarded);
+        self.show_assign_windows(&ctx, placement);
         // **After EVERY window has drawn, and after each has had its say.**
         //
         // The DX7 picker's press-and-hold audition is reconciled from the
@@ -74616,6 +74712,10 @@ mod tests {
     /// of full screen. The receipt's Undo now carries the scope it undoes,
     /// and only a scope whose reset resized the window (Layout and
     /// Everything) has its undo put the size back.
+    ///
+    /// And what a controller is assigned to is back in use, not only in the
+    /// settings. Bites: without `adopt_controls` in `undo_the_reset`, the
+    /// copy the knobs work from was still the reset's.
     #[test]
     fn undoing_a_reset_asks_the_window_for_a_size_only_if_the_reset_did() {
         use crate::settings::ResetScope as R;
@@ -74623,6 +74723,9 @@ mod tests {
         for (scope, sized) in [(R::Colours, false), (R::Layout, true), (R::Everything, true)] {
             let mut s = Settings::first_launch();
             s.theme_name = "Rhodes".into();
+            s.midi_controls = crate::control_map::ControlList::read(Some(&serde_json::json!([{
+                "device": "Knobs", "channel": 0, "source": "cc:20", "target": "band:tempo", "way": "pickup",
+            }])));
             let (ctx, mut app) = headless_with(Caps::DESKTOP, s);
             app.apply_dialog_action(DialogAction::ResetTo(scope));
             run_frame(&ctx, &mut app);
@@ -74636,6 +74739,8 @@ mod tests {
             app.pending_window_size = None;
             app.undo_the_reset(&ctx, undoes);
             assert_eq!(app.settings.theme_name, "Rhodes", "the {scope:?} undo did not run");
+            assert_eq!(app.settings.midi_controls.iter().count(), 1, "the {scope:?} undo lost an assignment");
+            app.controls_sentinel();
             assert_eq!(
                 app.pending_window_size.is_some(),
                 sized,
@@ -88007,6 +88112,12 @@ mod folder_tests {
         s.open_view = 2;
         s.palette_auto = false;
         s.palette_choice = 6;
+        // A knob on this song's first track.
+        let knob = serde_json::json!([{
+            "device": "Knobs", "channel": 0, "source": "cc:21", "target": "t1:gain", "way": "pickup",
+        }]);
+        s.desk_midi_controls = crate::control_map::ControlList::read(Some(&knob));
+        assert_eq!(s.desk_midi_controls.iter().count(), 1, "the fixture's knob is not one this build reads");
 
         // Written into the document exactly as a save writes one.
         let mut arr = crate::arrangement::Arrangement::default();
@@ -88056,12 +88167,18 @@ mod folder_tests {
         // flags to match, so "it was already there" cannot pass for
         // "the document put it back".
         s.open_view = 1;
+        s.desk_midi_controls = crate::control_map::ControlList::default();
         app.mixer_open = true;
         app.arrangement_open = false;
 
         app.open_project(&doc);
 
         let s = &app.settings;
+        assert_eq!(
+            s.desk_midi_controls,
+            crate::control_map::ControlList::read(Some(&knob)),
+            "what the song's controls are assigned to"
+        );
         let near = |got: f64, want: f64, what: &str| {
             assert!((got - want).abs() < 1e-9, "{what} came back as {got}, not {want}");
         };
@@ -95131,6 +95248,15 @@ impl TangentApp {
     pub fn open_midi_editor_for_test(&mut self, id: u64) {
         self.open_midi_editor(id);
     }
+
+    /// **A door for the host's tests onto the selected tracks**: a controller
+    /// moves the one it is on and not those beside it, and a host test has no
+    /// headers to click.
+    #[doc(hidden)]
+    pub fn select_tracks_for_test(&mut self, ids: &[crate::desk_id::TrackId]) {
+        self.selected_tracks = ids.to_vec();
+        self.selected_channel = ids.last().copied();
+    }
 }
 
 /// The windowed views from the app's side: the desk index's invalidation,
@@ -97040,6 +97166,8 @@ mod lane_refs_tests {
         ("messages", Exempt("notifications")),
         ("pressed_on", Exempt("where a press landed")),
         ("row_hand", Exempt("a transport button of the band, by what it does")),
+        ("controls", Exempt("assignments, whose targets are named by track and bay identity")),
+        ("hosted", Exempt("hosted parameters, by bay identity")),
         ("fx_open", Exempt("a band effect's panel")),
         ("fx_defaults", Exempt("effect defaults")),
         ("export_progress", Exempt("a render's progress")),
@@ -97290,6 +97418,36 @@ mod app_melody;
 /// long a press is shown.
 #[path = "app_touch.rs"]
 mod app_touch;
+
+/// Where a MIDI controller comes into the app: the frame's messages arrive,
+/// and a movement ends.
+#[path = "app_controls.rs"]
+mod app_controls;
+
+/// Assigning one, as a person sees and does it: what is lit, the small window
+/// that says what to do, and the list.
+#[path = "app_assign.rs"]
+mod app_assign;
+pub(crate) use app_assign::light_the_window;
+
+/// The devices those controllers are on, opened beside the desk's own.
+#[path = "app_control_ports.rs"]
+mod app_control_ports;
+
+/// A hosted plugin's own parameters: read, set, and picked by a touch.
+#[path = "app_hosted.rs"]
+mod app_hosted;
+
+/// One control by its name: read, set, pressed and said from outside the
+/// hand.
+#[path = "control_doors.rs"]
+mod control_doors;
+
+/// Which control a place on the screen is, by its name: one table a panel,
+/// and every control a surface shows.
+#[path = "control_tables.rs"]
+mod control_tables;
+pub use control_tables::Shown;
 
 /// Two arrangement interactions through the app's own roads: a track routed
 /// into another by one road every gesture takes, and an audio clip allowed

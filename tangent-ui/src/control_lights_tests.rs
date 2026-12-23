@@ -1,0 +1,140 @@
+//! What the lights cover, where the words go and which press is taken, with
+//! no app. The app's own windows are in `app_assign_tests.rs`.
+
+use super::*;
+
+fn at_xywh(x: f32, y: f32, w: f32, h: f32) -> Rect {
+    Rect::from_min_size(Pos2::new(x, y), Vec2::new(w, h))
+}
+
+fn name(n: u32) -> ControlName {
+    format!("t500-c0-b0:p:{n}").parse().expect("a control")
+}
+
+/// **Everything but the lit controls is dimmed, and once.** Holes that touch,
+/// overlap, hang over the edge or fill a whole row, and none at all.
+///
+/// Bites: with `x` set to the hole's end instead of the farther of the two,
+/// a control with another inside it was dimmed beside that one.
+#[test]
+fn the_shade_covers_all_but_the_controls_and_covers_it_once() {
+    let whole = at_xywh(10.0, 10.0, 200.0, 100.0);
+    let many = [
+        at_xywh(20.0, 20.0, 60.0, 40.0),
+        at_xywh(30.0, 30.0, 10.0, 10.0),
+        at_xywh(60.0, 40.0, 60.0, 40.0),
+        at_xywh(120.0, 40.0, 20.0, 40.0),
+        at_xywh(190.0, 0.0, 60.0, 30.0),
+        at_xywh(0.0, 90.0, 300.0, 5.0),
+        at_xywh(400.0, 400.0, 5.0, 5.0),
+    ];
+    for holes in [&many[..], &many[..1], &[]] {
+        let Shape::Mesh(mesh) = shade(whole, holes, Color32::from_black_alpha(100)) else {
+            panic!("not one mesh");
+        };
+        let quads: Vec<Rect> = mesh
+            .vertices
+            .chunks_exact(4)
+            .map(|v| v.iter().fold(Rect::NOTHING, |r, v| r.union(Rect::from_min_max(v.pos, v.pos))))
+            .collect();
+        for iy in 0..60 {
+            for ix in 0..120 {
+                let p = Pos2::new(ix as f32 * 2.0 + 0.7, iy as f32 * 2.0 + 0.7);
+                let covers = quads.iter().filter(|q| q.contains(p)).count();
+                let want = usize::from(whole.contains(p) && !holes.iter().any(|h| h.contains(p)));
+                assert_eq!(covers, want, "{p:?} with {} holes", holes.len());
+            }
+        }
+    }
+}
+
+/// **A word lies in the window, on no other word, and beside a small control
+/// rather than on its neighbour.** A row of knobs as close as the arrangement's
+/// headers have them, at the edge of the window.
+///
+/// Bites, each undone alone: with `free` always true two words lay on each
+/// other; without the turn of the places the row's word lay under it.
+#[test]
+fn the_words_lie_apart_and_inside() {
+    let ctx = crate::face::fit::a_ctx(fonts::FontChoice::Courier);
+    let whole = at_xywh(0.0, 0.0, 300.0, 200.0);
+    let mut spots: Vec<Spot> = (0..4u8).map(|i| (at_xywh(4.0 + f32::from(i) * 18.0, 60.0, 16.0, 16.0), name(u32::from(i)))).collect();
+    spots.push((at_xywh(100.0, 100.0, 80.0, 90.0), name(9)));
+    spots.push((at_xywh(200.0, 100.0, 90.0, 40.0), name(10)));
+    spots.push((at_xywh(4.0, 10.0, 120.0, 14.0), name(11)));
+    spots.push((at_xywh(200.0, 40.0, 60.0, 40.0), name(12)));
+    let words: Vec<(ControlName, String)> = spots.iter().map(|(_, c)| (*c, "CC 120".to_owned())).collect();
+    let mut placed = Vec::new();
+    let _ = ctx.run(egui::RawInput { screen_rect: Some(whole), ..Default::default() }, |ctx| {
+        placed = tags(&ctx.debug_painter(), whole, &spots, &words);
+    });
+    assert_eq!(placed.len(), spots.len());
+    for (i, (r, _)) in placed.iter().enumerate() {
+        assert!(whole.contains_rect(*r), "{r:?} is outside");
+        for (o, _) in &placed[..i] {
+            assert!(!o.shrink(0.5).intersects(r.shrink(0.5)), "{r:?} lies on {o:?}");
+        }
+    }
+    // On its own control where that is large, and off the middle of a wide one.
+    assert!(spots[4].0.contains_rect(placed[4].0));
+    assert!(spots[5].0.contains_rect(placed[5].0) && placed[5].0.left() > spots[5].0.center().x);
+    // Past the end of a row, and not on a wide one that has no corner free.
+    assert!(placed[6].0.left() > spots[6].0.right(), "{:?}", placed[6]);
+    assert!(!spots[7].0.intersects(placed[7].0), "{:?}", placed[7]);
+}
+
+/// Bites: with less than half kept too, a sliver of a covered fader was lit.
+#[test]
+fn a_control_that_something_lies_over_is_lit_where_it_shows() {
+    let r = at_xywh(0.0, 0.0, 10.0, 100.0);
+    assert_eq!(uncovered(r, at_xywh(20.0, 0.0, 10.0, 10.0)), Some(r));
+    assert_eq!(uncovered(r, at_xywh(-5.0, 70.0, 50.0, 90.0)), Some(at_xywh(0.0, 0.0, 10.0, 70.0)));
+    assert_eq!(uncovered(r, at_xywh(-5.0, 20.0, 50.0, 90.0)), None);
+    assert_eq!(uncovered(r, at_xywh(-5.0, -5.0, 50.0, 200.0)), None);
+}
+
+fn a_sheet() -> Sheet {
+    Sheet {
+        on: true,
+        picked: None,
+        focus: None,
+        words: Vec::new(),
+        waits: Vec::new(),
+        keys: None,
+        keys_bay: None,
+        look: Look { tag: Chrome::of(Color32::WHITE), accent: Color32::BLUE },
+    }
+}
+
+fn button(at: Pos2, pressed: bool) -> egui::Event {
+    egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE }
+}
+
+/// **A release goes the way its press went**, also when the mode ended between
+/// the two, and a hand that was on a fader when the mode began still lets go of
+/// it.
+///
+/// Bites: with releases judged by where they land, the fader held when the
+/// mode began was never let go.
+#[test]
+fn a_release_goes_with_its_press() {
+    let ctx = egui::Context::default();
+    let whole = at_xywh(0.0, 0.0, 100.0, 100.0);
+    let frame = |sheet: Option<Sheet>, events: Vec<egui::Event>| {
+        let mut came = Vec::new();
+        let _ = ctx.run(egui::RawInput { screen_rect: Some(whole), events, ..Default::default() }, |ctx| {
+            came = ctx.input(|i| i.events.clone());
+            say(ctx, sheet.clone());
+            shut(ctx, whole, CANVAS, vec![(at_xywh(10.0, 10.0, 20.0, 20.0), name(1))]);
+        });
+        (came.len(), done(&ctx).into_iter().map(|(_, d)| d).collect::<Vec<_>>())
+    };
+    let p = Pos2::new(15.0, 15.0);
+    assert_eq!(frame(None, vec![button(p, true)]), (1, vec![]));
+    assert_eq!(frame(Some(a_sheet()), vec![]), (0, vec![]));
+    assert_eq!(frame(Some(a_sheet()), vec![button(p, false)]), (1, vec![]), "a fader that was held stays held");
+    assert_eq!(frame(Some(a_sheet()), vec![button(p, true)]), (0, vec![Did::Pick(name(1))]));
+    assert_eq!(frame(None, vec![]), (0, vec![]));
+    assert_eq!(frame(None, vec![button(p, false)]), (0, vec![]), "a release of a press nobody saw");
+    assert_eq!(frame(None, vec![button(p, true), button(p, false)]), (2, vec![]));
+}

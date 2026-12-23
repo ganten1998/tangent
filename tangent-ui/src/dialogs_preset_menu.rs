@@ -18,7 +18,7 @@ struct Window {
     size: Vec2,
     stacked: bool,
     clock: f64,
-    film: fit::Film,
+    film: fit::Atlas,
     shapes: Vec<egui::epaint::ClippedShape>,
     asked: Option<DialogAction>,
 }
@@ -41,7 +41,7 @@ impl Window {
             size: body + Vec2::new(0.0, crate::shell::CHROME_BAR_H),
             stacked: false,
             clock: 0.0,
-            film: fit::Film::default(),
+            film: fit::Atlas::default(),
             shapes: Vec::new(),
             asked: None,
         }
@@ -461,7 +461,7 @@ fn keys_pictures(font: fonts::FontChoice, set: &crate::settings::Settings, title
     let on = |rows: &[PresetRow]| rows.get(1).map_or_else(Default::default, |r| (r.name.clone(), r.path.clone()));
     let (mut selected, mut name) = (sound, String::new());
     let mut params: [f32; KEYS_PARAMS] = std::array::from_fn(|k| KEYS_PARAM_SPECS[sound][k].2);
-    let mut film = fit::Film::default();
+    let mut film = fit::Atlas::default();
     let mut clock = 0.0;
     let mut frame = |rows: &[PresetRow], events: Vec<egui::Event>| {
         clock += 0.05;

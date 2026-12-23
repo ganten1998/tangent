@@ -16,6 +16,7 @@
 
 use egui::{Rect, Vec2};
 
+use crate::control_report::{report, Drawn};
 use crate::face::{
     self, correlation_meter, eq_curve, gr_meter, slider_row, stepped_row, vectorscope,
     CurveAction, CurveNode, FaceStyle,
@@ -635,7 +636,7 @@ fn param(face: &BuiltinFace, id: u32) -> Option<&BuiltinFaceParam> {
 /// One continuous parameter as a kit row. Returns the ask.
 pub(crate) fn row(ui: &mut egui::Ui, st: &FaceStyle, face: &BuiltinFace, id: u32) -> Option<FaceAction> {
     let p = param(face, id)?;
-    slider_row(ui, st, &p.name, &p.reading, p.value, p.default)
+    slider_row(ui, st, Some(id), &p.name, &p.reading, p.value, p.default)
         .map(|ask| ask_to_action(id, ask))
 }
 
@@ -658,7 +659,7 @@ pub(crate) fn step_row(
         .get(at)
         .map(String::as_str)
         .unwrap_or(&p.reading);
-    stepped_row(ui, st, name_override.unwrap_or(&p.name), label).map(|ask| {
+    stepped_row(ui, st, Some(id), name_override.unwrap_or(&p.name), label).map(|ask| {
         let next = match ask {
             face::StepAsk::By(delta) => (at as i32 + delta).rem_euclid(steps as i32) as usize,
             face::StepAsk::Home => {
@@ -1247,6 +1248,7 @@ fn bypass_row(ui: &mut egui::Ui, st: &FaceStyle, live: &FaceLive) -> Option<Face
         } else {
             "take this unit out of circuit without unloading it"
         });
+    report(ui, Drawn::Bypass, hit.rect);
     hit.clicked().then_some(FaceAction::SetBypass { on: !on })
 }
 
@@ -1509,7 +1511,7 @@ fn draw_eq(ui: &mut egui::Ui, st: &FaceStyle, live: &mut FaceLive) -> Option<Fac
     // A row that silently dropped the gesture would be a row whose tooltip
     // lied, and this walker is the only stepped row in the suite with
     // nobody behind it to catch the ask.
-    match stepped_row(ui, st, "Band", &format!("{}", band + 1)) {
+    match stepped_row(ui, st, None, "Band", &format!("{}", band + 1)) {
         Some(face::StepAsk::By(delta)) => {
             live.band = (band as i32 + delta).rem_euclid(EQ_BANDS as i32) as usize;
         }
@@ -2234,6 +2236,7 @@ fn draw_ir(ui: &mut egui::Ui, st: &FaceStyle, live: &mut FaceLive) -> Option<Fac
             )
             .fill(if on { st.s.ink } else { st.s.raised }),
         );
+        report(ui, Drawn::Bypass, hit.rect);
         if hit
             .on_hover_text(if on {
                 "the unit is out of circuit - press to put it back"

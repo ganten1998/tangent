@@ -238,6 +238,7 @@ use std::sync::atomic::{
 use std::sync::{Arc, Mutex};
 
 use crate::desk_plan::{DeskPlan, PickId, PlanInputs, Slot};
+use crate::knob_walk::{KnobWalk, StripWalk};
 use crate::lane_bank::Spine;
 use crate::laneset::LaneSet;
 use crate::rtwork::{LanePool, RtPlan, Workgroup};
@@ -257,6 +258,10 @@ use tangent_record::clock::Nanos;
 #[allow(unused_imports)]
 use tangent_ui::recorder::SLOTS;
 use rtrb::{Consumer, Producer, RingBuffer};
+
+/// A hosted plugin's own knobs, from outside its window.
+#[path = "hosted_params.rs"]
+mod hosted_params;
 
 // ───────────────────────────────────────────────────────────────────────────
 // Constants
@@ -4133,6 +4138,10 @@ struct Shared {
     /// says. Neither is a fade; both are a hard zero, for the reason the
     /// curve's own note gives.
     master_mute: AtomicBool,
+    /// **Knobs jump, as they did before they walked** (`knob_walk`), so that
+    /// one build can render both and a test can hold them side by side.
+    #[cfg(test)]
+    knobs_jump: AtomicBool,
     /// Decibels of gain reduction the limiter has applied since the UI last
     /// looked — a positive number, zero for none. Read and reset.
     gr_db: AtomicU32,
@@ -5071,6 +5080,8 @@ impl Shared {
             master_gain: AtomicU32::new(1.0f32.to_bits()),
             master_mono: AtomicBool::new(false),
             master_mute: AtomicBool::new(false),
+            #[cfg(test)]
+            knobs_jump: AtomicBool::new(false),
             // The first channel — the desk's default instrument — sends
             // everything and nothing else sends anything, which is the same
             // sound the old five-slots-send-all default made. See the UI's
@@ -5412,9 +5423,10 @@ impl TailAsk {
 enum Backend {
     Vst3 {
         inst: Instance,
-        /// Held, never read. See the note above about drop order.
+        /// Held, never read. See the note above about drop order. `None` for
+        /// a test's plugin, which is in this binary.
         #[allow(dead_code, reason = "kept alive for the instance's sake, not read")]
-        module: Arc<Module>,
+        module: Option<Arc<Module>>,
     },
     #[cfg(any(target_os = "linux", target_os = "freebsd"))]
     Lv2(tangent_host::lv2::Instance),
@@ -7229,6 +7241,9 @@ struct Lv2Bay {
     uri: String,
     /// Every control input, carrying its CURRENT value.
     params: Vec<tangent_host::lv2::ParamInfo>,
+    /// The way to the instance, and what a person did with the knobs. See
+    /// `hosted_params.rs`.
+    knobs: hosted_params::Lv2Knobs,
 }
 
 /// **One knob, by rack identity** (contract C8: `{ slot, gen, rack, bay,
@@ -7253,6 +7268,7 @@ struct UiParam {
     rack: u16,
     bay: u8,
     id: u32,
+    /// `NAN` is a wake: nothing to set, and a rack to run for it.
     value: f64,
 }
 
@@ -9376,6 +9392,10 @@ pub(crate) struct LaneBody {
     bend_clip: i16,
     /// Where the fader has slewed to, advanced per frame toward its target.
     channel_gain: f32,
+    /// **Its pan and its sends into Return 0, on their way** to where they
+    /// were put (`Renderer::aim_walk`): begun by the first pass that reads
+    /// them in a chunk, whichever that is.
+    walk: StripWalk,
     /// **How long the lane's rack has had nothing to do**, in frames: the
     /// park rule's counter, zeroed by any reason to be live. See
     /// `RACK_PARK_S` and `VOICE_PARK_S`.
@@ -9573,10 +9593,9 @@ struct NodePrep {
     /// run), or a destination's constant clip gain.
     target: f32,
     gain: f32,
-    pan: (f32, f32),
-    /// Its post-fader share into Return 0 (its knob, or its plan entries:
-    /// `InSend`), published into `aux` with the mix.
-    send: f32,
+    /// Its pan, and its shares into Return 0, post-fader and pre (its knob,
+    /// or its plan entries: `InSend`), published into `aux` with the mix.
+    walk: StripWalk,
     /// Its share into the master: a destination's `route_direct`, a
     /// folder's and a bus's `PostTable::direct`.
     direct: f32,
@@ -9586,8 +9605,6 @@ struct NodePrep {
     sends: bool,
     /// Where its pre-fader send gate is heading.
     pre_target: f32,
-    /// Its pre-fader Return 0 entries, summed (`InSend`).
-    fx_pre: f32,
     /// **Its two ways out's delays**, when it sends to a bus and holds its
     /// line: the shorter of its own way out and its send path waits for the
     /// longer, which its feeders were compensated for. One is always zero.
@@ -9646,6 +9663,7 @@ impl Lane {
                 bend_sent: 0,
                 bend_clip: 0,
                 channel_gain: 1.0,
+                walk: StripWalk::default(),
                 quiet: 0,
                 maps_told: 0,
                 rest_from: u64::MAX,
@@ -10777,6 +10795,9 @@ struct Wide {
     fx_has: LaneSet,
     fx_post: Box<[f32]>,
     fx_pre: Box<[f32]>,
+    /// The ones of those a curve drives, which are not walked
+    /// (`Renderer::walk_frames`).
+    fx_curved: LaneSet,
     /// **The bus-aware transfer's figures**, by `desk_plan::carry_at`
     /// (two per rank): what one unit landing at each node becomes at the
     /// master and at Return 0, filled at most once a chunk, when the room
@@ -10904,6 +10925,7 @@ impl Wide {
             fx_has: set(),
             fx_post: vec![0.0; lanes].into_boxed_slice(),
             fx_pre: vec![0.0; lanes].into_boxed_slice(),
+            fx_curved: set(),
             carry: vec![[0.0; 4]; lanes * 2].into_boxed_slice(),
             late_nodes: set(),
             // **Grown once, here.** Sixteen parameters a bay is more than any
@@ -11002,6 +11024,7 @@ impl crate::lane_bank::SpineExt for Wide {
             (&self.sends_out, &mut to.sends_out),
             (&self.sends_pre, &mut to.sends_pre),
             (&self.fx_has, &mut to.fx_has),
+            (&self.fx_curved, &mut to.fx_curved),
             (&self.late_nodes, &mut to.late_nodes),
         ] {
             carry_set(from, into);
@@ -14600,6 +14623,13 @@ struct Renderer {
     /// knobs as a lane's entries replace its own (`InSend`).
     fx_drums: Option<[f32; 2]>,
     fx_click: Option<[f32; 2]>,
+    /// Which of those two a curve drives (`Wide::fx_curved`).
+    fx_curved: [bool; 2],
+    /// **The knobs of the strips that are no lane** (`LaneBody::walk` is a
+    /// lane's), and the master's fader.
+    drums_walk: StripWalk,
+    click_walk: StripWalk,
+    master_walk: KnobWalk<1>,
     /// **Whether `Wide::carry` holds this chunk's figures** yet.
     carry_ready: bool,
     /// **A sending lane's tap off its compensation line**, and each frame's
@@ -16639,8 +16669,7 @@ impl Renderer {
             };
             // Its knob, or its plan entries when the plan carries any: the
             // click is one voice, so a pre-fader entry takes it as it is.
-            let click_send = self.fx_send(Strip::Click);
-            let click_fx_pre = self.fx_pre_send(Strip::Click);
+            let click_fx = self.strip_walk(Strip::Click, n).send;
             // **Where each destination hears the mix this chunk**, and so
             // where it hears the click (`ClickHold`): read before a single
             // frame is made, so the go below is stamped where it is heard.
@@ -16925,10 +16954,11 @@ impl Renderer {
                 for i in 0..n {
                     let click = ClickHold::read(raw, &fx, mark, i);
                     let at = i * TAP_CHANNELS;
+                    let [click_send, click_fx_pre] = click_fx.at(i);
                     for c in 0..TAP_CHANNELS {
                         if let Some(v) = self.aux.get_mut(at + c) {
                             *v += click * click_send;
-                            if click_fx_pre != 0.0 {
+                            if click_fx.live(1) {
                                 *v += click * click_fx_pre;
                             }
                         }
@@ -17162,20 +17192,19 @@ impl Renderer {
             // the fade is the curve author's job - and balance rides the
             // same equal-power law as a channel, applied here with the
             // gain, before the mono fold, after the limiter.
-            let master = if self.spine.ext.auto.master_mute == Some(true)
-                || self.shared.master_mute.load(Ordering::Relaxed)
-            {
-                0.0
-            } else {
-                master
-            };
-            let (bal_l, bal_r) = match self.spine.ext.auto.master_pan {
+            let muted = self.spine.ext.auto.master_mute == Some(true)
+                || self.shared.master_mute.load(Ordering::Relaxed);
+            let balance = match self.spine.ext.auto.master_pan {
+                _ if muted => (0.0, 0.0),
                 Some(pos) => pan_gains(pos * 2.0 - 1.0),
                 None => (1.0, 1.0),
             };
-            // The fader and the balance together, a gain a side, for the
-            // take's mix and the speakers' own alike (`master_fader`).
-            let (ml, mr) = (master * bal_l, master * bal_r);
+            // **The fader walks and those two do not**: it is the one a hand
+            // turns, and a curve's value is the curve's own
+            // (`Renderer::walk_frames`).
+            let over = self.walk_frames(self.spine.ext.auto.master_gain.is_some());
+            self.master_walk.begin(self.chunks, n, [master], over);
+            let master = self.master_walk;
             let mono = self.shared.master_mono.load(Ordering::Relaxed);
             if let Some(mix) = self.mix.get_mut(..n * TAP_CHANNELS) {
                 // **No lamp here, INTO the limiter.** It latched on this mix
@@ -17197,7 +17226,7 @@ impl Renderer {
                 // **The master, last on the bus and after the limiter.** A
                 // master that fed the limiter would be a second drive control;
                 // this one is what leaves, which is what a master fader is.
-                master_fader(mix, ml, mr);
+                master_fader(mix, &master, balance);
                 fold_mono(mix, mono);
             }
             // The speakers' own insert, the same settings, its own state —
@@ -17218,7 +17247,7 @@ impl Renderer {
                     // mix, so while an input was armed a balance curve off
                     // centre moved the file's image and left the speakers'
                     // where it was.
-                    master_fader(room, ml, mr);
+                    master_fader(room, &master, balance);
                     fold_mono(room, mono);
                 }
                 // And across from the take's own mix, or back to it, while
@@ -18755,13 +18784,8 @@ impl Renderer {
             // Its knob, or its plan entries when the plan carries any: one
             // road into Return 0 (`InSend`). The knob's curve is the spine's
             // row (`Wide::auto`, through `lane_send`), at any slot.
-            let send = if is_folder { 0.0 } else { self.fx_send(Strip::Channel(lane)) };
-            let fx_pre = if is_folder { 0.0 } else { self.fx_pre_send(Strip::Channel(lane)) };
-            let (pan_l, pan_r) = if is_folder {
-                (1.0, 1.0)
-            } else {
-                pan_gains(lane_pan_of(&self.spine.ext.auto, &self.shared, lane))
-            };
+            let StripWalk { pan, send: fx } =
+                if is_folder { StripWalk::raw() } else { self.strip_walk(Strip::Channel(lane), frames) };
             let mut peak = [0.0f32; 2];
             // The jack's own level, pre-fader, for an armed strip's meter.
             let mut raw_peak = [0.0f32; 2];
@@ -19140,6 +19164,7 @@ impl Renderer {
                 // How much of this frame the room is NOT being given.
                 let keep_out = 1.0 - heard_now;
                 withheld = withheld.max(keep_out);
+                let ([pan_l, pan_r], [send, _]) = (pan.at(i), fx.at(i));
                 let at = i * TAP_CHANNELS;
                 for c in 0..TAP_CHANNELS {
                     let src = self.fx_in.get(c).map_or(0.0, |b| b[i])
@@ -19224,7 +19249,7 @@ impl Renderer {
             // them with the room, as it loses the knob's reverb: the effects
             // that were not audible are not in the take either.
             let sends = !is_folder && self.spine.ext.sends_out.contains(lane);
-            if sends || fx_pre != 0.0 {
+            if sends || fx.live(1) {
                 let gate_to = send_gate_target(&self.spine.ext.heard, &self.spine.ext.desk.phase, lane);
                 let gate_from = self.spine.lanes.get(lane).and_then(Option::as_deref).map_or(0.0, |l| l.peek().pre_gate_from);
                 let coeff = self.gain_coeff;
@@ -19240,6 +19265,7 @@ impl Renderer {
                 for i in 0..n {
                     pg = glide(pg, gate_to, coeff);
                     let heard_now = self.fold_g.get(i).copied().unwrap_or(0.0);
+                    let ([pan_l, pan_r], [_, fx_pre]) = (pan.at(i), fx.at(i));
                     for c in 0..TAP_CHANNELS {
                         let x = self.fx_in.get(c).map_or(0.0, |v| v[i]);
                         if let Some((pre, post)) = bufs.as_mut() {
@@ -19247,7 +19273,7 @@ impl Renderer {
                             post[c][i] += src * heard_now;
                             pre[c][i] += x * pg * heard_now;
                         }
-                        if fx_pre != 0.0 {
+                        if fx.live(1) {
                             if let Some(a) = self.aux.get_mut(i * TAP_CHANNELS + c) {
                                 *a += x * pg * fx_pre * heard_now;
                             }
@@ -19443,6 +19469,12 @@ impl Renderer {
             // never touches.
             if let Some(ch) = lane_of_seat(lane) {
                 self.spine.ext.param_lanes.insert(ch);
+            }
+            // **No number is a wake and no value**: a hosted plugin has the
+            // value on a road of its own and takes it when its rack runs.
+            // See `Engine::set_hosted_param`.
+            if u.value.is_nan() {
+                continue;
             }
             // **The LAST value for an id wins, in place.** A knob dragged
             // across three frames lands three points in one block and only
@@ -21228,17 +21260,12 @@ impl Renderer {
         } else {
             0.0
         };
-        let (bus_l, bus_r) = pan_gains(match drum_lane {
-            Some(ch) => self.lane_pan(ch),
-            None => Shared::f32_of(&self.shared.drums_pan),
-        });
         // Through the accessor like every other control, even though the
         // drum BUS sits past the sixteen channels a curve can name: it falls
         // through to the atomic, and going round it is how the other three
         // sites came to be missed. Its plan entries, when the plan carries
         // any, in place of the knob (`InSend`).
-        let bus_send = self.fx_send(bus_strip);
-        let bus_fx_pre = self.fx_pre_send(bus_strip);
+        let bus_walk = self.strip_walk(bus_strip, frames);
         // **The strip's pre-fader gate**, replayed from where it stood at
         // the head of the chunk (`clear_send_buffers`; the bare bus's in
         // `mix_pads`): the kit's pre-fader sends answer to its mute and solo
@@ -21506,9 +21533,7 @@ impl Renderer {
         // the fold's to apply, once, over the whole group. Applied here as
         // well, a kit on a folder at -6 dB played at -12.
         let is_folder = drum_lane.is_some_and(|ch| self.spine.ext.folder_is[ch]);
-        let (bus_l, bus_r) = if is_folder { (1.0, 1.0) } else { (bus_l, bus_r) };
-        let bus_send = if is_folder { 0.0 } else { bus_send };
-        let bus_fx_pre = if is_folder { 0.0 } else { bus_fx_pre };
+        let StripWalk { pan: bus_pan, send: bus_fx } = if is_folder { StripWalk::raw() } else { bus_walk };
         // The kit's smoothed fader lives in its lane's pad bank (the bare
         // drumpad borrows lane 0's, as it borrows its kit); a lane with no
         // bank has no kit, so nothing to smooth and nothing to fold.
@@ -21538,6 +21563,7 @@ impl Renderer {
                     *v = g;
                 }
             }
+            let ([bus_l, bus_r], [bus_send, _]) = (bus_pan.at(f), bus_fx.at(f));
             let l = self.fx_in.first().map_or(0.0, |b| b[f]) * g * bus_l;
             let r = self.fx_in.get(1).map_or(0.0, |b| b[f]) * g * bus_r;
             bus_peak[0] = bus_peak[0].max(l.abs());
@@ -21576,7 +21602,7 @@ impl Renderer {
         // bare drum bus, which is no lane, keeps its own pair (`drums_send`).
         // A pre-fader Return 0 entry is summed here too, on the kit's own
         // frame, as its knob's share is above.
-        if sends || bus_fx_pre != 0.0 {
+        if sends || bus_fx.live(1) {
             let mut bufs = if sends {
                 match drum_lane {
                     Some(ch) => match self.spine.lanes.get_mut(ch).and_then(Option::as_deref_mut) {
@@ -21598,6 +21624,7 @@ impl Renderer {
             for f in 0..frames {
                 pg = glide(pg, gate_to, coeff);
                 let g = self.fold_g.get(f).copied().unwrap_or(0.0);
+                let ([bus_l, bus_r], [_, bus_fx_pre]) = (bus_pan.at(f), bus_fx.at(f));
                 for c in 0..TAP_CHANNELS {
                     let x = self.fx_in.get(c).map_or(0.0, |b| b[f]);
                     if let Some((pre, post)) = bufs.as_mut() {
@@ -21607,7 +21634,7 @@ impl Renderer {
                         post[c][f] += s * g * pan;
                         pre[c][f] += s * pg;
                     }
-                    if bus_fx_pre != 0.0 {
+                    if bus_fx.live(1) {
                         if let Some(a) = self.aux.get_mut(f * TAP_CHANNELS + c) {
                             *a += x * pg * bus_fx_pre;
                         }
@@ -25452,18 +25479,13 @@ impl Renderer {
                 // three, and doing them here as well is doing them twice.
                 // A strip's send into Return 0 is its plan entries' when the
                 // plan carries any, else its knob: one road (`InSend`).
-                let send = if is_folder {
-                    0.0
+                let StripWalk { pan, send: fx } = if is_folder {
+                    StripWalk::raw()
                 } else {
-                    self.fx_send(Strip::Channel(ch))
+                    self.aim_walk(Strip::Channel(ch), frames, &mut lane.walk);
+                    lane.walk
                 };
-                let fx_pre = if is_folder { 0.0 } else { self.fx_pre_send(Strip::Channel(ch)) };
                 let pre_target = send_gate_target(&self.spine.ext.heard, &self.spine.ext.desk.phase, ch);
-                let (pan_l, pan_r) = if is_folder {
-                    (1.0, 1.0)
-                } else {
-                    pan_gains(self.lane_pan(ch))
-                };
                 let want = frames * TAP_CHANNELS;
                 // Stems and ROUTING share this buffer: a send reads the
                 // lane's own audio out of it, so it is filled whenever any
@@ -25504,6 +25526,7 @@ impl Renderer {
                     raw = raw.max(s0.abs()).max(s1.abs());
                     raw_pk[0] = raw_pk[0].max(s0.abs());
                     raw_pk[1] = raw_pk[1].max(s1.abs());
+                    let ([pan_l, pan_r], [send, _]) = (pan.at(f), fx.at(f));
                     let l = s0 * g * pan_l;
                     let r = s1 * g * pan_r;
                     peak[0] = peak[0].max(l.abs());
@@ -25554,11 +25577,12 @@ impl Renderer {
                 // `clear_send_buffers` and replayed here from where it stood).
                 // To Return 0 pre-fader: the stage itself, never the tap, so
                 // the return hears the strip on the frame its knob would.
-                if sends || fx_pre != 0.0 {
+                if sends || fx.live(1) {
                     let src = if tapped { &self.fold_tap } else { &self.lane_stage };
                     let mut pg = lane.pre_gate_from;
                     for f in 0..frames {
                         pg = glide(pg, pre_target, coeff);
+                        let ([pan_l, pan_r], [_, fx_pre]) = (pan.at(f), fx.at(f));
                         if sends {
                             let s0 = src.first().map_or(0.0, |b| b[f]);
                             let s1 = src.get(1).map_or(0.0, |b| b[f]);
@@ -25568,7 +25592,7 @@ impl Renderer {
                             lane.send_post[0][f] += s0 * g * pan_l;
                             lane.send_post[1][f] += s1 * g * pan_r;
                         }
-                        if fx_pre != 0.0 {
+                        if fx.live(1) {
                             for c in 0..TAP_CHANNELS {
                                 let x = self.lane_stage.get(c).map_or(0.0, |b| b[f]);
                                 aux[f * TAP_CHANNELS + c] += x * pg * fx_pre;
@@ -26017,7 +26041,7 @@ fn run_node(slot: usize, frames: usize, body: &mut LaneBody, scratch: &mut LaneS
     let params = |seat: usize| -> [&[tangent_host::ParamPoint]; INSERTS] {
         std::array::from_fn(|b| desk.auto_params.get(seat * INSERTS + b).map_or(&[][..], Vec::as_slice))
     };
-    let (pl, pr) = prep.pan;
+    let StripWalk { pan, send } = prep.walk;
     if kind == K::Dest {
         // **SEND-BARGAIN:** the destination's own rack processes what is
         // routed to it, as well as its own audio, in its lane pass. Each
@@ -26058,6 +26082,7 @@ fn run_node(slot: usize, frames: usize, body: &mut LaneBody, scratch: &mut LaneS
         for f in 0..frames {
             let x0 = post[0][f];
             let x1 = post.get(1).map_or(x0, |c| c[f]);
+            let [pl, pr] = pan.at(f);
             let l = x0 * g * pl;
             let r = x1 * g * pr;
             post[0][f] = l;
@@ -26194,12 +26219,13 @@ fn run_node(slot: usize, frames: usize, body: &mut LaneBody, scratch: &mut LaneS
     let mut peak = [0.0f32; 2];
     // The gate from the chunk's head: `clear_send_buffers` walked it once.
     let mut pg = *pre_gate_from;
-    let gated = prep.sends || prep.fx_pre != 0.0;
+    let gated = prep.sends || send.live(1);
     for f in 0..frames {
         *channel_gain = glide(*channel_gain, target, desk.coeff);
         let g = *channel_gain;
         let x0 = post[0][f];
         let x1 = post.get(1).map_or(0.0, |c| c[f]);
+        let [pl, pr] = pan.at(f);
         let l = x0 * g * pl;
         let r = x1 * g * pr;
         peak[0] = peak[0].max(l.abs());
@@ -26232,10 +26258,11 @@ fn run_node(slot: usize, frames: usize, body: &mut LaneBody, scratch: &mut LaneS
             send_post[0][f] = s0 * g * pl;
             send_post[1][f] = s1 * g * pr;
         }
-        if prep.fx_pre != 0.0 {
+        if send.live(1) {
             // Return 0's pre-fader share, on its own way out's frame.
-            node_fx[0][f] = x0 * pg * prep.fx_pre;
-            node_fx[1][f] = x1 * pg * prep.fx_pre;
+            let [_, fx_pre] = send.at(f);
+            node_fx[0][f] = x0 * pg * fx_pre;
+            node_fx[1][f] = x1 * pg * fx_pre;
         }
     }
     node.peak = peak;
@@ -26521,8 +26548,7 @@ impl Renderer {
             } else {
                 0.0
             };
-            let send = self.lane_send(Strip::Channel(ch));
-            let (pan_l, pan_r) = pan_gains(self.lane_pan(ch));
+            let walk = self.strip_walk(Strip::Channel(ch), frames);
             // A folder inside a folder does not reach the master either: its
             // parent carries it, and `route_direct` is closed for both.
             let up = parents.get(ch).copied().unwrap_or(-1);
@@ -26540,6 +26566,7 @@ impl Renderer {
             for f in 0..frames {
                 *fader = glide(*fader, target, coeff);
                 let g = *fader;
+                let ([pan_l, pan_r], [send, _]) = (walk.pan.at(f), walk.send.at(f));
                 let l = self.fx_in.first().map_or(0.0, |b| b[f]) * g * pan_l;
                 let r = self.fx_in.get(1).map_or(0.0, |b| b[f]) * g * pan_r;
                 peak[0] = peak[0].max(l.abs());
@@ -26816,7 +26843,7 @@ impl Renderer {
                 }
             }
             let g = self.spine.ext.lane_gain[dest];
-            let (pl, pr) = pan_gains(self.lane_pan(dest));
+            let pan = self.strip_walk(Strip::Channel(dest), n).pan;
             // **A bus that is itself routed onward does not ALSO go
             // to the master.** What it passes goes into its stem
             // below, which is where the destination downstream of it
@@ -26825,6 +26852,7 @@ impl Renderer {
             // and once properly through the end of the chain.
             let direct = self.spine.ext.route_direct[dest];
             for f in 0..n {
+                let [pl, pr] = pan.at(f);
                 let l = self.send_io[0][f] * g * pl;
                 let r = self.send_io.get(1).map_or(l, |ch| ch[f] * g * pr);
                 if let Some(v) = self.mix.get_mut(f * TAP_CHANNELS) {
@@ -26925,6 +26953,7 @@ impl Renderer {
         ext.sends_out.clear();
         ext.sends_pre.clear();
         ext.fx_has.clear();
+        ext.fx_curved.clear();
         ext.late_nodes.clear();
         ext.receives.clear();
         ext.route_direct.fill(1.0);
@@ -27118,12 +27147,15 @@ impl Renderer {
     fn latch_fx_entries(&mut self) {
         use crate::desk_plan::PlanSendFrom;
         self.spine.ext.fx_has.clear();
+        self.spine.ext.fx_curved.clear();
+        self.fx_curved = [false; 2];
         self.fx_drums = None;
         self.fx_click = None;
         for k in 0..self.plan.sends.into.row(0).len() {
             let i = self.plan.sends.into.row(0)[k] as usize;
             let Some(s) = self.plan.sends.sends.get(i).copied() else { continue };
             let level = self.send_level(i);
+            let curved = self.plan.sends.auto.get(i).copied().flatten().is_some();
             let side = usize::from(s.pre);
             match s.from {
                 PlanSendFrom::Lane(r) => {
@@ -27140,14 +27172,23 @@ impl Renderer {
                         *post = 0.0;
                         *pre = 0.0;
                     }
+                    if curved {
+                        ext.fx_curved.insert(slot);
+                    }
                     if s.pre {
                         *pre += level;
                     } else {
                         *post += level;
                     }
                 }
-                PlanSendFrom::Drums => self.fx_drums.get_or_insert([0.0; 2])[side] += level,
-                PlanSendFrom::Click => self.fx_click.get_or_insert([0.0; 2])[side] += level,
+                PlanSendFrom::Drums => {
+                    self.fx_drums.get_or_insert([0.0; 2])[side] += level;
+                    self.fx_curved[0] |= curved;
+                }
+                PlanSendFrom::Click => {
+                    self.fx_click.get_or_insert([0.0; 2])[side] += level;
+                    self.fx_curved[1] |= curved;
+                }
             }
         }
     }
@@ -27175,6 +27216,114 @@ impl Renderer {
             Strip::Drums => self.fx_drums.map_or(0.0, |e| e[1]),
             Strip::Click => self.fx_click.map_or(0.0, |e| e[1]),
             _ => 0.0,
+        }
+    }
+
+    /// **How many frames a knob takes to walk to where it was put**
+    /// (`knob_walk`): the faders' own ten milliseconds.
+    ///
+    /// None for a value a curve drives, which is the curve's to shape and is
+    /// in renders that were pinned; and none on the chunk an export's head
+    /// lands on (`Engine::land_gains_at`), where every slew is at its target.
+    fn walk_frames(&self, curved: bool) -> u32 {
+        #[cfg(test)]
+        if self.shared.knobs_jump.load(Ordering::Relaxed) {
+            return 0;
+        }
+        if curved || self.gain_coeff >= 1.0 {
+            0
+        } else {
+            (self.rate * GAIN_TAU_SECONDS) as u32
+        }
+    }
+
+    /// **Tell a strip's knobs where to be this chunk**: its pan, and its
+    /// shares into Return 0 (`fx_send`, `fx_pre_send`). The first pass to ask
+    /// in a chunk does it, and the rest read the same line.
+    fn aim_walk(&self, strip: Strip, frames: usize, walk: &mut StripWalk) {
+        if walk.pan.begun(self.chunks) {
+            return;
+        }
+        let auto = &self.spine.ext.auto;
+        let (pan, pan_curved, send_curved) = match strip {
+            Strip::Channel(ch) => (
+                self.lane_pan(ch),
+                auto.pan.get(ch).copied().flatten().is_some(),
+                self.spine.ext.fx_curved.contains(ch) || auto.send.get(ch).copied().flatten().is_some(),
+            ),
+            Strip::Drums => (Shared::f32_of(&self.shared.drums_pan), false, self.fx_curved[0]),
+            // The click is one voice and the return is no source: neither
+            // has a pan.
+            Strip::Click | Strip::Fx => (0.0, false, self.fx_curved[1]),
+        };
+        let (l, r) = pan_gains(pan);
+        walk.pan.begin(self.chunks, frames, [l, r], self.walk_frames(pan_curved));
+        let send = [self.fx_send(strip), self.fx_pre_send(strip)];
+        walk.send.begin(self.chunks, frames, send, self.walk_frames(send_curved));
+    }
+
+    /// [`Self::aim_walk`] on the strip's own, wherever it lives, and the
+    /// chunk's figures out of it.
+    fn strip_walk(&mut self, strip: Strip, frames: usize) -> StripWalk {
+        let mut walk = self.walk_of(strip);
+        self.aim_walk(strip, frames, &mut walk);
+        match strip {
+            Strip::Channel(ch) => {
+                if let Some(l) = self.spine.lanes.get_mut(ch).and_then(Option::as_deref_mut) {
+                    l.body_mut().walk = walk;
+                }
+            }
+            Strip::Drums => self.drums_walk = walk,
+            Strip::Click => self.click_walk = walk,
+            Strip::Fx => {}
+        }
+        walk
+    }
+
+    fn walk_of(&self, strip: Strip) -> StripWalk {
+        match strip {
+            Strip::Channel(ch) => {
+                self.spine.lanes.get(ch).and_then(Option::as_deref).map_or_else(StripWalk::default, |l| l.peek().walk)
+            }
+            Strip::Drums => self.drums_walk,
+            Strip::Click => self.click_walk,
+            Strip::Fx => StripWalk::default(),
+        }
+    }
+
+    /// **A lane's knobs as its fold will have them this chunk**, for the
+    /// passes that work out ahead of it what it will do (the room's
+    /// subtrahend). They hold one figure for the chunk, as they hold one for
+    /// its fader (`fader_now`), so they read the head of it.
+    fn walk_now(&self, ch: usize) -> StripWalk {
+        let mut walk = self.walk_of(Strip::Channel(ch));
+        self.aim_walk(Strip::Channel(ch), 0, &mut walk);
+        walk
+    }
+
+    /// **Tell the levels of what arrives at a node where to be this chunk**:
+    /// each route into it, and each send into it when it is a bus.
+    fn aim_arrivals(&mut self, rank: usize, kind: crate::desk_plan::NodeKind, frames: usize) {
+        use crate::desk_plan::NodeKind as K;
+        if kind != K::Folder {
+            let over = self.walk_frames(false);
+            for k in 0..self.plan.post.routes_in.row(rank).len() {
+                let e = self.plan.post.routes_in.row(rank)[k] as usize;
+                let gain = self.plan.routes.edges.get(e).map_or(0.0, |x| sane_route_gain(self.plan.gain(x.gain)));
+                if let Some(w) = self.plan.routes.walk.get_mut(e) {
+                    w.begin(self.chunks, frames, [gain], over);
+                }
+            }
+        }
+        if kind == K::Bus {
+            for k in 0..self.plan.sends.into.row(rank + 1).len() {
+                let i = self.plan.sends.into.row(rank + 1)[k] as usize;
+                let level = self.send_level(i);
+                let over = self.walk_frames(self.plan.sends.auto.get(i).copied().flatten().is_some());
+                if let Some(w) = self.plan.sends.walk.get_mut(i) {
+                    w.begin(self.chunks, frames, [level], over);
+                }
+            }
         }
     }
 
@@ -27551,17 +27700,20 @@ impl Renderer {
         // because the line is there.
         let lined = folds && self.node_lined(rank);
         let [main_lat, send_lat] = if lined { self.spine.ext.pdc_rank.get(rank).copied().unwrap_or([0, 0]) } else { [0, 0] };
+        // A destination has no share of its own into Return 0: its lane pass
+        // made it.
+        let mut walk = self.strip_walk(Strip::Channel(slot), frames);
+        if !folds {
+            walk.send = KnobWalk::default();
+        }
+        self.aim_arrivals(rank, kind, frames);
         let mut prep = NodePrep {
             kind: Some(kind),
             live: true,
             board: false,
             target: if heard { self.lane_gain(slot) } else { 0.0 },
             gain: self.spine.ext.lane_gain.get(slot).copied().unwrap_or(0.0),
-            pan: pan_gains(self.lane_pan(slot)),
-            // Its knob, or its plan entries when the plan carries any: one
-            // road into Return 0 (`InSend`).
-            send: if folds { self.fx_send(Strip::Channel(slot)) } else { 0.0 },
-            fx_pre: if folds { self.fx_pre_send(Strip::Channel(slot)) } else { 0.0 },
+            walk,
             direct: match kind {
                 // A folder reaches the master when no folder holds it and
                 // its group is moved into no bus (`PostTable::direct`):
@@ -27666,14 +27818,15 @@ impl Renderer {
                     let Some(from) = self.plan.lanes.get(edge.from as usize).map(|l| l.slot.0 as usize) else {
                         continue;
                     };
-                    let gain = sane_route_gain(self.plan.gain(edge.gain));
-                    if gain <= 0.0 {
+                    let gain = self.plan.routes.walk.get(e as usize).copied().unwrap_or_default();
+                    if !gain.live(0) {
                         continue;
                     }
                     for f in 0..frames {
                         let (Some(l), Some(r)) = (stem.get(f * stride + from * 2), stem.get(f * stride + from * 2 + 1)) else {
                             break;
                         };
+                        let [gain] = gain.at(f);
                         post[0][f] += l * gain;
                         post[1][f] += r * gain;
                     }
@@ -27684,10 +27837,11 @@ impl Renderer {
                 // its level this chunk, pre- or post-fader as it asks.
                 for &i in self.plan.sends.into.row(rank + 1) {
                     let Some(s) = self.plan.sends.sends.get(i as usize).copied() else { continue };
-                    let level = self.send_level(i as usize);
-                    if level == 0.0 {
+                    let walk = self.plan.sends.walk.get(i as usize).copied().unwrap_or_default();
+                    if !walk.live(0) {
                         continue;
                     }
+                    let [level] = walk.at(0);
                     let side = usize::from(!s.pre);
                     let src: Option<&[Vec<f32>]> = match s.from {
                         PlanSendFrom::Lane(t) => self.plan.lanes.get(t as usize).and_then(|l| {
@@ -27727,7 +27881,7 @@ impl Renderer {
                             click_read.settle(lat, &hold.onsets);
                             // The click is one voice on both sides.
                             for f in 0..frames {
-                                let v = ClickHold::read(&hold.out, click_read, hold.written, f) * level;
+                                let v = ClickHold::read(&hold.out, click_read, hold.written, f) * walk.at(f)[0];
                                 post[0][f] += v;
                                 post[1][f] += v;
                             }
@@ -27735,8 +27889,14 @@ impl Renderer {
                         (_, Some(src)) => {
                             for (c, dst) in post.iter_mut().enumerate().take(TAP_CHANNELS) {
                                 let Some(sig) = src.get(c) else { continue };
-                                for f in 0..frames {
-                                    dst[f] += sig[f] * level;
+                                if walk.still() {
+                                    for f in 0..frames {
+                                        dst[f] += sig[f] * level;
+                                    }
+                                } else {
+                                    for f in 0..frames {
+                                        dst[f] += sig[f] * walk.at(f)[0];
+                                    }
                                 }
                             }
                         }
@@ -27888,14 +28048,15 @@ impl Renderer {
         for f in 0..frames {
             let l = b.post[0][f];
             let r = b.post[1][f];
+            let [send, _] = prep.walk.send.at(f);
             match kind {
                 K::Folder | K::LateFolder => {
                     if prep.direct > 0.0 {
                         mix[f * TAP_CHANNELS] += l;
                         mix[f * TAP_CHANNELS + 1] += r;
                     }
-                    aux[f * TAP_CHANNELS] += l * prep.send;
-                    aux[f * TAP_CHANNELS + 1] += r * prep.send;
+                    aux[f * TAP_CHANNELS] += l * send;
+                    aux[f * TAP_CHANNELS + 1] += r * send;
                 }
                 K::Dest => {
                     mix[f * TAP_CHANNELS] += l * prep.direct;
@@ -27904,13 +28065,13 @@ impl Renderer {
                 K::Bus => {
                     mix[f * TAP_CHANNELS] += l * prep.direct;
                     mix[f * TAP_CHANNELS + 1] += r * prep.direct;
-                    aux[f * TAP_CHANNELS] += l * prep.send;
-                    aux[f * TAP_CHANNELS + 1] += r * prep.send;
+                    aux[f * TAP_CHANNELS] += l * send;
+                    aux[f * TAP_CHANNELS + 1] += r * send;
                 }
             }
             // Its pre-fader Return 0 entries, beside its knob's share
             // (`run_node` made them on its own way out's frame).
-            if prep.fx_pre != 0.0 && kind != K::Dest {
+            if prep.walk.send.live(1) && kind != K::Dest {
                 aux[f * TAP_CHANNELS] += b.node_fx[0][f];
                 aux[f * TAP_CHANNELS + 1] += b.node_fx[1][f];
             }
@@ -28002,7 +28163,7 @@ impl Renderer {
         {
             let side = |r: usize| {
                 let s = self.plan.lanes.get(r).map_or(usize::MAX, |l| l.slot.0 as usize);
-                let (pl, pr) = pan_gains(self.lane_pan(s));
+                let [pl, pr] = self.walk_now(s).pan.at(0);
                 (self.spine.ext.lane_gain.get(s).copied().unwrap_or(0.0), pl, pr)
             };
             let edge_gain = |e: usize| {
@@ -28086,12 +28247,14 @@ impl Renderer {
                     return crate::desk_plan::CarrySide::default();
                 };
                 let gate = self.spine.lanes.get(s).and_then(Option::as_deref).map_or(0.0, |l| l.peek().pre_gate);
+                let walk = self.walk_now(s);
+                let ([pl, pr], [fx_post, fx_pre]) = (walk.pan.at(0), walk.send.at(0));
                 crate::desk_plan::CarrySide {
                     gain: if dest { self.spine.ext.lane_gain.get(s).copied().unwrap_or(0.0) } else { self.fader_now(s) },
-                    pan: pan_gains(self.lane_pan(s)),
+                    pan: (pl, pr),
                     gate,
-                    fx_post: if dest { 0.0 } else { self.fx_send(Strip::Channel(s)) },
-                    fx_pre: if dest { 0.0 } else { self.fx_pre_send(Strip::Channel(s)) },
+                    fx_post: if dest { 0.0 } else { fx_post },
+                    fx_pre: if dest { 0.0 } else { fx_pre },
                 }
             };
             let level = |via: crate::desk_plan::CarryVia| match via {
@@ -28235,7 +28398,7 @@ impl Renderer {
             if a >= self.spine.capacity() || hops > self.spine.capacity() {
                 break;
             }
-            let (pl, pr) = pan_gains(self.lane_pan(a));
+            let [pl, pr] = self.walk_now(a).pan.at(0);
             let fg = self.fader_now(a);
             g[0] *= fg * pl;
             g[1] *= fg * pr;
@@ -28271,18 +28434,17 @@ impl Renderer {
             }
             // A folder's pre-fader Return 0 entries take its group ahead of
             // its fader and through its gate (`InSend`).
-            let pre = self.fx_pre_send(Strip::Channel(a));
+            let walk = self.walk_now(a);
+            let ([pl, pr], [send, pre]) = (walk.pan.at(0), walk.send.at(0));
             if pre != 0.0 {
                 let gate = self.spine.lanes.get(a).and_then(Option::as_deref).map_or(0.0, |l| l.peek().pre_gate);
                 sent[0] += path[0] * gate * pre;
                 sent[1] += path[1] * gate * pre;
             }
-            let (pl, pr) = pan_gains(self.lane_pan(a));
             let fg = self.fader_now(a);
             path[0] *= fg * pl;
             path[1] *= fg * pr;
             // Its knob, or its post-fader entries when the plan carries any.
-            let send = self.fx_send(Strip::Channel(a));
             sent[0] += path[0] * send;
             sent[1] += path[1] * send;
             up = self.spine.ext.folders.get(a).copied().unwrap_or(-1);
@@ -28718,6 +28880,9 @@ struct HostBay {
     /// even a plain drop releases the window and its `IPlugView` before the
     /// controller reference that made them.
     editor: Option<tangent_host::Editor>,
+    /// A test may open no window: this says that the double's is up.
+    #[cfg(test)]
+    window_stand_in: bool,
     /// The tenant's edit controller, taken in [`Engine::load_seat`] BEFORE
     /// the instance leaves for the audio thread, the one moment there is an
     /// `&Instance` on this thread. See [`Engine::open_editor`].
@@ -29643,6 +29808,19 @@ fn stream_layout(widths: &[u8], columns: &tangent_record::audio::Picks, channels
         .collect()
 }
 
+/// See [`Engine::told`].
+#[cfg(test)]
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct Told {
+    /// The lane's fader, linear, and its keyboard's knobs.
+    pub(crate) gain: f32,
+    pub(crate) keys: Vec<f32>,
+    /// The band's: the master's fader, linear, the reverb's knob, the tempo.
+    pub(crate) master: f32,
+    pub(crate) reverb: f32,
+    pub(crate) bpm: f64,
+}
+
 /// **The slot API** (contract C8): lanes by identity, beside today's
 /// seat-and-channel API, which stays as shims onto slots 0..=31.
 ///
@@ -30396,7 +30574,22 @@ fn fold_mono(buf: &mut [f32], on: bool) {
 /// limiter and before the mono fold, so a balance curve moves both: the
 /// speakers' own mix once took the fader alone. A no-op at unity, which is
 /// the fader at rest with no balance curve.
-fn master_fader(buf: &mut [f32], ml: f32, mr: f32) {
+///
+/// A fader on its way somewhere is read at each frame (`knob_walk`), by both
+/// mixes off the one line.
+fn master_fader(buf: &mut [f32], level: &KnobWalk<1>, (bal_l, bal_r): (f32, f32)) {
+    if !level.still() {
+        for (f, fr) in buf.chunks_exact_mut(TAP_CHANNELS).enumerate() {
+            let [m] = level.at(f);
+            fr[0] *= m * bal_l;
+            if let Some(r) = fr.get_mut(1) {
+                *r *= m * bal_r;
+            }
+        }
+        return;
+    }
+    let [m] = level.at(0);
+    let (ml, mr) = (m * bal_l, m * bal_r);
     if (ml - 1.0).abs() > 1.0e-6 || (mr - 1.0).abs() > 1.0e-6 {
         for fr in buf.chunks_exact_mut(TAP_CHANNELS) {
             fr[0] *= ml;
@@ -31183,6 +31376,10 @@ impl Engine {
             drums_gate_from: 0.0,
             fx_drums: None,
             fx_click: None,
+            fx_curved: [false; 2],
+            drums_walk: StripWalk::default(),
+            click_walk: StripWalk::default(),
+            master_walk: KnobWalk::default(),
             carry_ready: false,
             fold_tap: vec![vec![0.0; MAX_BLOCK as usize]; TAP_CHANNELS],
             fold_g: vec![0.0; MAX_BLOCK as usize],
@@ -31570,7 +31767,7 @@ impl Engine {
         let wants_key = !voice && inst.key_input_bus().is_some();
         Ok(Prepared {
             display_name: class.name.clone(),
-            backend: Backend::Vst3 { inst, module },
+            backend: Backend::Vst3 { inst, module: Some(module) },
             voice,
             channels,
             loaded,
@@ -31672,6 +31869,7 @@ impl Engine {
         let bay = Lv2Bay {
             uri: uri.to_owned(),
             params: inst.params().to_vec(),
+            knobs: hosted_params::Lv2Knobs::new(inst.edits()),
         };
         Ok(Prepared {
             display_name: info.name.clone(),
@@ -32401,75 +32599,13 @@ impl Engine {
         // empty `Vec` without asking anything.
         #[cfg(any(target_os = "linux", target_os = "freebsd"))]
         {
-            // `(seat, bay, id, value)`: the host's records speak seats, and
-            // each becomes a `UiParam` by rack identity on its way out.
-            let mut pending: Vec<(usize, usize, u32, f64)> = Vec::new();
-            for (strip, rack) in self.host_racks.iter_mut() {
-                for (bay, record) in rack.bays.iter_mut().enumerate() {
-                    let HostBay { editor, lv2, .. } = record;
-                    let Some(editor) = editor.as_mut() else {
+            for (_, rack) in self.host_racks.iter_mut() {
+                for HostBay { editor, lv2, .. } in rack.bays.iter_mut() {
+                    let (Some(editor), Some(lv2)) = (editor.as_mut(), lv2.as_mut()) else {
                         continue;
                     };
-                    // **The bay's own port table, because the UI speaks a
-                    // different numbering.** An LV2 UI reports the ABSOLUTE
-                    // port index; `set_param` and the automation road take the
-                    // control-input POSITION. They differ for every plugin with
-                    // an audio or atom port before its first control, which is
-                    // nearly all of them, and using one where the other is
-                    // wanted moves a different knob — the sound changes, so it
-                    // looks like it worked.
-                    let table = lv2.as_ref();
-                    for (id, value) in editor.drain_edits() {
-                        let Some(index) = table.and_then(|t| {
-                            t.params
-                                .iter()
-                                .find(|p| p.port_index == id as usize)
-                                .map(|p| p.index)
-                        }) else {
-                            // A port the host has no control entry for: an
-                            // output the UI echoed, or a plugin whose UI writes
-                            // to something that is not a control input. Dropped
-                            // rather than guessed at.
-                            continue;
-                        };
-                        let id = u32::try_from(index).unwrap_or(u32::MAX);
-                        // Already the plugin's own control-port index:
-                        // `set_param` indexes those, and the port number the
-                        // spec hands the UI's write function is the same
-                        // number. No translation, and none wanted — a
-                        // mapping table here would be a second source of
-                        // truth about which knob is which.
-                        pending.push((strip, bay, id, f64::from(value)));
-                    }
-                }
-            }
-            // **The bay's record, from the same list that goes to the audio
-            // thread.** One source, so the automation lanes, the next opening of
-            // the window and the saved session cannot disagree with the sound.
-            for &(seat, bay, id, value) in &pending {
-                let Some(bay) = self.host_bay_mut(seat, bay).and_then(|b| b.lv2.as_mut()) else {
-                    continue;
-                };
-                if let Some(p) = bay.params.get_mut(id as usize) {
-                    p.value = value as f32;
-                }
-            }
-            // Dropped rather than clamped if the seat names no rack or the bay
-            // does not fit (`ui_param_at`): delivering the edit to the WRONG
-            // bay is worse than not delivering it, as the user would hear a
-            // plugin they were not touching.
-            let edits: Vec<UiParam> = pending
-                .into_iter()
-                .filter_map(|(seat, bay, id, value)| self.ui_param_at(seat, bay, id, value))
-                .collect();
-            if !edits.is_empty() {
-                if let Ok(mut tx) = self.ui_params.try_borrow_mut() {
-                    for u in edits {
-                        // A full ring drops the value rather than stalling the
-                        // UI thread. The next movement of the same knob carries
-                        // the same information, so the loss is a frame of lag
-                        // on a drag, not a control stuck at the wrong number.
-                        let _ = tx.push(u);
+                    for (port, value) in editor.drain_edits() {
+                        lv2.window_moved(port, value);
                     }
                 }
             }
@@ -32939,7 +33075,9 @@ impl Engine {
             .unwrap_or_default()
     }
 
-    /// **One knob of one built-in bay, turned live from a face.**
+    /// **One knob of one bay, turned live from outside a plugin's window**:
+    /// a built-in's from its face, as below, and anybody else's by
+    /// `hosted_params.rs`.
     ///
     /// The LV2 window's road, driven from the other end: the LEDGER is
     /// written first — the bay's `HostBay::builtin` is what its saved state is
@@ -32950,8 +33088,8 @@ impl Engine {
     /// `Backend::process_effect` before the next block. No locks anywhere on
     /// the way: an SPSC ring in, an atomic-free ledger on this thread.
     ///
-    /// `false` when nothing moved: a seat or bay out of range, a bay that is
-    /// not a built-in, an id its spec does not name (a face built against a
+    /// `false` when nothing moved: a seat or bay out of range, an empty bay,
+    /// an id its spec does not name (a face built against a
     /// newer unit must move NOTHING rather than the wrong knob), or a value
     /// that is not a number. A full ring still answers `true` — the ledger
     /// took the value, and the next movement of the same knob re-sends it,
@@ -32973,7 +33111,7 @@ impl Engine {
         }
         let value = value.clamp(0.0, 1.0);
         let Some(bay) = self.host_bay_mut(strip, slot).and_then(|b| b.builtin.as_mut()) else {
-            return false;
+            return self.set_hosted_param(strip, slot, id, value);
         };
         let Some(at) = bay.spec.params.iter().position(|p| p.id == id) else {
             return false;
@@ -35476,6 +35614,21 @@ impl Engine {
     #[cfg(test)]
     pub(crate) fn playing_bpm(&self) -> f64 {
         f64::from_bits(self.shared.transport_bpm.load(Ordering::Relaxed))
+    }
+
+    /// **What the callback finds when it next looks**, of one lane and of the
+    /// band, for the host's test of a controller's road.
+    #[cfg(test)]
+    pub(crate) fn told(&self, slot: Slot) -> Told {
+        let read = |a: &AtomicU32| f32::from_bits(a.load(Ordering::Relaxed));
+        let lane = self.shared.lanes.cells(slot.0 as usize).expect("a lane");
+        Told {
+            gain: read(&lane.gain),
+            keys: lane.keys_params.iter().map(read).collect(),
+            master: read(&self.shared.master_gain),
+            reverb: read(&self.shared.reverb_mix),
+            bpm: f64::from_bits(self.shared.bpm.load(Ordering::Relaxed)),
+        }
     }
 
     /// Hand the audio thread the tempo and meter maps, whole.
@@ -39117,6 +39270,10 @@ mod tests {
             drums_gate_from: 0.0,
             fx_drums: None,
             fx_click: None,
+            fx_curved: [false; 2],
+            drums_walk: StripWalk::default(),
+            click_walk: StripWalk::default(),
+            master_walk: KnobWalk::default(),
             carry_ready: false,
             fold_tap: vec![vec![0.0; MAX_BLOCK as usize]; TAP_CHANNELS],
             fold_g: vec![0.0; MAX_BLOCK as usize],
@@ -51044,6 +51201,11 @@ mod tests {
         peak
     }
 }
+
+/// What a pan, a send and the master sound like while they are turned.
+#[cfg(test)]
+#[path = "knob_walk_tests.rs"]
+mod knob_walk_tests;
 
 #[cfg(test)]
 mod stack_budget {

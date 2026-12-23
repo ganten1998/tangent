@@ -32,8 +32,9 @@ use crate::shelf::{incoming_state, shelve_displaced, DisplacedShelf};
 
 /// A real MIDI input, opened with `midir`.
 ///
-/// Holds the egui context so the callback thread can wake the UI on every
-/// event: repaints are event-driven rather than busy-looped (D-UI-3).
+/// Holds the egui context so the callback thread can wake the UI for what it
+/// shows and for an assigned controller: repaints are event-driven rather
+/// than busy-looped (D-UI-3).
 pub struct DeviceMidi {
     ctx: egui::Context,
     /// **One connection PER OPEN DEVICE**, not one for the app.
@@ -76,7 +77,9 @@ pub struct DeviceMidi {
 }
 
 impl DeviceMidi {
-    pub fn new(ctx: egui::Context) -> Self {
+    /// `assigned` is the app's own table (`TangentApp::control_table`), one
+    /// for its life, which every connection's callback asks.
+    pub fn new(ctx: egui::Context, assigned: Arc<tangent_ui::control_map::ControlTable>) -> Self {
         Self {
             ctx,
             conns: Vec::new(),
@@ -84,7 +87,7 @@ impl DeviceMidi {
             // ~10 minutes of dense playing before anything is shed, which is
             // far more than the pre-roll needs and cheap: a few hundred KB.
             tap: Arc::new(midi::RawMidiTap::new(60_000)),
-            lane: Arc::new(midi::MidiFastLane::new()),
+            lane: Arc::new(midi::MidiFastLane::new(assigned)),
             #[cfg(feature = "recorder")]
             timebase: tangent_record::audio::Timebase::new(),
         }
@@ -7442,6 +7445,12 @@ impl DesktopApp {
                 ctx.request_repaint_after(std::time::Duration::from_millis(16));
             }
         }
+        // Where the plugins' knobs stand, before the controllers are heard.
+        if let Some(e) = self.recorder.engine.as_mut() {
+            if crate::hosted_watch::hosted_params(&mut self.app, &self.bridge, e, self.pushed_auto.as_ref()) {
+                ctx.request_repaint_after(std::time::Duration::from_millis(33));
+            }
+        }
 
         // The always-on MIDI tap, drained whether or not a take is running.
         //
@@ -7458,7 +7467,9 @@ impl DesktopApp {
         let mut arr = self.recorder.arr_rec.as_mut();
         let stands = &mut self.recorder.stands;
         let recent = &mut self.recorder.recent_midi;
-        self.recorder.session.pump_midi(|src, t, bytes| {
+        // Before the settings go to the engine below: a knob is heard in the
+        // frame it was turned in.
+        midi::hear_the_ports(&mut self.app, &mut self.recorder.session, ctx, |src, t, bytes| {
             // The last second of it, for a record begun on a count's go.
             if let [status, data1, data2] = *bytes {
                 recent.push_back((src, t, [status, data1, data2]));
@@ -18151,19 +18162,16 @@ impl DesktopApp {
         for (slot, v) in voices {
             e.set_builtin_voice(slot, v);
         }
-        let gains = self.app.gains();
-        e.set_metronome_gain(gains.metronome);
+        e.set_metronome_gain(self.app.gains().metronome);
         e.set_drums(self.app.drums_gain(), self.app.drums_pan());
         // A fresh engine forgets the pads with everything else: the bridge
         // says when it adopted one.
         if synced.primed {
             self.pushed_pads.clear();
         }
-        e.set_master_gain(gains.master);
-        // **The channel that had no fader before there was a mixer**, and the
-        // routing that decides what reaches the effects bus. Pushed whole
-        // every frame, like the gains above and for the same reason.
-        e.set_fx_return(gains.fx_return);
+        // The settings are the one live value, so a knob dragged, a project
+        // loaded and a settings file edited by hand all arrive by this road.
+        crate::engine_bridge::push_band(&self.app, e);
         // The drumpad's knobs, on the same on-change bargain as the tables:
         // atomic stores of numbers that only move when a hand is on them,
         // compared here so a hand that is not on them costs a compare.
@@ -18219,25 +18227,7 @@ impl DesktopApp {
         // See `Transport::push`, called after the tick.
         let track_gain = self.app.track_playback();
         e.set_track_gain(track_gain);
-        // Pushed every frame with the gains, and for the same reason: the
-        // settings are the one live value, so a knob dragged, a project loaded
-        // and a settings file hand-edited all arrive by the same path.
-        let [reverb, delay, chorus, phaser, hpf, lpf, gain, limiter] = self.app.effect_sends();
-        e.set_effects(crate::effects::Sends {
-            reverb,
-            delay,
-            chorus,
-            phaser,
-            hpf,
-            lpf,
-            gain,
-            limiter,
-        });
-        // The parameters too, and `set_effect_params` is what makes this cheap:
-        // it compares before it takes the lock, so pushing the same eleven
-        // numbers sixty times a second costs one comparison.
-        e.set_effect_params(effect_params_from(self.app.effect_params()));
-        // **And the varispeed, with the same knobs and for the same reason.**
+        // **And the varispeed, with the band's knobs and for the same reason.**
         // In an EXPORT this reaches the offline renderer exactly as it
         // reaches the live one — the owner's words were that it "applies to
         // exports when engaged", and it does so by being one more thing the
@@ -18260,7 +18250,6 @@ impl DesktopApp {
         e.set_live_play(self.recorder.bounce.is_none());
         e.set_metronome_enabled(self.app.metronome_on());
         e.set_metronome_in_take(self.app.metronome_in_take());
-        e.set_tempo(self.app.tempo_bpm());
         // The signature drives both halves of the click: which beat is accented
         // and how long a beat lasts. In 6/8 those are "every sixth" and "half a
         // quarter" — get the second wrong and the count-in is twice as long as
@@ -22861,7 +22850,7 @@ impl DesktopApp {
                  retry."
             ));
         }
-        let device = DeviceMidi::new(cc.egui_ctx.clone());
+        let device = DeviceMidi::new(cc.egui_ctx.clone(), app.control_table());
         // Grabbed BEFORE the connection is made and before the session exists,
         // because everything that stamps a time has to share one epoch. Two
         // `Timebase::new()` calls would silently place the MIDI and the audio

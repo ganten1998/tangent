@@ -3,6 +3,7 @@
 
 use super::tests::{headless, preset_answered, project_scratch};
 use super::*;
+use crate::control_name::{Assignment, ControlName, Source, StripControl, Way};
 use crate::desk_id::SeatBay;
 use crate::faces_amp::AMP_PATH;
 use crate::ports::{BaySettings, BuiltinFace, BuiltinFaceParam, PresetLoaded, PresetSounds, SeatLoaded};
@@ -788,6 +789,117 @@ fn the_irs_arrows_step_impulses_on_the_same_road() {
     let _ = host(&mut app);
     assert_eq!(app.bay_face(ir).expect("a face").extra, holds("a.wav"));
     let _ = std::fs::remove_dir_all(&root);
+}
+
+/// One controller that is plugged in, and no port behind it.
+struct Pads;
+
+impl MidiPorts for Pads {
+    fn list(&self) -> Vec<String> {
+        self.source_slots()
+    }
+    fn open_set(&mut self, _: &[String], _: mpsc::Sender<MidiEvent>) -> Vec<(String, String)> {
+        Vec::new()
+    }
+    fn open_ports(&self) -> Vec<String> {
+        self.source_slots()
+    }
+    fn source_slots(&self) -> Vec<String> {
+        vec!["Pads".to_owned()]
+    }
+}
+
+/// `source` of that controller on `target`, as a person would have put it.
+fn assigned(app: &mut TangentApp, source: Source, target: ControlName, way: Way) {
+    app.set_ports(Some(Box::new(Pads)));
+    app.note_the_slots();
+    let mut a = Assignment::new("Pads", 0, source, target, way);
+    a.tenant = target.bay().and_then(|bay| app.plugin(bay)).unwrap_or_default().to_owned();
+    app.assign_control(a);
+}
+
+/// What the host does with a message, between two frames.
+fn heard(ctx: &egui::Context, app: &mut TangentApp, bytes: [u8; 3]) {
+    app.hear_control(0, 1, &bytes);
+    app.move_controls(ctx);
+}
+
+/// **A controller's press steps presets as the arrow does**, its window shut:
+/// the same list, on and back, and however many presses it was, one undo goes
+/// to where the run began. An IR steps its impulses, as its arrows do.
+///
+/// Undone (`tie_presets` doing nothing), the first press leaves the knobs where
+/// they were. With the step taken in the middle of the message's own batch and
+/// not where presets land, three presses on the IR were three moments.
+#[test]
+fn a_controllers_press_steps_as_the_arrow_does() {
+    let (ctx, mut app, eq) = one(EQ, 4);
+    let (next, prev) = (ControlName::PresetNext(eq), ControlName::PresetPrev(eq));
+    assert_eq!(app.control_read(&next), None, "it stands nowhere");
+    assert!(!app.control_set(&next, 1.0), "it is pressed and not set");
+    assigned(&mut app, Source::Note(36), next, Way::Press);
+    let press = |ctx: &egui::Context, app: &mut TangentApp| {
+        // No question on the screen, under which a pad does nothing.
+        app.dialog = None;
+        heard(ctx, app, [0x90, 36, 100]);
+        heard(ctx, app, [0x80, 36, 0]);
+        let _ = turn(ctx, app);
+    };
+    let moments = app.history.len();
+    for want in [0.0, 0.01, 0.02] {
+        press(&ctx, &mut app);
+        assert_eq!(at(&app, eq), (want, 0.9));
+    }
+    assert!(app.control_press(&prev));
+    let _ = turn(&ctx, &mut app);
+    assert_eq!(at(&app, eq), (0.01, 0.9));
+    assert_eq!(app.history.len(), moments + 1, "a run of presses is not one moment");
+    app.undo();
+    let _ = host(&mut app);
+    assert_eq!(at(&app, eq), (0.7, 0.2));
+
+    let root = project_scratch("irpad");
+    for name in ["a.wav", "b.wav", "c.wav", "d.wav"] {
+        std::fs::write(root.join(name), "impulse").expect("a file");
+    }
+    let holds = |name: &str| vec![("ir_path".to_owned(), root.join(name).to_string_lossy().into_owned())];
+    let (ctx, mut app, ir) = one(IR, 3);
+    app.set_bay_face(ir, BuiltinFace { extra: holds("a.wav"), ..face(IR, 0.7, 0.2) });
+    assigned(&mut app, Source::Note(36), ControlName::PresetNext(ir), Way::Press);
+    let moments = app.history.len();
+    for want in ["b.wav", "c.wav", "d.wav"] {
+        press(&ctx, &mut app);
+        assert_eq!(app.bay_face(ir).expect("a face").extra, holds(want));
+    }
+    assert_eq!(app.history.len(), moments + 1, "a run of impulses is not one moment");
+    app.undo();
+    let _ = host(&mut app);
+    assert_eq!(app.bay_face(ir).expect("a face").extra, holds("a.wav"));
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// **A preset stepped to while a knob is still in motion is a step of its
+/// own**, and what the knob has done until then is another: undo takes back the
+/// preset and leaves the fader, and the next one takes back the fader.
+///
+/// Undone (`end_movement` left out of `land_preset`), one undo takes both.
+#[test]
+fn a_preset_in_the_middle_of_a_movement_is_a_step_of_its_own() {
+    let (ctx, mut app, eq) = one(EQ, 4);
+    let fader = ControlName::Strip(eq.seat.node, StripControl::Gain);
+    let stood = app.control_read(&fader).expect("a fader");
+    assigned(&mut app, Source::Cc(21), fader, Way::Jump);
+    heard(&ctx, &mut app, [0xB0, 21, 40]);
+    let swept = app.control_read(&fader).expect("a fader");
+    assert!((swept - stood).abs() > 0.1 && app.controls.moving(), "fixture: no movement");
+    app.preset_step(eq, 1);
+    let _ = turn(&ctx, &mut app);
+    assert_eq!((at(&app, eq), app.control_read(&fader)), ((0.0, 0.9), Some(swept)));
+    app.undo();
+    let _ = host(&mut app);
+    assert_eq!((at(&app, eq), app.control_read(&fader)), ((0.7, 0.2), Some(swept)), "the undo took the fader too");
+    app.undo();
+    assert_eq!(app.control_read(&fader), Some(stood));
 }
 
 /// **An impulse on its way goes where its plugin goes.** Until the host has it

@@ -596,6 +596,7 @@ fn card_rows(gates: Gates, view: HelpView) -> Vec<(&'static str, &'static str)> 
     rows.push(("C-S", "save the project"));
     if !view.is_window() {
         rows.push(("C-R", "record the arrangement - a take may be rolling"));
+        rows.push(("C-S-A", "assign MIDI, a knob or a button to any control - again to stop"));
     }
     rows.push(("C-Z", "undo"));
     rows.push(("C-S-Z", "redo"));
@@ -851,6 +852,10 @@ pub fn pressed(ctx: &egui::Context, gates: Gates) -> Option<KeyAction> {
             .filter(|&&(_, _, a, _)| {
                 !matches!(a, KeyAction::ToggleHelp | KeyAction::CloseHelp) && available(a, gates)
             })
+            // Tab walks the controls while a reader is listening. egui reads
+            // the key and leaves it in the queue, so without this the view
+            // changed under every step of the walk; F6 is the key for it.
+            .filter(|(key, ..)| !(gates.reader_mode && *key == Key::Tab))
             .find(|(key, ..)| i.key_pressed(*key))
             .map(|&(_, _, action, _)| action)
     })
@@ -1169,7 +1174,7 @@ mod tests {
             "ESC" => vec!["Escape"],
             "ARROWS" => vec!["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown"],
             "L/R" => vec!["ArrowLeft", "ArrowRight"],
-            "C-A" => vec!["A"],
+            "C-A" | "C-S-A" => vec!["A"],
             "C-D" => vec!["D"],
             "C-G" => vec!["G"],
             "C-F" => vec!["F"],
@@ -1204,7 +1209,7 @@ mod tests {
     /// metronome's chord is on the arrangement's card and the mixer's, and
     /// is read once a frame in `paint` for both surfaces (the timeline's
     /// pass is handed it), so its row is checked there for both cards.
-    const PAINT_CHORDS: &[&str] = &["C-Z", "C-S-Z", "S-1", "S-2", "S-3", "C-M"];
+    const PAINT_CHORDS: &[&str] = &["C-Z", "C-S-Z", "C-S-A", "S-1", "S-2", "S-3", "C-M"];
 
     /// The modifier words a label promises. "chord" is command-or-ctrl,
     /// which is how every handler spells it.
@@ -1636,10 +1641,10 @@ mod tests {
             .filter(|&&(_, _, a, s)| s && available(a, gates))
             .count();
         // Plus the prose rows every card carries — the two view keys, SAVE,
-        // RECORD, and the two undo/redo chords, none of which are in
-        // `BINDINGS` because that table is single keys — and the TWO section
-        // headings.
-        assert_eq!(piano.len(), shown + 8, "the piano card dropped a live key");
+        // RECORD, ASSIGN MIDI, and the two undo/redo chords, none of which
+        // are in `BINDINGS` because that table is single keys, and the TWO
+        // section headings.
+        assert_eq!(piano.len(), shown + 9, "the piano card dropped a live key");
 
         for (view, name) in [
             (HelpView::Mixer, "mixer"),
@@ -1887,6 +1892,19 @@ mod tests {
         }
     }
 
+    /// **And Tab does what that card says**: with a reader it walks and the
+    /// view stays, and F6 goes to the next one. Without one both do.
+    ///
+    /// Bites: without the filter in `pressed` the view changed under every
+    /// step of the walk.
+    #[test]
+    fn tab_leaves_the_view_alone_while_a_reader_walks() {
+        let reading = Gates { reader_mode: true, ..Gates::default() };
+        assert_eq!(press(Key::Tab, reading), None);
+        assert_eq!(press(Key::F6, reading), Some(KeyAction::ToggleMixer));
+        assert_eq!(press(Key::Tab, Gates::default()), Some(KeyAction::ToggleMixer));
+    }
+
     /// **The reader-mode switch has a key, and only where the window is
     /// ours.** The menu row it mirrors opens from a right-click — the one
     /// gesture the person this switch exists for is least able to aim — so
@@ -2073,7 +2091,7 @@ mod tests {
         for gates in [Gates::default(), Gates { recorder_shown: true, recorder_available: true, window_sizing: true, ..Gates::default() }] {
             for (label, _) in card_rows(gates, HelpView::Piano) {
                 // The view-key gesture rows are card prose, not bindings.
-                if matches!(label, "S-1" | "S-2" | "S-3" | "C-S" | "C-R" | "C-Z" | "C-S-Z")
+                if matches!(label, "S-1" | "S-2" | "S-3" | "C-S" | "C-R" | "C-S-A" | "C-Z" | "C-S-Z")
                     || label.is_empty()
                 {
                     // The view-key gesture rows and the section headings

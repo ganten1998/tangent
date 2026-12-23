@@ -74,6 +74,7 @@
 //! amp in the second of them wears the same board as one in the first: one
 //! board per channel, run once over the summed group.
 
+use crate::control_report::{report, Drawn};
 use crate::face::{self, FaceStyle};
 use crate::faces::{FaceAction, FaceLive};
 use crate::fonts;
@@ -489,6 +490,7 @@ fn control_strip(
     let least = strip.dial_box();
     for &(c, cell) in &strip.cells {
         let Some(p) = param(live, c.id) else { continue };
+        report(ui, Drawn::Param(c.id), cell);
         let id = ui.id().with(("amp", c.id));
         let asked = match c.kind {
             Kind::Rocker => {
@@ -555,6 +557,7 @@ fn pilot(
 ) -> Option<FaceAction> {
     let bypassed = live.bypassed;
     let resp = ui.interact(cell, ui.id().with(("amp", "pilot")), Sense::click());
+    report(ui, Drawn::Bypass, cell);
     face::fitted_word(
         painter,
         Pos2::new(cell.center().x, cell.top() + 1.0),
@@ -721,6 +724,7 @@ fn grille(
         let w = (at.width() * 0.19).clamp(96.0, 150.0).min(at.width() - 12.0);
         let row = Rect::from_min_size(at.right_bottom() - Vec2::new(w + 6.0, row_h + 6.0), Vec2::new(w, row_h));
         plate(row);
+        report(ui, Drawn::Param(P_CAB), row);
         let id = ui.id().with(("amp", P_CAB));
         let asked = face::segments(ui, painter, st, id, "cabinet", row, p.value, p.default, CAB_WORDS);
         face::keep(&mut out, asked.map(|value| FaceAction::Set { id: P_CAB, value }));
@@ -754,6 +758,9 @@ fn grille(
                 (P_MIC_POS, half(row.left() + 7.0, a), place.as_str(), pos.reading.as_str()),
                 (P_MIC_DIST, half(row.left() + 7.0 + a + gap, b), dist.reading.as_str(), dist.reading.as_str()),
             ] {
+                // The mic itself is both numbers at once, so it is here, on
+                // the words, that each of the two is found.
+                report(ui, Drawn::Param(id), r);
                 let key = ui.id().with(("amp-mic", id));
                 let name = if id == P_MIC_POS { "mic place" } else { "mic distance" };
                 let typed = face::reading_at(ui, key, r, name, reading, || {
@@ -1013,6 +1020,9 @@ fn board(
         let resp = ui.interact(seat, ui.id().with(("amp-pedal", i)), sense);
         let foot = (!chips && !t.empty)
             .then(|| ui.interact(footswitch_at(seat), ui.id().with(("amp-foot", i)), Sense::click()));
+        if let Some(foot) = &foot {
+            report(ui, Drawn::PedalBypass(i), foot.rect);
+        }
         // The left button only: the right one is reaching for the menu, and
         // a menu press that slipped a few points must not move a pedal.
         let dropped = resp.drag_stopped_by(egui::PointerButton::Primary);

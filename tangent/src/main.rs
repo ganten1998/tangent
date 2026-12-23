@@ -163,6 +163,9 @@ mod rt_bench;
 /// now, and what only the tests use is `#[cfg(test)]` where it stands.
 #[cfg(feature = "recorder")]
 mod laneset;
+/// A pan, a send and the master, walked to a new value instead of jumped.
+#[cfg(feature = "recorder")]
+mod knob_walk;
 #[cfg(feature = "recorder")]
 mod desk_plan;
 #[cfg(feature = "recorder")]
@@ -180,6 +183,9 @@ mod render_golden;
 /// docs/design/unlimited-tracks.md, C9.
 #[cfg(feature = "recorder")]
 mod engine_bridge;
+/// Where a hosted plugin's knobs stand, for the controllers.
+#[cfg(feature = "recorder")]
+mod hosted_watch;
 /// The Konami and paywall suite past thirty-two rows, end to end through the
 /// bridge: docs/design/unlimited-tracks.md, 11.2 and W6-rows-unlimited.
 #[cfg(all(test, feature = "recorder"))]

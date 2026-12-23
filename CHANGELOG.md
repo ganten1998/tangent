@@ -54,6 +54,30 @@ Versions 1.x are the original Python/Qt app; 2.x is the Rust rewrite.
   In fullscreen and in screen-reader mode it is a panel in the main window.
   Its keys are on its own card, on H.
 
+- **Put a MIDI controller on any control.** Choose Assign MIDI in the main
+  menu, or press Cmd+Shift+A (Ctrl on Windows and Linux), and every control
+  that can take a knob or a button lights up, in every window, while the rest
+  steps back a little. Click one, turn the knob you want on it, and it wears
+  the knob's name: CC 21. Then click the next, or press Escape. Turning first
+  and clicking second works too. While you assign, a click picks and does
+  nothing else, on Record as well. It goes for the faders, pans, sends and
+  buttons of every track, the band's knobs, the transport, the tempo and the
+  master, the knobs of a drum pad, Tangent Keys, Tangent's own effects and
+  the plugins you have from others: those show no lights, so touch a knob in
+  the plugin's window and that one is picked. A knob takes hold when it
+  reaches where its control stands, so nothing jumps, and until then a mark
+  beside the control shows you where the knob is. MIDI Assignments, in the
+  same menu, lists all of them: there a knob can be made to jump instead, a
+  button to be on for as long as it is down, a range to stop short or run
+  backwards, and an assignment that rests says why. One movement is one undo
+  wherever the mouse's would be.
+  What is on a track or a plugin is kept in the project and goes where the
+  track goes; what is on the band is there in every project. A knob that is
+  assigned does that and no longer reaches your instruments or a recording;
+  the pedals and the notes you do not assign play as before. All of it can be
+  done with a screen reader: Tab walks the lit controls and says what each
+  has, and Enter picks.
+
 - **The drumpad can have a window of its own.** Press WIN on the drumpad's
   strip and the open drumpad moves out of the main window into a window of
   its own, which you can put anywhere, on another display included; press
@@ -417,6 +441,16 @@ Versions 1.x are the original Python/Qt app; 2.x is the Rust rewrite.
 - **The Sampler says which preset it is on**, as the other panels do, for as
   long as it plays that preset's file. The copy a load brings into your
   project counts as the file it was made from.
+- **With a screen reader, Tab walks and stays.** It went to the next control
+  and changed the view at the same press, though the help card says that F6
+  is the key for the view. F6 is, and Tab leaves it alone.
+- **A screen reader names the knobs in the plugin windows.** On every effect
+  whose controls are rows, the slider had no name at all, the button of a
+  row with choices said the choice and not what it chooses, and the arrow
+  beside it was read as a quotation mark. Now each says its name and what it
+  reads: "Drive, 80%". So do the ten sounds and the eight knobs of the Keys
+  window, and on the sampler the two grips on the wave, the corners of the
+  envelope and the crop's two numbers.
 - **The reed pianos' Reed knob does something.** On Reed 200 and Reed Amp it
   could be turned from end to end and hardly be heard. Turned down, the note
   is now round and hollow, close to a bare fundamental; turned up, you hear
@@ -443,6 +477,10 @@ Versions 1.x are the original Python/Qt app; 2.x is the Rust rewrite.
   under it. The same strike made twice can still come out a little louder
   than one, as it did. A note struck when nothing is ringing sounds exactly
   as it did, and EP Suitcase, which hardly had the fault, is untouched.
+- **A knob in an LV2 instrument's own window is heard, on Linux and
+  FreeBSD.** Turned while the instrument played, it was drawn and saved, and
+  the sound stayed where it was until the project was opened again. An LV2
+  effect was never affected.
 - **A plugin's window drags as smoothly as Melody's, on macOS.** Most plugin
   windows lagged behind a drag. Each was tied to the main window, so that it
   stays in front of it, and watched, so that macOS could not move it between
@@ -720,6 +758,14 @@ Versions 1.x are the original Python/Qt app; 2.x is the Rust rewrite.
 
 ### Changed
 
+- **A knob turned in steps is not heard in steps.** Pan, the sends, the level
+  one track goes into another at and the master fader used to jump to each new
+  value, and a quick turn could be heard as a row of small clicks. They go
+  there in ten milliseconds now, as a track's fader always has. The EQ does
+  the same with a band you move: its old setting fades into the new one, so a
+  sweep is smooth. A knob that is not moving sounds exactly as it did, to the
+  sample, and so does what you export. A curve drawn for one of these still
+  plays as it did.
 - **The audio thread no longer gives its core away while it waits.** When
   the tracks of a song are shared between cores, the audio thread does its
   part and then waits for the last of the others. On a Mac that wait could

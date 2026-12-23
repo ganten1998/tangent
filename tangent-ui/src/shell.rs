@@ -991,6 +991,20 @@ pub fn surface(
         None => rect,
     };
 
+    // While a controller is being assigned the canvas under this is shut, and
+    // what lies over the canvas is not: a press on a surface is the surface's,
+    // as it is where the surface is a window. A plugin's window shuts its own
+    // body again. A question has the whole canvas.
+    {
+        use crate::control_lights as lights;
+        let (at, level) = match (spec.modal, spec.chrome) {
+            (true, _) => (screen, lights::OVER),
+            (false, None) => (rect, lights::OVER),
+            (false, Some(_)) => (rect, lights::WINDOW),
+        };
+        lights::open(ctx, at, level, spec.escape_closes);
+    }
+
     if spec.modal {
         // Dim the app behind it. Without this the piano behind an inline
         // dialog looks live when it is not.

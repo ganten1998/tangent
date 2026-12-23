@@ -41,6 +41,7 @@
 
 use egui::{Align2, Color32, FontId, Painter, Pos2, Rect, Sense, Shape, Stroke, StrokeKind, Vec2};
 
+use crate::control_report::{report, Drawn};
 use crate::face::{self, lcd_glass, lcd_ink, lcd_text, FaceStyle, LcdTier};
 use crate::faces::{FaceAction, FaceLive};
 use crate::fonts;
@@ -450,6 +451,8 @@ fn turn(
             egui::WidgetInfo::labeled(egui::WidgetType::Label, true, format!("{name}, {STILL}: {STILL_WHY}"))
         });
         resp.on_hover_text(STILL_WHY);
+    } else {
+        report(ui, Drawn::Param(id), cell);
     }
     let d = face::Dial {
         share,
@@ -534,6 +537,8 @@ fn keys(ui: &mut egui::Ui, painter: &Painter, st: &FaceStyle, live: &FaceLive, l
     let n = KIND_LABELS.len();
     let at = kind_of(p.value);
     let base = ui.id().with(("verb", "key"));
+    // The whole rail: a controller goes along it, and a key is a place on it.
+    report(ui, Drawn::Param(P_KIND), lay.keys);
     painter.rect_filled(lay.keys, 4.0, st.s.well);
     painter.rect_stroke(lay.keys, 4.0, Stroke::new(1.0_f32, st.s.edge), StrokeKind::Inside);
 

@@ -241,6 +241,7 @@ impl TangentApp {
         // What cannot land yet waits for the host's next word and not for a
         // clock: a window kept awake for it would never rest.
         self.presets_woken = false;
+        self.take_the_steps();
         // A bay that holds another unit, another Keys sound, or nothing, is
         // waiting for nothing and stands nowhere.
         let mut places = std::mem::take(&mut self.preset_places);
@@ -306,6 +307,8 @@ impl TangentApp {
     /// `step` says it is one of a run: the moment it makes takes the place of
     /// the one the step before it made, and goes back to where the run began.
     pub(super) fn land_preset(&mut self, bay: SeatBay, loaded: PresetLoaded, step: bool) {
+        // What a knob in motion has done until now is a step of its own.
+        self.end_movement();
         let place = self.preset_place(bay, &loaded.unit);
         (place.coming, place.kept) = (None, None);
         if !loaded.path.is_empty() {

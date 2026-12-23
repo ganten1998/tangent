@@ -14,6 +14,7 @@
 
 use std::path::{Path, PathBuf};
 
+use crate::control_report::{self, Drawn};
 use crate::fonts;
 use crate::menu::ColorTarget;
 // `Layout` is taken by egui's own, and the recorder's is the composite's
@@ -5520,6 +5521,25 @@ fn stock_style(ctx: &egui::Context) -> egui::Style {
     }
 }
 
+/// The colours of a floating panel's text and rules, for a window of ours
+/// that is not a [`Dialog`]. See [`dress_panel`].
+#[derive(Clone, Copy)]
+pub(crate) struct PanelInk {
+    pub text: Color32,
+    /// Secondary text. See [`DialogTheme::faint`].
+    pub faint: Color32,
+    pub edge: Color32,
+}
+
+/// **Dress a window as the dialogs are dressed**, ground and widgets both, on
+/// the desk's own `face`.
+pub(crate) fn dress_panel(ui: &mut egui::Ui, face: Color32) -> PanelInk {
+    let t = theme(face);
+    apply_theme(ui.style_mut(), &t);
+    ui.painter().rect_filled(ui.max_rect(), 0.0, t.bg);
+    PanelInk { text: t.text, faint: t.faint, edge: t.button_border }
+}
+
 struct VpResult {
     close: bool,
     /// The theme key, pressed in a plugin window. See `DialogAction::CycleTheme`.
@@ -6046,6 +6066,11 @@ fn show_dialog_viewport(
     let own = placement.own.map(|w| format!("{base}-face-{}", w.number));
     let id = own.as_deref().unwrap_or(base);
     let held = placement.own.is_some_and(|w| w.held);
+    // **While a controller is being assigned** a plugin's window shows what
+    // can be given to it and does nothing else: its widgets are asleep, a
+    // press is taken before it arrives and Escape ends the mode, so the
+    // window's own does not hear it. A question goes on as always.
+    let lit = plugin && !held && crate::control_lights::on(ctx);
     let (size, pos) = held_geometry(ctx, id, title, placement, size);
     let spec = crate::shell::SurfaceSpec {
         id,
@@ -6091,7 +6116,7 @@ fn show_dialog_viewport(
         window_type: Some(egui::X11WindowType::Dialog),
         chrome: placement.chrome,
         // The question has the keys while it is up; the cross still closes.
-        escape_closes: !held,
+        escape_closes: !held && !lit,
         ..Default::default()
     };
     let report = crate::shell::surface(ctx, placement.caps, &spec, &mut |ui, want_close| {
@@ -6102,7 +6127,11 @@ fn show_dialog_viewport(
             });
             ui.ctx().memory_mut(|m| m.data.insert_temp(face_seen_id(base, w.number), seen));
         }
-        if held {
+        if lit {
+            // Asleep and not greyed: what is lit is to look as it is.
+            ui.visuals_mut().disabled_alpha = 1.0;
+        }
+        if held || lit {
             ui.disable();
         }
         if inline {
@@ -6115,6 +6144,11 @@ fn show_dialog_viewport(
             transport: false,
         };
         content(ui, &mut r);
+        if plugin && !held {
+            // Outside the mode this is the mark of a knob that waits, if one
+            // does.
+            crate::app::light_the_window(ui);
+        }
         if r.close {
             *want_close = true;
         }
@@ -8515,6 +8549,15 @@ fn keys_panel(
                             bold(12.0),
                             p.ink,
                         );
+                        // Painted words, so a reader has to be handed them.
+                        resp.widget_info(|| {
+                            egui::WidgetInfo::selected(
+                                egui::WidgetType::SelectableLabel,
+                                true,
+                                i == chosen,
+                                *name,
+                            )
+                        });
                         let resp = resp.on_hover_text(*about);
                         if resp.clicked() {
                             // **The cell lights up NOW.** Firing the action
@@ -8604,7 +8647,7 @@ fn keys_panel(
                             continue;
                         };
                         let mut v = *cur;
-                        ui.horizontal(|ui| {
+                        let row = ui.horizontal(|ui| {
                             ui.label(
                                 RichText::new(format!("{name:<11}"))
                                     .font(bold(11.0))
@@ -8614,6 +8657,15 @@ fn keys_panel(
                                 egui::Slider::new(&mut v, 0.0..=1.0)
                                     .show_value(false),
                             );
+                            // The slider's own name is empty, and a reader
+                            // keeps the last it is given.
+                            resp.widget_info(|| {
+                                egui::WidgetInfo::slider(
+                                    true,
+                                    f64::from(v),
+                                    format!("{name}, {:.0}%", f64::from(v) * 100.0),
+                                )
+                            });
                             // **Double click puts it back.** On the knob
                             // itself, which is where the hand already is.
                             //
@@ -8668,6 +8720,11 @@ fn keys_panel(
                                 }),
                             );
                         });
+                        control_report::report(
+                            ui,
+                            Drawn::Knob { sound: chosen, knob },
+                            row.response.rect,
+                        );
                         ui.label(
                             RichText::new(*about)
                                 .font(FontId::new(9.0, fonts::courier_bold()))
@@ -9148,7 +9205,10 @@ fn show_on(
                                     .color(p.faint),
                             );
                             ui.add_space(4.0);
-                            if let Some(act) = crate::faces::draw(ui, &st, live) {
+                            let asked = control_report::within(ctx, control_report::Window::Face(bay), || {
+                                crate::faces::draw(ui, &st, live)
+                            });
+                            if let Some(act) = asked {
                                 // **Not every ask is a `DialogAction`.** Copy
                                 // is answered inside this file and Delete
                                 // becomes another window, so the match yields
@@ -9368,7 +9428,10 @@ fn show_on(
                 size,
                 KEYS_MIN,
                 |ui, result| {
-                    match keys_panel(ui, face, slot, selected, params, preset_rows, preset_name, preset_on) {
+                    let asked = control_report::within(ctx, control_report::Window::Keys, || {
+                        keys_panel(ui, face, slot, selected, params, preset_rows, preset_name, preset_on)
+                    });
+                    match asked {
                         // **A Delete is a question first**, the app's one
                         // answer for a gesture that cannot be taken back,
                         // which the IR panel's Delete takes the same way
@@ -24961,6 +25024,66 @@ at: None,
             message: "Learned. This voicing now reads Cmaj7.".to_owned(),
         };
         assert!(report.is_modal());
+    }
+
+    /// **The Keys window says what is on it**: each of the ten sounds by its
+    /// name, with the one it is on chosen, and each knob by its name and where
+    /// it stands. The sounds are painted words, which are nothing to a screen
+    /// reader, and a slider's own name is empty.
+    ///
+    /// Walked with Tab, since the window tells a reader a thing's name when
+    /// the keyboard comes to it. Of two names told at one stop the last is
+    /// the one it keeps.
+    ///
+    /// Revert check, performed: take the two `widget_info` calls out of
+    /// `keys_panel` and nine of the nineteen stops are told to a reader, the
+    /// Initialise button the only one of them with a name.
+    #[test]
+    fn the_keys_window_says_its_sounds_and_its_knobs() {
+        let ctx = crate::face::fit::a_ctx(fonts::FontChoice::default());
+        let (mut selected, mut params, mut name) = (6, [0.5; KEYS_PARAMS], String::new());
+        params[1] = 0.25;
+        let mut frame = |events: Vec<egui::Event>| {
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, KEYS_SIZE.1)),
+                events,
+                ..Default::default()
+            };
+            let out = ctx.run(input, |ctx| {
+                egui::CentralPanel::default().frame(egui::Frame::NONE).show(ctx, |ui| {
+                    keys_panel(ui, Color32::from_rgb(0xE3, 0xD9, 0xBD), 0, &mut selected, &mut params, &[], &mut name, &Default::default());
+                });
+            });
+            let told = |e: egui::output::OutputEvent| match e {
+                egui::output::OutputEvent::FocusGained(info) => Some(info),
+                _ => None,
+            };
+            out.platform_output.events.into_iter().filter_map(told).next_back()
+        };
+        frame(Vec::new());
+        let tab = egui::Event::Key {
+            key: egui::Key::Tab,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let told: Vec<egui::WidgetInfo> =
+            (0..KEYS_PATCHES + 1 + KEYS_PARAMS).filter_map(|_| frame(vec![tab.clone()])).collect();
+        let words: Vec<&str> = told.iter().filter_map(|i| i.label.as_deref()).collect();
+        assert_eq!(told.len(), KEYS_PATCHES + 1 + KEYS_PARAMS, "{words:?}");
+        let (sounds, rest) = told.split_at(KEYS_PATCHES);
+        for (i, info) in sounds.iter().enumerate() {
+            assert_eq!(info.label.as_deref(), Some(KEYS_PATCH_NAMES[i].0));
+            assert_eq!(info.selected, Some(i == 6), "{:?}", info.label);
+        }
+        let knobs: Vec<Option<&str>> = rest[1..].iter().map(|i| i.label.as_deref()).collect();
+        let want: Vec<String> = KEYS_PARAM_SPECS[6]
+            .iter()
+            .enumerate()
+            .map(|(k, (name, ..))| format!("{name}, {}%", if k == 1 { 25 } else { 50 }))
+            .collect();
+        assert_eq!(knobs, want.iter().map(|w| Some(w.as_str())).collect::<Vec<_>>());
     }
 
     /// **A Keys knob says when the hand lets go.** The panel reports every

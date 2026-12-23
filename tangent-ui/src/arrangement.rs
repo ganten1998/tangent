@@ -1591,6 +1591,14 @@ pub struct DeskSnap {
     /// old project must not start spinning up because another one had it
     /// on (`TangentApp::apply_desk_snapshot`).
     pub start_stop: Option<crate::motor::StartStop>,
+    /// `midi_controls`: **which knob of a controller moves what** on this
+    /// project's tracks, sends and plugins (`Settings::desk_midi_controls`).
+    /// The app's own list, for the tempo and Play, is not the document's.
+    ///
+    /// **No list and an empty one are one thing**, and neither is written: a
+    /// document from before them opens with none, not with whichever stands,
+    /// because the tracks those name are another project's.
+    pub controls: crate::control_map::ControlList,
     /// **The drum bus, the click, the effects return and the master**: each
     /// one's name, colour, sends, mute, solo and polarity (W5). Always said:
     /// a legacy document's are read off its strip arrays, a format-2 desk
@@ -2008,6 +2016,8 @@ pub struct DeskRef<'a> {
     pub view: Option<ViewRef<'a>>,
     /// See [`DeskSnap::start_stop`]. `Copy`, so it needs no borrowed twin.
     pub start_stop: Option<crate::motor::StartStop>,
+    /// See [`DeskSnap::controls`].
+    pub controls: &'a crate::control_map::ControlList,
     /// See [`DeskSnap::next_id`]. Not hashed: it moves only when an id is
     /// minted, which moves a row.
     pub next_id: u64,
@@ -2181,6 +2191,7 @@ impl DeskRef<'_> {
             count_in: self.count_in,
             view: self.view.map(|v| v.to_view()),
             start_stop: self.start_stop,
+            controls: self.controls.clone(),
             look: self.look.map(|l| Look {
                 theme: l.theme.to_owned(),
                 palette: l.palette,
@@ -2417,6 +2428,60 @@ impl DeskRef<'_> {
             f.u64(u64::from(m.start_cs()));
             f.u64(u64::from(m.stop_cs()));
         }
+        // **What the project's controls are assigned to, APPENDED** for the
+        // same reason. No list is a list of none: the file says neither.
+        hash_controls(f, self.controls);
+    }
+}
+
+/// **One list of assignments into the fingerprint**: every line in its
+/// order, the ones this build cannot read as the file holds them.
+///
+/// The names hash through their own `Hash`, without the text a file has them
+/// in: this runs at every gesture and once a frame for the title bar.
+fn hash_controls(f: &mut Fingerprint, list: &crate::control_map::ControlList) {
+    use crate::control_map::Entry;
+    use std::hash::{Hash, Hasher};
+    /// The words of a derived `Hash`, given to the fingerprint.
+    struct Words<'a>(&'a mut Fingerprint);
+    impl Hasher for Words<'_> {
+        /// Never asked: the fingerprint is what comes out.
+        fn finish(&self) -> u64 {
+            0
+        }
+        fn write(&mut self, bytes: &[u8]) {
+            for b in bytes {
+                self.0.u64(u64::from(*b));
+            }
+        }
+        fn write_u8(&mut self, v: u8) {
+            self.0.u64(u64::from(v));
+        }
+        fn write_u32(&mut self, v: u32) {
+            self.0.u64(u64::from(v));
+        }
+        fn write_isize(&mut self, v: isize) {
+            self.0.u64(v as u64);
+        }
+    }
+    f.len(list.entries().len());
+    for e in list.entries() {
+        match e {
+            Entry::Live(a) => {
+                f.u64(1);
+                f.str(&a.device);
+                f.u64(u64::from(a.channel));
+                (a.source, a.target, a.way).hash(&mut Words(f));
+                f.str(&a.tenant);
+                f.f64(f64::from(a.from));
+                f.f64(f64::from(a.to));
+                f.map(&a.extra);
+            }
+            Entry::Idle(v) => {
+                f.u64(0);
+                f.value(v);
+            }
+        }
     }
 }
 
@@ -2559,6 +2624,7 @@ impl DeskSnap {
                 quantize_fit: &v.quantize_fit,
             }),
             start_stop: self.start_stop,
+            controls: &self.controls,
             look: self.look.as_ref().map(|l| LookRef {
                 theme: &l.theme,
                 palette: l.palette,
@@ -3046,6 +3112,12 @@ impl DeskSnap {
         if let Some(v) = self.start_stop {
             m.insert("start_stop".into(), v.to_json());
         }
+        // **What the project's controls are assigned to, after that and only
+        // when there is something**, by the same rule: a project nobody has
+        // assigned anything in keeps its bytes.
+        if !self.controls.is_empty() {
+            m.insert("midi_controls".into(), self.controls.to_value());
+        }
         Value::Object(m)
     }
 
@@ -3491,6 +3563,8 @@ impl DeskSnap {
                 .get("start_stop")
                 .filter(|v| v.is_object())
                 .map(crate::motor::StartStop::from_json),
+            // Lines this build cannot read are kept, and written back.
+            controls: crate::control_map::ControlList::read(m.get("midi_controls")),
             click: m.get("click").and_then(Value::as_object).map(|cm| Click {
                 div: cm.get("div").and_then(Value::as_i64).unwrap_or(1),
                 in_take: cm.get("in_take").and_then(Value::as_bool).unwrap_or(false),
@@ -6691,6 +6765,14 @@ mod tests {
             // Off its default in all three, so a reader that dropped it, or
             // either time, writes other bytes than this fixture.
             start_stop: Some(crate::motor::StartStop::new(true, 1.5, 3.0)),
+            // One on a track, one in a bay with its range turned round and a
+            // key of a later build, and one line this build cannot read.
+            controls: crate::control_map::ControlList::read(Some(&serde_json::json!([
+                { "device": "Knobs", "channel": 0, "source": "cc:21", "target": "t0:gain", "way": "pickup" },
+                { "device": "Pads", "channel": 9, "source": "cc14:7", "target": "t1-c0-b1:p:3", "way": "jump",
+                  "tenant": "@tangent-amp", "from": 1.0, "to": 0.25, "curve": 2 },
+                { "device": "Knobs", "target": "t1:warmth" },
+            ]))),
             click: Some(Click {
                 div: 2,
                 in_take: true,
@@ -7332,6 +7414,35 @@ mod tests {
         moves_both("its start time", |a| start_stop(a).set_start_s(0.25));
         moves_both("its stop time", |a| start_stop(a).set_stop_s(0.25));
         moves_both("its going unsaid", |a| desk(a).start_stop = None);
+        // What the project's controls are assigned to: every member of an
+        // assignment, the line this build cannot read, their order, and none.
+        fn lines(a: &mut Arrangement, change: impl FnOnce(&mut Vec<Value>)) {
+            let mut v = desk(a).controls.to_value();
+            change(v.as_array_mut().unwrap());
+            desk(a).controls = crate::control_map::ControlList::read(Some(&v));
+            let list = &desk(a).controls;
+            assert_eq!(list.iter().count() + 1, list.entries().len(), "an edit here made a line unreadable");
+        }
+        for (key, to) in [
+            ("device", serde_json::json!("Pads 2")),
+            ("channel", serde_json::json!(8)),
+            ("source", serde_json::json!("cc:7")),
+            ("source", serde_json::json!("cc14:8")),
+            ("target", serde_json::json!("t1-c0-b1:p:4")),
+            ("target", serde_json::json!("t1-c0-b1:bypass")),
+            ("target", serde_json::json!("t0-c0-b1:p:3")),
+            ("way", serde_json::json!("relative:twos")),
+            ("tenant", serde_json::json!("@tangent-tape")),
+            ("from", serde_json::json!(0.5)),
+            ("to", serde_json::json!(0.0)),
+            ("curve", serde_json::json!(3)),
+        ] {
+            moves_both(&format!("an assignment's {key} going to {to}"), |a| lines(a, |l| l[1][key] = to.clone()));
+        }
+        moves_both("a line nobody here can read", |a| lines(a, |l| l[2]["target"] = "t1:cold".into()));
+        moves_both("the assignments' order", |a| lines(a, |l| l.swap(0, 1)));
+        moves_both("one assignment gone", |a| lines(a, |l| drop(l.remove(0))));
+        moves_both("all of them gone", |a| desk(a).controls = crate::control_map::ControlList::default());
         moves_both("a lane freezing", |a| {
             row(a, 0).frozen = Some(crate::desk_model::Frozen { path: "media/frozen-01-7.wav".into(), len_s: 3.0 });
         });

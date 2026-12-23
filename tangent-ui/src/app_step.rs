@@ -130,6 +130,8 @@ pub(super) struct Steps {
     /// What a bay was asked for that is no knob (its file, its levels), while
     /// the host still pushes what was there before.
     extras: HashMap<SeatBay, Held>,
+    /// The preset steps a controller asked for, until the frame comes to them.
+    asked: Vec<(SeatBay, i32)>,
 }
 
 /// What a bay's face says while the host is on its way there.
@@ -207,6 +209,20 @@ impl Steps {
 // ── one run, one moment ─────────────────────────────────────────────────────
 
 impl TangentApp {
+    /// **A step asked for by a controller**, taken where presets land. Its
+    /// message is heard in the middle of a batch that holds its undo moment,
+    /// and a run of steps makes its own.
+    pub(super) fn step_soon(&mut self, bay: SeatBay, by: i32) {
+        self.steps.asked.push((bay, by));
+        self.presets_woken = true;
+    }
+
+    pub(super) fn take_the_steps(&mut self) {
+        for (bay, by) in std::mem::take(&mut self.steps.asked) {
+            self.preset_step(bay, by);
+        }
+    }
+
     fn words_on_top(&self) -> Option<Arc<Vec<u64>>> {
         self.history.get(self.hist_at).map(|m| Arc::clone(&m.words))
     }
@@ -217,6 +233,7 @@ impl TangentApp {
     /// What stands uncommitted is somebody's edit and gets its own moment
     /// first, as an undo gives it one, so it is never swallowed by the run.
     fn step_begins(&mut self, on: On) {
+        self.end_movement();
         self.undo_commit();
         let Some(top) = self.words_on_top() else {
             self.steps.run = None;

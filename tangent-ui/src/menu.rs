@@ -153,6 +153,11 @@ pub enum MenuAction {
     /// rows print their current value, so a press is "the next one" and
     /// the label says what that was.
     Analyzer(crate::analyzer::Param),
+    /// Begin to put a controller's knobs on controls, or stop
+    /// (`docs/design/midi-assign.md`).
+    AssignMidi,
+    /// The list of every knob that is on a control.
+    MidiAssignments,
 }
 
 /// Everything the menu needs to know to render its labels.
@@ -291,6 +296,9 @@ pub struct MenuView {
     /// inert row is worse than an absent one, because the user cannot tell
     /// whether they mis-clicked or the app is broken.
     pub caps: Caps,
+    /// A person is putting a controller's knobs on controls, so the row
+    /// offers to stop.
+    pub assigning: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -882,6 +890,14 @@ fn build_entries(view: MenuView) -> Vec<Entry> {
     // Only where there are ports to choose from (`Caps::midi_ports`).
     if view.caps.midi_ports {
         everywhere.push(item("Select MIDI Input...", MenuAction::SelectMidiInput));
+        // Beside the keyboard, because a box of knobs is the other thing
+        // somebody plugs in. The label is what a press does now, as everywhere
+        // in this menu.
+        everywhere.push(item(
+            if view.assigning { "Stop Assigning MIDI" } else { "Assign MIDI" },
+            MenuAction::AssignMidi,
+        ));
+        everywhere.push(item("MIDI Assignments...", MenuAction::MidiAssignments));
     }
 
     // Size was a submenu of its own, and it CANNOT become a child of Window:
@@ -2858,6 +2874,7 @@ mod tests {
             metronome_in_take: false,
             hide_elapsed: false,
             caps: Caps::DESKTOP,
+            assigning: false,
         }
     }
 
@@ -3633,17 +3650,24 @@ mod tests {
         // box, and then never again — one dismissal and the app's entire
         // keyboard went invisible. This menu is the whole chrome, so the
         // teaching lives here, in every cut.
+        //
+        // 24: a CONTROLLER on any control, which is a mode a person goes into
+        // and the list of what they did there. A mode needs its way out where
+        // its way in was, one press away and not behind a hover, for the
+        // canvas takes every other press while it is on; and the list is the
+        // one place for a control that is not on the screen.
         assert!(
-            count(fullest()) <= 22,
+            count(fullest()) <= 24,
             "the fullest menu is back to {} top-level rows",
             count(fullest())
         );
         // The everyday menu: a piano, the notation and no guitar — plus
         // the recorder band's returned toggle, Themes (see above), and the
         // shortcuts teaching row, all present in every view because neither
-        // appearance nor the keyboard is about a surface.
+        // appearance nor the keyboard is about a surface; and the
+        // controller's two (see above), which are about every surface.
         assert!(
-            count(view()) <= 15,
+            count(view()) <= 17,
             "the everyday menu is {} top-level rows",
             count(view())
         );
@@ -3802,6 +3826,8 @@ mod tests {
         // rows (`every_menu_action_is_built_somewhere`).
         let forbidden = [
             MenuAction::SelectMidiInput,
+            MenuAction::AssignMidi,
+            MenuAction::MidiAssignments,
             MenuAction::ToggleBorderless,
             MenuAction::ToggleRecorder,
         ];

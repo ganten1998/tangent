@@ -815,6 +815,29 @@ pub struct FxParam {
     pub step_count: i32,
 }
 
+/// **Where one parameter of a hosted plugin stands**, from the host, for the
+/// parameters somebody watches (`app_hosted.rs`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct HostedReading {
+    /// 0 to 1: the setting, not what a curve is making of it.
+    pub value: f32,
+    pub hold: HostedHold,
+}
+
+/// What keeps a hosted plugin's parameter from being turned from outside its
+/// own window.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HostedHold {
+    /// Nothing does.
+    Free,
+    /// A drawn curve plays it.
+    Curve,
+    /// So many different parameters of this one plugin have been moved since
+    /// it was loaded that it has no place left for another. Loading it again
+    /// makes room.
+    Full,
+}
+
 /// What one insert bay offers an automation lane.
 ///
 /// Kept per BAY rather than as one flat list, because the menu is read that

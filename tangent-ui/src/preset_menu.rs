@@ -9,6 +9,7 @@
 //! no such menu step through things as well: the FM instrument its bank, the
 //! drum pad its kits.
 
+use crate::control_report::{report, Drawn};
 use crate::ports::PresetRow;
 use crate::preset::YOURS;
 use crate::preset_way::{Way, REST};
@@ -92,7 +93,10 @@ pub(crate) fn arrow_at(ui: &mut egui::Ui, s: &Surface, rect: Rect, by: i32, step
     // A child, so that an arrow with nothing to step goes as faint as egui's
     // own buttons do and leaves what is beside it alone.
     let mut own = ui.new_child(egui::UiBuilder::new().max_rect(rect));
-    if !steps.can {
+    if steps.can {
+        // With nothing to step there is nothing to put a controller on.
+        report(ui, Drawn::Step(by), rect);
+    } else {
         own.disable();
     }
     let hit = own.interact(rect, id, Sense::click());

@@ -53,6 +53,7 @@
 #[cfg(target_os = "freebsd")]
 use crate::umidi as midir;
 
+use tangent_ui::control_map::ControlTable;
 use tangent_ui::midi_event::parse_message;
 pub use tangent_ui::midi_event::MidiEvent;
 use std::collections::VecDeque;
@@ -101,17 +102,34 @@ use std::time::Instant;
 /// converts on the way out.
 #[derive(Debug)]
 pub struct RawMidiTap {
-    /// `(source slot, device stamp, arrival, bytes)`.
-    ///
     /// **The slot is a FACT and not a routing decision**, which is why it is
     /// what the tap keeps. The route a track had when a message arrived can
     /// change before the take is built — somebody opens the MIDI Inputs
     /// dialog mid-session — and a decision baked into the history would then
     /// be wrong with nothing to say so. Which keyboard it came from cannot
     /// stop being true.
-    queue: Mutex<VecDeque<(u8, u64, Instant, Vec<u8>)>>,
+    queue: Mutex<VecDeque<Tapped>>,
     capacity: usize,
     dropped: AtomicU64,
+}
+
+/// One message off the tap.
+#[derive(Debug, Clone)]
+#[cfg_attr(not(feature = "recorder"), allow(dead_code, reason = "only the recorder drains the tap"))]
+pub struct Tapped {
+    /// The device's source slot.
+    pub src: u8,
+    /// The device's own stamp, in microseconds.
+    pub stamp_us: u64,
+    /// When the callback had it.
+    pub arrived: Instant,
+    /// **It was kept from the instruments**, because its knob or button is
+    /// assigned to a control, so it is no part of a performance either.
+    /// Decided once, in the callback, and carried: asked again at the drain,
+    /// a frame later, the answer could be the other one, and a take would
+    /// hold a note nobody heard.
+    pub withheld: bool,
+    pub bytes: Vec<u8>,
 }
 
 impl RawMidiTap {
@@ -130,7 +148,7 @@ impl RawMidiTap {
     /// fails: a poisoned lock is recovered from rather than propagated, because
     /// losing MIDI is worse than losing whatever invariant a panicking drainer
     /// broke.
-    fn push(&self, src: u8, stamp_us: u64, bytes: &[u8]) {
+    pub(crate) fn keep(&self, src: u8, stamp_us: u64, bytes: &[u8], withheld: bool) {
         // BEFORE the lock. Whatever this costs, it must not include however
         // long another thread held the queue — that would put the drain's
         // contention into the clock pairing this reading exists to make.
@@ -146,7 +164,14 @@ impl RawMidiTap {
             q.pop_front();
             self.dropped.fetch_add(1, Ordering::Relaxed);
         }
-        q.push_back((src, stamp_us, arrived, bytes.to_vec()));
+        q.push_back(Tapped { src, stamp_us, arrived, withheld, bytes: bytes.to_vec() });
+    }
+
+    /// [`Self::keep`] as every message was kept before a knob could be
+    /// assigned: heard by the instruments too.
+    #[cfg(all(test, feature = "recorder"))]
+    pub(crate) fn push(&self, src: u8, stamp_us: u64, bytes: &[u8]) {
+        self.keep(src, stamp_us, bytes, false);
     }
 
     /// Take everything captured so far.
@@ -158,7 +183,7 @@ impl RawMidiTap {
     /// costs a few hundred bytes and is worth more than a second code path
     /// through the MIDI callback.
     #[cfg(feature = "recorder")]
-    pub fn drain(&self) -> Vec<(u8, u64, Instant, Vec<u8>)> {
+    pub fn drain(&self) -> Vec<Tapped> {
         let mut q = match self.queue.lock() {
             Ok(q) => q,
             Err(poisoned) => poisoned.into_inner(),
@@ -211,11 +236,15 @@ pub struct MidiFastLane {
     /// Whether the drumpad is up with MIDI live — pushed by the desktop each
     /// frame. Frame-stale by nature; so was the UI-drain mirror it replaces.
     pads_live: std::sync::atomic::AtomicBool,
+    /// **What is assigned to a control** (`TangentApp::control_table`), which
+    /// is not played. App-lifetime, as the lane is, and for the same reason.
+    assigned: Arc<ControlTable>,
 }
 
 impl MidiFastLane {
-    pub fn new() -> Self {
+    pub fn new(assigned: Arc<ControlTable>) -> Self {
         Self {
+            assigned,
             #[cfg(feature = "recorder")]
             slot: Mutex::new(None),
             pads_live: std::sync::atomic::AtomicBool::new(false),
@@ -241,7 +270,21 @@ impl MidiFastLane {
     /// would bloat the ring. A full ring or a mid-install collision sheds the
     /// event silently: the tap still has it, so the RECORD is whole either
     /// way, and a shed here only costs the monitor one note.
-    pub fn play(&self, src: u8, bytes: &[u8]) {
+    ///
+    /// **An assigned knob or button is not played**, and the answer says so:
+    /// `true` when this message was withheld. It is asked here, before the
+    /// ring, so that nothing past it (an instrument, a hosted plugin's own
+    /// controller map, the pads' mirror) has to know that controls can be
+    /// assigned. Atomic loads and nothing else.
+    pub fn play(&self, src: u8, bytes: &[u8]) -> bool {
+        if self.assigned.withholds(src, bytes) {
+            return true;
+        }
+        self.sound(src, bytes);
+        false
+    }
+
+    fn sound(&self, src: u8, bytes: &[u8]) {
         #[cfg(feature = "recorder")]
         {
             let Some(&status) = bytes.first() else {
@@ -289,10 +332,75 @@ impl MidiFastLane {
     }
 }
 
+/// A lane with nothing assigned, for a listener that has no app.
 impl Default for MidiFastLane {
     fn default() -> Self {
-        Self::new()
+        Self::new(Arc::default())
     }
+}
+
+/// **What one open port does with a message**, on the MIDI library's own
+/// thread. Everything in it is fixed for the connection's life or lives as
+/// long as the app (see [`RawMidiTap`]).
+struct PortEars {
+    src: u8,
+    tx: mpsc::Sender<MidiEvent>,
+    ctx: egui::Context,
+    tap: Arc<RawMidiTap>,
+    lane: Arc<MidiFastLane>,
+}
+
+impl PortEars {
+    fn hear(&self, stamp_us: u64, message: &[u8]) {
+        // SOUND before bookkeeping: the fast lane is why the note is
+        // audible this block instead of after the next UI frame.
+        let withheld = self.lane.play(self.src, message);
+        // `stamp_us` is MICROSECONDS on every midir backend (the CoreMIDI
+        // one is literally `AudioConvertHostTimeToNanos(t) / 1000`), so it is
+        // handed on unscaled and `tangent_record::clock::SourceClock`
+        // applies MIDIR_SCALE_NS. Scaling here would put the unit in two
+        // places and they would disagree.
+        //
+        // Use the DEVICE stamp, never `Instant::now()`. `now()` in a
+        // callback is arrival time, which carries OS delivery latency
+        // and its jitter, and on ALSA the sequencer queue's own
+        // scheduling on top.
+        self.tap.keep(self.src, stamp_us, message, withheld);
+        // An assigned pad is a button and not a note, so the chord display
+        // is not told of it either.
+        let shown = if withheld { None } else { parse_message(message) };
+        let wakes = shown.is_some() || self.lane.assigned.wakes(self.src, message);
+        if let Some(event) = shown {
+            let _ = self.tx.send(event);
+        }
+        // **After the tap has it**, so the frame this asks for finds it
+        // there. And only for these: a wheel somebody is playing must not
+        // redraw the window for each of its steps.
+        if wakes {
+            self.ctx.request_repaint_of(egui::ViewportId::ROOT);
+        }
+    }
+}
+
+/// **What the open ports heard since the last frame**: to the app's controls,
+/// which move here, and to `played` for whatever keeps what was played.
+///
+/// An assigned knob or button is a control and nothing else. The instruments
+/// did not get it (`MidiFastLane::play`), and `played` is not told of it.
+#[cfg(feature = "recorder")]
+pub(crate) fn hear_the_ports(
+    app: &mut tangent_ui::app::TangentApp,
+    session: &mut crate::record::Session,
+    ctx: &egui::Context,
+    mut played: impl FnMut(u8, tangent_record::clock::Nanos, &[u8]),
+) {
+    session.pump_midi(|src, t, bytes, withheld| {
+        app.hear_control(src, t, bytes);
+        if !withheld {
+            played(src, t, bytes);
+        }
+    });
+    app.move_controls(ctx);
 }
 
 /// Holds the open connection; dropping it closes the port.
@@ -348,8 +456,9 @@ pub fn print_port_list() {
     }
 }
 
-/// Open the port with this exact name. The egui context is woken on every event
-/// so repaints are event-driven rather than busy-looped (D-UI-3).
+/// Open the port with this exact name. The egui context is woken by every
+/// event it shows and every assigned controller, so repaints are event-driven
+/// rather than busy-looped (D-UI-3): see [`PortEars::hear`].
 ///
 /// `tap` is cloned into the callback and receives every message with its device
 /// timestamp, always. Switching ports drops this connection and builds a new
@@ -386,31 +495,12 @@ pub fn connect_by_name(
         .find(|p| input.port_name(p).as_deref() == Ok(name))
         .ok_or_else(|| format!("no port named '{name}'"))?;
     let port_name = name.to_owned();
+    let ears = PortEars { src, tx, ctx, tap, lane };
     let conn = input
         .connect(
             &port,
             "tangent-in",
-            move |stamp_us, message, _| {
-                // The raw tee comes FIRST and unconditionally. `stamp_us` is
-                // MICROSECONDS on every midir backend — the CoreMIDI one is
-                // literally `AudioConvertHostTimeToNanos(t) / 1000` — so it is
-                // handed on unscaled and `tangent_record::clock::SourceClock`
-                // applies MIDIR_SCALE_NS. Scaling here would put the unit in two
-                // places and they would disagree.
-                //
-                // Use the DEVICE stamp, never `Instant::now()`. `now()` in a
-                // callback is arrival time, which carries OS delivery latency
-                // and its jitter, and on ALSA the sequencer queue's own
-                // scheduling on top.
-                // SOUND before bookkeeping: the fast lane is why the note is
-                // audible this block instead of after the next UI frame.
-                lane.play(src, message);
-                tap.push(src, stamp_us, message);
-                if let Some(event) = parse_message(message) {
-                    let _ = tx.send(event);
-                    ctx.request_repaint_of(egui::ViewportId::ROOT);
-                }
-            },
+            move |stamp_us, message, _| ears.hear(stamp_us, message),
             (),
         )
         .map_err(|e| e.to_string())?;
@@ -469,7 +559,7 @@ pub fn dump_raw(port: Option<String>) {
 
     let tap = Arc::new(RawMidiTap::new(100_000));
     let (tx, _rx) = mpsc::channel();
-    let lane = Arc::new(MidiFastLane::new());
+    let lane = Arc::new(MidiFastLane::default());
     let conn = match connect_by_name(
         &chosen,
         0,
@@ -501,7 +591,7 @@ pub fn dump_raw(port: Option<String>) {
     let mut prev_stamp: Option<u64> = None;
 
     loop {
-        for (_src, stamp, arrived, bytes) in tap.drain() {
+        for Tapped { stamp_us: stamp, arrived, bytes, .. } in tap.drain() {
             // The tap's own arrival reading, not `epoch.elapsed()` here. This
             // loop runs on a sleep, so a reading taken now would be up to a
             // whole poll interval late — and `SourceClock` anchors on the
@@ -549,6 +639,11 @@ pub fn pick_auto_port(names: &[String]) -> Option<String> {
     names.first().cloned()
 }
 
+/// The whole road of a controller: docs/design/midi-assign.md.
+#[cfg(all(test, feature = "recorder"))]
+#[path = "midi_road_tests.rs"]
+mod road_tests;
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -583,7 +678,7 @@ mod tests {
         let got: Vec<(u64, Vec<u8>)> = tap
             .drain()
             .into_iter()
-            .map(|(_src, stamp, _arrived, bytes)| (stamp, bytes))
+            .map(|m| (m.stamp_us, m.bytes))
             .collect();
         assert_eq!(
             got,
@@ -607,7 +702,7 @@ mod tests {
         }
         let got = tap.drain();
         assert_eq!(
-            got.iter().map(|(_, t, ..)| *t).collect::<Vec<_>>(),
+            got.iter().map(|m| m.stamp_us).collect::<Vec<_>>(),
             vec![3, 4, 5],
             "a tap that shed the NEWEST would record the start of a take and \
              silently nothing after it"
@@ -633,7 +728,7 @@ mod tests {
     #[cfg(feature = "recorder")]
     #[test]
     fn the_fast_lane_delivers_and_mirrors_the_pads() {
-        let lane = MidiFastLane::new();
+        let lane = MidiFastLane::default();
         // Bare: no producer seated. Must simply do nothing.
         lane.play(0, &[0x90, 60, 100]);
 
@@ -675,6 +770,118 @@ mod tests {
             rx.pop().is_ok_and(|e| e.status == 0x99),
             "a high note stopped mirroring - the pads cover the keyboard now"
         );
+    }
+
+    /// One open port with `assigned` on it, in slot 3, and everything it
+    /// feeds. No device: a message is handed to the ears themselves.
+    #[cfg(feature = "recorder")]
+    struct Bench {
+        table: Arc<ControlTable>,
+        tap: Arc<RawMidiTap>,
+        lane: Arc<MidiFastLane>,
+        rx: rtrb::Consumer<crate::instrument::MidiEvent>,
+    }
+
+    /// What one message did.
+    #[cfg(feature = "recorder")]
+    #[derive(Debug, PartialEq, Eq, Default)]
+    struct Did {
+        /// The statuses that reached the audio thread's ring.
+        played: Vec<u8>,
+        withheld: bool,
+        shown: bool,
+        woke: bool,
+    }
+
+    #[cfg(feature = "recorder")]
+    impl Bench {
+        fn new(assigned: &[(u8, tangent_ui::control_name::Source)]) -> Self {
+            let table = Arc::new(ControlTable::default());
+            table.fill(assigned.iter().map(|&(channel, source)| (3, channel, source)));
+            let lane = Arc::new(MidiFastLane::new(Arc::clone(&table)));
+            let (tx, rx) = rtrb::RingBuffer::new(16);
+            lane.install(tx);
+            Self { table, tap: Arc::new(RawMidiTap::new(16)), lane, rx }
+        }
+
+        fn hear(&mut self, message: &[u8]) -> Did {
+            // A context of its own for each message: requests for one frame
+            // merge, and the second would not be counted.
+            let ctx = egui::Context::default();
+            // And at rest: a new one asks for its first frames itself, and a
+            // request on top of a request is not counted either.
+            for _ in 0..4 {
+                let _ = ctx.run(egui::RawInput::default(), |_| {});
+            }
+            let woke = Arc::new(AtomicU64::new(0));
+            let seen = Arc::clone(&woke);
+            ctx.set_request_repaint_callback(move |_| {
+                seen.fetch_add(1, Ordering::Relaxed);
+            });
+            let (tx, shown) = mpsc::channel();
+            let ears = PortEars { src: 3, tx, ctx, tap: Arc::clone(&self.tap), lane: Arc::clone(&self.lane) };
+            ears.hear(7, message);
+            let mut tapped = self.tap.drain();
+            assert_eq!(tapped.len(), 1, "the tap keeps every message, once");
+            let m = tapped.remove(0);
+            assert_eq!((m.src, m.stamp_us, &m.bytes[..]), (3, 7, message));
+            Did {
+                played: std::iter::from_fn(|| self.rx.pop().ok()).map(|e| e.status).collect(),
+                withheld: m.withheld,
+                shown: shown.try_recv().is_ok(),
+                woke: woke.load(Ordering::Relaxed) > 0,
+            }
+        }
+    }
+
+    /// **An assigned knob wakes the window and reaches no instrument**, and
+    /// one that is not assigned plays as it always did and wakes nothing.
+    ///
+    /// Bites: with nothing withheld it was played, and with the table not asked the window slept.
+    #[cfg(feature = "recorder")]
+    #[test]
+    fn an_assigned_controller_wakes_the_window_and_is_not_played() {
+        use tangent_ui::control_name::Source;
+        // The pedal is there as a file edited by hand might have it.
+        let mut b = Bench::new(&[(0, Source::Cc(21)), (0, Source::Bend), (0, Source::Cc(64))]);
+        let taken = || Did { withheld: true, woke: true, ..Did::default() };
+        let played = |status: u8| Did { played: vec![status], ..Did::default() };
+        for message in [[0xB0, 21, 0], [0xB0, 21, 127], [0xE0, 0, 64]] {
+            assert_eq!(b.hear(&message), taken(), "{message:x?}");
+        }
+        // The next controller, the next channel, the wheel under a hand.
+        for message in [[0xB0, 22, 5], [0xB1, 21, 5], [0xB0, 1, 5], [0xE1, 0, 64]] {
+            assert_eq!(b.hear(&message), played(message[0]), "{message:x?}");
+        }
+        // The three pedals reach the instrument whatever a list says.
+        for pedal in [64, 66, 67] {
+            let did = b.hear(&[0xB0, pedal, 127]);
+            assert!(!did.withheld && did.played == [0xB0], "pedal {pedal}: {did:?}");
+        }
+        // While a person is assigning, any knob wakes the window, and still
+        // plays: nothing is assigned until they are done.
+        b.table.set_learning(true);
+        assert_eq!(b.hear(&[0xB0, 22, 5]), Did { woke: true, ..played(0xB0) });
+        b.table.set_learning(false);
+        assert_eq!(b.hear(&[0xB0, 22, 5]), played(0xB0));
+    }
+
+    /// **An assigned pad is a button**: it strikes no pad, plays no note and
+    /// is no part of the chord, and its release is let through, for the pad
+    /// that was down when it was assigned.
+    ///
+    /// Bites: with the release withheld too, the note that was down was never let go.
+    #[cfg(feature = "recorder")]
+    #[test]
+    fn an_assigned_pad_strikes_nothing_and_its_release_is_let_through() {
+        use tangent_ui::control_name::Source;
+        let mut b = Bench::new(&[(0, Source::Note(40))]);
+        b.lane.set_pads_live(true);
+        assert_eq!(b.hear(&[0x90, 40, 90]), Did { withheld: true, woke: true, ..Did::default() });
+        let release = b.hear(&[0x80, 40, 0]);
+        assert_eq!(release, Did { played: vec![0x80, 0x89], shown: true, woke: true, ..Did::default() });
+        let other = b.hear(&[0x90, 41, 90]);
+        assert_eq!(other, Did { played: vec![0x90, 0x99], shown: true, woke: true, ..Did::default() });
     }
 
     #[test]
