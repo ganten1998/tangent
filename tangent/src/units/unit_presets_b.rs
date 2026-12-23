@@ -106,7 +106,7 @@ pub static CHORUS: Shelf = Shelf {
             name: "Slow Swirl",
             about: "on a track of long chords: one turn in five seconds, as wide as it goes",
             place: Place::Track,
-            set: &[("rate", 0.026), ("depth", 1.0), ("width", 1.0), ("tone", 0.4), ("mix", 0.9)],
+            set: &[("rate", 0.026), ("depth", 1.0), ("width", 1.0), ("tone", 0.4), ("mix", 0.8)],
         },
         UnitPreset {
             name: "Seasick",
@@ -158,7 +158,7 @@ pub static ECHO: Shelf = Shelf {
         },
         UnitPreset {
             name: "Near Runaway",
-            about: "on a track with room to spare: repeats that hang on for ten seconds, a hair from never ending",
+            about: "on a track with room to spare: repeats that hang on for ten seconds, a hair from staying for good",
             place: Place::Track,
             set: &[("time", 0.613), ("feedback", 0.64), ("tone", 0.35), ("mix", 0.35)],
         },
@@ -227,7 +227,7 @@ pub static WAH: Shelf = Shelf {
         },
         UnitPreset {
             name: "Low Vowel",
-            about: "on a lead track: it says \"oh\" and never \"wah\", low and round",
+            about: "on a lead track: it says \"oh\" and not \"wah\", low and round",
             place: Place::Track,
             set: &[("sens", 0.3), ("base", 0.28), ("q", 0.4), ("mix", 0.8)],
         },
@@ -404,6 +404,8 @@ mod tests {
         },
     ];
 
+    /// Seen to fail with Quick Double put down as one for a send, its line and
+    /// its Mix as they are.
     #[test]
     fn the_six_sets_are_spelled_in_their_panels_words() {
         LAWS.iter().for_each(Law::is_spelled_right);
@@ -416,6 +418,7 @@ mod tests {
         LAWS.iter().for_each(Law::is_level);
     }
 
+    /// Seen to fail with Late Plate no later and no longer than Vocal Plate.
     #[test]
     fn no_two_of_a_set_are_one_sound() {
         LAWS.iter().for_each(Law::has_no_two_alike);
@@ -454,8 +457,7 @@ mod tests {
     /// Echo and the Plate still hand on the whole of the dry sound, and a
     /// preset that called itself all wet would double the track it came from.
     ///
-    /// Seen to fail with Vocal Plate put down as one for a send, which with
-    /// its Mix up the law's own test lets by.
+    /// Seen to fail with Quick Double put down as one for a send.
     #[test]
     fn none_of_them_says_it_is_for_a_send() {
         for shelf in [&CHORUS, &ECHO, &PLATE] {
@@ -472,7 +474,8 @@ mod tests {
         }
     }
 
-    /// **The figures in the lines are the knobs'.**
+    /// **The figures in the lines are the knobs'.** Seen to fail with Dotted
+    /// Line's Time at 601 ms.
     #[test]
     fn a_line_that_names_a_figure_reads_it_off_the_panel() {
         for (name, symbol, reads) in [
@@ -520,11 +523,11 @@ mod tests {
     /// **The Tremolo's sway as their lines say**, on a steady noise: how deep,
     /// how fast, and what the two sides do together.
     ///
-    /// Measured: Slow Sway 4.6 dB at 2.9 Hz, Surf Pulse 9.8 at 5.3, Fast
-    /// Flutter 7.2 at 8.5, Hard Chop 14.4 at 4.2; Side to Side 6.6 a side and
-    /// 1.5 together; Round the Room 7.6 a side, one 14 dB over the other at
-    /// the most. Seen to fail with Side to Side's Stereo left at nothing: the
-    /// two together swing 6.6 dB.
+    /// Measured: Slow Sway 4.6 dB at 2.9 Hz, Surf Pulse 9.8 at 5.4, Fast
+    /// Flutter 7.3 at 8.5, Hard Chop 14.5 at 4.2; Side to Side 6.6 a side and
+    /// 1.5 together; Round the Room 7.6 a side, and 14 from one side being the
+    /// louder to the other. Seen to fail with Side to Side's Stereo left at
+    /// nothing: the two together swing 6.6 dB.
     #[test]
     fn the_tremolos_sway_as_their_lines_say() {
         let steady = noise(7.0);
@@ -560,7 +563,8 @@ mod tests {
     /// and take each other away.
     ///
     /// Seen to fail with Doubled Voice's Width where a fresh chorus has it,
-    /// at 0.85: a part of the copy is left in the sum.
+    /// at 0.85: a part of the copy is left in the sum. And with One Pickup's
+    /// where a fresh plate has it.
     #[test]
     fn what_a_chorus_and_a_plate_leave_in_one_speaker() {
         let dry = Take::Voice.dry();
@@ -581,24 +585,31 @@ mod tests {
     }
 
     /// **The Echo's repeats end where their lines say**: Quick Double is one
-    /// copy inside 40 ms and Slap one repeat with nearly nothing after it; and
+    /// copy inside 40 ms and Slap one repeat, its second 24 dB under it; and
     /// Near Runaway hangs on for ten seconds and dies, every second under the
     /// one before, down to the tape's own hiss.
     ///
     /// Measured, Near Runaway, a second of the lead line and then silence:
-    /// -31 dBFS a second later, -57 at five, -85 at ten, under -110 at thirty.
-    /// Seen to fail with its Feedback at 0.7: -63 at ten and -53 at thirty,
-    /// growing.
+    /// -31 dBFS at first, -57 at five seconds, -85 at ten, -116 at thirty.
+    /// Seen to fail with its Feedback at 0.7, which turns at twelve seconds
+    /// and is back at -53 by thirty; and with Slap's where a fresh echo has it.
     #[test]
     fn the_echoes_end_and_the_near_runaway_dies_away() {
-        let mut stroke = noise(0.02);
-        stroke.resize(RATE as usize * 2, 0.0);
-        let double = play("Quick Double", &stroke, 0.0);
-        assert!(level(&double, 0.03, 0.03) > level(&double, 0.0, 0.02) - 15.0, "no copy at 35 ms");
-        assert!(level(&double, 0.08, 0.5) < -90.0, "Quick Double goes on: {:.0} dBFS", level(&double, 0.08, 0.5));
-        let slap = play("Slap", &stroke, 0.0);
-        let (first, second) = (level(&slap, 0.105, 0.03), level(&slap, 0.215, 0.03));
-        assert!(first > -40.0 && second < first - 18.0, "Slap: {first:.0} and then {second:.0} dBFS");
+        // Struck once the tape is up to speed: it glides from where a fresh
+        // echo stands to where the preset puts it.
+        const AT: f32 = 3.0;
+        let mut struck = vec![0.0; (AT * RATE) as usize * 2];
+        struck.extend(noise(0.02));
+        struck.resize(((AT + 1.0) * RATE) as usize * 2, 0.0);
+        let double = play("Quick Double", &struck, 0.0);
+        let (stroke, copy) = (level(&double, AT, 0.02), level(&double, AT + 0.03, 0.03));
+        assert!(copy > stroke - 18.0, "Quick Double has no copy at 35 ms: {copy:.0} after {stroke:.0} dBFS");
+        let on = level(&double, AT + 0.07, 0.9);
+        assert!(on < -100.0, "Quick Double goes on: {on:.0} dBFS");
+        let slap = play("Slap", &struck, 0.0);
+        let (first, second) = (level(&slap, AT + 0.105, 0.03), level(&slap, AT + 0.215, 0.03));
+        println!("Quick Double {copy:.0} after {stroke:.0} dBFS, then {on:.0}; Slap {first:.0} and then {second:.0}");
+        assert!(first > stroke - 20.0 && second < first - 20.0, "Slap: {first:.0} and then {second:.0} dBFS");
 
         let line = &Take::Lead.dry()[..RATE as usize * 2];
         let heard = play("Near Runaway", line, 32.0);
@@ -613,11 +624,12 @@ mod tests {
 
     /// **The Plate is as late and as long as its lines say**, by what a stroke
     /// leaves behind it once the stroke itself is taken away: nothing at all
-    /// for a tenth of a second under Late Plate; Snare Plate 40 dB down when
-    /// the next backbeat falls, at the drums' own tempo; and Long Tail still
-    /// within 40 dB two seconds on.
+    /// for a tenth of a second under Late Plate; Snare Plate 62 dB down when
+    /// the next backbeat falls, at the drums' own tempo; and Long Tail only 37
+    /// two seconds on.
     ///
-    /// Seen to fail with Snare Plate as long as a fresh plate: 29 dB down.
+    /// Seen to fail with Snare Plate as long as a fresh plate, 40 dB down, and
+    /// with Late Plate no later than Vocal Plate.
     #[test]
     fn the_plates_are_as_late_and_as_long_as_their_lines_say() {
         let mut stroke = noise(0.005);
@@ -635,7 +647,7 @@ mod tests {
         let backbeat = 2.0 * 60.0 / crate::audition::DRUMS_BPM;
         let (snare, long) = (fell("Snare Plate", backbeat), fell("Long Tail", 2.0));
         println!("Snare Plate {snare:.0} dB down at the next backbeat, Long Tail {long:.0} down at two seconds");
-        assert!(snare > 40.0, "Snare Plate is only {snare:.0} dB down when the next one falls");
+        assert!(snare > 55.0, "Snare Plate is only {snare:.0} dB down when the next one falls");
         assert!(long < 40.0, "Long Tail is {long:.0} dB down in two seconds");
     }
 
@@ -644,7 +656,7 @@ mod tests {
     /// Talk over two octaves on its own drums, and Bass Quack shut again in
     /// the gaps of its own bass line.
     ///
-    /// Seen to fail with Low Vowel's Sens where a fresh wah has it: 791 Hz.
+    /// Seen to fail with Low Vowel's Sens where a fresh wah has it.
     #[test]
     fn the_wahs_open_as_far_as_their_lines_say() {
         // The corner's lowest and highest over a take.
@@ -675,8 +687,8 @@ mod tests {
     /// under Bass Grit, to 1 dB, and silence under every one of them but Old
     /// Broadcast, whose line says it hisses.
     ///
-    /// Seen to fail with Bass Grit's Output left at unity: its bottom is
-    /// 3.3 dB up.
+    /// Seen to fail with Bass Grit's Output left at unity, its bottom 3.2 dB
+    /// up, and with the dither on under Twelve Bit Drums.
     #[test]
     fn the_crushers_leave_the_bottom_and_the_silence_alone() {
         let dry = Take::Bass.dry();
