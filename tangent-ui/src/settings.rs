@@ -2757,11 +2757,13 @@ impl ResetScope {
             ResetScope::Desk => {
                 "This empties every channel: names, colours, inputs, inserts, \
                  sends, faders, pans, mutes, solos, the routes, the buses, \
-                 the effects, and the built-in instrument's patch."
+                 the effects, and the built-in instrument's patch. It also \
+                 clears this project's MIDI assignments."
             }
             ResetScope::Devices => {
                 "This forgets your audio interface, camera and inputs, and \
-                 puts the record folder and the open project back to their \
+                 the MIDI assignments that hold in every project. It puts \
+                 the record folder and the open project back to their \
                  defaults."
             }
             ResetScope::Everything => {
@@ -2804,13 +2806,15 @@ impl ResetScope {
                  project, and your taught chords."
             }
             ResetScope::Desk => {
-                "Kept: your devices, the record folder, the open project, \
-                 every recording you have made, your taught chords, and your \
-                 saved theme files."
+                "Kept: your devices, the MIDI assignments that hold in every \
+                 project, the record folder, the open project, every \
+                 recording you have made, your taught chords, and your saved \
+                 theme files."
             }
             ResetScope::Devices => {
-                "Kept: every colour, the desk, your projects and recordings \
-                 on disk, and your taught chords."
+                "Kept: every colour, the desk, this project's MIDI \
+                 assignments, your projects and recordings on disk, and your \
+                 taught chords."
             }
             ResetScope::Everything => {
                 "Kept: your projects and recordings on disk, your taught \

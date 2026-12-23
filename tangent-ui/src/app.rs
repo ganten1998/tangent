@@ -14773,6 +14773,13 @@ fn matches_stock(d: &crate::arrangement::DeskSnap, shipped: &[(usize, &str)]) ->
             // knobs are not compared: their shipped values have moved
             // between builds, and a seed that no longer read as stock would
             // stand for ever (see `matches_stock`).
+            //
+            // **And no MIDI assignment**, which no seed was ever written
+            // with. Somebody who put a controller on the stock desk and
+            // saved that as the template had the shipped desk written over
+            // it at the next launch, and the assignments were gone without
+            // a word. A line only a later build can read counts as well
+            // (`ControlList::is_empty`).
             let stock = old.clips.is_empty()
                 && old.next_id <= 1
                 && old.markers.is_empty()
@@ -14780,7 +14787,8 @@ fn matches_stock(d: &crate::arrangement::DeskSnap, shipped: &[(usize, &str)]) ->
                 && old.tempo == crate::tempo::TempoMap::default()
                 && old.meter == crate::tempo::MeterMap::default()
                 && old.desk.as_ref().is_some_and(|d| {
-                    d.rows.iter().all(|r| r.name.is_empty())
+                    d.controls.is_empty()
+                        && d.rows.iter().all(|r| r.name.is_empty())
                         && Self::STOCK_DESKS
                             .iter()
                             .any(|shipped| Self::matches_stock(d, shipped))
@@ -57329,6 +57337,50 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// **A template that holds nothing but MIDI assignments is somebody's.**
+    ///
+    /// The road a person takes: the stock desk on screen, a knob put on one
+    /// of its tracks, the session saved over the default template, and the
+    /// next launch. The desk still reads as one Tangent shipped, so the
+    /// launch wrote the shipped desk over it and the knob did nothing. A line
+    /// a later build wrote, which rests here, is kept the same way.
+    ///
+    /// Bites: without `controls` in `seed_template`'s stock test, the next
+    /// launch had none of the assignments.
+    #[test]
+    fn a_template_with_only_a_midi_assignment_is_not_reseeded() {
+        use crate::{control_map::ControlList, control_name::Home};
+        let line = |target: &str| {
+            serde_json::json!([{
+                "device": "Knobs", "channel": 0, "source": "cc:21", "target": target, "way": "pickup",
+            }])
+        };
+        for (target, read) in [("t1:gain", 1), ("t1:a-later-control", 0)] {
+            let root = project_scratch("template-assign");
+            let template = root.join("Projects").join(TEMPLATE_SHELF).join("default");
+            let (_ctx, mut app) = headless(Caps::DESKTOP);
+            app.seed_template(&template);
+            app.adopt_template(&template, &root.join("Projects").join("Untitled"));
+            let put = ControlList::read(Some(&line(target)), Home::Project);
+            assert_eq!((put.entries().len(), put.iter().count()), (1, read), "fixture: {target}");
+            app.settings.desk_midi_controls = put.clone();
+            app.write_template_into(&template).expect("the template was not written");
+            let saved = crate::arrangement::Arrangement::load_from(&crate::arrangement::doc_in(&template));
+            let shipped = TangentApp::STOCK_DESKS.last().expect("a shipped desk");
+            assert!(
+                TangentApp::matches_stock(&saved.desk.expect("a desk"), shipped),
+                "fixture: something other than the assignment keeps this template"
+            );
+
+            // The next launch.
+            let (_ctx, mut next) = headless(Caps::DESKTOP);
+            next.seed_template(&template);
+            next.adopt_template(&template, &root.join("Projects").join("Untitled 2"));
+            assert_eq!(next.settings.desk_midi_controls, put, "the template lost its assignment to {target}");
+            let _ = std::fs::remove_dir_all(&root);
+        }
+    }
+
     /// **Adopting the template must never write the template's path down.**
     ///
     /// Launch opens the shipped template and then repoints the session at a
@@ -74638,8 +74690,22 @@ mod tests {
     /// A destructive dialog that only lists the damage makes somebody cancel
     /// out of an action that was safe, which teaches them to click through
     /// the next one. Both halves, always.
+    ///
+    /// **And the MIDI assignments by which list goes**, because there are two:
+    /// The Desk takes the open project's, Devices and Folders the ones every
+    /// project has. What the reset clears is asked of the reset itself, so
+    /// neither can move to another scope without its question saying so.
+    /// Bites: with the two questions as they were, "Desk clears this
+    /// project's MIDI assignments".
     #[test]
     fn the_question_says_what_it_keeps() {
+        use crate::{control_map::ControlList, control_name::Home};
+        let knob = |target: &str, home: Home| {
+            let line = serde_json::json!([{
+                "device": "Knobs", "channel": 0, "source": "cc:20", "target": target, "way": "pickup",
+            }]);
+            ControlList::read(Some(&line), home)
+        };
         for scope in crate::settings::ResetScope::ALL {
             let (ctx, mut app) = headless(Caps::DESKTOP);
             app.apply_menu_action(&ctx, MenuAction::Reset(scope));
@@ -74659,6 +74725,27 @@ mod tests {
             // one. Cancel is drawn by the dialog and is never a choice.
             assert_eq!(choices.len(), 1, "{scope:?} offers more than one way forward");
             assert!(choices[0].destructive, "{scope:?}'s button is not marked destructive");
+
+            // Everything's question names its five parts, not what is in them.
+            if !crate::settings::ResetScope::PARTS.contains(&scope) {
+                continue;
+            }
+            let mut s = Settings::first_launch();
+            s.midi_controls = knob("band:tempo", Home::App);
+            s.desk_midi_controls = knob("t1:gain", Home::Project);
+            s.reset(scope);
+            let lists = [
+                ("this project's MIDI assignments", s.desk_midi_controls.is_empty()),
+                ("the MIDI assignments that hold in every project", s.midi_controls.is_empty()),
+            ];
+            for (list, gone) in lists {
+                let clears = if gone { "clears" } else { "does not clear" };
+                assert_eq!(body.contains(list), gone, "{scope:?} {clears} {list}, and it says: {body:?}");
+                // A question that takes one list says that the other stays.
+                if lists.iter().any(|(_, gone)| *gone) {
+                    assert_eq!(kept.contains(list), !gone, "{scope:?} {clears} {list}, and it says: {kept:?}");
+                }
+            }
         }
     }
 
