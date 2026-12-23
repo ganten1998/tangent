@@ -85,7 +85,7 @@ fn inside(name: &str) -> String {
 
 /// A unit's name in a sentence. The voices' are drawn in capitals on their
 /// panels, and a list in capitals shouts.
-fn unit_words(path: &str) -> String {
+pub(super) fn unit_words(path: &str) -> String {
     let name = plugin_display_name(path);
     let name = name.strip_suffix(EXPERIMENTAL_SUFFIX).unwrap_or(name);
     let Some(own) = name.strip_prefix("TANGENT ") else {
@@ -659,7 +659,7 @@ impl TangentApp {
 
     /// Whether the bay's track is frozen, so what its rack does is already in
     /// the file it plays.
-    fn bay_frozen(&self, bay: SeatBay) -> bool {
+    pub(super) fn bay_frozen(&self, bay: SeatBay) -> bool {
         bay.seat.node.track().is_some_and(|id| self.track_frozen(id))
     }
 
@@ -701,7 +701,7 @@ impl TangentApp {
     /// Whether a curve plays this knob. An open window's face says so
     /// (`face_param_automated`), and a shut one has no such face, so then the
     /// curves the engine is given are asked.
-    fn curve_has(&self, bay: SeatBay, id: u32) -> bool {
+    pub(super) fn curve_has(&self, bay: SeatBay, id: u32) -> bool {
         self.face_param_automated(bay, id)
             || self.param_row(bay, id).is_some_and(|(lane, param)| {
                 let bypassed = self.auto_row(lane, param).is_some_and(|row| self.arr_auto_bypassed.contains(&row));

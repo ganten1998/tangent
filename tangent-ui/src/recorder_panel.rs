@@ -3258,6 +3258,14 @@ pub fn control_targets(rect: Rect, view: &RecorderView<'_>) -> Vec<(Rect, Hit)> 
         .collect()
 }
 
+/// **Where the word over the pitch dial is**, which is wider than the cell a
+/// press takes: for whoever draws round the two (`app_assign.rs`).
+pub fn vari_word_shown(rect: Rect, view: &RecorderView<'_>) -> Option<Rect> {
+    let l = Layout::new(rect, view);
+    let strip = (knob_face(l.vari).map_or(0.0, |k| k.label_h) * 2.0).max(KNOB_LABEL.1);
+    vari_word_ink(l.vari, l.vari_label, strip)
+}
+
 /// The targets that are SURFACES rather than controls.
 ///
 /// The meter you click to clear a clip light, the timeline you click to

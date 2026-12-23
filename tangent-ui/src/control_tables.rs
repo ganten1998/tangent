@@ -398,12 +398,29 @@ impl TangentApp {
     }
 
     /// The track the Keys window is open on.
-    fn keys_track(&self) -> Option<TrackId> {
+    pub(super) fn keys_track(&self) -> Option<TrackId> {
         match self.dialog {
             Some(Dialog::KeysPatch { slot, .. }) => self.track_at(slot),
             _ => None,
         }
     }
+}
+
+/// **What a plugin's window has just shown**, for whoever draws that window
+/// and does not know the app ([`crate::control_lights`]). The Keys window's
+/// track is the one the app said it shows.
+pub(crate) fn window_spots(ctx: &egui::Context, window: Window) -> Vec<(Rect, ControlName)> {
+    let keys = crate::control_lights::keys_track(ctx);
+    let mut spots = named(control_report::drawn(ctx, window), |what| match window {
+        Window::Face(bay) => on_face(bay, what),
+        Window::Keys => on_keys(keys?, what),
+    });
+    // The words of a row run to its very ends, where a line round it would
+    // touch them.
+    for (r, _) in spots.iter_mut().filter(|(r, _)| r.width() > r.height() * 6.0) {
+        *r = r.expand2(egui::Vec2::new(4.0, 0.0));
+    }
+    spots
 }
 
 /// The targets that have a name, by it.

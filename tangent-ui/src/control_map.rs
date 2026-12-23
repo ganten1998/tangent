@@ -87,6 +87,17 @@ impl ControlList {
         self.entries.len() != before
     }
 
+    /// Take away the `nth` of the entries this build cannot read. By its place
+    /// among them, since nothing is known of what it says.
+    pub fn remove_unread(&mut self, nth: usize) {
+        let mut seen = 0;
+        self.entries.retain(|e| {
+            let unread = matches!(e, Entry::Idle(_));
+            seen += usize::from(unread);
+            !(unread && seen == nth + 1)
+        });
+    }
+
     /// **The list under its key in a file**, whatever is there. A file
     /// without the key has none, and a `null` is none.
     ///

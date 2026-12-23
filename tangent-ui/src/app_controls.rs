@@ -53,6 +53,8 @@ pub(super) struct Controls {
     owes_step: bool,
     /// The controls a hand moved in a plugin's window, and when.
     hands: Vec<(ControlName, Instant)>,
+    /// What a person sees of all this (`app_assign.rs`).
+    pub(super) ui: super::app_assign::AssignUi,
 }
 
 impl Controls {
@@ -134,9 +136,19 @@ impl TangentApp {
             return;
         }
         let assigned: Vec<&Assignment> = self.controls.map.iter().filter(|a| self.tenant_is_in(a)).collect();
-        let deeds = brain.frame(&assigned, &self.controls.slots, &heard, &|c| self.control_read(c));
+        let slots = &self.controls.slots;
+        let deeds = brain.frame(&assigned, slots, &heard, &|c| self.control_read(c));
+        let is_turned = |a: &&&Assignment| {
+            heard.iter().any(|h| {
+                is_of(a.source, h.source())
+                    && a.channel == h.channel
+                    && slots.get(usize::from(h.device)) == Some(&a.device)
+            })
+        };
+        let turned: Vec<ControlName> = assigned.iter().filter(is_turned).map(|a| a.target).collect();
         self.controls.brain = brain;
         self.do_deeds(ctx, deeds, now);
+        self.note_the_waiting(&turned, now);
     }
 
     /// **The deeds of one frame**, as one movement and one held batch: no
@@ -420,6 +432,22 @@ impl TangentApp {
         was
     }
 
+    /// **Take several away in one gesture**, which is one undo step.
+    pub(super) fn unassign_all(&mut self, all: &[Assignment]) {
+        for a in all {
+            self.change_controls(a.target.home(), |list| {
+                list.remove(a);
+            });
+        }
+        self.undo_commit();
+    }
+
+    /// **Take away the `nth` entry of a list that this build cannot read.**
+    pub(super) fn unassign_unread(&mut self, home: Home, nth: usize) {
+        self.change_controls(home, |list| list.remove_unread(nth));
+        self.undo_commit();
+    }
+
     /// Everything on one control, for its badge and for Remove: those of the
     /// plugin that stands there, not the ones that wait for another.
     pub fn controls_on(&self, target: &ControlName) -> Vec<&Assignment> {
@@ -535,7 +563,7 @@ impl TangentApp {
     }
 
     /// Whether it is a level, a switch or something that is done.
-    fn sort_of_control(&self, c: &ControlName) -> Sort {
+    pub(super) fn sort_of_control(&self, c: &ControlName) -> Sort {
         match c {
             // Two of the actions are switches: they are on or off.
             ControlName::Do(Action::Metronome | Action::Snap) | ControlName::Bypass(_) => Sort::Switch,

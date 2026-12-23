@@ -118,6 +118,11 @@ pub mod control_map;
 /// What a plugin window drew, control by control: the widgets say it as they
 /// go, and only while somebody asks.
 mod control_report;
+/// What a person sees and presses while they assign a controller: the lit
+/// controls, and the press that picks one and reaches nothing else.
+mod control_lights;
+/// The two windows of the controllers: what to do now, and the list.
+mod assign_panel;
 pub mod splash;
 pub mod staff;
 pub mod shell;

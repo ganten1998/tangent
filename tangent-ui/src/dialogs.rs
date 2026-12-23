@@ -5434,6 +5434,25 @@ fn stock_style(ctx: &egui::Context) -> egui::Style {
     }
 }
 
+/// The colours of a floating panel's text and rules, for a window of ours
+/// that is not a [`Dialog`]. See [`dress_panel`].
+#[derive(Clone, Copy)]
+pub(crate) struct PanelInk {
+    pub text: Color32,
+    /// Secondary text. See [`DialogTheme::faint`].
+    pub faint: Color32,
+    pub edge: Color32,
+}
+
+/// **Dress a window as the dialogs are dressed**, ground and widgets both, on
+/// the desk's own `face`.
+pub(crate) fn dress_panel(ui: &mut egui::Ui, face: Color32) -> PanelInk {
+    let t = theme(face);
+    apply_theme(ui.style_mut(), &t);
+    ui.painter().rect_filled(ui.max_rect(), 0.0, t.bg);
+    PanelInk { text: t.text, faint: t.faint, edge: t.button_border }
+}
+
 struct VpResult {
     close: bool,
     /// The theme key, pressed in a plugin window. See `DialogAction::CycleTheme`.
@@ -5960,6 +5979,11 @@ fn show_dialog_viewport(
     let own = placement.own.map(|w| format!("{base}-face-{}", w.number));
     let id = own.as_deref().unwrap_or(base);
     let held = placement.own.is_some_and(|w| w.held);
+    // **While a controller is being assigned** a plugin's window shows what
+    // can be given to it and does nothing else: its widgets are asleep, a
+    // press is taken before it arrives and Escape ends the mode, so the
+    // window's own does not hear it. A question goes on as always.
+    let lit = plugin && !held && crate::control_lights::on(ctx);
     let (size, pos) = held_geometry(ctx, id, title, placement, size);
     let spec = crate::shell::SurfaceSpec {
         id,
@@ -6005,7 +6029,7 @@ fn show_dialog_viewport(
         window_type: Some(egui::X11WindowType::Dialog),
         chrome: placement.chrome,
         // The question has the keys while it is up; the cross still closes.
-        escape_closes: !held,
+        escape_closes: !held && !lit,
         ..Default::default()
     };
     let report = crate::shell::surface(ctx, placement.caps, &spec, &mut |ui, want_close| {
@@ -6016,7 +6040,11 @@ fn show_dialog_viewport(
             });
             ui.ctx().memory_mut(|m| m.data.insert_temp(face_seen_id(base, w.number), seen));
         }
-        if held {
+        if lit {
+            // Asleep and not greyed: what is lit is to look as it is.
+            ui.visuals_mut().disabled_alpha = 1.0;
+        }
+        if held || lit {
             ui.disable();
         }
         if inline {
@@ -6029,6 +6057,11 @@ fn show_dialog_viewport(
             transport: false,
         };
         content(ui, &mut r);
+        if plugin && !held {
+            // Outside the mode this is the mark of a knob that waits, if one
+            // does.
+            crate::app::light_the_window(ui);
+        }
         if r.close {
             *want_close = true;
         }

@@ -50,6 +50,8 @@ struct Kept {
     asked: bool,
     /// The window being drawn right now.
     open: Option<Window>,
+    /// The one that was drawn last, until somebody asks.
+    last: Option<Window>,
     windows: Vec<(Window, Vec<(Rect, Drawn)>)>,
 }
 
@@ -79,6 +81,7 @@ pub(crate) fn within<R>(ctx: &egui::Context, window: Window, body: impl FnOnce()
                 return;
             }
             kept.open = to;
+            kept.last = to.is_none().then_some(window);
             if to.is_some() {
                 kept.windows.retain(|(w, _)| *w != window);
                 kept.windows.push((window, Vec::new()));
@@ -107,6 +110,13 @@ pub(crate) fn report(ui: &egui::Ui, what: Drawn, at: Rect) {
             list.push((at, what));
         }
     });
+}
+
+/// **Which window has just been drawn**, once: for whoever draws the frame
+/// round a body and is not told what the body was. `None` for one that has no
+/// controls to report.
+pub(crate) fn drawn_last(ctx: &egui::Context) -> Option<Window> {
+    ctx.data_mut(|d| d.get_temp_mut_or_default::<Kept>(key()).last.take())
 }
 
 /// What `window` reported when it was last drawn, in the order it drew it.

@@ -8486,6 +8486,7 @@ impl TangentApp {
             caps: self.caps,
             tuning: self.settings.fretboard_spec().tuning.name.to_string(),
             capo: self.settings.fretboard_spec().capo,
+            assigning: self.assigning().is_some(),
             next_font: {
                 use crate::fonts::FontChoice;
                 // The face the next click will actually give you. Same method
@@ -24639,6 +24640,7 @@ fn matches_stock(d: &crate::arrangement::DeskSnap, shipped: &[(usize, &str)]) ->
             if !held {
                 self.drumpad_window_input(&here, r);
             }
+            self.light_the_pads(ui);
         });
         self.drumpad_window_answers(ctx, report);
     }
@@ -27034,6 +27036,7 @@ fn matches_stock(d: &crate::arrangement::DeskSnap, shipped: &[(usize, &str)]) ->
             self.midi_edit_window_rect = r.is_positive().then_some(r);
             self.midi_editor_window_input(&here, r, held);
             self.draw_midi_editor_window_help(ui, held);
+            crate::control_lights::nothing_here(ui);
         });
         self.midi_editor_window_answers(ctx, report);
     }
@@ -27772,7 +27775,7 @@ fn matches_stock(d: &crate::arrangement::DeskSnap, shipped: &[(usize, &str)]) ->
                     self.me_fit_clip();
                 }
             }
-            if ctx.input(|i| i.modifiers.command && i.key_pressed(egui::Key::A)) {
+            if ctx.input(|i| i.modifiers.command && !i.modifiers.shift && i.key_pressed(egui::Key::A)) {
                 self.me_select_all();
             }
             if ctx.input(|i| i.modifiers.command && i.key_pressed(egui::Key::D)) {
@@ -33848,6 +33851,10 @@ fn matches_stock(d: &crate::arrangement::DeskSnap, shipped: &[(usize, &str)]) ->
         if self.overlay_owns_pointer(ctx) || self.melody_owns(ctx.pointer_interact_pos()) {
             return true;
         }
+        // And the controllers' two windows, where they are drawn in here.
+        if self.assign_windows_own(ctx) {
+            return true;
+        }
         // **A question raised BY the stacked window is still a question.**
         //
         // The pedal window is an ordinary plugin window and leaves the desk
@@ -34011,6 +34018,11 @@ fn matches_stock(d: &crate::arrangement::DeskSnap, shipped: &[(usize, &str)]) ->
         if (self.drumpad_windowed || self.midi_edit_windowed || self.melody_windowed())
             && !ctx.input(|i| i.focused)
         {
+            return true;
+        }
+        // The list of assignments has fields to type in, and drawn in here it
+        // shares this window's keyboard, as a dialog does.
+        if self.the_list_has_the_keys(ctx) {
             return true;
         }
         // A question raised by the stacked window, for
@@ -37024,7 +37036,10 @@ fn matches_stock(d: &crate::arrangement::DeskSnap, shipped: &[(usize, &str)]) ->
     /// stop on a control nobody can see is a press on it with Enter, and Tab
     /// went round every one of them before it came to a note.
     fn canvas_is_read(&self) -> bool {
-        self.reader_mode() && !self.melody_on_canvas()
+        // While a controller is being assigned the lit controls are the stops
+        // (`app_assign.rs`), and these would be a second set under them whose
+        // keys move things.
+        self.reader_mode() && !self.melody_on_canvas() && self.assigning().is_none()
     }
 
     /// Lay this frame's nodes over a panel, and notice if one has focus.
@@ -40871,6 +40886,8 @@ fn matches_stock(d: &crate::arrangement::DeskSnap, shipped: &[(usize, &str)]) ->
                 self.menu_state = None;
                 self.save_settings();
             }
+            MenuAction::AssignMidi => self.toggle_assigning(),
+            MenuAction::MidiAssignments => self.open_assignments(),
             // **The background switch**, remembered at once: the owner's
             // ruling is that it ships on, and somebody who turns it off has
             // said how their window should rest for good. The next frame's
@@ -43940,6 +43957,9 @@ impl TangentApp {
         // stale, which is what stops an arrow key moving a fader that is no
         // longer on screen.
         self.a11y_on = None;
+        // What was pressed while assigning a controller, and what the windows
+        // are to show of it, before any of them is drawn.
+        self.tend_assigning(ctx);
         // **The transport stopping is what lets a Latch go.** Watched for
         // rather than told, because the host writes the recorder's state
         // straight into this app and there is no call to hang it on.
@@ -47303,6 +47323,21 @@ impl TangentApp {
             }) {
                 self.request_recorder(recorder::RecorderRequest::Toggle);
             }
+            // **Ctrl/Cmd+Shift+A: assign MIDI**, and again to stop. With
+            // shift, because the letter with Ctrl alone is taken on the
+            // timeline and in the MIDI editor. Its menu row opens from a
+            // right-click, which not everybody can make.
+            // The press alone: a key that is held repeats, and would go in and
+            // out for as long as it was.
+            if ctx.input(|i| {
+                i.events.iter().any(|e| {
+                    matches!(e, egui::Event::Key { key: egui::Key::A, pressed: true, repeat: false, modifiers, .. }
+                        if (modifiers.ctrl || modifiers.command) && modifiers.shift && !modifiers.alt)
+                })
+            }) {
+                self.toggle_assigning();
+                ctx.request_repaint();
+            }
             // **Shift+1/2/3: theory, arrange, mixer** — the ctrl chords
             // retired because Windows' Ctrl+V is PASTE and a view key on
             // top of it was a fight nobody wins.
@@ -47413,6 +47448,9 @@ impl TangentApp {
                 // to; see the binding in `midi_editor_input`.
                 && self.humanize_menu.is_none(),
         );
+        // **What can be given to a controller, lit**, while somebody is
+        // giving: over everything the canvas has drawn but the card.
+        self.light_the_canvas(ui);
         if help > 0.0 {
             let face = self.panel_face();
             keys::draw_help(
@@ -47896,6 +47934,7 @@ impl TangentApp {
             }
         }
         self.show_parked_faces(&ctx, placement, &mut key_forwarded);
+        self.show_assign_windows(&ctx, placement);
         // **After EVERY window has drawn, and after each has had its say.**
         //
         // The DX7 picker's press-and-hold audition is reconciled from the
@@ -97223,6 +97262,12 @@ mod app_touch;
 /// and a movement ends.
 #[path = "app_controls.rs"]
 mod app_controls;
+
+/// Assigning one, as a person sees and does it: what is lit, the small window
+/// that says what to do, and the list.
+#[path = "app_assign.rs"]
+mod app_assign;
+pub(crate) use app_assign::light_the_window;
 
 /// The devices those controllers are on, opened beside the desk's own.
 #[path = "app_control_ports.rs"]

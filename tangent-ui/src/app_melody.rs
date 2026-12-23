@@ -84,6 +84,11 @@ impl TangentApp {
         self.melody_ui.panel.is_some() && !self.melody_ui.windowed
     }
 
+    /// Where it is on the canvas.
+    pub(super) fn melody_rect(&self) -> Option<Rect> {
+        self.melody_ui.rect.filter(|_| self.melody_on_canvas())
+    }
+
     /// It is open in a window of its own.
     pub(super) fn melody_windowed(&self) -> bool {
         self.melody_ui.panel.is_some() && self.melody_ui.windowed
@@ -328,6 +333,7 @@ impl TangentApp {
             if help > 0.0 {
                 keys::draw_help(ui.painter(), r, false, self.panel_face(), help, self.key_gates(), keys::HelpView::Melody);
             }
+            crate::control_lights::nothing_here(ui);
         });
         self.raise_dialog |= report.raise;
         let s = &mut self.settings;

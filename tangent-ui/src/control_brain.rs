@@ -68,6 +68,15 @@ impl Heard {
             at_ns,
         })
     }
+
+    /// What was turned or pressed, a pair by the half that came.
+    pub fn source(&self) -> Source {
+        match self.bytes[0] & 0xF0 {
+            0x80 | 0x90 => Source::Note(self.bytes[1]),
+            0xB0 => Source::Cc(self.bytes[1]),
+            _ => Source::Bend,
+        }
+    }
 }
 
 /// **One thing to do to one control.**
