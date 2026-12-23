@@ -231,10 +231,11 @@ Versions 1.x are the original Python/Qt app; 2.x is the Rust rewrite.
   stem. The track stays frozen on the desk the whole time, there is nothing to
   undo and nothing to save. If it cannot be played, because a plugin or a
   sample it needs is missing or its Tangent Insert would need your outboard
-  gear at full speed, its frozen file plays as before, and the message that says
-  where your files are says which track and why. If playing it live is more than
-  the computer can do in realtime, the message that says so names the track. An
-  export of the whole song plays the frozen file, as it always has.
+  gear at full speed, its frozen file plays instead and its own reverb stops
+  where the part does, and the message that says where your files are says which
+  track and why. If playing it live is more than the computer can do in
+  realtime, the message that says so names the track. An export of the whole
+  song plays the frozen file, as it always has.
 - **A frozen drum track plays.** With a drum kit on it, alone or beside Tangent
   Keys or the DX7, it was silent from the moment it was frozen, on the desk and
   in every export and stem. It plays its frozen file now.

@@ -463,7 +463,7 @@ fn a_frozen_track_that_cannot_be_live_plays_its_file_and_says_so() {
         let word = pass_word(&app, spec, &said.thaw, &[], &[]).unwrap_or_else(|| panic!("{what}: nothing said"));
         let opens = format!("{} is frozen and could not be played live, because ", app.channel_display_name(0));
         assert!(word.starts_with(&opens) && word.contains(why), "{what}: {word}");
-        assert!(word.ends_with("so its own reverb and echo stop at the end of the span."), "{what}: {word}");
+        assert!(word.ends_with("so its own reverb and echo stop at the end of the range."), "{what}: {word}");
         assert!(!word.contains(app.channel_display_name(1)), "{what}: {word}");
         let whole = d.build(&app, &ProjectExportSpec { stems: true, ..float(RATE) }, None).1;
         assert_eq!((whole.refused, whole.unread, whole.thaw), (vec![], vec![], Thaw::default()), "{what}: of the whole song");
@@ -1044,6 +1044,49 @@ fn a_realtime_pass_leaves_a_track_the_desk_cannot_play_on_its_file() {
         };
         let word = held(&d, &app, &refused).unwrap_or_else(|| panic!("{what}: played live"));
         assert!(word.contains(why), "{what}: {word}");
+        assert!(!word.contains(".)"), "{what}, a sentence inside the sentence: {word}");
+    }
+}
+
+/// **What a track only keeps is not missing from it**: the plugins of a pad
+/// whose kit has gone, and the pedals of an amp that has. Red by either road
+/// with those bays asked for like the rest: the track played its file for the
+/// want of a plugin nobody would have heard.
+#[test]
+fn a_plugin_a_track_only_keeps_holds_no_track_on_its_file() {
+    for rack in [Rack::Pad(36), Rack::Pedal(2)] {
+        let mut d = reverbed();
+        drop(d.frozen(&[0]));
+        let sb = SeatBay::new(row(&d.corpus.settings, 0), rack, 0);
+        d.corpus.settings.plugins.insert(sb, "/nowhere/Gone.vst3".to_owned());
+        let app = d.opened();
+        let spec = &both_stems(RATE)[0];
+        let (_, said) = d.build(&app, spec, None);
+        let (e, b) = d.live(&app);
+        let mut thaw = Thaw::read(&app, PART);
+        thaw.hold_what_the_desk_lacks(&app, &e, &b, &HashMap::new());
+        let speed = pass_word(&app, spec, &said.thaw, &said.refused, &said.unread);
+        assert_eq!((speed, thaw.word(&app, spec)), (None, None), "{rack:?}: at full speed, and in real time");
+        assert!(said.thaw.any() && thaw.any(), "{rack:?}");
+        // With nothing else in its racks it has nothing that rings.
+        d.strip(0);
+        d.corpus.settings.plugins.insert(sb, "/nowhere/Gone.vst3".to_owned());
+        assert_eq!(Thaw::read(&d.opened(), PART), Thaw::default(), "{rack:?}");
+    }
+}
+
+/// **A plugin that did not get its settings back is named**, whatever its
+/// format: the receipt has the engine's sentence and nothing beside it. A source
+/// scan, because no maker's plugin is there to be asked. Red with one format's
+/// bare word: "because the state header is malformed".
+#[test]
+fn every_format_names_the_plugin_that_lost_its_settings() {
+    let src = include_str!("../../../instrument.rs");
+    let src = &src[..src.find("\nmod tests {").expect("the engine's tests")];
+    let restores: Vec<&str> = src.match_indices("inst.load_state(").map(|(at, _)| &src[at..at + 200]).collect();
+    assert!(restores.len() >= 2, "the restores are gone");
+    for restore in restores {
+        assert!(restore.contains("'s saved settings were not restored: {e}\""), "{restore}");
     }
 }
 

@@ -451,7 +451,7 @@ pub fn full_build_with(
             }
             if let Some(id) = sb.seat.node.track().filter(|id| thaw.is_live(*id)) {
                 let lacks = match &made {
-                    _ if out.contains(&sb) => None,
+                    _ if out.contains(&sb) || crate::thaw::kept_for_later(app, sb) => None,
                     Err(err) => Some(format!("a plugin on it would not load ({}: {err})", leaf_of(&path))),
                     Ok(()) => e.bay_word(at).map(str::to_owned),
                 };

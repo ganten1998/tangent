@@ -35155,6 +35155,9 @@ mod tests {
                 "self.lay_clips_again(ctx);",
             ],
         );
+        for name in ["fn wake_frozen(", "fn lay_clips_again("] {
+            assert!(!body(name).contains("self.app."), "`{name}` does something to the song");
+        }
         in_order(
             "the clips",
             body("fn lay_clips_again("),

@@ -147,12 +147,18 @@ pass, the desk's, where the frame's push takes it from the pass every frame and
 drops it with the pass, whatever ends it (`thaw::standing`). A track that lacks
 something it is heard through (a plugin, a file, an impulse, a cartridge, a loop
 that is down, any loop at full speed) plays its file, whole, and the receipt
-names it and why, if it is in any of the files at all. Everywhere else a frozen lane plays its file. A realtime pass
-wakes the lanes before anything of it is armed, empties their racks of what they
-held since they were frozen (`Engine::hush_lane`), and empties them again when
-it lays them back. A realtime pass writes from a tap
-of its own, the mix and the stems in one frame (`Engine::arm_pass`), opened by
-the first chunk that rolls from the pass's locate and stopped by the same
+names it and why, if it is in any of the files at all. What a track only keeps
+(`thaw::kept_for_later`: the plugins of a pad whose kit has gone, the pedals of
+an amp that has) is not something it lacks. Everywhere else a frozen lane plays
+its file. A realtime pass wakes the lanes before anything of it is armed. The
+audio callback may run between any two things it is told, so while a lane is
+still frozen its racks are emptied of what they have held since it was
+(`Engine::hush_lane`) and its DX7 or keyboard is replaced with a fresh one, and
+only then is the plan sent that has it live. An engine with no room for all of
+that is sent no plan, and the tracks play their files. The racks are emptied
+again behind the plan that lays the lanes back. A realtime pass writes from a
+tap of its own, the mix and the stems in one frame (`Engine::arm_pass`), opened
+by the first chunk that rolls from the pass's locate and stopped by the same
 rule. The window empties the tap long after it was filled, so what it asks the
 engine beside the samples (is a one-shot still playing, was a frame lost) is
 counted in the tap's own frames. A pass at another rate than the desk's reads

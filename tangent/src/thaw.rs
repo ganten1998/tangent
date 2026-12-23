@@ -19,12 +19,13 @@
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
+use crate::builtin_fx::AMP_PATH;
 use crate::desktop::{leaf_of, unread_file, DesktopApp};
-use crate::engine_bridge::{desk_bays, hw_inserts_in_circuit, row_holds, stem_files, Bridge, Synced};
+use crate::engine_bridge::{desk_bays, hw_inserts_in_circuit, row_holds, stem_files, track_holds, Bridge, Synced};
 use crate::instrument::Engine;
 use tangent_ui::app::TangentApp;
 use tangent_ui::arrangement::{Arrangement, ClipKind, FrozenLane};
-use tangent_ui::desk_id::{Node, SeatBay, TrackId};
+use tangent_ui::desk_id::{Node, Rack, SeatBay, TrackId};
 use tangent_ui::dialogs::{BUILTIN_PATH, DRUMPAD_PATH};
 use tangent_ui::ports::ProjectExportSpec;
 use tangent_ui::routing::Target;
@@ -48,7 +49,9 @@ impl Thaw {
         if !crate::tail_desk::cuts_the_song(app, to_s) {
             return Self::default();
         }
-        let racked: BTreeSet<TrackId> = desk_bays(app).keys().filter_map(|sb| sb.seat.node.track()).collect();
+        let bays = desk_bays(app);
+        let racked: BTreeSet<TrackId> =
+            bays.keys().filter(|sb| !kept_for_later(app, **sb)).filter_map(|sb| sb.seat.node.track()).collect();
         let live = app
             .frozen_lanes()
             .iter()
@@ -171,7 +174,7 @@ impl Thaw {
                     1 => ("is", "its own reverb and echo stop"),
                     _ => ("are", "their own reverb and echo stop"),
                 };
-                format!("{} {is} frozen and could not be played live, because {why}, so {its} at the end of the span.", listed(&names))
+                format!("{} {is} frozen and could not be played live, because {why}, so {its} at the end of the range.", listed(&names))
             })
             .collect();
         (!said.is_empty()).then(|| said.join(" "))
@@ -218,6 +221,18 @@ fn listed(names: &[String]) -> String {
     }
 }
 
+/// **Whether a bay is one its track only keeps**: a pad's on a track whose kit
+/// has gone, a pedal's on one with no amp. What is in it comes back with the kit
+/// or the amp, and until then nothing is heard through it, or missed.
+pub fn kept_for_later(app: &TangentApp, sb: SeatBay) -> bool {
+    let gone = |path: &str| sb.seat.node.track().is_some_and(|id| track_holds(app, id, path).is_none());
+    match sb.seat.rack {
+        Rack::Pad(_) => gone(DRUMPAD_PATH),
+        Rack::Pedal(_) => gone(AMP_PATH),
+        Rack::Chain(_) => false,
+    }
+}
+
 /// A bay the track is heard through that is empty, or whose tenant is not what
 /// was saved.
 fn missing_bay(app: &TangentApp, e: &Engine, bridge: &Bridge, id: TrackId) -> Option<String> {
@@ -225,7 +240,7 @@ fn missing_bay(app: &TangentApp, e: &Engine, bridge: &Bridge, id: TrackId) -> Op
     desk_bays(app)
         .iter()
         .filter(|(sb, path)| sb.seat.node.track() == Some(id) && !crate::desktop::is_instrument_sentinel(path))
-        .filter(|(sb, _)| !out.contains(sb))
+        .filter(|(sb, _)| !out.contains(sb) && !kept_for_later(app, **sb))
         .find_map(|(sb, path)| match bridge.engine_bay(*sb) {
             Some(at) if e.insert_at(at.0, at.1).is_some() => e.bay_word(at).map(str::to_owned),
             _ => Some(format!("a plugin on it is not loaded ({})", leaf_of(path))),
@@ -239,7 +254,12 @@ fn loop_down(app: &TangentApp, e: &Engine, bridge: &Bridge, row: usize) -> Optio
         match live {
             Some(l) if l.connected && !l.pinging => None,
             Some(l) if l.connected => Some("its Tangent Insert was pinging its loop".to_owned()),
-            Some(l) => Some(format!("its Tangent Insert's loop is down ({})", l.status)),
+            Some(l) => {
+                // The first sentence, which is what is wrong. The next may be
+                // that the sound goes past dry, and this track plays its file.
+                let wrong = l.status.split('.').next().unwrap_or_default();
+                Some(format!("its Tangent Insert's loop is down ({wrong})"))
+            }
             None => Some("its Tangent Insert's loop is down".to_owned()),
         }
     })

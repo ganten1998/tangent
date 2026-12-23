@@ -31320,7 +31320,11 @@ impl Engine {
             // for the wrong load. `load_state` also refuses a restore once the
             // instance has rendered, so this is the only moment it can happen.
             let state_error = match state {
-                Some(bytes) => inst.load_state(bytes).err(),
+                // Named, as the other formats name theirs: a receipt has
+                // nothing beside this sentence.
+                Some(bytes) => {
+                    inst.load_state(bytes).err().map(|e| format!("{}'s saved settings were not restored: {e}", class.name))
+                }
                 None => None,
             };
             // **A voice warms up like the slot it used to be, but NOT under the

@@ -12566,8 +12566,8 @@ impl TangentApp {
     pub fn unfreeze_track(&mut self, lane: usize) {
         // Moves a fact the desk index reads; see `desk_index_dirty`.
         self.desk_index_dirty();
-        // Not under a realtime export, which is playing the frozen file:
-        // see `freezes_held`.
+        // Not under a realtime export, which plays the track one way from its
+        // start to its end: see `freezes_held`.
         if self.lane_frozen(lane).is_some() && self.freezes_held() {
             return;
         }
@@ -12816,7 +12816,7 @@ impl TangentApp {
     /// changed sound partway through, with the undo that could freeze it
     /// again refused until the export ends - `tracks_held`'s shape. An export
     /// that plays some of them live itself, for the tails its range would cut
-    /// (the host's `thaw::Thaw`), settled which at its start and leaves the
+    /// (the host's `thaw::Thaw`), settles at its start which ones and leaves the
     /// desk's rows as they are, so the answer is the same for those. A freeze
     /// is a render of its own and the host refuses it while any pass runs
     /// (`pass_refusal`). A full-speed export or a freeze reads the frozen
