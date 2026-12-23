@@ -160,6 +160,15 @@ const DAMP_HANDOVER_DB: f32 = -30.0;
 /// further the plate is driven, which is timbre.
 const LANDING_CAP: f32 = 1.15;
 
+/// How far a landing strike's gain has to fall for it to come in beside
+/// what is ringing ([`Landing`]), dB, by key. From C5 up any fall does.
+/// Under it a fall this small was no spike: of 1,132 random strikes there
+/// that fell by less, 30 peaked over 1.5 dB above the louder of the two
+/// sounds, and 28 did with them mended as well, which only took up to 1.1 dB
+/// from the peak of strikes that were right. They are what they were, to
+/// the bit.
+const LANDING_FALL_DB: &[(f32, f32)] = &[(71.0, 3.0), (72.0, 0.0)];
+
 /// The damper's pad landing, as a fraction of the level it lands on.
 const DAMPER_THUD: f32 = 0.05;
 
@@ -1177,7 +1186,8 @@ struct Ctl {
 ///
 /// Only a gain that has to come down needs it. One that goes up (a soft
 /// strike on what is left of a loud note, most strikes under C5) holds the
-/// strike back for that block, which is no spike, and stays as it was.
+/// strike back for that block, which is no spike, and stays as it was, and
+/// so does one that comes down by little under C5 ([`LANDING_FALL_DB`]).
 #[derive(Clone, Copy, Default)]
 struct Landing {
     on: bool,
@@ -1604,8 +1614,11 @@ impl WurliVoice {
         self.beta = curve(HOLD_H1, key);
         self.ln_k = self.k_lvl.max(1e-30).ln() + self.beta * (h1.abs().max(1e-12) / rms).ln();
         // One whose gain is lower than the one in effect comes in beside
-        // what is ringing, and not under its gain.
-        let falls = landing && self.gain.max(ringing.gain) > self.gain_at(a_post);
+        // what is ringing, and not under its gain; so does any that lands
+        // while the last such hammer is still on the reed, whose ringing
+        // note is only partly handed over.
+        let spare = gain_of(curve(LANDING_FALL_DB, key));
+        let falls = landing && (self.landing.on || self.gain.max(ringing.gain) > self.gain_at(a_post) * spare);
         self.landing = Landing { on: falls, ..ringing };
         let g = target / rms;
         if !landing {
@@ -4144,13 +4157,9 @@ mod tests {
     /// before Reed had anything to do (2026-12-22), once for each profile:
     /// the reed pianos round a last bit differently in a test build and an
     /// optimised one, and did before (`sine_apart` has the measurement), so
-    /// each build is held to what the old voice gave in that build. One of
-    /// the strikes on the ringing C4, the v50 on the v110, moved with
-    /// [`Landing`] the same day and the pin with it: by 45 dB under the
-    /// phrase's peak at the most on the 200 and 58 on the Amp, 0.04 dB over
-    /// its first 5 ms. The rest is the same to the bit up to there, and what
-    /// is struck from silence has a pin of its own from before it
-    /// (`a_strike_from_silence_is_the_voice_it_was`).
+    /// each build is held to what the old voice gave in that build. Two of
+    /// its strikes land on a ringing C4, which [`Landing`] leaves alone
+    /// ([`LANDING_FALL_DB`]).
     #[test]
     #[cfg_attr(
         not(all(target_arch = "aarch64", target_os = "macos")),
@@ -4175,9 +4184,9 @@ mod tests {
             bytes.fold(0xcbf2_9ce4_8422_2325_u64, |h, b| (h ^ u64::from(b)).wrapping_mul(0x0000_0100_0000_01b3))
         });
         let want = if cfg!(debug_assertions) {
-            [1_587_008_131_666_043_573, 6_749_268_687_638_285_322]
+            [2_900_891_807_979_050_157, 1_545_609_666_232_107_723]
         } else {
-            [10_845_021_781_375_333_753, 7_613_695_406_146_355_198]
+            [5_455_567_900_764_861_441, 10_540_765_006_211_189_019]
         };
         assert_eq!(got, want, "a reed piano moved with Reed at its middle");
     }
@@ -4743,6 +4752,79 @@ mod tests {
             h
         });
         assert_eq!(got, [2_364_527_236_259_802_556, 8_589_768_649_748_959_462], "a strike from silence moved");
+    }
+
+    /// **And under C5 so is one on a note that still rings**, C2 to B4, the
+    /// key held and the knobs at their middles, to the bit: no gain there
+    /// falls by as much as [`LANDING_FALL_DB`], and what falls by less was no
+    /// spike. Pinned on the voice before [`Landing`], alike in both builds.
+    /// Seen to fail with every fall mended there, as it was at first.
+    #[test]
+    #[cfg_attr(
+        not(all(target_arch = "aarch64", target_os = "macos")),
+        ignore = "the hashes are aarch64 macOS floats"
+    )]
+    fn a_strike_on_a_ringing_note_under_c5_is_what_it_was() {
+        let got = BASES.map(|(_, base)| {
+            let mut h = 0xcbf2_9ce4_8422_2325_u64;
+            for key in [36_u8, 43, 48, 55, 60, 64, 67, 71] {
+                for (v1, v2) in TOUCHES {
+                    for gap in [0.03_f32, 0.4] {
+                        let r = Restrike::new(RATE, &base, &shipped(), key, v1, v2, gap);
+                        for b in r.both.iter().flat_map(|x| x.to_bits().to_le_bytes()) {
+                            h = (h ^ u64::from(b)).wrapping_mul(0x0000_0100_0000_01b3);
+                        }
+                    }
+                }
+            }
+            h
+        });
+        assert_eq!(got, [1_701_770_743_437_793_071, 3_934_390_679_116_461_933], "a strike on a ringing note under C5 moved");
+    }
+
+    /// **A strike under the last one's hammer does not step either**: a
+    /// damped soft note, a hard strike on it, and 27 frames later, that
+    /// hammer still on the reed, a harder one. The third starts where the
+    /// sound was, to 0.06 of the peak round it at the most, a D#5 on Reed
+    /// Amp. No hand plays that; a doubled note does. Seen to fail with the
+    /// third judged by its gain alone, which let go of a ringing note only
+    /// partly handed over: 0.15, a C6 on Reed 200. The voice before
+    /// [`Landing`] reads 0.12.
+    #[test]
+    fn a_strike_under_a_landing_hammer_does_not_step() {
+        let (mut worst, mut bad) = ((0.0_f32, String::new()), Vec::new());
+        for (name, base) in BASES {
+            for (touches, from) in [([27_u8, 85, 120], 72_u8), ([3, 72, 119], 75)] {
+                for key in from..=96 {
+                    let take = |third: bool| {
+                        let mut v = WurliVoice::new(RATE);
+                        v.strike_knobs(key, vel(touches[0]), &shipped(), &base);
+                        let mut out = frames(&mut v, 11_000, BLOCK);
+                        v.damp();
+                        out.extend(frames(&mut v, 4_000, BLOCK));
+                        v.strike_knobs(key, vel(touches[1]), &shipped(), &base);
+                        out.extend(frames(&mut v, 27, BLOCK));
+                        if third {
+                            v.strike_knobs(key, vel(touches[2]), &shipped(), &base);
+                        }
+                        out.extend(frames(&mut v, 192, BLOCK));
+                        out
+                    };
+                    let (with, without) = (take(true), take(false));
+                    let t = 15_027;
+                    let step = (with[t] - without[t]).abs() / Restrike::top(&without[t - 192..t + 192]);
+                    let what = format!("{name} {key}, {touches:?}: {step:.3}");
+                    if step > worst.0 {
+                        worst = (step, what.clone());
+                    }
+                    if step > 0.07 {
+                        bad.push(what);
+                    }
+                }
+            }
+        }
+        println!("  {}", worst.1);
+        assert!(bad.is_empty(), "{} strikes step:\n{}", bad.len(), bad[..bad.len().min(12)].join("\n"));
     }
 
     /// **The host's block is not in it**: a soft note, a hard strike on it, a

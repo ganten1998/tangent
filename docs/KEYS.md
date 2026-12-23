@@ -178,9 +178,13 @@ first frame, and for as long as the hammer is on the reed the ringing motion
 runs beside it on its own, at the gain it was heard at, and is taken over by
 the share of its pulse the hammer has given. Nothing steps when it lands and
 nothing is left when it leaves. The bar's own modes come in the same way. It
-runs only where the gain has to fall; one that rises is what it was, and so is
-every strike from silence, to the bit. It costs one more read of the plate
-for the half to one and a half milliseconds of the contact.
+runs only where the gain has to fall, and under C5 only where it falls by 3 dB
+or more (`LANDING_FALL_DB`): smaller falls down there were no spike, and
+mending them took up to 1.1 dB from strikes that were right. All the rest is
+what it was, to the bit: every strike from silence, every gain that rises,
+and, with the knobs as they ship, a key from C2 to B4 struck again while it is
+held (but for 3 of 4,800 random ones, very soft on soft). It costs one more
+read of the plate for the half to one and a half milliseconds of the contact.
 
 ## Why a model and not a recording
 
