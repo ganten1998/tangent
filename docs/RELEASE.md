@@ -234,9 +234,8 @@ Notes on the set:
   prerelease its own way (`5.0.0-rc.1` is `5.0.0.r1`, one shared `sed` in all
   three scripts), so a prerelease's FreeBSD files do not match the
   `*-<version>-*` glob and are found by their own name; and the bundles need
-  `pkg fetch`, which needs root — run `release.sh` as root or with `doas`, or
-  the run finishes with the missing bundles on the record as problems. The
-  `.pkg` installs the licence texts under `share/licenses/tangent/`.
+  the network for `pkg fetch`, though no root: the script gives `pkg` a
+  catalogue and a cache of its own. The `.pkg` installs the licence texts under `share/licenses/tangent/`.
 
 Every archive contains `README.txt` (generated from `docs/ARTIFACT-README.md`),
 `LICENSE`, `THIRD-PARTY-LICENSES`, `OFL.txt` and the `font-licenses/` folder.
@@ -359,8 +358,7 @@ least once. Do not publish a run that ends `FINISHED WITH PROBLEMS`.
 5. **Build**: `scripts/release.sh` on the Mac builds macOS (app, zip, dmg
    and the signed, notarized pkg), Windows (zip and signed setup.exe) and
    both Linux tarballs in one pass, and writes the checksums. On the
-   FreeBSD box, `scripts/release.sh` (as
-   root or with `doas`, for the bundles) builds and checks the FreeBSD set;
+   FreeBSD box, `scripts/release.sh` builds and checks the FreeBSD set;
    copy its three files into the Mac's `dist/` before `--sums-only`.
 6. **Smoke-test.** `open dist/Tangent.app`. For Linux,
    `scripts/ship-linux.sh <ssh-host> [x86_64|aarch64]` installs the tarball

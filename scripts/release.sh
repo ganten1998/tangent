@@ -16,9 +16,9 @@
 #   macOS host -> scripts/build-macos.sh + scripts/build-installer.sh macos
 #                 + scripts/build-cross.sh (Linux tarballs, Windows zip + setup.exe)
 #   Linux host -> scripts/build-linux-native.sh
-#   FreeBSD host -> scripts/build-freebsd.sh (the .pkg always; the two offline
-#                 bundles only as root or with doas/sudo, which the check
-#                 below turns into a problem on the record when they are missing)
+#   FreeBSD host -> scripts/build-freebsd.sh (the .pkg and the two offline
+#                 bundles, with no root; the check below puts a missing bundle
+#                 on the record as a problem)
 #
 # Run it on each OS (and each Linux arch), copy the artifacts into one dist/,
 # then `scripts/release.sh --sums-only` there so SHA256SUMS covers everything.
@@ -257,9 +257,8 @@ if [ "$SUMS_ONLY" = 0 ]; then
       scripts/build-linux-native.sh
       ;;
     FreeBSD)
-      # The .pkg always. The two offline bundles need `pkg fetch`, which
-      # needs root: without it the script says so and exits 0, and the
-      # bundle check below is what puts that on the record as a problem.
+      # The .pkg and the two offline bundles. The bundles want the network,
+      # for `pkg fetch`, and no root.
       scripts/build-freebsd.sh
       ;;
     *)
@@ -298,7 +297,7 @@ fi
 if [ "$(uname -s)" = FreeBSD ] && [ "$SUMS_ONLY" = 0 ]; then
   for kind in desktop complete; do
     ls dist/tangent-"${PKG_VERSION}"-freebsd-*-"$kind".tar.gz >/dev/null 2>&1 \
-      || note "no $kind bundle for $PKG_VERSION (build-freebsd.sh needs root or doas to fetch it)"
+      || note "no $kind bundle for $PKG_VERSION (build-freebsd.sh fetches its packages: is there a network?)"
   done
 fi
 # **And the set the Mac builds, every piece of it.** Only files that exist

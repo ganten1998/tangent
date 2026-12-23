@@ -93,12 +93,11 @@ STAGE="$WORK/stage"
 PREFIXDIR="$STAGE/usr/local"
 META="$WORK/meta"
 DIST="$ROOT/dist"
-# **Removed with the same privilege the bundles were fetched with.** `pkg fetch`
-# needs root even with `-o`, so the previous run's fetch directories are owned by
-# root and a plain `rm -rf` fails on them — which made running this script twice
-# in a row an error rather than a rebuild. Only escalating when there is
-# something root-owned to remove keeps the ordinary --pkg-only path from ever
-# asking for a password.
+# **Removed with the privilege it was made with.** A run as root leaves fetch
+# directories owned by root, and a plain `rm -rf` fails on them, which made
+# running this script twice in a row an error rather than a rebuild. Only
+# escalating when there is something root-owned to remove keeps the ordinary
+# road from ever asking for a password.
 if [ -d "$WORK" ] && ! rm -rf "$WORK" 2>/dev/null; then
     if [ "$(id -u)" = 0 ]; then rm -rf "$WORK"
     elif command -v doas >/dev/null 2>&1; then doas rm -rf "$WORK"
@@ -106,8 +105,8 @@ if [ -d "$WORK" ] && ! rm -rf "$WORK" 2>/dev/null; then
     fi
     [ -d "$WORK" ] && {
         echo "could not remove $WORK" >&2
-        echo "It holds root-owned files from an earlier bundle build (pkg fetch" >&2
-        echo "needs root). Remove it as root and run this again:" >&2
+        echo "It holds root-owned files from an earlier bundle build made as" >&2
+        echo "root. Remove it as root and run this again:" >&2
         echo "    sudo rm -rf $WORK" >&2
         exit 1
     }
@@ -234,16 +233,14 @@ COMPLETE_DEPS="alsa-lib alsa-plugins lilv mesa-dri libglvnd libX11 libXcursor \
                libXi libXrandr libxkbcommon zenity xdg-utils desktop-file-utils \
                hicolor-icon-theme ffmpeg"
 
-# pkg fetch writes to the package cache and wants root for it, even with -o.
+# pkg fetch writes to the system's catalogue and cache and wants root for them,
+# even with -o. It wants none for a catalogue and a cache of its own, so it is
+# given both in the work folder: nothing on the machine is touched, no password
+# is asked for, and nothing owned by root is left behind.
 FETCH="pkg"
 if [ "$(id -u)" != 0 ]; then
-    if command -v doas >/dev/null 2>&1; then FETCH="doas pkg"
-    elif command -v sudo >/dev/null 2>&1; then FETCH="sudo pkg"
-    else
-        step "SKIPPING the bundles: fetching dependencies needs root"
-        echo "    Re-run as root, or with doas/sudo available, to build them."
-        exit 0
-    fi
+    mkdir -p "$WORK/pkgdb" "$WORK/pkgcache"
+    FETCH="pkg -o PKG_DBDIR=$WORK/pkgdb -o PKG_CACHEDIR=$WORK/pkgcache -o INSTALL_AS_USER=true"
 fi
 
 bundle() {
