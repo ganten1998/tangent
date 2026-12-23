@@ -6919,4 +6919,7 @@ mod tests {
     /// **Tangent Verb, whole**: the app, the host's roads and the engine
     /// together (`engine_bridge/tests/verb_whole.rs`).
     mod verb_whole;
+
+    /// An amp whose board was saved before the Verb was on it.
+    mod amp_board;
 }

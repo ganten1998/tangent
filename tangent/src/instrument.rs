@@ -6503,14 +6503,10 @@ pub(crate) struct Rack {
     /// **How far into circuit each bay's unit is**, 1 in and 0 bypassed, on
     /// its way from one to the other over [`SWITCH_FRAMES`] when its switch
     /// is thrown (`run_rack`). `None` until its first block: a unit that
-    /// arrives starts where its switch stands and fades from nothing. One
-    /// that takes the place of a unit out of circuit comes in from there
-    /// ([`Rack::swap`]).
+    /// arrives starts where its switch stands and fades from nothing.
     wet: [Option<f32>; INSERTS],
-    /// **A unit on its way out because another has come for its bay**
-    /// ([`Rack::let_go`]): how far into circuit it stood when it was last
-    /// looked at, and for how many frames it has stood there.
-    going: [Option<(f32, u32)>; INSERTS],
+    /// A bay whose tenant is being exchanged for another.
+    trades: [Trade; INSERTS],
 }
 
 /// **How long a unit takes to go into or out of circuit**, in frames: twenty
@@ -6530,11 +6526,72 @@ const SWITCH_FRAMES: f32 = 960.0;
 /// fading; a lane that is rendered ahead runs its rack a few blocks apart.
 const LET_GO_FRAMES: u32 = 1_024;
 
+/// **One unit for another in a bay that is heard, without a click.**
+///
+/// The one that goes is crossed over to what arrives at the bay, then the
+/// other takes its place and is crossed over to. Between the two the bay is a
+/// wire. The one that comes is fed first, as when its switch is thrown
+/// ([`SWITCH_FRAMES`]), and is not heard before it can have answered: a tape
+/// says nothing for the 30 ms between its heads, and the bay goes on being a
+/// wire for that long, so the sound does not stop.
+///
+/// What an amp's presets need: two of them have different pedals in one place.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Trade {
+    /// Nobody else is here or expected.
+    Held,
+    /// Another has come. It set out from `from` of the way in and has been
+    /// going for `gone` frames of its rack's; `at` is what that was when the
+    /// callback last asked, and `stood` for how many of the callback's frames
+    /// it has not moved, which is a rack that nothing runs.
+    Leaving { from: f32, gone: u32, at: u32, stood: u32 },
+    /// It has been here for `age` frames and answers `late`.
+    Coming { age: u32, late: u32 },
+}
+
+/// Half of [`SWITCH_FRAMES`]: what one of its two halves takes.
+const TRADE_FRAMES: f32 = SWITCH_FRAMES / 2.0;
+
+impl Trade {
+    /// How far in the unit is, `f` frames from now, 0 to 1.
+    fn heard(self, f: usize) -> f32 {
+        match self {
+            Trade::Held => 1.0,
+            Trade::Leaving { from, gone, .. } => (from - (gone as f32 + f as f32) / TRADE_FRAMES).max(0.0),
+            Trade::Coming { age, late } => {
+                ((age as f32 + f as f32 - late as f32) / TRADE_FRAMES - 1.0).clamp(0.0, 1.0)
+            }
+        }
+    }
+
+    /// How much it is fed and how much of it is heard, `f` frames from now.
+    fn gains(self, f: usize) -> (f32, f32) {
+        let fed = match self {
+            Trade::Coming { age, .. } => ((age as f32 + f as f32) / TRADE_FRAMES).min(1.0),
+            _ => 1.0,
+        };
+        (ease(fed), ease(self.heard(f)))
+    }
+
+    fn after(self, frames: usize) -> Self {
+        let on = |v: u32| v.saturating_add(frames as u32);
+        match self {
+            Trade::Leaving { from, gone, at, stood } => Trade::Leaving { from, gone: on(gone), at, stood },
+            Trade::Coming { .. } if self.heard(frames) >= 1.0 => Trade::Held,
+            Trade::Coming { age, late } => Trade::Coming { age: on(age), late },
+            Trade::Held => Trade::Held,
+        }
+    }
+}
+
+/// A crossing eased at both ends, so that it has no corner of its own.
+fn ease(t: f32) -> f32 {
+    t * t * (3.0 - 2.0 * t)
+}
+
 /// How much of its input a unit is fed, and how much of what it answers is
 /// heard, `wet` of the way into circuit ([`SWITCH_FRAMES`]).
 fn switch_gains(wet: f32) -> (f32, f32) {
-    // Eased at both ends, so the crossing has no corner of its own.
-    let ease = |t: f32| t * t * (3.0 - 2.0 * t);
     (ease((wet * 2.0).min(1.0)), ease((wet * 2.0 - 1.0).max(0.0)))
 }
 
@@ -6585,9 +6642,10 @@ impl Rack {
     ///
     /// **And a unit that is being heard is let go of first**
     /// ([`Rack::let_go`]), `frames` of the callback at a time.
-    fn swap(&mut self, frames: usize) -> usize {
+    fn swap(&mut self, frames: usize, shared: &Shared, seat: Option<usize>) -> usize {
         let mut swapped = 0;
-        for i in 0..INSERTS {
+        let mut i = 0;
+        while i < INSERTS {
             // **Room to give the old one back, checked BEFORE taking the new
             // one.** This was `while let Ok(next) = incoming.pop()` followed by
             // `let _ = retiring.push(old)`, and `let _` on an rtrb push is a
@@ -6604,49 +6662,78 @@ impl Rack {
             // `swap_plugins`, which tests `retiring.slots() == 0` first and
             // leaves the arrival in its ring for the next block. This is that,
             // and the two protocols are now the same protocol.
-            if self.retiring[i].slots() == 0 {
-                continue;
-            }
-            if self.incoming[i].slots() == 0 || !self.let_go(i, frames) {
+            if self.retiring[i].slots() == 0 || self.incoming[i].slots() == 0 || !self.let_go(i, frames) {
+                i += 1;
                 continue;
             }
             let Ok(next) = self.incoming[i].pop() else {
+                i += 1;
                 continue;
             };
             let old = std::mem::replace(&mut self.slots[i], next);
-            // **In the place of a unit out of circuit, from out of circuit.**
-            // An amp's preset puts another pedal in a bay and switches the bay
-            // in; begun at full, the new one cut into the middle of a wave.
-            self.wet[i] = self.wet[i].filter(|wet| *wet == 0.0 && old.0.is_some());
-            self.going[i] = None;
+            // Heard from the first frame where nobody was: a render begins
+            // with it. One that came in for another and is itself exchanged
+            // before it ran leaves its place in the trade to the next.
+            let coming = matches!(self.trades[i], Trade::Coming { .. });
+            let ran = old.0.is_some() && (self.wet[i].is_some() || coming);
+            self.wet[i] = None;
+            // **What the bay delays by changes here, with its tenant**: told
+            // by the host when it sent this one, the lane would wait for a
+            // delay that the one still on its way out does not have, and told
+            // after the block, for one that has gone. A hosted plugin's is the
+            // host's to say (`Engine::load_seat`).
+            let late = match self.slots[i].0.as_ref().map(|h| &h.backend) {
+                Some(Backend::Builtin(u)) => Some(u.latency()),
+                Some(_) => None,
+                None => Some(0),
+            };
+            if let (Some(seat), Some(late)) = (seat, late) {
+                Rack::set_latency(shared, seat, i, late);
+            }
+            let ours = matches!(&self.slots[i].0, Some(h) if !h.voice && matches!(h.backend, Backend::Builtin(_)));
+            self.trades[i] = match late {
+                Some(late) if ran && ours => Trade::Coming { age: 0, late },
+                _ => Trade::Held,
+            };
             // Cannot fail: the room was checked one line above and this is the
             // only producer. Still not `unwrap` — a panic here is a panic on
             // the audio thread.
             let _ = self.retiring[i].push(old);
             swapped += 1;
+            // The same bay again: where two were sent before the first of
+            // them ran, nobody has heard that one and the second is here now.
         }
         swapped
     }
 
-    /// **Whether bay `i`'s tenant can be taken away now.** At once where
-    /// nobody hears it, and where it is not ours to cross; one of our own that
-    /// is in circuit goes out of it first, over [`SWITCH_FRAMES`] as its switch
-    /// would take it out, and the next one waits those few milliseconds in the
-    /// ring. Taken away in the middle of a wave it was a click, which is how
-    /// stepping down the amp's presets sounded wherever two of them have
-    /// different pedals in one place.
+    /// **Whether bay `i`'s tenant can be taken away now** ([`Trade`]). At once
+    /// where nobody hears it, and where either of the two is a hosted plugin,
+    /// whose delay the callback is not told; one of our own that is heard goes
+    /// out of the sound first, and the next one waits those few milliseconds in
+    /// the ring.
     fn let_go(&mut self, i: usize, frames: usize) -> bool {
-        let ours = |h: &Hosted| !h.voice && matches!(&h.backend, Backend::Builtin(u) if u.crosses());
-        let own = self.slots[i].0.as_ref().is_some_and(|h| ours(h));
-        let Some(wet) = self.wet[i].filter(|wet| own && *wet > 0.0) else {
+        let tenant = match &self.slots[i].0 {
+            Some(h) if !h.voice => match &h.backend {
+                Backend::Builtin(u) => Some(u),
+                _ => None,
+            },
+            _ => None,
+        };
+        // One that keeps its delay out of circuit is heard there: it is late.
+        let heard = |u: &crate::builtin_fx::BuiltinUnit| u.keeps_its_delay_when_bypassed() || self.wet[i] != Some(0.0);
+        let hosted = |next: &PluginBox| matches!(&next.0, Some(h) if !matches!(h.backend, Backend::Builtin(_)));
+        if self.wet[i].is_none() || !tenant.is_some_and(heard) || self.incoming[i].peek().is_ok_and(hosted) {
             return true;
+        }
+        let trade = &mut self.trades[i];
+        *trade = match *trade {
+            Trade::Leaving { from, gone, at, stood } if gone == at => {
+                Trade::Leaving { from, gone, at, stood: stood.saturating_add(frames as u32) }
+            }
+            Trade::Leaving { from, gone, .. } => Trade::Leaving { from, gone, at: gone, stood: 0 },
+            stays => Trade::Leaving { from: stays.heard(0), gone: 0, at: 0, stood: 0 },
         };
-        let stood = match self.going[i] {
-            Some((at, stood)) if at == wet => stood.saturating_add(frames as u32),
-            _ => 0,
-        };
-        self.going[i] = Some((wet, stood));
-        stood >= LET_GO_FRAMES
+        trade.heard(0) == 0.0 || matches!(trade, Trade::Leaving { stood, .. } if *stood >= LET_GO_FRAMES)
     }
 
     /// Whether anything is loaded. The whole point of asking is to leave the
@@ -13154,11 +13241,9 @@ fn run_rack(
         // own arm below, and of those the amp is crossed over too, to that
         // line (`BuiltinUnit::crosses`); a hosted plugin's block is not run
         // past the moment it was switched out.
-        //
-        // One that another has come for goes out the same way
-        // (`Rack::let_go`).
-        let to = if rack.going[bay].is_some()
-            || shared.seat_cell(SeatKind::Bypass, seat * INSERTS + bay).is_some_and(|c| c.load(Ordering::Relaxed) != 0)
+        let to = if shared
+            .seat_cell(SeatKind::Bypass, seat * INSERTS + bay)
+            .is_some_and(|c| c.load(Ordering::Relaxed) != 0)
         {
             0.0
         } else {
@@ -13171,6 +13256,10 @@ fn run_rack(
             if to > from { (from + gone).min(to) } else { (from - gone).max(to) }
         };
         rack.wet[bay] = Some(wet_at(frames));
+        // **And nor does another unit in its place** ([`Trade`]).
+        let trade = rack.trades[bay];
+        rack.trades[bay] = trade.after(frames);
+        let held = trade == Trade::Held;
         if to == 0.0 && from == 0.0 {
             // **A bypassed bay that keeps its delay keeps it here**
             // (`BuiltinUnit::keeps_its_delay_when_bypassed`): the dry signal,
@@ -13195,7 +13284,13 @@ fn run_rack(
                     Rack::set_latency(shared, seat, bay, u.latency());
                     for (dst, src) in planar.iter_mut().zip(out.iter()).take(TAP_CHANNELS) {
                         let n = frames.min(dst.len()).min(src.len());
-                        dst[..n].copy_from_slice(&src[..n]);
+                        if held {
+                            dst[..n].copy_from_slice(&src[..n]);
+                        } else {
+                            for (f, (d, s)) in dst[..n].iter_mut().zip(&src[..n]).enumerate() {
+                                *d += trade.gains(f + 1).1 * (s - *d);
+                            }
+                        }
                     }
                 }
             }
@@ -13328,12 +13423,12 @@ fn run_rack(
             // block (`MAX_TURN`): kept a block long, the end of a longer one
             // was fed at full and crossed from nothing.
             let mut arrived = [[0.0f32; MAX_TURN]; TAP_CHANNELS];
-            let moving = from != to;
+            let moving = from != to || !held;
             if moving {
                 // As late as the unit's bypass will play it, for one that
                 // keeps a delay.
                 let late = match &mut p.backend {
-                    Backend::Builtin(u) => u.dry_side(planar, frames, out),
+                    Backend::Builtin(u) if from != to => u.dry_side(planar, frames, out),
                     _ => false,
                 };
                 for (c, (keep, ch)) in arrived.iter_mut().zip(planar.iter_mut()).enumerate() {
@@ -13342,7 +13437,7 @@ fn run_rack(
                         *k = *x;
                     }
                     for (f, x) in ch[..frames].iter_mut().enumerate() {
-                        *x *= switch_gains(wet_at(f + 1)).0;
+                        *x *= switch_gains(wet_at(f + 1)).0 * trade.gains(f + 1).0;
                     }
                 }
             }
@@ -13476,12 +13571,13 @@ fn run_rack(
             let Some(dst) = planar.get_mut(c) else {
                 continue;
             };
-            if from == to {
+            if from == to && held {
                 dst[..frames].copy_from_slice(&src[..frames]);
             } else {
-                // Its switch was just thrown: `dst` holds what arrived.
+                // Its switch was just thrown, or it has just come or is just
+                // going: `dst` holds what arrived.
                 for (f, (d, s)) in dst[..frames].iter_mut().zip(&src[..frames]).enumerate() {
-                    *d += switch_gains(wet_at(f + 1)).1 * (s - *d);
+                    *d += switch_gains(wet_at(f + 1)).1 * trade.gains(f + 1).1 * (s - *d);
                 }
             }
         }
@@ -15349,8 +15445,8 @@ impl Renderer {
         let leased = &self.spine.ext.leased;
         // The bank holds no lane's rack (those seats are `None`), so it is
         // walked whole; each lane then swaps its own nine, unless held.
-        for rack in self.racks.iter_mut().flatten() {
-            swapped += rack.swap(frames);
+        for (seat, rack) in self.racks.iter_mut().enumerate() {
+            swapped += rack.as_mut().map_or(0, |rack| rack.swap(frames, &self.shared, Some(seat)));
         }
         for (ch, lane) in self.spine.lanes.iter_mut().enumerate() {
             let Some(lane) = lane.as_deref_mut() else {
@@ -15361,8 +15457,8 @@ impl Renderer {
             }
             let b = lane.body_mut();
             let mut arrived = 0;
-            for rack in b.chains.iter_mut().chain(b.board.iter_mut()) {
-                arrived += rack.swap(frames);
+            for (n, rack) in b.chains.iter_mut().chain(b.board.iter_mut()).enumerate() {
+                arrived += rack.swap(frames, &self.shared, Some(lane_seat(ch, n)));
             }
             if arrived > 0 {
                 b.state_again();
@@ -15371,8 +15467,8 @@ impl Renderer {
             // **And the pad racks it has been given past the frozen map**
             // (`PadRack`, W7-slot-gaps): its own, in its bank.
             if let Some(bank) = b.pads.as_deref_mut() {
-                for pad in bank.racks.iter_mut().flatten() {
-                    swapped += pad.rack.swap(frames);
+                for (n, pad) in bank.racks.iter_mut().enumerate() {
+                    swapped += pad.as_mut().map_or(0, |pad| pad.rack.swap(frames, &self.shared, pad_seat(ch, n)));
                 }
             }
         }
@@ -28677,7 +28773,7 @@ fn new_rack() -> (Rack, [Handoff; INSERTS]) {
         retiring: std::array::from_fn(|_| ret.next().expect("one per insert")),
         told: (u64::MAX, 0),
         wet: [None; INSERTS],
-        going: [None; INSERTS],
+        trades: [Trade::Held; INSERTS],
     };
     (rack, std::array::from_fn(|_| ends.next().expect("one per insert")))
 }
@@ -30404,7 +30500,7 @@ impl Engine {
                 retiring: std::array::from_fn(|_| ret.next().expect("one per insert")),
                 told: (u64::MAX, 0),
                 wet: [None; INSERTS],
-                going: [None; INSERTS],
+                trades: [Trade::Held; INSERTS],
             }
         }).collect();
         let mut rack_ends = rack_ends.into_iter();
@@ -31293,6 +31389,7 @@ impl Engine {
             // instance. A new tenant's ports are not the old one's, so the
             // whole record goes rather than just the identity: values left
             // standing would be pushed into the next plugin's window.
+            let ours = self.host_bay(seat, bay).is_some_and(|b| b.builtin.is_some());
             self.close_seat_editor(seat, bay);
             if let Some(b) = self.host_bay_mut(seat, bay) {
                 b.editor_handle = None;
@@ -31306,8 +31403,11 @@ impl Engine {
             }
             // An emptied bay delays nothing. Left standing, its old figure
             // would hold every other lane late forever, waiting on a plugin
-            // that is no longer there.
-            Rack::set_latency(&self.shared, seat, bay, 0);
+            // that is no longer there. One of our own says so itself the
+            // moment it is taken away (`Rack::swap`), and until then it is.
+            if !ours {
+                Rack::set_latency(&self.shared, seat, bay, 0);
+            }
             // And its meter reads nothing: one stale fetch_max would flash
             // the next tenant's needle with the old compressor's work.
             if let Some(cell) = self.shared.seat_cell(SeatKind::Gr, seat * INSERTS + bay) {
@@ -31395,6 +31495,7 @@ impl Engine {
             u.set_clocks(self.shared.hw.clocks_arc());
         }
         self.close_seat_editor(seat, bay);
+        let was_ours = self.host_bay(seat, bay).is_some_and(|b| b.builtin.is_some());
         if let Some(b) = self.host_bay_mut(seat, bay) {
             b.editor_handle = None;
             #[cfg(any(target_os = "linux", target_os = "freebsd"))]
@@ -31432,7 +31533,11 @@ impl Engine {
                 display_name
             ));
         }
-        Rack::set_latency(&self.shared, seat, bay, latency_now);
+        // One of our own in the place of another says it itself, when the two
+        // change places (`Rack::swap`).
+        if !(was_ours && builtin.is_some()) {
+            Rack::set_latency(&self.shared, seat, bay, latency_now);
+        }
         if let Some(b) = self.host_bay_mut(seat, bay) {
             b.editor_handle = editor_handle;
             #[cfg(any(target_os = "linux", target_os = "freebsd"))]
@@ -38290,7 +38395,7 @@ mod tests {
             retiring: std::array::from_fn(|_| ret.next().expect("one per insert")),
             told: (u64::MAX, 0),
             wet: [None; INSERTS],
-            going: [None; INSERTS],
+            trades: [Trade::Held; INSERTS],
         }
     }
 
@@ -38324,7 +38429,7 @@ mod tests {
                 retiring: std::array::from_fn(|_| ret.next().expect("one per insert")),
                 told: (u64::MAX, 0),
                 wet: [None; INSERTS],
-                going: [None; INSERTS],
+                trades: [Trade::Held; INSERTS],
             }
         }).collect();
         let (racks, spine) = spine_from_bank(racks, LEGACY_GEN);
@@ -39184,7 +39289,7 @@ mod tests {
             retiring: std::array::from_fn(|_| ret.next().expect("one per insert")),
             told: (u64::MAX, 0),
             wet: [None; INSERTS],
-            going: [None; INSERTS],
+            trades: [Trade::Held; INSERTS],
         };
 
         // Bay 0's retiring ring is full — the UI thread timed out and never
@@ -39200,7 +39305,7 @@ mod tests {
             "the arrival never reached the ring"
         );
 
-        rack.swap(64);
+        rack.swap(64, &Shared::new(), None);
 
         assert_eq!(
             rack.incoming[0].slots(),
@@ -39213,7 +39318,7 @@ mod tests {
         from_audio[0]
             .pop()
             .expect("the retired one was there to collect");
-        rack.swap(64);
+        rack.swap(64, &Shared::new(), None);
         assert_eq!(
             rack.incoming[0].slots(),
             0,
@@ -39249,7 +39354,7 @@ mod tests {
             retiring: std::array::from_fn(|_| ret.next().expect("one per insert")),
             told: (u64::MAX, 0),
             wet: [None; INSERTS],
-            going: [None; INSERTS],
+            trades: [Trade::Held; INSERTS],
         };
         rack.retiring[0]
             .push(PluginBox(None))
@@ -39258,7 +39363,7 @@ mod tests {
             t.push(PluginBox(None)).expect("room for one");
         }
 
-        rack.swap(64);
+        rack.swap(64, &Shared::new(), None);
 
         assert_eq!(rack.incoming[0].slots(), 1, "bay 0 should still be waiting");
         for i in 1..INSERTS {
@@ -43075,7 +43180,10 @@ mod tests {
     /// Measured: six times at the most. Seen to fail with the pedals' knobs
     /// and the switches stepping, as they did (86 times, loading Ticket Gate),
     /// and with a unit crossed to without being fed first (42 times: Parking
-    /// Level Two's echo playing back where it began to record). MEASURED-TICK
+    /// Level Two's echo playing back where it began to record). With all forty:
+    /// 5.4 at the most, onto Parking Level Two. Seen to fail with a unit put
+    /// in another's place at full (208 times,
+    /// loading Houseboat Lounge, whose tape says nothing for its first 30 ms).
     #[test]
     fn going_down_the_amps_presets_under_a_held_chord_does_not_tick() {
         const HOLD: usize = 24_000;
@@ -43123,9 +43231,10 @@ mod tests {
     /// echo's own hiss. Its pedals stood switched out in between, and an echo
     /// that is not run keeps what is on its tape.
     ///
-    /// MEASURED-BACK Seen to fail with the unit
-    /// left as its switch found it: Outer Loop came back at -22 dBFS with
-    /// nothing playing.
+    /// Measured: Boiler House at -101 dBFS and Outer Loop at -102, which is
+    /// the echo's hiss; the four whose space is a reverb at nothing at all.
+    /// Seen to fail with the unit left as its switch found it: Outer Loop came
+    /// back at -22 dBFS with nothing playing.
     #[test]
     fn an_amps_preset_comes_back_without_the_last_chord_played_on_it() {
         const RATE: usize = 48_000;
@@ -61911,7 +62020,7 @@ mod sampler_road {
             retiring: std::array::from_fn(|_| ret.next().expect("one per insert")),
             told: (u64::MAX, 0),
             wet: [None; INSERTS],
-            going: [None; INSERTS],
+            trades: [Trade::Held; INSERTS],
         }
     }
 
