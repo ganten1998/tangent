@@ -71,6 +71,25 @@ fn an_effect_leaves_a_new_track_to_choose_its_input() {
     }
 }
 
+/// **What was dialled before the input was chosen is still dialled after.**
+/// An effect no longer binds the track, so the amp, then its reverb send,
+/// then IN 1 is an ordinary order, and the binding laid the send back to
+/// nothing. A track nobody has touched starts dry all the same, a bound one
+/// and one made by its binding. Fails with `bare` left out of the binding.
+#[test]
+fn a_send_turned_up_before_the_input_is_chosen_stays_up() {
+    let mut app = a_bare_track();
+    let at = bay(&app, BARE, 0);
+    pick(&mut app, at, AMP_PATH);
+    let strip = recorder::StripRef::Row(BARE);
+    assert_eq!(app.strip_send(strip), 0.0, "a new track starts dry");
+    app.settings.set_strip_send(strip, 0.4);
+    assert!(app.set_channel_input_spec(BARE, "0"));
+    assert!((app.strip_send(strip) - 0.4).abs() < 1.0e-6, "choosing the input took the reverb off the amp");
+    assert!(app.set_channel_input_spec(BARE + 1, "0"));
+    assert_eq!(app.strip_send(recorder::StripRef::Row(BARE + 1)), 0.0, "a track made by its input starts dry");
+}
+
 /// **An instrument never takes the input a track has**, and nor does an
 /// effect.
 #[test]

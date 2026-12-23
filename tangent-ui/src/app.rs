@@ -12431,6 +12431,9 @@ impl TangentApp {
             Some(recorder::ChannelKind::Audio)
         };
         let was = self.channel_kind(ch);
+        // A track that stands without an input already had its send set to
+        // rest when it was added, and what it says now is somebody's hand.
+        let bare = self.row(ch).is_some_and(|r| r.added);
         // **A track that loses its input KEEPS EXISTING.** The input is the
         // kind, so clearing it clears the kind - and a channel whose only
         // claim to being on the desk WAS that kind then vanished the moment
@@ -12445,10 +12448,13 @@ impl TangentApp {
             }
             row.kind = kind.map(recorder::ChannelKind::row_kind);
         }
-        if was.is_none() && kind.is_some() {
+        if was.is_none() && kind.is_some() && !bare {
             // **A fresh binding's send rests at ZERO** — the owner's ruling:
             // only the shipped piano track arrives wired to the reverb; every
-            // track anybody adds starts dry until they turn it up.
+            // track anybody adds starts dry until they turn it up. Turned up
+            // before the input is chosen, which is the order an amp invites
+            // (`app_seat_rule.rs`), it is up: the bare track it stands on
+            // was born dry (`add_bare_track`).
             self.settings.set_strip_send(recorder::StripRef::Row(ch), 0.0);
             // **No arm.** A fresh binding used to arm itself — first
             // additively (the phantom multi-record), then exclusively
