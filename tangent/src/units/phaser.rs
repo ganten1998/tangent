@@ -849,25 +849,26 @@ mod tests {
         }
     }
 
-    /// **The loop never runs away, and then there is nothing.** Six seconds of
-    /// noise at full scale with the feedback at its top, at the slowest sweep,
-    /// a middling one and the fastest; and within half a second of its end
-    /// what leaves is exactly zero and the unit is asleep, which is what an
-    /// export waits for.
+    /// **The loop never runs away, and then there is nothing.** Noise at full
+    /// scale with the feedback at its top, at the slowest sweep, a middling
+    /// one and the fastest, going all the way up and hardly anywhere; and
+    /// within a second of its end what leaves is exactly zero and the unit is
+    /// asleep, which is what an export waits for. The longest is eight stages
+    /// at the bottom of a slow sweep: 80 dB down in 0.39 s, nothing in 0.86.
     ///
     /// Undone (a loop of 1.0), it is not quiet by the end; undone (`end` never
     /// lets it sleep), what is left goes on under the last bit.
     #[test]
     fn the_loop_never_runs_away_and_dies_to_nothing() {
-        for rate in [0.0, 0.6, 1.0] {
+        for (rate, depth) in [(0.0, 1.0), (0.6, 1.0), (1.0, 1.0), (0.0, 0.0), (1.0, 0.0)] {
             for k in 0..TAPS {
-                let dials = PhaserParams { rate, stages: k as f32 / 3.0, ..ALL_UP };
-                let mut x = noise(48_000 * 3, 1.0);
-                x.extend(vec![0.0; 48_000]);
+                let dials = PhaserParams { rate, depth, stages: k as f32 / 3.0, ..ALL_UP };
+                let mut x = noise(96_000, 1.0);
+                x.extend(vec![0.0; 60_000]);
                 let mut unit = Phaser::new(SR);
                 for side in through(&mut unit, &x, 512, |_| dials) {
                     assert!(peak(&side) < 5.0, "{dials:?} reached {}", peak(&side));
-                    assert_eq!(peak(&side[48_000 * 3 + 24_000..]), 0.0, "{dials:?} is not done");
+                    assert_eq!(peak(&side[96_000 + 48_000..]), 0.0, "{dials:?} is not done");
                 }
                 assert!(unit.state == State::Asleep);
             }
