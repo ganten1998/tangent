@@ -253,6 +253,10 @@ fn apart(got: &[Vec<f32>], want: &[Vec<f32>]) -> f64 {
 /// from the moment it was loaded or emptied. Two passes by hand differ by as
 /// much. Units that turn by themselves are not among these, nor instruments that
 /// never play a note the same way twice.
+///
+/// Seeds 16 and 20 are over the bound and are no fault: an EQ or an amp behind
+/// the convolver makes its rounding louder, to 2e-4 of a quiet stem. At their
+/// varispeed two passes by hand that begin a block apart differ by half.
 #[test]
 fn any_desk_exports_a_part_in_realtime_the_same_frozen_and_by_hand() {
     for seed in seeds(REALTIME) {
