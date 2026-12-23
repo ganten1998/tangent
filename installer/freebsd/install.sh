@@ -115,6 +115,33 @@ find_app_pkg() {
     return 1
 }
 
+# ── The FreeBSD release the packages were built for ─────────────────────────
+#
+# The newest one named by any package beside this script, as pkg's own number
+# (1501000 is 15.1). Within one major version pkg takes a package from a newer
+# release after a question per package, and what it installs may then not start:
+# FFmpeg from the 15.1 set asks libc for symbols 15.0 does not have. So this is
+# looked at before root is asked for and before the installed Tangent goes out.
+# Releases are compared, not patch levels. IGNORE_OSVERSION, set for root, is
+# pkg's own way past the same check.
+release_name() { printf '%s.%s' "$(($1 / 100000))" "$(($1 / 1000 % 100))"; }
+check_release() {
+    [ -z "${IGNORE_OSVERSION:-}" ] || return 0
+    need="$(for f in "$SELF_DIR"/*.pkg; do
+                pkg query -F "$f" '%At %Av' 2>/dev/null
+            done | awk '$1 == "FreeBSD_version" && $2 + 0 > m { m = $2 + 0 }
+                        END { print m + 0 }')"
+    have="$(uname -U)"
+    [ "$((need / 1000))" -gt "$((have / 1000))" ] || return 0
+    cat >&2 <<EOF
+These packages are built for FreeBSD $(release_name "$need"), and this machine runs $(release_name "$have").
+Some of them would not start here, so nothing was installed or removed.
+
+Update FreeBSD to $(release_name "$need") first, then run this again.
+EOF
+    exit 1
+}
+
 # ── Root ─────────────────────────────────────────────────────────────────────
 #
 # Asked for rather than assumed, and re-executed rather than sprinkling sudo
@@ -354,6 +381,7 @@ install)
         echo "pkg is not installed. That is unusual on FreeBSD; run 'pkg bootstrap'." >&2
         exit 1
     }
+    check_release
     ensure_root "$@"
 
     step "Installing $NAME and everything it needs"

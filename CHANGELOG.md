@@ -789,6 +789,10 @@ So copy the whole project folder first and open the copy there. In 5.3.0:
   into it from a folder. And installing over a Tangent that was open stopped
   halfway over a file it could not replace: now it says that Tangent is open
   before it changes anything, and goes on when you have closed it.
+- **The FreeBSD bundles say which FreeBSD they need before they change
+  anything.** Their packages are now built for 15.1, and on 15.0 the FFmpeg
+  among them does not start. The installer took the old Tangent out first and
+  met that afterwards; now it stops at the start and names both versions.
 
 ### Changed
 

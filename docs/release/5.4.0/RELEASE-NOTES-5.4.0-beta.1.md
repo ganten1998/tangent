@@ -152,7 +152,7 @@ your home folder: its `audio dropouts:` lines say what was late.
 | macOS 11+ (Apple Silicon and Intel) | `Tangent-5.4.0-beta.1-macos.pkg` (installer), `Tangent-5.4.0-beta.1-macos-universal.dmg` / `.zip` |
 | Windows 10+ (x64) | `Tangent-5.4.0-beta.1-windows-setup.exe` (installer), `tangent-5.4.0-beta.1-windows-x86_64.zip` (portable) |
 | Linux x86_64 / aarch64 (glibc 2.30+) | `tangent-5.4.0-beta.1-linux-x86_64.tar.gz`, `tangent-5.4.0-beta.1-linux-aarch64.tar.gz` |
-| FreeBSD 15 amd64 | `tangent-5.4.0.b1-freebsd-FreeBSD-15-amd64.pkg` (the two offline bundles follow) |
+| FreeBSD 15 amd64 | `tangent-5.4.0.b1-freebsd-FreeBSD-15-amd64.pkg`, plus `-desktop.tar.gz` and `-complete.tar.gz` offline bundles |
 
 `SHA256SUMS-5.4.0-beta.1` covers every file in the table.
 
@@ -166,10 +166,13 @@ protected your PC" the first time: click **More info**, then **Run anyway**.
 prints your distribution's install command if a library is missing, and says
 how to let Tangent use several cores.
 
-**FreeBSD:** `pkg` spells this version 5.4.0.b1. Run
-`pkg install ./tangent-5.4.0.b1-freebsd-FreeBSD-15-amd64.pkg`; it fetches what
-it needs and goes over an older Tangent, and your settings stay. The bundles
-for a machine without a network will be added to this page.
+**FreeBSD:** `pkg` spells this version 5.4.0.b1. With a network, run
+`pkg install ./tangent-5.4.0.b1-freebsd-FreeBSD-15-amd64.pkg`. Without one,
+run `sh install.sh` from a bundle (`desktop` if the machine already runs a
+desktop, `complete` if it has only Xorg). Both go over an older Tangent, and
+your settings stay. The bundles need FreeBSD 15.1. The packages Tangent
+depends on are now built for it, and the FFmpeg among them does not start on
+15.0, so on 15.0 update FreeBSD first.
 
 **Licences:** Tangent is MIT. The Windows and Linux downloads carry a GPL
 build of ffmpeg 8.1.4 as `tangent-ffmpeg` (on Linux one we build from pinned

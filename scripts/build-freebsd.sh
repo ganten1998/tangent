@@ -269,6 +269,12 @@ bundle() {
     cp "$ROOT"/assets/font-licenses/*.txt "$dir/font-licenses/"
     mkdir -p "$dir/lame-licenses"
     cp "$ROOT"/assets/lame-licenses/*.txt "$dir/lame-licenses/"
+    # The release the archives were built for, which is the repository's and not
+    # always this machine's: 15.0 fetches packages built on 15.1.
+    osv="$(for f in "$dir"/*.pkg; do pkg query -F "$f" '%At %Av'; done |
+        awk '$1 == "FreeBSD_version" && $2 + 0 > m { m = $2 + 0 } END { print m + 0 }')"
+    [ "$osv" -gt 0 ] || die "no package in the $kind bundle names its FreeBSD version"
+    NEEDS="$((osv / 100000)).$((osv / 1000 % 100))"
     write_readme "$kind" > "$dir/README.txt"
 
     out="$DIST/tangent-$PKG_VERSION-freebsd-$ABI_TAG-$kind.tar.gz"
@@ -291,7 +297,8 @@ INSTALL
 
 That installs Tangent for everyone on the machine and asks for root when it
 needs it. Everything Tangent depends on is in this folder, so it works with no
-network connection.
+network connection. It needs FreeBSD $NEEDS or later, which is what these
+packages are built for, and says so before it changes anything.
 
 To install for just yourself, with no root at all:
 
