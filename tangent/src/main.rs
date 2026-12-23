@@ -103,6 +103,10 @@ mod loudness;
 /// Minimal build for it to sit between.
 #[cfg(feature = "recorder")]
 mod varispeed;
+/// Where a render ends: the one rule both export roads and a track's freeze
+/// ask. Inside `recorder` with the engine it is asked about.
+#[cfg(feature = "recorder")]
+mod tail;
 /// The tape's start and stop: the motor that spins the whole desk up at Play
 /// and winds it down at Stop, through the varispeed path. Inside `recorder`
 /// with the path it drives.
