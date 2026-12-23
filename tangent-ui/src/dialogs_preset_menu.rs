@@ -262,8 +262,8 @@ fn an_arrow_steps_the_bay_its_window_is_on() {
 }
 
 /// **Every plugin of ours wears the arrows, and both of them ask**, at the
-/// smallest its window can be dragged to and in all three fonts: the sixteen of
-/// the picker's shelf but Melody, whose window has no presets to name, and the
+/// smallest its window can be dragged to and in all three fonts: the seventeen
+/// of the picker's shelf but Melody, whose window has no presets to name, and the
 /// two voices. On the IR they say it is an impulse they step.
 ///
 /// Undone (the arrows left out of `preset_menu`), the first of them has none.
@@ -272,7 +272,7 @@ fn every_plugin_of_ours_wears_the_arrows() {
     let set = crate::settings::Settings::default();
     let shelf = crate::faces::SUITE_UNITS.iter().map(|(p, ..)| *p).filter(|p| *p != crate::melody::UNIT);
     let units: Vec<&str> = shelf.chain([crate::faces_analog::ANALOG_PATH, crate::faces_sampler::SAMPLER_PATH]).collect();
-    assert_eq!(units.len(), 17);
+    assert_eq!(units.len(), 18);
     for font in fit::FONTS {
         for &unit in &units {
             let mut w = face_window(font, &set, unit, few_rows());
