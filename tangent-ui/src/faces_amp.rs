@@ -1133,12 +1133,13 @@ fn broken(painter: &Painter, text: &str, width: f32, font: &FontId, lines: usize
 const MARK_H: f32 = 13.0;
 
 /// **What the pedal does to a wave, in a line or two**, for the seven the
-/// board is seeded with and the phaser: the knee of a compressor, the wah's
-/// one peak, a wave with its tops cut off, a wave and its late double, a wave
-/// breathing, a strike and its repeats, a strike dying away, and two notches
-/// moving along a line, with a trace of where they were. In a box `0..=1`
-/// across and `-1..=1` up. Empty for everything else, which has its name and
-/// is not in need of a drawing.
+/// board is seeded with, the phaser and the Verb: the knee of a compressor,
+/// the wah's one peak, a wave with its tops cut off, a wave and its late
+/// double, a wave breathing, a strike and its repeats, a strike dying away,
+/// two notches moving along a line, with a trace of where they were, and a
+/// tail closing in on both sides. In a box `0..=1` across and `-1..=1` up.
+/// Empty for everything else, which has its name and is not in need of a
+/// drawing.
 fn marks_of(path: &str) -> Vec<Vec<(f32, f32)>> {
     use std::f32::consts::{PI, TAU};
     let trace = |n: usize, f: &dyn Fn(f32) -> f32| -> Vec<(f32, f32)> {

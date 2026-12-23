@@ -29167,7 +29167,8 @@ mod tests {").expect("this module")];
     #[test]
     fn a_units_rows_and_its_sounds_are_one_list() {
         let root = preset_scratch("one-list");
-        for unit in [crate::builtin_fx::AMP_PATH, "keys:0", crate::builtin_fx::ANALOG_PATH] {
+        use crate::builtin_fx::{ANALOG_PATH, PHASER_PATH, VERB_PATH};
+        for unit in [crate::builtin_fx::AMP_PATH, "keys:0", ANALOG_PATH, PHASER_PATH, VERB_PATH] {
             let dir = root.join(unit.replace(['@', ':'], ""));
             crate::factory::seed(unit, &dir);
             let rows = preset_rows_in(&dir, unit);

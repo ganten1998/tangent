@@ -4261,7 +4261,7 @@ mod tests {
     /// turned half its travel in one edit, as a preset turns it. With the
     /// jump going to the kernel whole, as it did, these made corners from
     /// 19 to 975 times the note's own (the makeup), and now only the makeup
-    /// passes twice, at six.
+    /// passes twice, at six. (The Verb's mix, landing at once: 2,622.)
     #[test]
     fn a_pedals_knob_jumps_under_a_held_note_without_a_tick() {
         for (path, knob, from, to) in [
@@ -4278,6 +4278,7 @@ mod tests {
             (ECHO_PATH, "mix", 0.9, 0.4),
             (PLATE_PATH, "decay", 0.3, 0.8),
             (PLATE_PATH, "mix", 0.9, 0.4),
+            (VERB_PATH, "mix", 0.9, 0.4),
         ] {
             let spec = spec_for(path).expect("a pedal");
             let at = spec.params.iter().position(|p| p.symbol == knob).expect("its knob");

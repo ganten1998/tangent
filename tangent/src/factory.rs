@@ -707,6 +707,41 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// **The phaser's menu and the Verb's are the ones their tables say**, as
+    /// a hand meets them the first time: the one a fresh unit opens on, over
+    /// everything, and then the unit's own categories in the unit's own order,
+    /// each with every preset of its own under it and each preset with its
+    /// line. The Verb's are its seven keys, so its thirty-three are cut into
+    /// seven lists; the phaser's eight are few enough to be one list until
+    /// somebody saves a ninth, and stand in their four groups in it.
+    ///
+    /// Undone (the Verb's table with its keys the other way about), what comes
+    /// under Sitting Room is Reverse.
+    #[test]
+    fn the_phasers_menu_and_the_verbs_stand_as_their_tables_have_them() {
+        use crate::units::{phaser_presets, verb};
+        for (unit, order, holds) in
+            [(VERB, &verb::KIND_LABELS[..], &[6, 5, 4, 5, 5, 4, 4][..]), (PHASER, &phaser_presets::CATEGORIES[..], &[2, 2, 2, 2][..])]
+        {
+            let dir = scratch(&format!("menu-{}", unit.trim_start_matches('@')));
+            seed(unit, &dir);
+            let rows = crate::desktop::preset_rows_in(&dir, unit);
+            let mut groups: Vec<(&str, usize)> = Vec::new();
+            for row in &rows {
+                let ships = all(unit).into_iter().find(|s| s.name == row.name).expect("one of its own");
+                assert_eq!((row.category.as_str(), row.about.as_str()), (ships.category, ships.about), "{}", row.name);
+                match groups.last_mut() {
+                    Some((category, n)) if *category == row.category => *n += 1,
+                    _ => groups.push((&row.category, 1)),
+                }
+            }
+            let want: Vec<(&str, usize)> = order.iter().copied().zip(holds.iter().copied()).collect();
+            assert_eq!(groups, want, "{unit}");
+            assert_eq!(Some(rows[0].name.clone()), start(unit).map(|p| p.name), "{unit}: what a fresh one opens on is not on top");
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
+
     /// **One sound's window brings every sound its presets.** The ten share
     /// a drawer and each lists its own, so whichever is opened first, all
     /// ten have something in the menu, and each row says what it is.
