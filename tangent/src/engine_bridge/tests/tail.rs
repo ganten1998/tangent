@@ -16,6 +16,7 @@ use tangent_ui::ports::{ExportDepth, ProjectExportSpec};
 
 mod hunt;
 mod thaw;
+mod wild;
 
 const FS: f64 = RATE as f64;
 

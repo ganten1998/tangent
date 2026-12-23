@@ -15,6 +15,8 @@ use hunt::turned;
 use tangent_ui::desk_id::Rack;
 use tangent_ui::dialogs::{BUILTIN_PATH, DRUMPAD_PATH, KEYS_PATH};
 
+mod hunted;
+
 /// The bars every one of these desks is asked for: there is music before them,
 /// in them and after them.
 const PART: Option<(f64, f64)> = Some((0.5, 1.5));
