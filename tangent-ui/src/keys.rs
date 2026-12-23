@@ -1642,7 +1642,7 @@ mod tests {
             .count();
         // Plus the prose rows every card carries — the two view keys, SAVE,
         // RECORD, ASSIGN MIDI, and the two undo/redo chords, none of which
-        // are in `BINDINGS` because that table is single keys — and the TWO
+        // are in `BINDINGS` because that table is single keys, and the TWO
         // section headings.
         assert_eq!(piano.len(), shown + 9, "the piano card dropped a live key");
 
