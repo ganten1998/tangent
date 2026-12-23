@@ -356,21 +356,27 @@ fn a_whole_song_plays_the_frozen_file() {
 }
 
 /// **A frozen drum track plays its file**, in an export and on the desk: the
-/// same as the track with its kit taken off it. Red with `lane_kit_alone`
+/// same as the track with its kit taken off it, and so with a keyboard or an FM
+/// voice beside the kit, which rest with the track. Red with `lane_kit_alone`
 /// asked of a frozen lane as of any other: a kit alone is a lane that stops
 /// before its clips, and the track was silent.
 #[test]
 fn a_frozen_kit_plays_its_file() {
-    let mut d = a_kit();
-    let app = d.frozen(&[0]);
-    let spec = ProjectExportSpec { stems: true, ..float(RATE) };
-    let (got, heard) = (d.pass(&app, &spec, None), Window::new(&d, &app).play(1.0));
-    d.strip(0);
-    let app = d.opened();
-    let (want, bare) = (d.pass(&app, &spec, None), Window::new(&d, &app).play(1.0));
-    assert!(want.files[1].1[0].iter().any(|s| s.abs() > 0.1), "fixture: the file is silent");
-    alike("a kit", &got, &want);
-    assert!(heard.iter().zip(&bare).all(|(a, b)| a.to_bits() == b.to_bits()), "the desk plays something else");
+    for beside in [None, Some(BUILTIN_PATH), Some(KEYS_PATH)] {
+        let mut d = a_kit();
+        if let Some(voice) = beside {
+            bay(&mut d.corpus.settings, 0, 2, voice);
+        }
+        let app = d.frozen(&[0]);
+        let spec = ProjectExportSpec { stems: true, ..float(RATE) };
+        let (got, heard) = (d.pass(&app, &spec, None), Window::new(&d, &app).play(1.0));
+        d.strip(0);
+        let app = d.opened();
+        let (want, bare) = (d.pass(&app, &spec, None), Window::new(&d, &app).play(1.0));
+        assert!(want.files[1].1[0].iter().any(|s| s.abs() > 0.1), "fixture: the file is silent");
+        alike(&format!("a kit and {beside:?}"), &got, &want);
+        assert!(heard.iter().zip(&bare).all(|(a, b)| a.to_bits() == b.to_bits()), "{beside:?}: the desk plays something else");
+    }
 }
 
 /// What can keep a frozen track from being live, and how the receipt puts it.
