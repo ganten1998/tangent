@@ -191,6 +191,8 @@ Versions 1.x are the original Python/Qt app; 2.x is the Rust rewrite.
 
 ### Fixed
 
+- **The Done button of the FM instrument's patch window is whole.** It ran over
+  the window's right edge.
 - **An undone patch is an undone sound.** Undo after choosing a patch on the
   FM instrument put the setting back and went on playing the patch you had
   undone. It plays the one it says now.
