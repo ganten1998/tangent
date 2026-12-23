@@ -8,7 +8,7 @@
 use egui::{Align, FontId, Layout, RichText, Ui, Vec2, WidgetInfo, WidgetType};
 
 use crate::control_brain::{way_for, Sort};
-use crate::control_name::{Assignment, Encoder, Home, Source, Way};
+use crate::control_name::{Assignment, ControlName, Encoder, Home, Source, Way};
 use crate::dialogs::PanelInk;
 use crate::fonts;
 
@@ -60,6 +60,18 @@ fn way_says(way: Way) -> &'static str {
     }
 }
 
+/// **Why nothing came of a press**: the pedals play, and the numbers that are
+/// commands between devices are no knob's own.
+pub(crate) fn barred_words(n: u8) -> String {
+    let what = match n {
+        64 => "CC 64 is the sustain pedal, which goes on playing",
+        66 => "CC 66 is the sostenuto pedal, which goes on playing",
+        67 => "CC 67 is the soft pedal, which goes on playing",
+        _ => return format!("CC {n} is a command between devices and takes no control. Turn another knob, or press another button."),
+    };
+    format!("{what} and takes no control. Turn a knob, or press another button.")
+}
+
 /// How an endless knob says one step back, by the number it sends for it.
 fn encoder_words(e: Encoder) -> &'static str {
     match e {
@@ -90,9 +102,10 @@ fn ways(sort: Sort, a: &Assignment) -> Vec<Way> {
     all
 }
 
-/// A word that is chosen or not, among a few beside it.
+/// A word that is chosen or not, among a few beside it. A button either way:
+/// without its edge, one that is not chosen is a word like those around it.
 fn chip(ui: &mut Ui, on: bool, word: &str, of: &str, says: &str) -> bool {
-    let r = ui.selectable_label(on, RichText::new(word).font(plain(10.5)));
+    let r = ui.add(egui::Button::new(RichText::new(word).font(plain(10.5))).selected(on));
     r.widget_info(|| WidgetInfo::selected(WidgetType::RadioButton, true, on, format!("{of}, {word}")));
     r.on_hover_text(says).clicked()
 }
@@ -115,12 +128,14 @@ pub(crate) struct Status {
     pub head: String,
     /// What to do now.
     pub say: String,
+    /// Why no knob will be heard, when none will.
+    pub trouble: Option<String>,
     /// What the picked control has: each with its Remove.
     pub knobs: Vec<Assignment>,
     /// The knob that was just assigned is on other controls as well.
     pub elsewhere: Option<String>,
-    /// How a plugin that is not one of ours is reached, when there is one.
-    pub hint: Option<&'static str>,
+    /// How to reach what is not lit, when there is something.
+    pub hint: String,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -155,12 +170,31 @@ pub(crate) fn status_body(ui: &mut Ui, ink: &PanelInk, s: &Status) -> Option<Sta
                     }
                 });
             });
+            // And so are the answers to what is asked.
+            if s.elsewhere.is_some() {
+                ui.horizontal(|ui| {
+                    if button(ui, "Only here", "") {
+                        out = Some(StatusDo::OnlyHere);
+                    }
+                    if button(ui, "Keep both", "") {
+                        out = Some(StatusDo::Both);
+                    }
+                });
+            }
             ui.add_space(2.0);
             let room = ui.available_rect_before_wrap();
             let mut top = ui.new_child(egui::UiBuilder::new().max_rect(room).layout(Layout::top_down(Align::Min)));
             egui::ScrollArea::vertical().auto_shrink([false, false]).show(&mut top, |ui| {
                 ui.label(RichText::new(&s.head).font(bold(13.0)).color(ink.text));
+                // The question first: the least window has room for one of
+                // the two without scrolling, and its answers are in the foot.
+                if let Some(where_) = &s.elsewhere {
+                    ui.label(RichText::new(where_).font(bold(10.5)).color(ink.text));
+                }
                 ui.label(RichText::new(&s.say).font(plain(10.5)).color(ink.text));
+                if let Some(trouble) = &s.trouble {
+                    ui.label(RichText::new(trouble).font(bold(10.5)).color(ink.text));
+                }
                 for a in &s.knobs {
                     ui.horizontal(|ui| {
                         let words = knob_words(a.source, &a.device, a.channel);
@@ -174,19 +208,8 @@ pub(crate) fn status_body(ui: &mut Ui, ink: &PanelInk, s: &Status) -> Option<Sta
                         });
                     });
                 }
-                if let Some(where_) = &s.elsewhere {
-                    ui.label(RichText::new(where_).font(plain(10.5)).color(ink.text));
-                    ui.horizontal(|ui| {
-                        if button(ui, "Only here", "") {
-                            out = Some(StatusDo::OnlyHere);
-                        }
-                        if button(ui, "Keep both", "") {
-                            out = Some(StatusDo::Both);
-                        }
-                    });
-                }
-                if let Some(hint) = s.hint {
-                    ui.label(RichText::new(hint).font(plain(9.5)).color(ink.faint));
+                if !s.hint.is_empty() {
+                    ui.label(RichText::new(&s.hint).font(plain(9.5)).color(ink.faint));
                 }
             });
         });
@@ -224,6 +247,8 @@ pub(crate) enum ListDo {
     Change(Assignment),
     /// Begin to assign, from the window that has nothing in it.
     Assign,
+    /// Pick one that is nowhere on the screen, and begin to assign.
+    Pick(ControlName),
 }
 
 /// The body of the list's window, and the smallest it can be made.
@@ -239,29 +264,29 @@ pub(crate) fn list_body(
     ui: &mut Ui,
     ink: &PanelInk,
     lines: &[Line],
+    unseen: &[(ControlName, String)],
     assigning: bool,
     draft: &mut Option<Draft>,
 ) -> Option<ListDo> {
     let mut out = None;
     egui::Frame::NONE.inner_margin(egui::Margin::same(12)).show(ui, |ui| {
-        if lines.is_empty() {
-            ui.label(RichText::new("Nothing is assigned.").font(bold(12.0)).color(ink.text));
-            ui.add_space(4.0);
-            ui.label(
-                RichText::new(
-                    "Assign MIDI lights every control a knob or a button can be put on. Click one, then \
-                     turn the knob or press the button.",
-                )
-                .font(plain(11.0))
-                .color(ink.text),
-            );
-            ui.add_space(8.0);
-            if !assigning && button(ui, "Assign MIDI", "") {
-                out = Some(ListDo::Assign);
-            }
-            return;
-        }
         egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+            if lines.is_empty() {
+                ui.label(RichText::new("Nothing is assigned.").font(bold(12.0)).color(ink.text));
+                ui.add_space(4.0);
+                ui.label(
+                    RichText::new(
+                        "Assign MIDI lights every control a knob or a button can be put on. Click one, then \
+                         turn the knob or press the button.",
+                    )
+                    .font(plain(11.0))
+                    .color(ink.text),
+                );
+                ui.add_space(8.0);
+                if !assigning && button(ui, "Assign MIDI", "") {
+                    out = Some(ListDo::Assign);
+                }
+            }
             for (home, title) in
                 [(Home::App, "IN EVERY PROJECT"), (Home::Project, "IN THIS PROJECT")]
             {
@@ -274,9 +299,39 @@ pub(crate) fn list_body(
                     ui.push_id(i, |ui| one_line(ui, ink, line, draft, &mut out));
                 }
             }
+            nowhere_else(ui, ink, unseen, &mut out);
+            if !lines.is_empty() {
+                the_ways(ui, ink);
+            }
         });
     });
     out
+}
+
+/// **What no click on the screen can pick**, each with a button that does.
+fn nowhere_else(ui: &mut Ui, ink: &PanelInk, unseen: &[(ControlName, String)], out: &mut Option<ListDo>) {
+    ui.add_space(12.0);
+    ui.label(RichText::new("NOT ON THE SCREEN, SO PICKED HERE").font(bold(10.0)).color(ink.faint));
+    ui.horizontal_wrapped(|ui| {
+        for (c, what) in unseen {
+            // By what it assigns, so that it is not taken for the thing itself.
+            if button(ui, &format!("Assign {}", what.to_lowercase()), "") {
+                *out = Some(ListDo::Pick(*c));
+            }
+        }
+    });
+}
+
+/// **What the words on the lines mean**, for whoever does not rest the hand on
+/// one, or has no hand to rest there.
+fn the_ways(ui: &mut Ui, ink: &PanelInk) {
+    use crate::control_name::Way as W;
+    ui.add_space(12.0);
+    ui.label(RichText::new("HOW A KNOB OR A BUTTON WORKS").font(bold(10.0)).color(ink.faint));
+    for way in [W::Pickup, W::Jump, W::Relative(Encoder::Twos), W::Press, W::Follow] {
+        let words = format!("{}: {}", way_words(way), way_says(way));
+        ui.label(RichText::new(words).font(plain(10.0)).color(ink.text));
+    }
 }
 
 fn one_line(ui: &mut Ui, ink: &PanelInk, line: &Line, draft: &mut Option<Draft>, out: &mut Option<ListDo>) {

@@ -333,7 +333,9 @@ impl TangentApp {
             if help > 0.0 {
                 keys::draw_help(ui.painter(), r, false, self.panel_face(), help, self.key_gates(), keys::HelpView::Melody);
             }
-            crate::control_lights::nothing_here(ui);
+            // The tabs of the tracks go on as well: they choose what is seen.
+            let l = panel::Layout::new(r, 1, true);
+            crate::control_lights::under_its_strip(ui, l.strip, &[l.grid, l.snap, l.stack], true, Vec::new());
         });
         self.raise_dialog |= report.raise;
         let s = &mut self.settings;

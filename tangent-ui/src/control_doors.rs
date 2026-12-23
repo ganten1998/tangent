@@ -40,7 +40,7 @@ pub(super) struct Owed {
     /// BEFORE the first value goes through.
     pub(super) tempo: bool,
     /// Points were written into an armed automation row.
-    curves: bool,
+    pub(super) curves: bool,
     /// A drum pad's knob moved. The kits are a file of their own.
     kits: bool,
 }
@@ -304,7 +304,23 @@ impl TangentApp {
     /// **What an assignment moves, in words**: the unit it was made for, also
     /// while another one stands in its bay.
     pub fn assignment_words(&self, a: &Assignment) -> String {
-        self.words_with(&a.target, Some(a.tenant.as_str()).filter(|t| !t.is_empty()))
+        let unit = Some(a.tenant.as_str()).filter(|t| !t.is_empty());
+        match a.target {
+            ControlName::Param { bay, id } if !a.called.is_empty() && self.param_title(bay, id, unit).is_none() => {
+                format!("{}, {}", self.bay_words(bay, unit), inside(&a.called))
+            }
+            _ => self.words_with(&a.target, unit),
+        }
+    }
+
+    /// Write down what the plugin calls the control, for when it is not there
+    /// to ask. What was written before stays while it is away.
+    pub(super) fn note_what_it_is_called(&self, a: &mut Assignment) {
+        if let ControlName::Param { bay, id } = a.target {
+            if let Some(name) = self.param_title(bay, id, Some(a.tenant.as_str())) {
+                a.called = name.to_owned();
+            }
+        }
     }
 
     /// **The movement is over**: what it put off is written down and all of it
@@ -669,7 +685,7 @@ impl TangentApp {
         bay.seat.node.track().is_some_and(|id| self.track_frozen(id))
     }
 
-    fn track_frozen(&self, id: TrackId) -> bool {
+    pub(super) fn track_frozen(&self, id: TrackId) -> bool {
         self.row_of(id).is_some_and(|row| self.lane_frozen(row).is_some())
     }
 
@@ -849,7 +865,7 @@ impl TangentApp {
             ControlName::Do(action) => action_words(action).to_owned(),
             ControlName::Tempo => "Tempo".to_owned(),
             ControlName::Master => "Master, volume".to_owned(),
-            ControlName::Pitch => "Varispeed".to_owned(),
+            ControlName::Pitch => "Pitch control (varispeed)".to_owned(),
             ControlName::Fx(fx) => fx_words(fx).to_owned(),
             ControlName::MetLevel => "Metronome, volume".to_owned(),
             ControlName::Strip(node, control) => format!("{}, {}", self.node_words(node), strip_words(control)),
@@ -915,6 +931,11 @@ impl TangentApp {
     /// A parameter by the name its plugin gives it, and by its number while
     /// that plugin is not in the bay to say.
     fn param_words(&self, bay: SeatBay, id: u32, unit: Option<&str>) -> String {
+        self.param_title(bay, id, unit).map_or_else(|| format!("parameter {id}"), inside)
+    }
+
+    /// What `unit` calls it, while it is in the bay and says so.
+    fn param_title(&self, bay: SeatBay, id: u32, unit: Option<&str>) -> Option<&str> {
         let named = if self.plugin(bay) != unit {
             None
         } else if let Some(p) = self.unit_param(bay, id) {
@@ -923,10 +944,7 @@ impl TangentApp {
             let listed = self.bay_fx_params(bay).and_then(|fx| fx.params.iter().find(|p| p.id == id));
             listed.map(|p| p.title.as_str())
         };
-        match named.map(str::trim).filter(|n| !n.is_empty()) {
-            Some(name) => inside(name),
-            None => format!("parameter {id}"),
-        }
+        named.map(str::trim).filter(|n| !n.is_empty())
     }
 }
 

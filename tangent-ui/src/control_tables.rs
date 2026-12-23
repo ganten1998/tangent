@@ -216,10 +216,9 @@ impl TangentApp {
             H::Folder(c) => strip(c, StripControl::Folder),
             H::SendLevel(c, k) => self.send_name(c, k),
             H::RouteGain(c, k) => self.route_name(c, k),
-            // Doors. A bay is one too: its plugin's bypass is on the plugin's
-            // own window.
+            H::Insert(c, slot) => self.hosted_bypass(c.strip_ref(), slot),
+            // Doors.
             H::Add(_)
-            | H::Insert(..)
             | H::Routing(_)
             | H::SendAdd(_)
             | H::SendMore(_)
@@ -231,6 +230,15 @@ impl TangentApp {
             // Takes away.
             H::Remove(_) => None,
         }
+    }
+
+    /// **What a bay is, as a control**: the bypass of a plugin from another
+    /// maker, whose window is not ours to light and has none. One of our own
+    /// shows its bypass in its window, and there the bay is a door and no
+    /// more, as an empty one is.
+    fn hosted_bypass(&self, strip: StripRef, slot: usize) -> Option<ControlName> {
+        let bay = self.strip_slot_bay(self.strip_there(strip).map(|_| strip)?, slot)?;
+        self.is_hosted_bay(bay).then_some(ControlName::Bypass(bay))
     }
 
     /// The `k`-th send row of a strip. A strip may send to one bus twice, once
@@ -275,10 +283,11 @@ impl TangentApp {
             H::ToolMetronome => Some(ControlName::Do(Action::Metronome)),
             H::ToolSnap => Some(ControlName::Do(Action::Snap)),
 
+            H::HdrBay(r, slot) => self.hosted_bypass(StripRef::Row(r), slot),
+            H::BusBay(c, slot) => self.hosted_bypass(c.strip_ref(), slot),
+
             // Doors.
-            H::HdrBay(..)
-            | H::BusBay(..)
-            | H::HdrRouting(_)
+            H::HdrRouting(_)
             | H::HdrInput(_)
             | H::HdrAdd(_)
             | H::AutoMenu(_)
@@ -320,8 +329,13 @@ impl TangentApp {
     /// What the `row`-th automation row of a lane automates, which is what
     /// its dial shows: the control itself, by its own name.
     fn curve_name(&self, lane: AutoLane, row: usize) -> Option<ControlName> {
+        self.curve_of(lane, *self.arr_auto_rows(lane).get(row)?)
+    }
+
+    /// The control that a curve of a lane moves.
+    pub(super) fn curve_of(&self, lane: AutoLane, param: AutoParam) -> Option<ControlName> {
         let node = self.auto_owner(lane)?;
-        match *self.arr_auto_rows(lane).get(row)? {
+        match param {
             AutoParam::Gain => Some(ControlName::strip(node, StripControl::Gain)),
             AutoParam::Pan => Some(ControlName::strip(node, StripControl::Pan)),
             AutoParam::Send => Some(ControlName::strip(node, StripControl::Send)),

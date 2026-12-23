@@ -3564,7 +3564,7 @@ impl DeskSnap {
                 .filter(|v| v.is_object())
                 .map(crate::motor::StartStop::from_json),
             // Lines this build cannot read are kept, and written back.
-            controls: crate::control_map::ControlList::read(m.get("midi_controls")),
+            controls: crate::control_map::ControlList::read(m.get("midi_controls"), crate::control_name::Home::Project),
             click: m.get("click").and_then(Value::as_object).map(|cm| Click {
                 div: cm.get("div").and_then(Value::as_i64).unwrap_or(1),
                 in_take: cm.get("in_take").and_then(Value::as_bool).unwrap_or(false),
@@ -6772,7 +6772,7 @@ mod tests {
                 { "device": "Pads", "channel": 9, "source": "cc14:7", "target": "t1-c0-b1:p:3", "way": "jump",
                   "tenant": "@tangent-amp", "from": 1.0, "to": 0.25, "curve": 2 },
                 { "device": "Knobs", "target": "t1:warmth" },
-            ]))),
+            ])), crate::control_name::Home::Project),
             click: Some(Click {
                 div: 2,
                 in_take: true,
@@ -7419,7 +7419,7 @@ mod tests {
         fn lines(a: &mut Arrangement, change: impl FnOnce(&mut Vec<Value>)) {
             let mut v = desk(a).controls.to_value();
             change(v.as_array_mut().unwrap());
-            desk(a).controls = crate::control_map::ControlList::read(Some(&v));
+            desk(a).controls = crate::control_map::ControlList::read(Some(&v), crate::control_name::Home::Project);
             let list = &desk(a).controls;
             assert_eq!(list.iter().count() + 1, list.entries().len(), "an edit here made a line unreadable");
         }

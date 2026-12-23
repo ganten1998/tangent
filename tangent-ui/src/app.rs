@@ -27107,7 +27107,9 @@ fn matches_stock(d: &crate::arrangement::DeskSnap, shipped: &[(usize, &str)]) ->
             self.midi_edit_window_rect = r.is_positive().then_some(r);
             self.midi_editor_window_input(&here, r, held);
             self.draw_midi_editor_window_help(ui, held);
-            crate::control_lights::nothing_here(ui);
+            let l = crate::midi_editor::Layout::new(r);
+            let tools = [l.tool_snap, l.tool_grid, l.tool_swing, l.tool_triplet, l.tool_draw, l.tool_pedal, l.tool_nav];
+            crate::control_lights::under_its_strip(ui, l.strip, &tools, true, Vec::new());
         });
         self.midi_editor_window_answers(ctx, report);
     }
@@ -29831,7 +29833,10 @@ fn matches_stock(d: &crate::arrangement::DeskSnap, shipped: &[(usize, &str)]) ->
                     // coarser bars, down for finer fractions, the owner's
                     // gridbox.lua brought home. Ctrl+Alt+wheel is the same
                     // control from anywhere in the view, no aim required.
-                    let step = if scroll.y > 0.5 {
+                    // Not while assigning, when nothing that is dark works.
+                    let step = if self.assigning().is_some() {
+                        0
+                    } else if scroll.y > 0.5 {
                         1
                     } else if scroll.y < -0.5 {
                         -1
@@ -44118,7 +44123,11 @@ impl TangentApp {
             // A pass just ended, so what it wrote is worth writing DOWN —
             // and worth being one undo step rather than the eighty points it
             // laid down.
-            if !self.arrangement.automation.is_empty() {
+            if self.controls.moving() {
+                // Not in the middle of a controller's movement, which is one
+                // step whether or not the song stopped in it.
+                self.controls.owed.curves |= !self.arrangement.automation.is_empty();
+            } else if !self.arrangement.automation.is_empty() {
                 self.arr_save_edits();
             }
         }
@@ -47477,8 +47486,9 @@ impl TangentApp {
                         if (modifiers.ctrl || modifiers.command) && modifiers.shift && !modifiers.alt)
                 })
             }) {
-                self.toggle_assigning();
-                ctx.request_repaint();
+                // Done at the head of the next frame, like the same press in
+                // any other window.
+                crate::control_lights::the_chord_was_pressed(&ctx);
             }
             // **Shift+1/2/3: theory, arrange, mixer** — the ctrl chords
             // retired because Windows' Ctrl+V is PASTE and a view key on
@@ -74725,7 +74735,7 @@ mod tests {
             s.theme_name = "Rhodes".into();
             s.midi_controls = crate::control_map::ControlList::read(Some(&serde_json::json!([{
                 "device": "Knobs", "channel": 0, "source": "cc:20", "target": "band:tempo", "way": "pickup",
-            }])));
+            }])), crate::control_name::Home::App);
             let (ctx, mut app) = headless_with(Caps::DESKTOP, s);
             app.apply_dialog_action(DialogAction::ResetTo(scope));
             run_frame(&ctx, &mut app);
@@ -86570,7 +86580,7 @@ mod tests {").expect("the tests module")];
     }
 
     /// The editor open in its own window, born and revealed.
-    fn editor_in_its_window() -> (egui::Context, TangentApp, u64) {
+    pub(super) fn editor_in_its_window() -> (egui::Context, TangentApp, u64) {
         let (ctx, app, id) = editor_over_two_notes(true);
         assert!(app.midi_edit_windowed, "fixture: the editor is not in its window");
         assert!(crate::detached::up(&ctx, MIDI_EDITOR_WINDOW), "fixture: the window was not drawn");
@@ -88116,7 +88126,7 @@ mod folder_tests {
         let knob = serde_json::json!([{
             "device": "Knobs", "channel": 0, "source": "cc:21", "target": "t1:gain", "way": "pickup",
         }]);
-        s.desk_midi_controls = crate::control_map::ControlList::read(Some(&knob));
+        s.desk_midi_controls = crate::control_map::ControlList::read(Some(&knob), crate::control_name::Home::Project);
         assert_eq!(s.desk_midi_controls.iter().count(), 1, "the fixture's knob is not one this build reads");
 
         // Written into the document exactly as a save writes one.
@@ -88176,7 +88186,7 @@ mod folder_tests {
         let s = &app.settings;
         assert_eq!(
             s.desk_midi_controls,
-            crate::control_map::ControlList::read(Some(&knob)),
+            crate::control_map::ControlList::read(Some(&knob), crate::control_name::Home::Project),
             "what the song's controls are assigned to"
         );
         let near = |got: f64, want: f64, what: &str| {

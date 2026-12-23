@@ -51,6 +51,10 @@ pub struct Heard {
     pub bytes: [u8; 3],
     /// When it was played, in nanoseconds on the host's clock.
     pub at_ns: i64,
+    /// **It lay for a while with no frame to hear it**: a file panel was up,
+    /// or the window was minimised. Where a knob stands is as true as ever,
+    /// and what was pressed is not wanted any more.
+    pub waited: bool,
 }
 
 impl Heard {
@@ -66,7 +70,14 @@ impl Heard {
             channel: status & 0x0F,
             bytes: [status, a, b],
             at_ns,
+            waited: false,
         })
+    }
+
+    /// The same, of a message that may have waited. See [`Heard::waited`].
+    #[must_use]
+    pub fn after_a_wait(self, waited: bool) -> Self {
+        Heard { waited, ..self }
     }
 
     /// What was turned or pressed, a pair by the half that came.
@@ -271,6 +282,8 @@ pub struct ControlBrain {
     studies: BTreeMap<Dial, Study>,
     /// What [`ControlBrain::learn`] answered last, and of which knob.
     said: Option<(Dial, Learnt)>,
+    /// See [`ControlBrain::barred`].
+    barred: Option<u8>,
 }
 
 impl ControlBrain {
@@ -287,7 +300,8 @@ impl ControlBrain {
     ///   [`Deed::Set`] a control a frame. **Every press of a button**, the one
     ///   that was let go inside the frame too.
     /// * A press is from under 64 to 64 or over, or a note's start. A button
-    ///   that says 127 again while it is down is not pressed again.
+    ///   that says 127 again while it is down is not pressed again. One that
+    ///   waited for a frame ([`Heard::waited`]) does nothing.
     /// * [`Way::Pickup`] does nothing until the knob reaches or passes the
     ///   control's value, and then follows. If the control has been moved by
     ///   something else since (a hand, a curve, another song), it lets go and
@@ -330,7 +344,7 @@ impl ControlBrain {
                 };
                 let to = match a.way {
                     Way::Press => {
-                        if news.pressed {
+                        if news.pressed && !h.waited {
                             deeds.push(Deed::Press(a.target));
                         }
                         continue;
@@ -450,13 +464,19 @@ impl ControlBrain {
     /// touched.
     pub fn learn(&mut self, slots: &[String], heard: &[Heard]) -> Option<Learnt> {
         let mut touched: Vec<Dial> = Vec::new();
+        let mut barred = None;
         for h in heard {
             self.count += 1;
             let Some(dial) = self.study(h) else {
+                barred = pressed_in_vain(h).or(barred);
                 continue;
             };
             touched.retain(|d| *d != dial);
             touched.push(dial);
+        }
+        // Some knobs send such a number in front of their own.
+        if touched.is_empty() {
+            self.barred = barred.or(self.barred);
         }
         let meant = |&(slot, channel, source): &Dial| {
             let (source, way) = self.judge((slot, channel, source))?;
@@ -471,6 +491,7 @@ impl ControlBrain {
         // This is the one that is meant now. Another has to move as far again
         // to be, or its next tremble would take the control away.
         self.studies.retain(|d, _| same_knob(*d, dial));
+        self.barred = None;
         if self.said.as_ref().is_some_and(|(_, l)| *l == learnt) {
             return None;
         }
@@ -484,6 +505,27 @@ impl ControlBrain {
     pub fn learn_anew(&mut self) {
         self.studies.clear();
         self.said = None;
+        self.barred = None;
+    }
+
+    /// **The controller a person has just pressed that nothing can be put
+    /// on**: a pedal, or one of the numbers that are commands. They were told
+    /// to press something, so they have to be told why nothing came of it.
+    pub fn barred(&self) -> Option<u8> {
+        self.barred
+    }
+
+    /// **A device is gone**, unplugged or closed. Its knobs may be turned
+    /// before it is back, so where they stood is not where they stand: each
+    /// is one that nobody has heard yet, and a hold on a control is over.
+    pub fn lose(&mut self, slot: u8, device: &str) {
+        self.raw.retain(|d, _| d.0 != slot);
+        self.pairs.retain(|d, _| d.0 != slot);
+        self.studies.retain(|d, _| d.0 != slot);
+        self.said = self.said.take().filter(|(d, _)| d.0 != slot);
+        for grip in self.grips.iter_mut().filter(|g| g.of.device == device) {
+            (grip.hold, grip.at) = (None, None);
+        }
     }
 
     /// **Another song, or the end of assigning**: every knob lets go, and
@@ -601,6 +643,13 @@ impl Told {
 /// Whether a message is the start of a note.
 fn is_start(h: &Heard) -> bool {
     h.bytes[0] & 0xF0 == 0x90 && h.bytes[2] > 0
+}
+
+/// The number of a controller that cannot be assigned, when this message is
+/// somebody pressing it: a pedal that comes up is not a press.
+fn pressed_in_vain(h: &Heard) -> Option<u8> {
+    let [status, n, v] = h.bytes;
+    (status & 0xF0 == 0xB0 && !Source::Cc(n).is_valid() && (n >= 98 || v >= 64)).then_some(n)
 }
 
 /// Whether two sources are one knob: itself, or a controller and the pair it
@@ -952,9 +1001,10 @@ impl Assigning {
         self.refused = true;
     }
 
-    /// What the pick had made is no longer there: taken away, or undone.
-    pub fn unmade(&mut self) {
-        self.made = None;
+    /// What the pick had made is no longer there: taken away, undone, or in
+    /// hand to be made again. Answers what it was.
+    pub fn unmade(&mut self) -> Option<Assignment> {
+        self.made.take()
     }
 }
 
@@ -1604,6 +1654,53 @@ mod tests {
         assert_eq!(p.said.len(), 1);
     }
 
+    /// **It says which one was pressed in vain**, until something is learnt or
+    /// the person goes on: a pedal by its going down, a number that is a
+    /// command by itself, and none that a knob sends in front of its own.
+    ///
+    /// Bites: with `barred` never set nothing was said of any; with it set
+    /// beside a knob that was touched, an encoder that sends 99 first was
+    /// taken for one that cannot be had.
+    #[test]
+    fn what_cannot_be_assigned_is_named() {
+        let mut p = Pupil::default();
+        p.hear(&[[0xB0, 64, 0]]);
+        assert_eq!(p.brain.barred(), None, "a pedal that came up");
+        p.hear(&[[0xB0, 64, 127]]);
+        assert_eq!(p.brain.barred(), Some(64));
+        p.hear(&[[0xB0, 64, 0]]);
+        assert_eq!(p.brain.barred(), Some(64), "it was let go of, and that is still the answer");
+        p.cc(21, &[10, 20]);
+        assert_eq!(p.brain.barred(), None);
+        p.after(20, &[[0xB0, 99, 1], [0xB0, 98, 3], [0xB0, 22, 64]]);
+        assert_eq!(p.brain.barred(), None);
+        p.hear(&[[0xB0, 123, 0]]);
+        assert_eq!(p.brain.barred(), Some(123));
+        p.brain.learn_anew();
+        assert_eq!(p.brain.barred(), None);
+    }
+
+    /// **What was pressed while no frame came is not done when one does**, and
+    /// a knob is taken where it stands all the same. The button works again at
+    /// its next press.
+    ///
+    /// Bites: without `waited` asked, all three presses were done at once.
+    #[test]
+    fn a_press_that_waited_for_a_frame_is_not_done() {
+        let list = [on(Source::Note(36), "do:play", Way::Press), on(Source::Cc(7), "t1:gain", Way::Jump)];
+        let (list, slots): (Vec<&Assignment>, _) = (list.iter().collect(), ["Knobs".to_owned()]);
+        let mut brain = ControlBrain::default();
+        let mut hear = |bytes: &[[u8; 3]], waited: bool| {
+            let heard: Vec<Heard> =
+                bytes.iter().filter_map(|b| Some(Heard::of(0, 1, b)?.after_a_wait(waited))).collect();
+            brain.frame(&list, &slots, &heard, &|_| Some(0.0))
+        };
+        let press = [[0x90, 36, 90], [0x80, 36, 0]];
+        let lain = [press[0], press[1], press[0], press[1], [0xB0, 7, 127], press[0], press[1]];
+        assert_eq!(hear(&lain, true), [Deed::Set(name("t1:gain"), 1.0)]);
+        assert_eq!(hear(&press, false), [Deed::Press(name("do:play"))]);
+    }
+
     /// Bites: with a made assignment still open to another knob, the knob for
     /// the next control took the first one's place.
     #[test]
@@ -1659,7 +1756,7 @@ mod tests {
     #[test]
     fn only_what_can_be_assigned_is_heard() {
         let heard = Heard::of(3, 5, &[0xB2, 21, 127]);
-        assert_eq!(heard, Some(Heard { device: 3, channel: 2, bytes: [0xB2, 21, 127], at_ns: 5 }));
+        assert_eq!(heard, Some(Heard { device: 3, channel: 2, bytes: [0xB2, 21, 127], at_ns: 5, waited: false }));
         for status in [0x80, 0x9F, 0xE0] {
             assert!(Heard::of(0, 0, &[status, 0, 64]).is_some(), "{status:x}");
         }

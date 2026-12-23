@@ -21,7 +21,9 @@ overrule any decision below, so the code keeps each in one place.
    both**: until one is pressed it is on both.
 4. **MIDI Assignments...** in the same menu, and in the small window, opens a
    list: control, controller and device, how it behaves, its range, Remove. It
-   is the only place for controls that are not on screen. What rests says why.
+   is the only place for controls that are not on screen, and the four that
+   never are (the next and the previous marker, transposing up and down) are
+   picked there. What rests says why.
 
 ## Decisions
 
@@ -41,16 +43,25 @@ overrule any decision below, so the code keeps each in one place.
   control's value. Until then the control shows where the knob is, while it is
   turned and 1.6 seconds more. "Jump" is a choice in the list. Endless
   encoders (three common ways of sending) move by steps and need no pickup;
-  the first turns while assigning tell which kind.
+  the first turns while assigning tell which kind. A device that is pulled out
+  is forgotten: its knobs may have been turned since, and wait for their
+  controls again when it is back.
 - **Buttons**: a press (from under 64 to 64 or over) toggles a switch or does
   the action. "Follow the button" is a choice in the list, for buttons that
   latch by themselves. A note counts as a button.
 - **An assigned controller does only that**: it no longer reaches instruments
-  and is not recorded. The sustain, soft and sostenuto pedals (64, 67, 66)
-  cannot be assigned, nor controllers 98 to 101 and 120 to 127.
+  and is not recorded. While a person is assigning, no knob and no wheel is
+  played, or the turn that assigns a volume would leave an instrument quiet.
+  The sustain, soft and sostenuto pedals (64, 67, 66) cannot be assigned, nor
+  controllers 98 to 101 and 120 to 127; the small window says so when one is
+  pressed.
 - **A drawn curve**: as with the mouse. The curve wins, and an armed row
   writes what the controller does.
-- **One movement is one undo step**: it is over when it has rested for 600 ms.
+- **One movement is one undo step**: it is over when it has rested for 600 ms,
+  also when the song stops in the middle of it. A click on something else in
+  the middle is a step of its own and ends the first half: to hold it back
+  would mean that a knob which trembles for ever keeps every undo step from
+  being taken.
 - **Never assignable**: the take button (the owner's rule: "nothing but the
   click button"), Remove, Clear, Delete, and anything that opens a file or a
   question. Record on the transport can be.
@@ -58,7 +69,11 @@ overrule any decision below, so the code keeps each in one place.
   holds a control, the hand wins.
 - **For everyone**, not only supporters.
 - **Minimised**: macOS gives a minimised window no frames, so knobs rest
-  there. That is a known limit.
+  there. That is a known limit. When frames come again, after that or after a
+  file panel, a knob is taken where it stands and a press that is older than a
+  second is not done.
+- **Two devices of one name** cannot be told apart, and the first is the one
+  that is opened. The small window says so.
 
 ## Names
 
@@ -105,7 +120,7 @@ One JSON object each, in a list:
 
     { "device": "USB Knobs", "channel": 0, "source": "cc:21",
       "target": "t7-c0-b1:p:2", "tenant": "@tangent-amp",
-      "way": "pickup", "from": 0.0, "to": 1.0 }
+      "called": "Treble", "way": "pickup", "from": 0.0, "to": 1.0 }
 
 - `channel` is the channel on the wire, 0 to 15, as a track's MIDI input is
   saved. A person is shown 1 to 16.
@@ -116,6 +131,8 @@ One JSON object each, in a list:
   and 63.
 - `tenant` is there only when the target is in a bay. A missing `from` and
   `to` are the whole travel.
+- `called` is what the unit called its parameter when it was assigned, for the
+  list while the unit is not there to ask. It is words and decides nothing.
 
 **Everything unknown in a file is kept and written back.** A key nobody knows
 stays on its assignment. An entry this build cannot read (a target, a source
@@ -129,6 +146,10 @@ written when it is empty, so a file of somebody without a controller keeps its
 bytes. The project's list is part of the undo history and of what makes a
 project changed; the app's is neither. A build from before the lists drops the
 document's when it saves the song, as it does every desk key it does not know.
+
+A list that somebody has edited by hand is taken as far as it makes sense: an
+entry in the wrong one of the two stands idle and the list says so, and of two
+for the same knob and control the later one is meant.
 
 **The same knob on the same control is there once**, and a control of a plugin
 is that plugin's: what waits for the unit that stood in a bay before is
@@ -155,11 +176,14 @@ goes with the plugins.
 | `app_assign.rs` | Between those two and the app: the mode, what the windows show, what a press in them does, and the reasons an assignment rests. |
 
 **The road.** The port's callback (`PortEars` in `tangent/src/midi.rs`) asks
-the shared table whether a message is assigned: if so it wakes the window, and
-the instruments, the pads, the chord display and the take are not given it. It
-decides that once, before the ring to the audio thread, and the message carries
-the answer to the frame: asked again a frame later the table could say
-otherwise, and a take would hold a note nobody heard. Once a frame the host
+the gate (`tangent/src/midi_gate.rs`) who a message is for, and the gate asks
+the shared table whether it is assigned: if so it wakes the window, and the
+instruments, the pads, the chord display and the take are not given it. That is
+decided once, before the ring to the audio thread, and the message carries the
+answer to the frame (`For`): asked again a frame later the table could say
+otherwise, and a take would hold a note nobody heard. The window is woken once
+until it has looked, however many messages come meanwhile. Once a frame the
+host
 runs `hear_the_ports`: it hands the messages to `TangentApp::hear_control` and
 then calls `TangentApp::move_controls`, which asks the brain what they mean and
 goes through the doors. That is before the settings go to the engine, so the
@@ -217,9 +241,19 @@ when the next control is picked or the mode is left.
 thread both read it. A device is its slot there, which is good for one session
 and never written down.
 
-**A note that is let go always passes.** A pad can be held down at the moment
-it is assigned. Withholding its release would leave the instrument sounding
-for ever, and a release of a note that is not down does nothing.
+**The gate remembers two things** the table cannot say, a few bits for each
+channel of each device, atomics as well:
+
+- **A release goes where its start went.** A pad can be held down at the moment
+  it is assigned, and withholding its release would leave the instrument
+  sounding for ever. The release of a press that nobody played is withheld too:
+  the same note may be held on another keyboard or by a clip, and it would be
+  cut there.
+- **What springs back is let go of first.** A wheel is bent when it is
+  assigned, for that is how it is assigned. Before its messages stop, whoever
+  heard it bent is told that it is in the middle. The same for modulation (to
+  nothing), expression (to all of it) and portamento (off). A volume or a pan
+  has no such place and stays where it was played last.
 
 **Four functions per target**, in `control_doors.rs`:
 
@@ -279,9 +313,13 @@ for ever, and a release of a note that is not down does nothing.
   count-in, an automation row's switches, the handles on the equaliser's curve
   (each is two numbers, and both have a row), and of two sends to one bus the
   one before the fader.
-- **Named and shown nowhere**: a route's level. The desk has the ROUTING
+- **A bay is the bypass of a plugin from another maker**, on the desk and in the
+  arrangement, because that plugin's own window has none that could be lit. One
+  of our own units shows its bypass in its window, and its bay is a door.
+- **Named and shown nowhere**: a route's level, since the desk has the ROUTING
   button and no rows of its own for it, and the routing window is not one of
-  these surfaces.
+  these surfaces; and the markers' and the transposing's actions, which are
+  keys and rows of a menu, and are picked in the list.
 
 ## The mode on the screen
 
@@ -301,24 +339,43 @@ bar, a menu, the small window, a question). A window that says nothing is free,
 so a question that comes up works at once and nothing has to be opened again
 when the mode ends. `shell::surface` says it for whatever is drawn in the
 canvas. A plugin's window is lit where all of them are drawn
-(`show_dialog_viewport`), and its widgets are asleep, not greyed.
+(`show_dialog_viewport`), and its widgets are asleep, not greyed. A panel in a
+window of its own (the drum pads, the MIDI editor, Melody) keeps its strip, or
+it could be neither moved out of the way nor closed; the tools on the strip are
+dark.
+
+**The key is heard in every window** (`hear_the_chord`), since the one that has
+the keyboard keeps it from the others: by the bar that all of them have, and by
+the panels' own. What was heard is one flag, taken once a frame. That a widget
+has the focus is no reason to leave it, for with a screen reader one always
+has; that a field is typed into is.
 
 **What is lit is lit by being itself**: the rest of the window is under one
 veil, and a control has a hair round it, a light line inside a dark one, so
-that one of the two shows on any ground. The word of its knob stands on it
-where there is room, and otherwise beside it on nothing else that is lit.
-Colours come from the theme. The veil is thinner on a pale theme than on a dark
+that one of the two shows on any ground. Colours come from the theme. The veil is thinner on a pale theme than on a dark
 one.
 
+**The word of its knob** lies on nothing that is written, on nothing else that
+is lit and on no button. The texts are read from what the window has drawn, for
+no panel keeps a list of its labels. It stands on the control where that is
+large enough, else beside it, else on the control without its "CC": "21" on a
+knob of a track's header, "n40" for a note. When more than one knob is on it, a
+plus follows.
+
 **The small window** opens beside the main window where the screen has room for
-it, and otherwise in its bottom right corner. It never takes the keyboard.
+it, and otherwise in its bottom right corner, from where its bar moves it. It
+never takes the keyboard. A press on something dark is answered in it and takes
+nothing out of it: what is picked is picked still. It says so when no knob can
+be heard: nothing is plugged in, or a device would not open.
 
 **What a click cannot do while assigning**: open anything. A plugin's window
 has to be open before the mode begins, or is opened after it: a click on its
-bay is a click on something that takes no controller, and the small window says
-where its knobs are. The other button of the mouse brings up the main menu in
-the main window, because the row that ends the mode is in it, and nothing in
-the others.
+bay is a click on something that takes no controller, or picks its bypass, and
+the small window says where its knobs are. The other button of the mouse brings
+up the main menu, because the row that ends the mode is in it, in the main
+window and in every other of ours. A press beside the menu puts it away and is
+spent on that. The wheel does not turn the grid. The metronome's panel is put
+away when the mode begins, and closes with its cross if a key brings it up.
 
 **A plugin from another maker** draws its own window and cannot be lit. When
 there is one on the desk the small window says to touch a knob in it.

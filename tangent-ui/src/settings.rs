@@ -4270,9 +4270,11 @@ impl Settings {
         // **What a controller is assigned to**, the app's list and the open
         // project's. An entry this build cannot read stays in its place and
         // goes back into the file (`ControlList::read`).
-        s.midi_controls = crate::control_map::ControlList::read(map.shift_remove("midi_controls").as_ref());
-        s.desk_midi_controls =
-            crate::control_map::ControlList::read(map.shift_remove("desk_midi_controls").as_ref());
+        {
+            use crate::{control_map::ControlList, control_name::Home};
+            s.midi_controls = ControlList::read(map.shift_remove("midi_controls").as_ref(), Home::App);
+            s.desk_midi_controls = ControlList::read(map.shift_remove("desk_midi_controls").as_ref(), Home::Project);
+        }
 
         // Whatever is left, in the order the FILE had it.
         //
@@ -8546,7 +8548,7 @@ mod tests {
         let later = serde_json::json!({ "device": "Knobs", "target": "t1:warmth", "curve": [0, 0.5, 1] });
         let mut file = one_control("t1:gain").to_value();
         file.as_array_mut().expect("a list").insert(0, later);
-        s.desk_midi_controls = ControlList::read(Some(&file));
+        s.desk_midi_controls = ControlList::read(Some(&file), crate::control_name::Home::Project);
         s.extra.insert("from_a_newer_build".into(), Value::from(1));
         for format in formats {
             let map = s.to_map_as(format);

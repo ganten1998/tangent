@@ -2,7 +2,6 @@
 //! and all that is said at the smallest size.
 
 use super::*;
-use crate::control_name::ControlName;
 use crate::face::fit;
 use egui::{Event, Modifiers, PointerButton, Pos2, Rect};
 
@@ -75,7 +74,7 @@ fn a_range_is_changed_once_when_it_is_let_go() {
     let mut draft = None;
     let mut asked = Vec::new();
     let mut go = |b: &mut Body, events: Vec<Event>| {
-        asked.extend(b.frame(events, |ui, ink| list_body(ui, ink, &lines, false, &mut draft)));
+        asked.extend(b.frame(events, |ui, ink| list_body(ui, ink, &lines, &[], false, &mut draft)));
         (asked.len(), draft.clone())
     };
     go(&mut b, Vec::new());
@@ -122,20 +121,40 @@ fn a_behaviour_is_chosen_with_a_press() {
     let mut b = Body::new(LIST_SIZE);
     let mut draft = None;
     let mut asked = None;
-    b.frame(Vec::new(), |ui, ink| list_body(ui, ink, &lines, false, &mut draft));
-    b.frame(Vec::new(), |ui, ink| list_body(ui, ink, &lines, false, &mut draft));
+    b.frame(Vec::new(), |ui, ink| list_body(ui, ink, &lines, &[], false, &mut draft));
+    b.frame(Vec::new(), |ui, ink| list_body(ui, ink, &lines, &[], false, &mut draft));
     let p = b.at("jump");
     for events in [vec![Event::PointerMoved(p)], vec![button(p, true)], vec![button(p, false)]] {
-        asked = asked.or(b.frame(events, |ui, ink| list_body(ui, ink, &lines, false, &mut draft)));
+        asked = asked.or(b.frame(events, |ui, ink| list_body(ui, ink, &lines, &[], false, &mut draft)));
     }
     assert_eq!(asked, Some(ListDo::Change(Assignment { way: Way::Jump, ..a })));
+}
+
+/// **The words on a line are explained in the list itself**, not only to a
+/// hand that rests on one.
+///
+/// Bites: without `the_ways` nothing said what a pickup is.
+#[test]
+fn the_list_says_what_its_words_mean() {
+    let lines = [a_line(an_assignment(Source::Cc(21), "t500:gain", Way::Pickup), Sort::Level)];
+    let mut b = Body::new(Vec2::new(700.0, 900.0));
+    for _ in 0..2 {
+        b.frame(Vec::new(), |ui, ink| list_body(ui, ink, &lines, &[], false, &mut None));
+    }
+    for way in [Way::Pickup, Way::Jump, Way::Relative(Encoder::Twos), Way::Press, Way::Follow] {
+        b.at(&format!("{}: {}", way_words(way), way_says(way)));
+    }
 }
 
 /// **The way out is there however much is said**: at the least size, with
 /// everything the small window can say at once, Done and the list are whole
 /// inside it.
 ///
-/// Bites: with the foot laid out last there was no Done to be seen.
+/// So are the two answers when a knob is on something else as well.
+///
+/// Bites, each undone alone: with the foot laid out last there was no Done to
+/// be seen; with the question and its answers after the knobs, where
+/// they were, they lay under the foot of the least window.
 #[test]
 fn the_way_out_is_always_in_the_small_window() {
     let knobs = (0..6).map(|n| an_assignment(Source::Cc(n), "t500:gain", Way::Pickup)).collect();
@@ -144,15 +163,21 @@ fn the_way_out_is_always_in_the_small_window() {
         say: "CC 21 moves it now (pickup). Click the next one, or press Escape.".to_owned(),
         knobs,
         elsewhere: Some("CC 21 is also on Bass, volume and on Piano, pan and on Drums, send.".to_owned()),
-        hint: Some("A plugin from another maker shows no lights: touch a knob in its window to pick it."),
+        trouble: None,
+        hint: "A plugin from another maker shows no lights: touch a knob in its window to pick it.".to_owned(),
     };
     for size in [STATUS_SIZE, STATUS_SMALL] {
         let mut b = Body::new(size);
         b.frame(Vec::new(), |ui, ink| status_body(ui, ink, &s));
         b.frame(Vec::new(), |ui, ink| status_body(ui, ink, &s));
-        for word in ["Done", "MIDI Assignments..."] {
+        for word in ["Done", "MIDI Assignments...", "Only here", "Keep both"] {
             let p = b.at(word);
             assert!(Rect::from_min_size(Pos2::ZERO, size).shrink(8.0).contains(p), "{size:?}: {word} at {p:?}");
+        }
+        let asks = b.at(s.elsewhere.as_deref().expect("a question")).y;
+        for word in ["Only here", "Keep both"] {
+            assert!(asks < b.at(word).y, "{size:?}: the question is not to be seen");
+            assert!(b.at(word).y < b.at("Done").y - 14.0, "{size:?}: {word} lies under the foot");
         }
         let p = b.at("Done");
         let mut asked = None;

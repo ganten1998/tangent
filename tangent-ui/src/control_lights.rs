@@ -18,6 +18,13 @@
 //! a question that comes up in a window that was shut works at once, and
 //! nothing has to be opened again when the mode ends.
 //!
+//! # The key that begins and ends it
+//!
+//! Every window is heard for it ([`hear_the_chord`]), since the one that has
+//! the keyboard keeps it from the others, and what was heard is one flag the
+//! app takes once a frame. Where several windows share one keyboard each of
+//! them hears the press, and it is still one press.
+//!
 //! # What is drawn
 //!
 //! The controls are left as they are and the rest is dimmed a little, so what
@@ -255,6 +262,40 @@ pub(crate) fn shut(ctx: &egui::Context, at: Rect, level: u8, spots: Vec<Spot>) {
     lay(ctx, Part { at, level, what: Means::Shut(spots) });
 }
 
+/// Where the press of Ctrl/Cmd+Shift+A waits for the app.
+fn chord_id() -> Id {
+    Id::new("tangent assign chord")
+}
+
+/// **The key that begins to assign, pressed in this window**, whichever it is:
+/// the bar of every window with one asks, and every panel in a window of its
+/// own. The main window reads it with its other chords and says so with
+/// [`the_chord_was_pressed`].
+///
+/// Not while a field is typed into. A widget that has the focus otherwise is
+/// no reason: with a screen reader something always has it.
+pub(crate) fn hear_the_chord(ctx: &egui::Context) {
+    let typing = ctx.memory(|m| m.focused()).is_some_and(|id| egui::TextEdit::load_state(ctx, id).is_some());
+    let pressed = |e: &egui::Event| {
+        matches!(e, egui::Event::Key { key: Key::A, pressed: true, repeat: false, modifiers, .. }
+            if (modifiers.ctrl || modifiers.command) && modifiers.shift && !modifiers.alt)
+    };
+    if !typing && ctx.input(|i| i.events.iter().any(pressed)) {
+        the_chord_was_pressed(ctx);
+    }
+}
+
+/// See [`hear_the_chord`].
+pub(crate) fn the_chord_was_pressed(ctx: &egui::Context) {
+    ctx.data_mut(|d| d.insert_temp(chord_id(), true));
+    ctx.request_repaint_of(ViewportId::ROOT);
+}
+
+/// Whether it was pressed anywhere since this was last asked.
+pub(crate) fn take_the_chord(ctx: &egui::Context) -> bool {
+    ctx.data_mut(|d| d.remove_temp::<bool>(chord_id())).unwrap_or(false)
+}
+
 // ── Drawing ─────────────────────────────────────────────────────────────────
 
 /// **A whole window or canvas**: lit, dimmed, and shut. Outside the mode it is
@@ -267,11 +308,21 @@ pub(crate) fn over(ui: &egui::Ui, whole: Rect, level: u8, spots: Vec<Spot>) {
     shut(ui.ctx(), whole, level, spots);
 }
 
-/// **A window none of whose controls can be assigned**, while somebody is
-/// assigning: dimmed and shut whole, as what is not lit is everywhere.
-pub(crate) fn nothing_here(ui: &egui::Ui) {
+/// **A panel in a window of its own**, whose top strip is the bar it is
+/// carried and closed by: the strip goes on working, or the window could not
+/// be moved out of the way of what is to be picked. `not` are the buttons on
+/// it that are no part of a bar. `grip` says that it is sized by its corner,
+/// where a window that is not has more of its panel.
+pub(crate) fn under_its_strip(ui: &egui::Ui, strip: Rect, not: &[Rect], grip: bool, spots: Vec<Spot>) {
+    let whole = ui.max_rect();
+    over(ui, whole.with_min_y(strip.bottom()), WINDOW, spots);
     if on(ui.ctx()) {
-        over(ui, ui.max_rect(), WINDOW, Vec::new());
+        for r in not.iter().filter(|r| r.is_positive()) {
+            over(ui, *r, WINDOW, Vec::new());
+        }
+        if grip {
+            open(ui.ctx(), crate::detached::grip_rect(whole), WINDOW, false);
+        }
     }
 }
 
@@ -373,20 +424,91 @@ fn tag_font() -> FontId {
     FontId::new(TAG_PT, fonts::courier_bold())
 }
 
-/// **Where the words go.** On the control where it is large enough to be read
-/// under it, and otherwise beside it, where the word lies on no other lit
-/// control and on no other word. Where there is no such place it is on its own
-/// control, which it then covers: that one says what it is by its word.
+/// **What a word must not lie on**: every text the window has drawn, and the
+/// buttons and boxes that are not lit, and a panel or a strip that the control
+/// is not on, where the word would be read as one of its own. They are read
+/// from the window's own picture, since no panel keeps a list of its labels.
+#[derive(Default)]
+struct Drawings {
+    texts: Vec<Rect>,
+    boxes: Vec<Rect>,
+    grounds: Vec<Rect>,
+}
+
+impl Drawings {
+    fn of(painter: &Painter, whole: Rect) -> Self {
+        fn walk(shape: &Shape, clip: Rect, out: &mut Drawings) {
+            match shape {
+                Shape::Vec(all) => all.iter().for_each(|s| walk(s, clip, out)),
+                // An empty text says that it is everywhere.
+                Shape::Text(t) if !t.galley.text().trim().is_empty() => {
+                    out.texts.push(t.visual_bounding_rect().intersect(clip));
+                }
+                // The size of a button. A panel's ground is larger, and a
+                // tick of a scale smaller.
+                Shape::Rect(r) if (8.0..=140.0).contains(&r.rect.width()) && (8.0..=40.0).contains(&r.rect.height()) => {
+                    out.boxes.push(r.rect.intersect(clip));
+                }
+                Shape::Rect(r) if r.rect.width() > 40.0 && r.rect.height() > 40.0 && r.fill.is_opaque() => {
+                    out.grounds.push(r.rect.intersect(clip));
+                }
+                _ => {}
+            }
+        }
+        let mut out = Drawings::default();
+        painter.ctx().graphics(|g| {
+            for s in g.get(painter.layer_id()).into_iter().flat_map(|list| list.all_entries()) {
+                walk(&s.shape, s.clip_rect.intersect(whole), &mut out);
+            }
+        });
+        out.texts.retain(Rect::is_positive);
+        out.boxes.retain(Rect::is_positive);
+        out.grounds.retain(Rect::is_positive);
+        out
+    }
+}
+
+/// How much of `t` lies under these.
+fn covered<'a>(t: Rect, by: impl Iterator<Item = &'a Rect>) -> f32 {
+    let t = t.shrink(0.5);
+    by.map(|r| r.intersect(t)).filter(Rect::is_positive).map(|r| r.area()).sum()
+}
+
+/// A word without what goes before its number, for a control as small as a
+/// header's knobs. The small window has the whole of it.
+fn short(word: &str) -> String {
+    let (name, more) = word.strip_suffix(" +").map_or((word, ""), |w| (w, "+"));
+    let least = match name.split_once(' ') {
+        Some(("CC", n)) => n.to_owned(),
+        Some((_, n)) => format!("n{n}"),
+        None => name.chars().take(1).collect(),
+    };
+    least + more
+}
+
+/// **Where the words go**, and how much of each is written. The first of these
+/// where the word lies on no text, on no other control, on no panel that the
+/// control is not on and on no other word:
+///
+/// * on the control, where it is large enough to be read under it;
+/// * beside it;
+/// * on the control, shortened. Of one that small a word covers most, and
+///   says what it is.
+///
+/// Where all of them are taken it is the one that covers least.
 fn tags(painter: &Painter, whole: Rect, spots: &[Spot], words: &[(ControlName, String)]) -> Vec<(Rect, String)> {
     let mut placed: Vec<(Rect, String)> = Vec::new();
+    if words.is_empty() {
+        return placed;
+    }
+    let drawn = Drawings::of(painter, whole);
     for (i, (r, c)) in spots.iter().enumerate() {
         let Some((_, word)) = words.iter().find(|(w, _)| w == c) else {
             continue;
         };
-        let size = painter.layout_no_wrap(word.clone(), tag_font(), INK_DARK).size() + Vec2::new(6.0, 2.0);
-        let inside = |centre: Pos2| {
-            let half = size * 0.5;
-            let room = whole.shrink(1.0);
+        let room = |word: &str| painter.layout_no_wrap(word.to_owned(), tag_font(), INK_DARK).size() + Vec2::new(6.0, 2.0);
+        let within = |centre: Pos2, size: Vec2| {
+            let (half, room) = (size * 0.5, whole.shrink(1.0));
             Rect::from_center_size(
                 Pos2::new(
                     centre.x.clamp(room.left() + half.x, (room.right() - half.x).max(room.left() + half.x)),
@@ -395,37 +517,71 @@ fn tags(painter: &Painter, whole: Rect, spots: &[Spot], words: &[(ControlName, S
                 size,
             )
         };
-        let gap = 2.0 + size.y * 0.5;
+        let (wide, row) = (r.width() > r.height(), r.width() > r.height() * 3.0);
         // In the middle of its foot; in the corner of one that is wide, where
         // a knob may be anywhere but there; and at the head of a row, whose
-        // names end at its slider and leave that free.
-        let (wide, row) = (r.width() > r.height(), r.width() > r.height() * 3.0);
-        let foot = r.bottom() - size.y * 0.5 - 1.0;
-        let own = inside(if row {
-            Pos2::new(r.left() + size.x * 0.5 + 3.0, r.center().y)
-        } else if wide {
-            Pos2::new(r.right() - size.x * 0.5 - 2.0, foot)
-        } else {
-            Pos2::new(r.center().x, foot)
-        });
-        let roomy = r.height() > size.y * 2.4 && r.width() >= size.x * if wide { 2.0 } else { 1.0 };
+        // names end at its slider and leave that free. Then wherever else.
+        let on_it = |size: Vec2| {
+            let (left, right) = (r.left() + size.x * 0.5 + 2.0, r.right() - size.x * 0.5 - 2.0);
+            let (head, foot) = (r.top() + size.y * 0.5 + 1.0, r.bottom() - size.y * 0.5 - 1.0);
+            let mid = r.center();
+            let mut at = vec![Pos2::new(mid.x, foot), Pos2::new(right, foot), Pos2::new(left, foot)];
+            at.extend([Pos2::new(mid.x, head), Pos2::new(right, head), Pos2::new(left, head)]);
+            if row {
+                at.insert(0, Pos2::new(left + 1.0, mid.y));
+            } else if wide {
+                at.swap(0, 1);
+            }
+            at.into_iter().map(|p| within(p, size)).collect::<Vec<_>>()
+        };
+        let size = room(word);
+        let gap = 2.0 + size.y * 0.5;
         let mut near = [
-            inside(Pos2::new(r.center().x, r.bottom() + gap)),
-            inside(Pos2::new(r.center().x, r.top() - gap)),
-            inside(Pos2::new(r.right() + 3.0 + size.x * 0.5, r.center().y)),
-            inside(Pos2::new(r.left() - 3.0 - size.x * 0.5, r.center().y)),
+            Pos2::new(r.center().x, r.bottom() + gap),
+            Pos2::new(r.center().x, r.top() - gap),
+            Pos2::new(r.right() + 3.0 + size.x * 0.5, r.center().y),
+            Pos2::new(r.left() - 3.0 - size.x * 0.5, r.center().y),
         ];
         // Past the end of a row first: what stands under a row is about it.
         if row {
             near.rotate_left(2);
         }
-        let free = |t: &Rect| {
-            let t = t.shrink(0.5);
-            !spots.iter().enumerate().any(|(j, (o, _))| (j == i || o != r) && o.intersects(t))
-                && !placed.iter().any(|(o, _)| o.intersects(t))
+        let roomy = r.height() > size.y * 2.4 && r.width() >= size.x * if wide { 2.0 } else { 1.0 };
+        let less = short(word);
+        let mut places: Vec<(Rect, &str)> = Vec::new();
+        if roomy {
+            places.extend(on_it(size).into_iter().map(|t| (t, word.as_str())));
+        }
+        places.extend(near.map(|p| (within(p, size), word.as_str())));
+        // The middle last: the knob is there.
+        let small = room(&less);
+        places.extend(on_it(small).into_iter().chain([within(r.center(), small)]).map(|t| (t, less.as_str())));
+        let cost = |t: Rect| {
+            let others = spots.iter().enumerate().filter(|(j, (o, _))| *j != i && o != r).map(|(_, (o, _))| o);
+            // A box round the control or on it is the control's own.
+            let boxes = drawn.boxes.iter().filter(|b| !b.intersects(r.shrink(1.0)));
+            let grounds = drawn.grounds.iter().filter(|g| !g.contains(r.center()));
+            covered(t, placed.iter().map(|(o, _)| o)) * 4.0
+                + covered(t, drawn.texts.iter()) * 2.0
+                + covered(t, others) * 2.0
+                + covered(t, boxes)
+                // Little beside the rest: on a neighbour's bare ground a word
+                // can still be read, and on a label neither of the two can.
+                + covered(t, grounds) * 0.1
         };
-        let place = if roomy { own } else { near.into_iter().find(free).unwrap_or(own) };
-        placed.push((place, word.clone()));
+        let mut best: Option<(f32, Rect, &str)> = None;
+        for (t, word) in places {
+            let cost = cost(t);
+            if best.is_none_or(|(least, ..)| cost < least) {
+                best = Some((cost, t, word));
+            }
+            if cost <= 0.0 {
+                break;
+            }
+        }
+        if let Some((_, t, word)) = best {
+            placed.push((t, word.to_owned()));
+        }
     }
     placed
 }

@@ -229,6 +229,9 @@ pub fn desk_chords(i: &egui::InputState) -> Chords {
 /// Nothing while a field is being typed into, the client's own (`typing`)
 /// or an egui widget in the window.
 pub fn carried_keys(ctx: &egui::Context, typing: bool) -> Keys {
+    if !typing {
+        crate::control_lights::hear_the_chord(ctx);
+    }
     if typing || ctx.wants_keyboard_input() {
         return Keys::default();
     }

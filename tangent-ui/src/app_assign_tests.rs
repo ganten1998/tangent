@@ -5,6 +5,7 @@
 //! and keeps what every window drew. No real window is opened, no port and no
 //! device.
 
+use super::super::tests::editor_in_its_window;
 use super::super::*;
 use super::*;
 use crate::control_map::ControlList;
@@ -13,6 +14,7 @@ use crate::face::fit::Atlas;
 use egui::epaint::ClippedShape;
 use egui::{Event, Key, Modifiers, PointerButton, ViewportInfo};
 use std::cell::RefCell;
+use std::collections::BTreeSet;
 use std::rc::Rc;
 
 /// The desktop's capabilities without the settings file.
@@ -217,7 +219,7 @@ impl Rig {
     /// Turn a knob of the first controller.
     pub fn turn(&mut self, cc: u8, values: &[u8]) {
         for v in values {
-            self.app.hear_control(0, 1, &[0xB0, cc, *v]);
+            self.app.hear_control(0, 1, &[0xB0, cc, *v], false);
             let ctx = self.ctx.clone();
             self.app.move_controls(&ctx);
         }
@@ -670,6 +672,346 @@ fn a_question_that_comes_up_while_assigning_can_be_answered() {
     }
 }
 
+const CHORD: Modifiers = Modifiers { command: true, mac_cmd: true, shift: true, ..Modifiers::NONE };
+
+/// **The key works wherever the keyboard is**, to begin and to end: in a
+/// plugin's window and in the list. A question refuses it. With a reader:
+/// [`a_plugins_knob_is_assigned_without_a_mouse`].
+///
+/// Bites: with `hear_the_chord` out of the bar it did not begin in the amp.
+#[test]
+fn the_key_is_heard_in_every_window() {
+    let mut rig = rig();
+    rig.app.open_unit_face(bay("t500-c0-b1"));
+    rig.app.open_assignments();
+    rig.frames(4);
+    for window in ["Amp", "MIDI Assignments"] {
+        rig.key(Some(window), Key::A, CHORD);
+        assert!(rig.app.assigning().is_some(), "it does not begin in {window}");
+        rig.key(Some(window), Key::A, CHORD);
+        assert!(rig.app.assigning().is_none(), "it does not end in {window}");
+    }
+    // A question refuses it.
+    rig.app.dialog = Some(Dialog::About { supporter: false });
+    rig.frames(3);
+    rig.key(None, Key::A, CHORD);
+    assert!(rig.app.assigning().is_none());
+}
+
+/// **A plugin's knob is assigned without a mouse**, from beginning to end, with
+/// the plugin's window and the list open in the canvas.
+///
+/// Bites, each undone alone: with a widget that has the focus taken for a field
+/// that is typed into, the mode did not begin; with `hear_the_chord` out of the
+/// bar neither.
+#[test]
+fn a_plugins_knob_is_assigned_without_a_mouse() {
+    for list in [false, true] {
+        let mut rig = rig();
+        let ctx = rig.ctx.clone();
+        rig.app.apply_menu_action(&ctx, MenuAction::ToggleScreenReaderMode);
+        rig.app.open_unit_face(bay("t500-c0-b1"));
+        if list {
+            rig.app.open_assignments();
+        }
+        rig.frames(4);
+        for pressed in [true, false] {
+            rig.send(None, vec![tab(pressed)]);
+            rig.frame();
+        }
+        assert!(ctx.wants_keyboard_input(), "the fixture gives nothing the focus");
+        rig.key(None, Key::A, CHORD);
+        assert!(rig.app.assigning().is_some(), "list {list}: it does not begin");
+        rig.frames(2);
+        let knob = |rig: &Rig| rig.picked().filter(|c| c.starts_with("t500-c0-b1:p:"));
+        for _ in 0..200 {
+            for pressed in [true, false] {
+                rig.send(None, vec![tab(pressed)]);
+                rig.frame();
+            }
+            let on = rig.app.controls.ui.focus.map(|c| c.to_string());
+            if on.is_some_and(|c| c.starts_with("t500-c0-b1:p:")) {
+                rig.key(None, Key::Enter, Modifiers::NONE);
+                break;
+            }
+        }
+        assert!(knob(&rig).is_some(), "list {list}: no knob of the amp is reached with Tab");
+        rig.turn(21, &[60, 64, 70]);
+        assert_eq!(rig.app.controls.map.iter().count(), 1);
+        rig.key(None, Key::A, CHORD);
+        assert!(rig.app.assigning().is_none(), "list {list}: it does not end");
+    }
+}
+
+/// **Space and T go on from the list when it is drawn in the canvas**, where it
+/// has the main window's keyboard: once a press, and not from the small window,
+/// which leaves them to the main one.
+///
+/// Bites, each undone alone: with the list's own keys dropped in the canvas, as
+/// they were, nothing was asked for; with the small window's taken there too,
+/// two were.
+#[test]
+fn space_plays_from_the_list_in_the_canvas() {
+    let mut rig = rig();
+    let ctx = rig.ctx.clone();
+    rig.app.apply_menu_action(&ctx, MenuAction::ToggleScreenReaderMode);
+    let asked = |rig: &mut Rig| {
+        std::iter::from_fn(|| rig.app.take_recorder_request()).for_each(drop);
+        for pressed in [true, false] {
+            rig.send(None, vec![Event::Key { key: Key::Space, physical_key: None, pressed, repeat: false, modifiers: Modifiers::NONE }]);
+            rig.frame();
+        }
+        rig.frame();
+        std::iter::from_fn(|| rig.app.take_recorder_request()).map(|r| format!("{r:?}")).collect::<Vec<_>>()
+    };
+    let plain = asked(&mut rig);
+    assert_eq!(plain.len(), 1, "{plain:?}");
+    rig.app.start_assigning();
+    rig.frames(3);
+    assert_eq!(asked(&mut rig), plain, "with the small window");
+    rig.app.stop_assigning();
+    rig.app.open_assignments();
+    rig.frames(3);
+    assert_eq!(asked(&mut rig), plain, "with the list");
+}
+
+/// **The other button opens the main menu in a plugin's window too**, where
+/// the hand is, and a press beside it puts the menu away and is spent on that.
+///
+/// Bites, each undone alone: with `Did::Menu` for the main window alone nothing
+/// opened; with a press picking under a menu that is up, a knob was picked.
+#[test]
+fn the_menu_opens_in_a_plugins_window_while_assigning() {
+    let mut rig = rig();
+    rig.app.open_unit_face(bay("t500-c0-b1"));
+    rig.frames(4);
+    rig.app.start_assigning();
+    rig.frames(3);
+    let knob = window_spots_of(&rig, "Amp")[0].0.center();
+    rig.press_with(Some("Amp"), knob, PointerButton::Secondary);
+    assert!(rig.app.menu_state.is_some(), "no menu");
+    rig.frames(20);
+    let (window, _) = rig.word("Stop Assigning MIDI");
+    assert!(window.is_some());
+    rig.press(Some("Amp"), knob);
+    assert!(rig.app.menu_state.is_none(), "a press in the plugin's window leaves the menu there");
+    assert_eq!(rig.picked(), None, "the press that puts the menu away picked something");
+    rig.press(Some("Amp"), knob);
+    assert!(rig.picked().is_some());
+}
+
+/// A place on the desk that is not lit.
+fn dark(rig: &Rig) -> Pos2 {
+    let desk = rig.app.mixer_rect.expect("the desk");
+    let spots = rig.canvas();
+    crate::mixer_panel::Layout::new(desk, &rig.app.mixer_view_in(desk))
+        .targets()
+        .into_iter()
+        .map(|(r, _)| r.center())
+        .find(|p| !spots.iter().any(|(r, _)| r.expand(3.0).contains(*p)))
+        .expect("all of the desk is lit")
+}
+
+/// **A press on something dark takes nothing away**: what was picked is picked
+/// still and says so, with its knobs and their Remove, and the knob that waits
+/// waits. The next turn or click ends it.
+///
+/// Bites, each undone alone: with the miss a status of its own, as it was, the
+/// knobs were gone; without `missed` cleared in `a_knob_was_meant` the head was
+/// "That one takes no controller" after the turn as well.
+#[test]
+fn a_press_on_something_dark_hides_nothing() {
+    let mut rig = rig();
+    rig.app.assign_control(on("t500:gain", 21));
+    rig.app.assign_control(on("t501:pan", 22));
+    rig.app.start_assigning();
+    rig.frames(2);
+    rig.press(None, rig.at("t500:gain"));
+    rig.press(None, dark(&rig));
+    let s = rig.app.status().expect("a status");
+    assert_eq!(s.head, "That one takes no controller");
+    assert!(s.say.ends_with("Bass, volume is picked still."), "{}", s.say);
+    assert_eq!(s.knobs.len(), 1);
+    rig.turn(22, &[60, 64, 70]);
+    let s = rig.app.status().expect("a status");
+    assert_eq!((s.head.as_str(), s.knobs.len()), ("Bass, volume", 2));
+    // The question about the other place stays as well.
+    assert!(s.elsewhere.is_some());
+    rig.press(None, dark(&rig));
+    assert!(rig.app.status().expect("a status").elsewhere.is_some());
+    // The other way round: a knob first.
+    rig.app.stop_assigning();
+    rig.app.start_assigning();
+    rig.frames(2);
+    rig.turn(23, &[60, 64, 70]);
+    rig.press(None, dark(&rig));
+    let s = rig.app.status().expect("a status");
+    assert!(s.say.ends_with("CC 23, Knobs 8, channel 1 waits for its control."), "{}", s.say);
+    rig.press(None, rig.at("t502:gain"));
+    assert_eq!(rig.app.status().expect("a status").head, "Drums, volume");
+}
+
+/// **Whoever is asked for a turn is told when none can be heard**: with nothing
+/// plugged in, with a device that another program holds, with two of one name,
+/// and after a pedal, which plays.
+///
+/// Bites, each undone alone: with `deaf_words` answering nothing the small
+/// window asked for a turn for ever; without `barred` read the pedal was
+/// refused in silence.
+#[test]
+fn it_says_why_no_knob_is_heard() {
+    let mut rig = assigning();
+    let trouble = |rig: &Rig| rig.app.status().expect("a status").trouble.unwrap_or_default();
+    assert_eq!(trouble(&rig), "");
+    let both = std::mem::take(&mut rig.app.midi_ports_seen);
+    assert!(trouble(&rig).starts_with("No controller is connected."), "{}", trouble(&rig));
+    rig.frame();
+    let wins = |rig: &Rig| rig.wins.borrow().iter().flat_map(|(_, w)| texts(&w.shapes)).collect::<Vec<_>>();
+    assert!(wins(&rig).iter().any(|t| t.starts_with("No controller")), "it is not drawn");
+    rig.app.midi_ports_seen = both;
+    rig.app.midi_open_failed = vec![("Pads".to_owned(), "in use".to_owned())];
+    assert_eq!(trouble(&rig), "Not heard, because it would not open: Pads (in use).");
+    rig.app.midi_open_failed.clear();
+    rig.app.midi_ports_seen.push("Pads".to_owned());
+    assert_eq!(trouble(&rig), "Two controllers are called Pads, and only one of them is heard.");
+    rig.app.midi_ports_seen.pop();
+
+    rig.press(None, rig.at("t500:gain"));
+    let say = |rig: &Rig| rig.app.status().expect("a status").say;
+    rig.turn(64, &[127, 0]);
+    assert!(say(&rig).contains("sustain pedal"), "{}", say(&rig));
+    assert_eq!(rig.app.controls.map.iter().count(), 0);
+    rig.turn(21, &[60, 64, 70]);
+    assert!(say(&rig).starts_with("CC 21 moves it now"), "{}", say(&rig));
+}
+
+/// **The metronome's panel**, which lies over the desk: put away when the mode
+/// begins, and one that a key brings up in it closes with its cross.
+///
+/// Bites, each undone alone: without `close_met_menu` it lay there from before;
+/// without the part laid open its cross was dead.
+#[test]
+fn the_metronomes_panel_can_be_closed_while_assigning() {
+    let mut rig = rig();
+    rig.app.met_menu = Some(());
+    rig.frames(2);
+    rig.app.start_assigning();
+    rig.frames(2);
+    assert!(rig.app.met_menu.is_none(), "it lies over what is lit");
+    rig.app.met_menu = Some(());
+    rig.frames(3);
+    let stage = rig.app.met_stage().expect("a stage");
+    rig.press(None, recorder_panel::met_close(stage, rig.app.met_anchor(stage)).center());
+    assert!(rig.app.met_menu.is_none(), "its cross is dead");
+    assert!(rig.app.assigning().is_some());
+    assert_eq!(rig.picked(), None);
+}
+
+/// **A panel in a window of its own is closed by its strip while assigning**,
+/// the drum pads, the MIDI editor and Melody, and what else is on the strip or
+/// under it does nothing.
+///
+/// Bites, each undone alone: with the whole window shut the cross of the pads
+/// was dead; with no tool shut on the open strip their chip for the live notes
+/// was not dark; with a grip laid open in every window, their corner was not.
+#[test]
+fn a_panel_in_its_own_window_can_still_be_closed() {
+    // One after the other: a thread has one place for what draws the windows.
+    let pads = || {
+        let mut rig = rig();
+        rig.app.settings.drumpad_window = true;
+        rig.app.set_drumpad_lane(2);
+        rig.app.open_drumpad();
+        rig.frames(4);
+        let r = rig.app.drumpad_window_rect.expect("the window drew no panel");
+        let l = crate::drumpad_panel::Layout::new(r);
+        // Its corner is a panel's and no grip: this window has one size.
+        let corner = Rect::from_min_max(r.max - Vec2::splat(6.0), r.max);
+        (rig, l.close, vec![l.midi, l.def, l.save_kit, l.load_kit, corner])
+    };
+    let editor = || {
+        let (ctx, app, _) = editor_in_its_window();
+        let mut rig = Rig::new(ctx, app, Vec2::new(1300.0, 860.0));
+        rig.frames(4);
+        let r = rig.app.midi_edit_window_rect.expect("the window drew no editor");
+        let l = crate::midi_editor::Layout::new(r);
+        (rig, l.close, vec![l.tool_snap, l.tool_grid, l.tool_draw, r])
+    };
+    let melody = || {
+        let (ctx, mut app) = app_melody::tests::song("assign-melody");
+        app.open_bay_face(app_melody::tests::bay(0));
+        let mut rig = Rig::new(ctx, app, Vec2::new(1300.0, 900.0));
+        rig.frames(4);
+        let r = Rect::from_min_size(Pos2::ZERO, rig.wins.borrow()[0].1.rect.size());
+        let l = crate::melody_panel::Layout::new(r, 1, true);
+        (rig, l.close, vec![l.grid, l.snap, r])
+    };
+    let made: [fn() -> (Rig, Rect, Vec<Rect>); 3] = [pads, editor, melody];
+    for (mut rig, close, dark) in made.into_iter().map(|make| make()) {
+        let titles: Vec<String> = rig.wins.borrow().iter().map(|(_, w)| w.title.clone()).collect();
+        assert_eq!(titles.len(), 1, "{titles:?}");
+        let title = titles[0].clone();
+        rig.app.start_assigning();
+        rig.frames(3);
+        all_of_it(&mut rig);
+        let before = all_of_it(&mut rig);
+        for (i, r) in dark.into_iter().enumerate() {
+            assert!(r.is_positive(), "{title}: {i} is not there");
+            rig.press(Some(&title), r.center());
+            assert!(rig.app.controls.ui.missed, "{title}: {i} is not dark");
+            assert_eq!(all_of_it(&mut rig), before, "{title}: {i} does what it does");
+            rig.app.controls.ui.missed = false;
+        }
+        assert!(rig.has_window(&title));
+        rig.press(Some(&title), close.center());
+        assert!(!rig.has_window(&title), "{title}: its cross is dead");
+        assert!(rig.app.assigning().is_some());
+    }
+}
+
+/// **The wheel does not turn the grid while assigning**, over its dark box or
+/// anywhere with the two keys.
+///
+/// Bites: without the mode asked at the wheel the grid was coarser after it.
+#[test]
+fn the_wheel_leaves_the_grid_alone_while_assigning() {
+    let mut rig = rig();
+    rig.app.open_arrangement_for_shot();
+    rig.frames(3);
+    let r = rig.app.arrangement_rect.expect("no arrangement");
+    let grid = timeline_target(&rig, r);
+    let roll = |rig: &mut Rig| {
+        rig.app.settings.arr_grid_exp = -2;
+        for (at, modifiers) in [
+            (grid, Modifiers::NONE),
+            (r.center(), Modifiers { alt: true, ctrl: true, command: true, ..Modifiers::NONE }),
+        ] {
+            rig.modifiers = modifiers;
+            rig.send(None, vec![
+                Event::PointerMoved(at),
+                Event::MouseWheel { unit: egui::MouseWheelUnit::Point, delta: Vec2::new(0.0, 40.0), modifiers },
+            ]);
+            rig.frames(3);
+        }
+        rig.modifiers = Modifiers::NONE;
+        rig.app.settings.arr_grid_exp
+    };
+    assert!(roll(&mut rig) > -2, "the fixture's wheel does not turn the grid at all");
+    rig.app.start_assigning();
+    rig.frames(3);
+    assert_eq!(roll(&mut rig), -2);
+}
+
+/// The middle of the box that shows the arrangement's grid.
+fn timeline_target(rig: &Rig, r: Rect) -> Pos2 {
+    crate::arrangement_panel::targets(r, &rig.app.arrange_view(&[]))
+        .into_iter()
+        .find(|(_, hit)| matches!(hit, crate::arrangement_panel::Hit::ToolGrid))
+        .expect("no grid box")
+        .0
+        .center()
+}
+
 // ── Taken elsewhere ─────────────────────────────────────────────────────────
 
 /// **A knob that is on another control already**: the small window says where,
@@ -772,7 +1114,8 @@ fn a_picked_control_shows_what_it_has_and_remove() {
 ///
 /// Bites, each undone alone: with `rests` asking no tenant nothing was said of
 /// the amp whose place another unit has; without `midi_ports_seen` the old box
-/// looked plugged in.
+/// looked plugged in; without `track_frozen` asked, nothing was said of the
+/// frozen piano's knob.
 #[test]
 fn the_list_says_why_an_assignment_rests() {
     let mut rig = rig();
@@ -783,7 +1126,7 @@ fn the_list_says_why_an_assignment_rests() {
     };
     let amp = crate::faces_amp::AMP_PATH;
     let later = serde_json::json!([{ "target": "t500:gain:sparkle", "source": "cc:9" }]);
-    rig.app.settings.desk_midi_controls = ControlList::read(Some(&later));
+    rig.app.settings.desk_midi_controls = ControlList::read(Some(&later), Home::Project);
     rig.app.adopt_controls();
     let mut far = of("t502:gain", 9, "");
     far.device = "Old box".to_owned();
@@ -832,6 +1175,78 @@ fn the_list_says_why_an_assignment_rests() {
     rig.app.settings.rows[0].frozen =
         Some(crate::desk_model::Frozen { path: "media/frozen.wav".to_owned(), len_s: 1.0 });
     assert_eq!(treble(&rig).as_deref(), Some("Rests while its track is frozen."));
+    // A knob of the Keys and one of a pad are in what a frozen track plays too.
+    rig.app.settings.desk_midi_controls = ControlList::default();
+    rig.app.adopt_controls();
+    rig.app.drumpad_kits.entry(crate::desk_id::TrackId(502)).or_default().pads[36].path = "media/kick.wav".to_owned();
+    rig.app.assign_control(on("t501:keys:0:2", 1));
+    rig.app.assign_control(on("t502:pad:36:pan", 2));
+    let why = |rig: &Rig| rig.app.assignment_lines().into_iter().map(|l| l.rests).collect::<Vec<_>>();
+    assert_eq!(why(&rig), [None, None]);
+    for row in [1, 2] {
+        rig.app.settings.rows[row].frozen = rig.app.settings.rows[0].frozen.clone();
+    }
+    assert_eq!(why(&rig), vec![Some("Rests while its track is frozen.".to_owned()); 2]);
+}
+
+/// **What no click can pick is picked in the list**, which begins to assign
+/// when nobody was.
+///
+/// Bites: with `unseen` empty there was no such button.
+#[test]
+fn what_is_not_on_the_screen_is_picked_in_the_list() {
+    let mut rig = rig();
+    rig.app.open_assignments();
+    rig.frames(3);
+    for (word, name) in [("Assign next marker", "do:marker-next"), ("Assign transpose down", "do:transpose-down")] {
+        assert!(!rig.canvas().iter().any(|(_, c)| c.to_string() == name), "{name} is on the screen after all");
+        let at = place_of(&rig, "MIDI Assignments", word);
+        rig.press(Some("MIDI Assignments"), at);
+        assert!(rig.app.assigning().is_some());
+        assert_eq!(rig.picked().as_deref(), Some(name));
+    }
+    rig.app.hear_control(1, 1, &[0x99, 40, 127], false);
+    let ctx = rig.ctx.clone();
+    rig.app.move_controls(&ctx);
+    assert_eq!(rig.app.controls.map.iter().map(|a| a.target.to_string()).collect::<Vec<_>>(), ["do:transpose-down"]);
+}
+
+/// **A plugin's knob keeps the name the plugin gave it**, for the list, while
+/// the plugin is out. A knob of the Keys and one of a pad say what is missing
+/// when their track is there and they are not.
+///
+/// Bites, each undone alone: with nothing noted in `assign_control` it was
+/// "parameter 7"; without `control_read` asked in `rests` both were said to be
+/// in no such project.
+#[test]
+fn what_is_out_is_named_and_says_what_is_missing() {
+    let mut rig = rig();
+    let hall = bay("t503-c0-b1");
+    let mut bays: [crate::ports::FxParams; recorder::INSERTS] = Default::default();
+    bays[1].params.push(crate::ports::FxParam {
+        id: 7,
+        title: "Size".into(),
+        units: String::new(),
+        default_normalised: 0.5,
+        step_count: 0,
+    });
+    rig.app.set_rack_fx_params(hall.seat, bays);
+    let mut size = on("t503-c0-b1:p:7", 30);
+    size.tenant = "/plugins/Hall.vst3".to_owned();
+    rig.app.assign_control(size);
+    rig.app.assign_control(on("t501:keys:0:2", 1));
+    rig.app.assign_control(on("t502:pad:36:pan", 2));
+    // Through a file, as the next launch has it.
+    let kept = rig.app.settings.desk_midi_controls.to_value();
+    rig.app.settings.desk_midi_controls = ControlList::read(Some(&kept), Home::Project);
+    rig.app.adopt_controls();
+    for gone in [hall, bay("t501-c0-b0"), bay("t502-c0-b0")] {
+        rig.app.settings.plugins.remove(&gone);
+    }
+    let lines = rig.app.assignment_lines();
+    assert_eq!(lines[0].what, "Hall on Voice, size");
+    let why: Vec<&str> = lines[1..].iter().filter_map(|l| l.rests.as_deref()).collect();
+    assert_eq!(why, ["Rests: Tangent Keys is not on that track now.", "Rests: that pad has no sample now."]);
 }
 
 /// **A line this version cannot read is taken away as well**, that one and no
@@ -847,7 +1262,7 @@ fn a_line_from_a_later_version_can_be_removed() {
         { "target": "two", "source": "cc:9" },
         { "target": "three", "source": "cc:9" },
     ]);
-    let mut list = ControlList::read(Some(&v));
+    let mut list = ControlList::read(Some(&v), Home::Project);
     let words = |l: &ControlList| -> Vec<String> {
         l.entries()
             .iter()
@@ -871,7 +1286,7 @@ fn a_line_from_a_later_version_can_be_removed() {
 #[test]
 fn a_hosted_plugins_knob_is_reached_by_touching_it() {
     let mut rig = assigning();
-    assert!(rig.app.status().expect("a status").hint.is_some_and(|h| h.contains("touch a knob")));
+    assert!(rig.app.status().expect("a status").hint.contains("touch a knob"));
     let hall = bay("t503-c0-b1");
     let mut bays: [crate::ports::FxParams; recorder::INSERTS] = Default::default();
     bays[1].params.push(crate::ports::FxParam {
@@ -892,7 +1307,47 @@ fn a_hosted_plugins_knob_is_reached_by_touching_it() {
     assert_eq!(rig.app.controls.map.iter().map(|a| a.target.to_string()).collect::<Vec<_>>(), ["t503-c0-b1:p:7"]);
     // Without one there is nothing to say.
     rig.app.settings.plugins.remove(&hall);
-    assert!(rig.app.status().expect("a status").hint.is_none());
+    assert_eq!(rig.app.status().expect("a status").hint, "");
+}
+
+/// **The bypass of a plugin from another maker** is its place on the desk and
+/// in the arrangement, since its own window cannot be lit. The place of one of
+/// ours is not, which has its bypass in its window.
+///
+/// Bites: with a bay a door and nothing else, `at` found no such control.
+#[test]
+fn a_hosted_plugins_place_is_its_bypass() {
+    let mut rig = rig();
+    let hall = bay("t503-c0-b1");
+    for timeline in [false, true] {
+        if timeline {
+            rig.app.open_arrangement_for_shot();
+        }
+        rig.app.start_assigning();
+        rig.frames(3);
+        rig.press(None, rig.at("t503-c0-b1:bypass"));
+        assert_eq!(rig.app.status().expect("a status").head, "Hall on Voice, bypass");
+        for (_, c) in rig.canvas() {
+            let ControlName::Bypass(bay) = c else { continue };
+            let path = rig.app.settings.plugins.get(&bay).cloned().unwrap_or_default();
+            assert!(!path.is_empty() && !dialogs::is_builtin(&path), "timeline {timeline}: {c} of {path:?}");
+        }
+        assert!(rig.app.settings.plugins.values().any(|p| p == crate::faces_amp::AMP_PATH));
+    }
+    let press = |rig: &mut Rig| {
+        for v in [127, 0] {
+            rig.app.hear_control(1, 1, &[0x99, 40, v], false);
+            let ctx = rig.ctx.clone();
+            rig.app.move_controls(&ctx);
+        }
+        rig.frame();
+    };
+    press(&mut rig);
+    rig.app.stop_assigning();
+    rig.frames(2);
+    let was = rig.app.settings.bypass.contains(&hall);
+    press(&mut rig);
+    assert_ne!(rig.app.settings.bypass.contains(&hall), was, "the pad does not bypass it");
 }
 
 // ── Without a mouse, and for a reader ───────────────────────────────────────
@@ -1047,6 +1502,88 @@ fn it_is_there_at_every_size() {
             assert!(rig.app.assigning().is_none(), "{size:?}: Done is not where it is drawn");
         }
     }
+}
+
+/// **No word of a knob lies on something that is written there**, on the desk
+/// and on the timeline, at the least size and at a usual one, with a knob on
+/// every other control.
+///
+/// Bites, each undone alone: with the texts left out of `cost` a word lay on TAP
+/// and one on SEND; without the short words three lay on what a pan says; with
+/// the empty texts counted, which say that they are everywhere, five lay on
+/// labels.
+#[test]
+fn no_word_lies_on_a_label() {
+    let sizes = [crate::settings::MIN_WINDOW, Vec2::new(1300.0, 860.0)];
+    for (size, timeline) in sizes.into_iter().flat_map(|s| [(s, false), (s, true)]) {
+        let mut rig = a_song(crate::face::fit::a_ctx(crate::fonts::FontChoice::Courier), size);
+        if timeline {
+            rig.app.open_arrangement_for_shot();
+        }
+        rig.frames(3);
+        let before = text_rects(&rig.shapes);
+        let names: BTreeSet<ControlName> = rig.canvas().into_iter().map(|(_, c)| c).collect();
+        // One knob on every other control: as full as a desk can be and still
+        // be read, and numbers that nothing else on it shows.
+        for (n, c) in names.iter().filter(|c| !matches!(c, ControlName::Bypass(_))).step_by(2).enumerate() {
+            rig.app.assign_control(on(&c.to_string(), 70 + (n % 50) as u8));
+        }
+        rig.app.start_assigning();
+        rig.frames(3);
+        let is_word = |t: &str| t.trim_start_matches("CC ").parse::<u8>().is_ok_and(|n| (70..120).contains(&n));
+        let after = text_rects(&rig.shapes);
+        // The words are drawn last.
+        let words = &after[before.len()..];
+        assert!(words.len() > 10 && words.iter().all(|(t, _)| is_word(t)), "{size:?} {timeline}: {words:?}");
+        let mut on_text = Vec::new();
+        for (word, at) in words {
+            for (text, r) in before.iter().filter(|(_, r)| r.shrink(1.0).intersects(*at)) {
+                on_text.push(format!("{word} at {at:?} on {text:?} at {r:?}"));
+            }
+        }
+        assert!(on_text.is_empty(), "{size:?} timeline {timeline}: {} of {}: {on_text:#?}", on_text.len(), words.len());
+    }
+}
+
+/// **A word of the desk stays off a panel that lies over it**, where it would
+/// be read as one of the panel's own.
+///
+/// Bites: with no ground read, the pan's word lay on the banks of the pads.
+#[test]
+fn a_word_of_the_desk_stays_off_the_panel_over_it() {
+    let mut rig = a_song(crate::face::fit::a_ctx(crate::fonts::FontChoice::Courier), Vec2::new(1000.0, 700.0));
+    rig.app.assign_control(on("t500:pan", 77));
+    rig.app.set_drumpad_lane(2);
+    rig.app.open_drumpad_for_shot();
+    // The lowest bank, so that nothing is drawn beside the pan that a word
+    // keeps off for another reason.
+    rig.app.drumpad_focus(4);
+    rig.frames(4);
+    rig.app.start_assigning();
+    rig.frames(3);
+    let pads = rig.app.drumpad_rect.expect("the pads are not in the canvas");
+    let words: Vec<(String, Rect)> = text_rects(&rig.shapes).into_iter().filter(|(t, _)| t.ends_with("77")).collect();
+    assert_eq!(words.len(), 1, "{words:?}");
+    assert!(!words[0].1.intersects(pads), "{words:?} lies on the pads at {pads:?}");
+}
+
+/// Every text of a window, in the order it was drawn, where it shows.
+fn text_rects(shapes: &[ClippedShape]) -> Vec<(String, Rect)> {
+    fn walk(s: &egui::Shape, clip: Rect, out: &mut Vec<(String, Rect)>) {
+        match s {
+            egui::Shape::Text(t) if !t.galley.text().trim().is_empty() => {
+                let r = t.visual_bounding_rect().intersect(clip);
+                if r.is_positive() {
+                    out.push((t.galley.text().to_owned(), r));
+                }
+            }
+            egui::Shape::Vec(v) => v.iter().for_each(|s| walk(s, clip, out)),
+            _ => {}
+        }
+    }
+    let mut out = Vec::new();
+    shapes.iter().for_each(|s| walk(&s.shape, s.clip_rect, &mut out));
+    out
 }
 
 /// **Drawn in the canvas**, as with a screen reader and in full screen, the
