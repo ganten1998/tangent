@@ -6532,7 +6532,7 @@ const LET_GO_FRAMES: u32 = 1_024;
 /// other takes its place and is crossed over to. Between the two the bay is a
 /// wire. The one that comes is fed first, as when its switch is thrown
 /// ([`SWITCH_FRAMES`]), and is not heard before it can have answered: a tape
-/// says nothing for the 30 ms between its heads, and the bay goes on being a
+/// says nothing for the 26 ms between its heads, and the bay goes on being a
 /// wire for that long, so the sound does not stop.
 ///
 /// What an amp's presets need: two of them have different pedals in one place.
@@ -43183,7 +43183,7 @@ mod tests {
     /// Level Two's echo playing back where it began to record). With all forty:
     /// 5.4 at the most, onto Parking Level Two. Seen to fail with a unit put
     /// in another's place at full (208 times,
-    /// loading Houseboat Lounge, whose tape says nothing for its first 30 ms).
+    /// loading Houseboat Lounge, whose tape says nothing for its first 26 ms).
     #[test]
     fn going_down_the_amps_presets_under_a_held_chord_does_not_tick() {
         const HOLD: usize = 24_000;

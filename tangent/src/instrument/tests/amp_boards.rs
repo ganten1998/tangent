@@ -150,14 +150,14 @@ fn a_verb_where_a_plate_stood_switched_off_changes_no_bit() {
 
 /// **One pedal in another's place does not click**, whichever of the two is
 /// on: a tremolo at the bottom of its turn, a drive, a phaser and a tape,
-/// which answers 30 ms late, each traded for each other of them under a held
+/// which answers 26 ms late, each traded for each other of them under a held
 /// chord, at four moments of it; and those that cross when their switch is
 /// thrown for one that is off, and from it. The sharpest corner of the wave
 /// while they trade is of the size of those that the two make by themselves.
 ///
 /// Measured: 1.7 times those at the most. Undone, one at a time: 759 times with
 /// a unit taken away while it is heard, 1110 with one put there at full, and
-/// 213 with what the bay delays by told when the tape is sent and not when it
+/// 215 with what the bay delays by told when the tape is sent and not when it
 /// is there.
 #[test]
 fn one_pedal_in_anothers_place_does_not_click() {
@@ -166,7 +166,7 @@ fn one_pedal_in_anothers_place_does_not_click() {
         (fx::TREM_PATH, &[("speed", 0.6), ("depth", 1.0)]),
         (fx::DRIVE_PATH, &[("drive", 0.6), ("level", 0.8)]),
         (fx::PHASER_PATH, &[("rate", 0.5), ("feedback", 0.6)]),
-        (fx::TAPE_PATH, &[("drive", 0.5)]),
+        (fx::TAPE_PATH, &[("drive", 0.5), ("wow_range", 1.0)]),
     ];
     let text = |path: &str, set: &[(&str, f32)]| {
         let spec = spec_for(path).expect("a unit");
@@ -325,6 +325,10 @@ fn a_long_preset_rings_out_on_a_stopped_desk() {
 /// with no pedals at all; and what forty of either reverb hold, made for a bay
 /// out of circuit and in it. It reads the whole process, so nothing else may
 /// run in it.
+///
+/// Measured: 1,082 thousand instructions with no pedals, 1,108 with seven off,
+/// and the same whichever reverb is the last of them. A Verb out of circuit
+/// holds 530 KB and one in it 1.8 MB; a Plate, before it has played, 78 KB.
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 #[test]
 #[ignore = "counts the process's instructions: run it alone"]

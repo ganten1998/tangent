@@ -146,19 +146,26 @@ Versions 1.x are the original Python/Qt app; 2.x is the Rust rewrite.
   right step, down opens it, the arrows walk it, Enter loads, Delete asks to
   delete in the Keys window, and Escape closes the list, where before it closed
   the window with it. On touch, hold a row to light it without loading it.
-- **Sixteen more presets for the amp, thirty-four in all**, five or six in
-  each of six groups: Clean, Driven, Warm/Classic, Ambient, Modulated and
-  Experimental. New among them are a lead as heavy as this amp honestly goes,
-  a riff with the drive pedal clipping unevenly, one short echo in a wooden
-  room, offbeat chords with the spring splashing behind them, a chord on the
-  longest plate, an echo that goes on answering for ten seconds and always
-  stops, the amp's vibrato thrown between two speakers, a tremolo that
-  flickers, a chorus and a tremolo turning together like a horn in a box, the
-  wah parked as a filter, an echo as short as a pipe, a tremolo and an echo
-  that trade eighths, and one with all seven pedals on. They sit within 3 dB
-  of each other, so going down the menu changes the tone and not the level.
-  The eighteen there were sound exactly as they did, and the new ones arrive
-  once in a preset folder you already have.
+- **Twenty-two more presets for the amp, forty in all**, six or seven in each
+  of six groups: Clean, Driven, Warm/Classic, Ambient, Modulated and
+  Experimental. No two of them have the same pedals on, and they use pedals
+  the amp's presets had never touched: Tangent Phaser four ways, from two soft
+  notches that go by once in a bar to a quick shimmer; Tangent Verb with every
+  one of its seven keys, a slab of stone that stops dead behind a riff and a
+  chord that comes up after your hand has gone among them; the Tape, for a
+  pitch that leans; the EQ, the Imager and the Bitcrush. In some the order is
+  the sound: a spring before the tremolo, so the splash throbs, or an echo
+  before the phaser, so no two repeats are alike. Ten have no reverb or room
+  in them at all. They sit within 3 dB of each other, so going down the menu
+  changes the tone and not the level. The eighteen there were sound exactly as
+  they did, and the new ones arrive once in a preset folder you already have.
+- **The amp's reverb pedal is Tangent Verb.** The last of the seven pedals a
+  new amp comes with was the Plate. It is the Verb now, off as the others are,
+  and it waits on Sitting Room. Presets that had the Plate there switched off
+  have the Verb there switched off and sound the same; the four that have the
+  Plate on keep it. The amp's preset files in your folder follow, but only the
+  ones you have never changed. An amp in a song you already have keeps its
+  Plate, on or off, and the Plate is still in the list to put on any board.
 - **The EQ, the Imager, the Tape, the Comp, the Denoise and the Drive come
   with presets.** Five or six each, named by the job: a vocal made even, a
   bass and a guitar given their seat, drums crushed onto tape, a lead that
@@ -290,6 +297,12 @@ Versions 1.x are the original Python/Qt app; 2.x is the Rust rewrite.
   At rest they sound exactly as they did. The Denoise goes from one of its
   engines to another without falling silent for 21 ms on the way; the other
   tracks still skip once there, because the whole song is lined up anew.
+- **A pedal put in another's place no longer clicks.** When a preset, or you,
+  put one of Tangent's own effects where another was playing, the old one was
+  cut off and the new one cut in, in the middle of a note. The old one fades
+  out now, the new one fades in, and one with a delay of its own, like the
+  Tape, is waited for. Where the Tape comes or goes the other tracks still
+  skip once, for up to 26 ms, because the whole song is lined up anew.
 - **A button under the pointer looks different from one at rest on every
   theme.** On Stillwater, Causeway, Pinewood, Meltwater, Daybreak and Sandstone
   the two were the same colour, or as good as, in Tangent's own windows, menus

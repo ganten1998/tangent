@@ -9,7 +9,7 @@
 //! A candidate file is a list of presets in the words of the panels, each
 //! knob it moves and no other, as `units/amp_presets.rs` has them:
 //!
-//!     [{"name": "Far Platform", "category": "Ambient",
+//!     [{"name": "Outer Loop", "category": "Ambient",
 //!       "about": "what it is for", "part": ["Pairs", "Neck"],
 //!       "amp": {"volume": 0.6, "output": 0.42},
 //!       "board": {"echo": {"time": 0.8, "feedback": 0.7}}}]
@@ -99,10 +99,14 @@ fn candidates(path: &str) -> Vec<Tone> {
         .collect()
 }
 
-/// The shipped ones, and the candidates over and after them.
+/// The shipped ones this rig can play, and the candidates over and after them.
+/// It has [`PEDALS`] and those in that order; a preset with another one on, or
+/// in another order, is the bench's (`units/amp_bench.rs`).
 fn tones(file: Option<&str>) -> Vec<Tone> {
+    let ours = |(i, s): (usize, &units::amp_presets::Seat)| !s.on || s.path.strip_prefix("@tangent-") == Some(PEDALS[i]);
     let mut all: Vec<Tone> = units::amp_presets::FACTORY
         .iter()
+        .filter(|f| f.board.iter().enumerate().all(ours))
         .map(|f| {
             let mut t = Tone::shipped(f);
             t.part = audition::AMP_PARTS.iter().find(|(n, ..)| *n == f.name).map(|(_, phrase, pickup)| (*phrase, *pickup));

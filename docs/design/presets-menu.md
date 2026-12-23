@@ -61,6 +61,16 @@ track's input for as long as the new engine has nothing to say, so the track its
 does not stop. **Every other track does, once, for up to 21 ms**: the desk lines the
 song up anew, and its delay lines start empty (`DelayLine::run`).
 
+**The amp's presets put other pedals on the board as well.** One of our own units in
+another's place is a trade (`instrument::Trade`): the one there is crossed over to
+what arrives, the other is fed, and is crossed over to when it can have answered,
+which for a Tape on its Deep range is 26 ms later. The place says what it delays by
+at the moment the two change, and not when the host sends the new one. Going down
+all forty under a held chord, the sharpest corner is 5.4 times the chord's own. A
+hosted plugin is still put in and taken out at once. **The other tracks skip once
+here too**, for up to 26 ms, onto Airing Cupboard, Houseboat Lounge, Storm Behind
+Glass and Boiler House and off them again: those four have a Tape on.
+
 A sampler's or an IR's file builds the unit again. A preset that comes while one is
 waiting for that goes in through the displaced shelf, and `board::bind_lines` puts
 its file on top of what is there.
@@ -143,7 +153,7 @@ at every stop. "Own" are presets somebody has saved.
 |---|---|---|---|
 | EQ, Imager, Tape, Comp | presets, on its strip | 6 each | yes |
 | Denoise | presets | 5 | yes, and the levels it had learned |
-| Amp | presets, each with its seven pedals | 34 in six categories | yes, pedals and all |
+| Amp | presets, each with its seven pedals | 40 in six categories | yes, pedals and all |
 | Drive, Wah | presets | 5 each | yes |
 | Trem, Chorus, Echo, Plate, Bitcrush | presets | 6 each | yes |
 | A pedal of the amp | that pedal's own presets, in its own window | as the plugin | yes |

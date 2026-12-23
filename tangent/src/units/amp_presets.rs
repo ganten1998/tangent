@@ -594,11 +594,11 @@ mod tests {
     /// other on the verse in tone, ring and motion (`audition::apart_db`; an
     /// ear tells one).
     ///
-    /// Measured: 2.8 dB on their own parts, 2.9 on the verse and on the low
-    /// guitar; the highest peaks are Lobby Intercom's at -3.5 dBFS and, on the
+    /// Measured: 2.8 dB on their own parts, 2.7 on the verse and 2.9 on the low
+    /// guitar; the highest peaks are Level Crossing's at -5.1 dBFS and, on the
     /// hot guitar, Ceiling Fan's at -1.4; the nearest pair is Front Door and
-    /// Saturday Market, 2.6 dB apart, and with one of the last sixteen in it
-    /// Noon Ferry and Dry Lake, 3.1. Seen to fail with the presets as they
+    /// Saturday Market, 2.6 dB apart, and with one of the last twenty-two in it
+    /// Rope Bridge and Morning Downbeat, 3.9. Seen to fail with the presets as they
     /// were voiced on the first two alone: "on the low guitar: 7.5 dB from
     /// Arcade Floor to Downstairs Bar".
     #[test]
@@ -968,7 +968,7 @@ mod tests {
     ///
     /// Measured from 36 s to 41 s: the longest, Near Runaway, at -103 dBFS, the
     /// rest at the tape's own hiss, -106 at the most. Seen to fail with
-    /// Culvert After Rain's Feedback at 0.72, as it was: -12 dBFS from the
+    /// the Feedback of one that shipped before at 0.72, as it was: -12 dBFS from the
     /// first second to the last, and the tape at 0.25 of its reach.
     #[test]
     fn every_echo_that_ships_dies_away_by_itself() {
