@@ -120,6 +120,21 @@ Versions 1.x are the original Python/Qt app; 2.x is the Rust rewrite.
   long as you are on it: turn a knob and the name goes, put it back or undo
   and it returns. On the amp, Init takes you back to Front Door, pedals and
   all, and one undo takes that back.
+- **Tangent Verb: rooms, halls, domes, plates, springs, gated and reverse.**
+  One reverb with seven keys along the top, and each is a space of its own:
+  a room answers from its walls, a dome sends the sound round and back to
+  you, a spring splashes, a gated one stops as if a door had shut, and a
+  reverse one swells up behind the note and breaks. The dials stay where
+  they are when you press another key, and read in that place's own
+  seconds, metres and hertz, so what you have set can be tried somewhere
+  else in one press. Its window draws the tail you will hear. It opens on
+  Sitting Room, one plain room heard a little, and comes with thirty-two
+  more, filed under the same seven keys, each with a line that says what it
+  is for. Up to the middle of MIX your sound is left whole and the reverb is
+  added to it; on a return, turn MIX all the way up. Every dial can be
+  automated, the key too. It is made to be put on many tracks at once, and
+  one with nothing left to ring costs next to nothing. The Plate is still
+  there and sounds as it did.
 
 - **Several plugins open at once.** Tangent's own plugins each open in a
   window of their own, and opening a second no longer closes the first, so
