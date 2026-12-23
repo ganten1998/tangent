@@ -349,7 +349,7 @@ mod tests {
 
     /// The lines on the glass, as the places they go through.
     fn lines(live: &mut FaceLive) -> Vec<Vec<Pos2>> {
-        let ctx = fit::a_ctx(crate::fonts::FontChoice::default());
+        let ctx = fit::a_ctx(fonts::FontChoice::default());
         let st = style("", false);
         let out = ctx.run(egui::RawInput::default(), |ctx| {
             egui::CentralPanel::default().show(ctx, |ui| {
@@ -396,7 +396,7 @@ mod tests {
     fn a_phaser_with_nothing_in_it_is_a_still_picture() {
         let still = lines(&mut a_phaser(FRESH, 0.0));
         assert_eq!(still.len(), 3, "two ends of the sweep and where it is");
-        let ctx = fit::a_ctx(crate::fonts::FontChoice::default());
+        let ctx = fit::a_ctx(fonts::FontChoice::default());
         let st = style("", false);
         for said in [0.0, 1.3] {
             let mut live = a_phaser(FRESH, said);
@@ -461,7 +461,7 @@ mod tests {
     /// Undone (a control with no place left out), the row is not there.
     #[test]
     fn every_control_can_be_reached() {
-        let ctx = fit::a_ctx(crate::fonts::FontChoice::default());
+        let ctx = fit::a_ctx(fonts::FontChoice::default());
         let st = style("", false);
         let mut live = fit::a_worst_case_face(PHASER_PATH, 7, &[P_STAGES], false);
         // One frame, what it asked for, and where the last stage stands.
@@ -502,6 +502,8 @@ mod tests {
     /// sizes, light and dark, at rest and in stereo. Not a test of anything.
     ///
     ///     TANGENT_SHOT=<folder> cargo test -p tangent-ui --lib faces_phaser -- --ignored
+    ///
+    /// `TANGENT_SHOT_THEME=<name>` dresses it in another theme.
     #[test]
     #[ignore = "writes pictures for a person to look at"]
     fn draw_it() {
@@ -517,11 +519,11 @@ mod tests {
                 for (what, values, said) in [("fresh", FRESH, 0.0), ("wide", wide, 1.34)] {
                     let mut live = a_phaser(values, said);
                     live.preset_rows.clear();
-                    let ctx = fit::a_ctx(crate::fonts::FontChoice::default());
+                    let ctx = fit::a_ctx(fonts::FontChoice::default());
                     let (pw, ph, rgba) = fit::shoot(&ctx, Vec2::new(w, h), about, &st.s, &mut |ui| {
                         let _ = crate::faces::draw(ui, &st, &mut live);
                     });
-                    let name = format!("phaser {what} {w:.0}x{h:.0} {dress}{theme}.png");
+                    let name = format!("phaser {what} {w:.0}x{h:.0} {dress} {theme}").trim_end().to_owned() + ".png";
                     fit::write_png(&folder.join(name), &rgba, pw, ph);
                 }
             }
