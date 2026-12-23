@@ -30,6 +30,8 @@ pub fn unit_gap_s(unit: &fx::BuiltinBay, desk: u32) -> f64 {
         fx::ECHO_PATH => f64::from(crate::units::echo::ECHO_TIME_S.1) * WANDER,
         // The pre-delay, and the first pass through the tank.
         fx::PLATE_PATH => plate_gap_s(),
+        // The longest reverse, which begins under anything a file can hold.
+        fx::VERB_PATH => crate::units::verb::SEND_MAX_S,
         // An impulse can hold any silence it was recorded with, so its whole
         // length is what it is given.
         fx::IR_PATH => unit

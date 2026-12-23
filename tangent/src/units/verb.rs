@@ -792,8 +792,10 @@ const KINDS: [Kind; 7] = [
 
 /// The longest wait each stage of the diffuser may have, seconds.
 const DIFF_MAX: [f64; 3] = [0.011, 0.030, 0.076];
-/// The longest swell, edge and pre-delay together, and room.
-const SEND_MAX_S: f64 = 2.75;
+/// The longest swell, edge and pre-delay together, and room. It is also the
+/// longest it can hold a sound back, which is what an export waits for
+/// (`tail_desk::unit_gap_s`).
+pub(crate) const SEND_MAX_S: f64 = 2.75;
 /// Under this the losses of a line are BASS's, Hz.
 const LOW_HZ: f64 = 160.0;
 /// The shelf that warms the wet sound, and where its two sides become one.

@@ -119,6 +119,29 @@ fn what_every_rack_in_a_row_holds_back_is_waited_for() {
     assert!((got.over.tail_s - 12.0).abs() < 0.05, "{:?}", got.over);
 }
 
+/// **A quiet hit into the longest reverse there is comes out whole**, through
+/// three of them in a row, each at its longest swell, edge and pre-delay: the
+/// sound begins under anything a file can hold and is loudest seconds later,
+/// so the silence before it is no end.
+///
+/// Undone (the Verb's row left out of `unit_gap_s`), the pass is over before
+/// the swell has come and the file is empty from there.
+#[test]
+fn a_quiet_hit_into_the_longest_reverse_is_whole() {
+    let mut d = Desk::new("reverse", 1);
+    d.corpus.settings.rows[0].gain = 1.0e-4;
+    d.clip(0, "n0.wav", 0.0, 0.02);
+    let reverse = [("kind", 1.0), ("time", 1.0), ("edge", 1.0), ("predelay", 1.0), ("shape", 1.0), ("mix", 1.0)];
+    for slot in 0..3 {
+        d.seated(0, slot, crate::builtin_fx::VERB_PATH, turned(crate::builtin_fx::VERB_PATH, &reverse));
+    }
+    let app = d.open();
+    let got = d.whole("three reverses", &app, &float(RATE));
+    eprintln!("{:?}", got.over);
+    assert_eq!(got.over.ending, Ending::Quiet);
+    assert!(got.over.tail_s > 6.0, "it ended before the swell: {:?}", got.over);
+}
+
 /// **A send that is heard only through the return**: the track's fader down
 /// and its send before the fader, a reverb on the return and Return 0's own
 /// plate and tape behind it.
