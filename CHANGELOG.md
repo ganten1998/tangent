@@ -120,21 +120,28 @@ Versions 1.x are the original Python/Qt app; 2.x is the Rust rewrite.
   long as you are on it: turn a knob and the name goes, put it back or undo
   and it returns. On the amp, Init takes you back to Front Door, pedals and
   all, and one undo takes that back.
-- **The preset menu has an arrow at each end and its presets by category.**
-  At the foot of every effect's window and of the Keys window, `<` and `>`
-  are the previous preset and the next, and the menu between them keeps its
-  width, so an arrow is still under the pointer after the name has changed.
-  Open the menu and the categories are on the left, their presets on the
-  right: point at a category, or touch it, and its presets are there, with
-  the preset a new one opens on above them all and your own together at the
-  end, under Yours. A tick marks the preset you are on and a dot its
-  category. You can move slantwise from a category to its presets without
-  the ones you cross lighting up. A list of eight or fewer has no
-  categories, only the presets. What a preset is now stands over the list
-  and not over the next one down. In the Keys window Delete is on the row
-  you are pointing at, not on every row. With the keyboard, Tab to the menu:
-  left and right step, down opens it, the arrows walk it, Enter loads and
-  Escape closes the list, where before it closed the window with it.
+- **The preset menu has an arrow at each end and its presets by category.** At
+  the foot of every effect's window and of the Keys window, `<` and `>` are
+  the previous preset and the next, and the menu between them keeps its width,
+  so an arrow is still under the pointer after the name has changed. They go
+  through every category and round again at both ends, and from a sound you
+  have changed by hand they go on from the preset you loaded last. However
+  many times you press, one undo takes you back to where you began; rest for
+  two seconds and the next press begins anew. The Keys window says which
+  preset you are on now, as the others do. Open the menu and the categories
+  are on the left, their presets on the right: point at a category, or touch
+  it, and its presets are there, with the preset a new one opens on above them
+  all and your own together at the end, under Yours. A tick marks the preset
+  you are on and a dot its category. You can move slantwise from a category to
+  its presets without the ones you cross lighting up. A list of eight or fewer
+  has no categories, only the presets. The list opens on the side of the strip
+  with more room, so under the few knobs of a Trem it leaves them in view, and
+  what a preset is stands past the end of it and not over the next one down.
+  In a window dragged small the name of the preset gets the room before the
+  field you type a new one in. In the Keys window Delete is on the row you are
+  pointing at, not on every row. With the keyboard, Tab to the menu: left and
+  right step, down opens it, the arrows walk it, Enter loads and Escape closes
+  the list, where before it closed the window with it.
 - **Sixteen more presets for the amp, thirty-four in all**, five or six in
   each of six groups: Clean, Driven, Warm/Classic, Ambient, Modulated and
   Experimental. New among them are a lead as heavy as this amp honestly goes,
@@ -148,28 +155,26 @@ Versions 1.x are the original Python/Qt app; 2.x is the Rust rewrite.
   of each other, so going down the menu changes the tone and not the level.
   The eighteen there were sound exactly as they did, and the new ones arrive
   once in a preset folder you already have.
-
 - **The EQ, the Imager, the Tape, the Comp, the Denoise and the Drive come
   with presets.** Five or six each, named by the job: a vocal made even, a
   bass and a guitar given their seat, drums crushed onto tape, a lead that
-  stays put, the lows of a mix kept in the middle, a mix folded to one
-  speaker to check it. The line under each says where it goes, on a track or
-  over a mix, and they come out about as loud as what went in, so what you
-  hear is the preset and not the level; Push the Amp is the one that is meant
-  to be louder. Those of the Denoise know how much to take off and how fast,
-  and not what: play it a second of the room and press Learn first. A new one
-  of any of them opens as it always has, with no preset on it, and a preset
-  of your own with one of these names stays yours.
-- **Factory presets for Trem, Chorus, Echo, Plate, Wah and Bitcrush.** Five
-  or six each, thirty-five in all, named by what they are for: a slow sway
-  under held chords, a slap for a voice, a plate that is gone before the next
+  stays put, the lows of a mix kept in the middle, a mix folded to one speaker
+  to check it. Point at one in the menu and the line beside the list says
+  where it goes, on a track or over a mix. They come out about as loud as what
+  went in, so what you hear is the preset and not the level; Push the Amp is
+  the one that is meant to be louder. Those of the Denoise know how much to
+  take off and how fast, and not what: play it a second of the room and press
+  Learn first. A new one of any of them opens as it always has, with no preset
+  on it, and a preset of your own with one of these names stays yours.
+- **Factory presets for Trem, Chorus, Echo, Plate, Wah and Bitcrush.** Five or
+  six each, thirty-five in all, named by what they are for: a slow sway under
+  held chords, a slap for a voice, a plate that is gone before the next
   backbeat, a wah that leaves the bottom of a bass alone. Each is set for a
-  track, so the track goes on under it, and the line beside its name says
+  track, so the track goes on under it, and the line beside the list says
   which kind. They keep a track about as loud as it was, but for three deep
   tremolos: that effect only takes level away. The same presets are in the
   menu of a pedal you open from the amp. They arrive once, in a preset folder
   you already have too, and a fresh effect still opens on its own settings.
-
 - **Several plugins open at once.** Tangent's own plugins each open in a
   window of their own, and opening a second no longer closes the first, so
   you can turn an equaliser and a compressor side by side. Every open window
@@ -224,19 +229,20 @@ Versions 1.x are the original Python/Qt app; 2.x is the Rust rewrite.
   holds one gets Clear Pitch Bend in its right-click menu, one undo step.
   A song with no wheel in it sounds and saves exactly as before.
 
-- **Arrows on the FM instrument, the drumpad and the IR.** Two small arrows
-  go to the next one and the one before, and round again at both ends. On the
-  FM instrument they step the patches the filter shows and pass over the
-  blank places of a bank; in the patch editor they open the editor on the
-  next patch, and an edit you had not saved goes into the staged bank. On the
+- **Arrows on the FM instrument, the drumpad and the IR.** Two small arrows go
+  to the next one and the one before, and round again at both ends. On the FM
+  instrument they step the patches the filter shows and pass over the blank
+  places of a bank; in the patch editor they open the editor on the next
+  patch, and an edit you had not saved goes into the staged bank. On the
   drumpad they stand beside LOAD and step the kits in its preset folder by
   name, with the name of the kit on the pads after the panel's own. On the IR
-  they step the impulses of the folder its browser stands in. However many
-  times you press, one undo takes you back to where you began; rest for two
-  seconds and the next press begins anew. The samples of the kits you passed
-  in one go of presses are taken out of your project again, and only those,
-  never a file of yours. A kit you rested on keeps its samples there, because
-  an undo can take you back to it.
+  the arrows at the foot of its window step the impulses of the folder its
+  browser stands in, and a preset you have saved there is in the menu between
+  them. However many times you press, one undo takes you back to where you
+  began; rest for two seconds and the next press begins anew. The samples of
+  the kits you passed in one go of presses are taken out of your project
+  again, and only those, never a file of yours. A kit you rested on keeps its
+  samples there, because an undo can take you back to it.
 
 ### Fixed
 
@@ -251,6 +257,9 @@ Versions 1.x are the original Python/Qt app; 2.x is the Rust rewrite.
   landed nowhere.
 - **The Done button of the FM instrument's patch window is whole.** It ran over
   the window's right edge.
+- **The sounds in the Keys window stand in two straight columns.** Each row
+  was a little wider than the one above it, so the right column leaned, and
+  Initialise and Save ended almost at the window's edge.
 - **An undone patch is an undone sound.** Undo after choosing a patch on the
   FM instrument put the setting back and went on playing the patch you had
   undone. It plays the one it says now.

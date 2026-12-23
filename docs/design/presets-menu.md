@@ -2,7 +2,9 @@
 
 Written 2026-12-22. Every effect's window and the Keys window wear one strip at
 the foot: the menu between two arrows, a name to save under, Save, and Init on
-the effects. This page is the menu and the arrows, `tangent-ui/src/preset_menu.rs`.
+the effects. This page is the menu and the arrows
+(`tangent-ui/src/preset_menu.rs`), what a step does
+(`tangent-ui/src/app_presets.rs`), and what each plugin has to step.
 
 ## Who does what
 
@@ -15,10 +17,34 @@ more (`FaceAction::StepPreset`, `DialogAction::FaceStepPreset` and
 `StepKeysPreset`): what comes next depends on a load still on its way and on the
 ends of the list, and the app has those.
 
-A panel with no strip takes the arrows alone (`arrows`, `arrow_at`, or
-`paint_arrow` for one that paints itself) and says what they step: a patch, a
-kit. The IR's strip does the same: its arrows step the impulses of the folder its
-browser stands in.
+A panel with no strip takes the arrows alone (`arrow_at`, or `paint_arrow` for
+one that paints itself) and says what they step: a patch, a kit.
+
+## A step
+
+- **One road**: `TangentApp::preset_step(bay, by)`, for the arrows, a key and a
+  controller, with the window open or shut. A caller outside a frame asks for one.
+- **From where?** The preset on its way to that bay; else the one the panel stands
+  on, read off its knobs and never remembered; else the last one loaded or stepped
+  to there; else nowhere, from where the next is the first and the one before is
+  the last. It walks the menu's order through every category and wraps.
+- It takes the values from the list the app holds, not from the disk. It lands at
+  the start of the next frame, once, however many steps were pressed.
+- **A run is one undo moment**, from where it began to where it ended: every knob,
+  a sampler's file, an impulse, a denoiser's levels, an amp's pedals. It ends at
+  two seconds of rest, any other edit, or another bay. One that comes back to where
+  it began leaves none.
+- On the IR it is the impulse before or after the one that plays, in the folder its
+  browser stands in (`impulse_step` in `app_step.rs`). Its saved presets are rows
+  of its menu and never a step. The patches of the FM instrument and the kits of
+  the drum pad have runs of their own there: `docs/DRUMPAD.md` has the kits.
+
+## A category
+
+A line in the preset's file, `"category"`, never a folder. A shipped file that has
+none takes it from the source (`factory::Table`), which holds each unit's
+categories in their order; nobody's file is rewritten. Saving over a preset keeps
+its category, and a new name has none, which is Yours.
 
 ## The closed menu
 
@@ -26,8 +52,11 @@ browser stands in.
 - **The control is as wide as its share of the row whatever it says.** Steps are
   pressed one after another with the pointer resting on an arrow, so the arrow
   may not move when the name does.
-- "Front Door" is never cut. A longer name is, and the whole of it is on hover
-  and in what a screen reader is told.
+- "Front Door" is never cut, and in a window at its smallest the field for a new
+  name gives way until the longest name that ships is whole
+  (`faces::LONGEST_SHIPPED`) or the field is down to six letters. At 400 points
+  that is a name of fifteen, in the widest of the three fonts. A longer one is
+  cut there, and whole on hover, in the list and in what a screen reader is told.
 - One line at 376 points of content, which ten windows go down to, two in the
   Imager's 340.
 
@@ -49,13 +78,13 @@ browser stands in.
   categories it is flat.
 - A wheel lights what it brings under a pointer that has not moved. What is lit
   is always what a click loads.
-- It opens over the strip, or under it where there is more room, and never covers
-  it.
+- It opens on the side of the strip with more room and never covers the strip:
+  over one at the foot of its window, under one that has only a few knobs above it.
 - **A slant from a category to a preset keeps the category.** While the pointer
   goes right, not mostly up or down, along a line that meets the presets' column,
   what it crosses does not light. Resting 120 ms does.
-- What a preset is stands over the list, in one place for every row. Under the
-  row it covered the next three.
+- What a preset is stands at the list's far end from the strip, in one place for
+  every row. Under the row it covered the next three.
 - Delete, in the Keys window, is on the lit row alone, and asks first.
 
 ## The keyboard, and a screen reader
@@ -69,3 +98,25 @@ A list opened with the pointer takes no focus, so Space is still the
 transport's while presets are tried. The focus never leaves the closed menu, and
 its value is what is lit, which is how a reader follows the keys down the list.
 After a step the arrow and the menu both have the new name as their value.
+
+## What each plugin has
+
+`engine_bridge::tests::preset_walk` goes through all of it with the engine: back
+from nowhere, one undo, a redo, then the whole list and round, every knob checked
+at every stop. "Own" are presets somebody has saved.
+
+| Plugin | Its arrows step | It ships | One undo brings the last one back |
+|---|---|---|---|
+| EQ, Imager, Tape, Comp | presets, on its strip | 6 each | yes |
+| Denoise | presets | 5 | yes, and the levels it had learned |
+| Amp | presets, each with its seven pedals | 34 in six categories | yes, pedals and all |
+| Drive, Wah | presets | 5 each | yes |
+| Trem, Chorus, Echo, Plate, Bitcrush | presets | 6 each | yes |
+| A pedal of the amp | that pedal's own presets, in its own window | as the plugin | yes |
+| IR | impulses, on its strip | 3 impulses, no presets | yes |
+| Insert, Sampler | own presets; the arrows are faint until there is one | none | yes, and the sampler's file |
+| Analog | presets | 37 in seven categories | yes |
+| Keys | the presets of the sound that is chosen | 30 over ten sounds | yes |
+| FM instrument | patches the filter shows, in the picker and the editor | its bank | yes, and it is heard |
+| Drum pad | the kits in its folder, beside LOAD | 2 kits | yes |
+| Melody, Trim, the master's fixed chain | nothing, and there are no arrows | none | - |
