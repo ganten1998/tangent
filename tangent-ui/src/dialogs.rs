@@ -6298,6 +6298,8 @@ const FACE_SIZES: &[(&str, Vec2, Vec2, Vec2)] = &[
     // knob rows, here the stair over six rows where the comp has a needle
     // over seven.
     ("@tangent-bitcrush", Vec2::new(0.344, 0.582), Vec2::new(400.0, 440.0), Vec2::new(640.0, 704.0)),
+    // The phaser's comb over a row of dials.
+    (crate::faces_phaser::PHASER_PATH, Vec2::new(0.344, 0.529), Vec2::new(400.0, 400.0), Vec2::new(640.0, 640.0)),
     // **The tape is a machine in four sections** (`faces_tape`): up to
     // thirteen controls under four captions, room under the transport for
     // the pointer to the desk's tape start and stop, and the footer,
@@ -16173,7 +16175,7 @@ mod tests {
             }
         }
         // Within the suite the same uniqueness holds; ACROSS the two lists
-        // the chorus, echo and plate share on purpose — they are one effect
+        // the chorus, phaser, echo and plate share on purpose: they are one effect
         // each, reachable from two doors — so cross-list sharing must be
         // exactly that set and no more.
         for (i, (path, name, _)) in crate::faces::SUITE_UNITS.iter().enumerate() {
@@ -16182,7 +16184,7 @@ mod tests {
                 assert_ne!(name, other_name, "two suite rows share the name {name}");
             }
         }
-        let shared_on_purpose = ["@tangent-chorus", "@tangent-echo", "@tangent-plate"];
+        let shared_on_purpose = ["@tangent-chorus", "@tangent-phaser", "@tangent-echo", "@tangent-plate"];
         for (path, name, _) in FX_UNITS {
             let in_suite = crate::faces::SUITE_UNITS.iter().find(|(p, ..)| *p == path);
             if shared_on_purpose.contains(&path) {
@@ -20021,6 +20023,7 @@ at: None,
                         "Tangent Drive",
                         "Tangent Trem",
                         "Tangent Chorus",
+                        "Tangent Phaser",
                         "Tangent Echo",
                         "Tangent Plate",
                         "Tangent Wah",
@@ -20044,12 +20047,12 @@ at: None,
                     .iter()
                     .filter(|p| !is_builtin(&p.path))
                     .all(|p| p.vendor.is_empty()));
-                // Twenty-two, not one: the house shelf took the first
-                // twenty-one rows (the five instruments and the sixteen-unit
+                // Twenty-three, not one: the house shelf took the first
+                // twenty-two rows (the five instruments and the seventeen-unit
                 // suite) and the number is derived from those two lists so
                 // the next instrument moves it rather than breaking it.
                 let shelf = INSTRUMENT_ROWS.len() + crate::faces::SUITE_UNITS.len();
-                assert_eq!(shelf, 21);
+                assert_eq!(shelf, 22);
                 assert_eq!(*selected, Some(shelf + 1), "it did not open on what is loaded");
                 assert_eq!(current.as_deref(), Some(loaded.as_str()));
                 assert!(filter.is_empty() && *focus);
@@ -21354,6 +21357,7 @@ at: None,
             ("@tangent-comp", Vec2::new(400.0, 430.0)),
             ("@tangent-tape", Vec2::new(400.0, 520.0)),
             ("@tangent-bitcrush", Vec2::new(400.0, 440.0)),
+            ("@tangent-phaser", Vec2::new(400.0, 400.0)),
         ];
         for (unit, floor) in was {
             // No monitor is no guess: the floor, which is today's size.
@@ -23061,6 +23065,7 @@ at: None,
             "@tangent-wah",
             "@tangent-drive",
             "@tangent-chorus",
+            "@tangent-phaser",
             "@tangent-trem",
             "@tangent-echo",
             "@tangent-plate",

@@ -95,6 +95,16 @@ pub struct Preset {
     pub extra: Map<String, Value>,
 }
 
+/// **The line a preset's file says its category on**, kept in
+/// [`Preset::extra`] as `about` is, and read through [`Preset::category`]
+/// alone. A line and never a folder: it travels with the one file somebody
+/// sends, and a build from before there were categories lists the file as it
+/// always did.
+pub const CATEGORY_LINE: &str = "category";
+
+/// The group a preset with no category stands in: the user's own.
+pub const YOURS: &str = "Yours";
+
 /// The keys this build writes itself, so [`Preset::from_json`] knows what is
 /// somebody else's.
 const KNOWN_KEYS: &[&str] = &["version", "kind", "unit", "name", "values", "state"];
@@ -184,6 +194,20 @@ impl Preset {
             }
         }
         Ok(out)
+    }
+
+    /// **The category the file says it is in**, as a heading can show it, or
+    /// empty for one that says none. A preset can come from anybody, so it is
+    /// one line of it, what is not text a space, and no longer than a heading
+    /// is. A file that calls its category [`YOURS`] has none: there is one
+    /// group of that name.
+    pub fn category(&self) -> String {
+        const LONGEST: usize = 24;
+        let said = self.extra.get(CATEGORY_LINE).and_then(Value::as_str).unwrap_or_default();
+        let line = said.trim().lines().next().unwrap_or_default().replace(char::is_control, " ");
+        let line = line.split_whitespace().collect::<Vec<_>>().join(" ");
+        let line = line.chars().take(LONGEST).collect::<String>().trim_end().to_owned();
+        if line.eq_ignore_ascii_case(YOURS) { String::new() } else { line }
     }
 }
 
@@ -449,6 +473,28 @@ mod tests {
         };
         let back = Preset::from_json(&p.to_json()).expect("its own JSON reads back");
         assert_eq!(back, p);
+    }
+
+    /// **A category is one short line, whoever wrote the file**, and reading
+    /// it changes nothing of what is written back.
+    ///
+    /// Undone (the text handed over as the file has it), the second line, the
+    /// bell and the whole of the long one come through.
+    #[test]
+    fn a_category_is_one_short_line_of_what_the_file_says() {
+        let said = |v: Value| {
+            let mut p = Preset { unit: "@tangent-amp".to_owned(), ..Preset::default() };
+            p.extra.insert(CATEGORY_LINE.to_owned(), v.clone());
+            let back = Preset::from_json(&p.to_json()).expect("a preset");
+            assert_eq!(back.extra.get(CATEGORY_LINE), Some(&v), "the file's own words were changed");
+            back.category()
+        };
+        assert_eq!(Preset::default().category(), "");
+        assert_eq!(said("Warm/Classic".into()), "Warm/Classic");
+        assert_eq!(said("  Deep\tand\u{7} wide \nand a second line".into()), "Deep and wide");
+        assert_eq!(said("Twenty three characters and more".into()), "Twenty three characters");
+        assert_eq!(said("\u{e9}".repeat(60).into()).chars().count(), 24);
+        assert_eq!([said(7.into()), said("   ".into()), said("yours".into())], ["", "", ""]);
     }
 
     #[test]

@@ -41536,10 +41536,11 @@ mod tests {
     fn every_suite_unit_loads_into_a_bay_and_answers_its_lanes() {
         use crate::builtin_fx::{
             AMP_PATH, BITCRUSH_PATH, CHORUS_PATH, COMP_PATH, DENOISE_PATH, DRIVE_PATH, ECHO_PATH,
-            EQ_PATH, HWINSERT_PATH, IMAGER_PATH, IR_PATH, MELODY_PATH, PLATE_PATH, TAPE_PATH, TREM_PATH, WAH_PATH,
+            EQ_PATH, HWINSERT_PATH, IMAGER_PATH, IR_PATH, MELODY_PATH, PHASER_PATH, PLATE_PATH, TAPE_PATH, TREM_PATH,
+            WAH_PATH,
         };
         let mut e = Engine::offline(48_000, Timebase::new()).expect("offline");
-        let cases: [(&str, &str, usize); 16] = [
+        let cases: [(&str, &str, usize); 17] = [
             // Five bands of five knobs. Was 15 when the face showed three;
             // the two extra bands were APPENDED at ids 15..25, so this number
             // going UP is the whole change and this number going DOWN would
@@ -41555,6 +41556,7 @@ mod tests {
             (DRIVE_PATH, "Tangent Drive", 4),
             (TREM_PATH, "Tangent Trem", 3),
             (CHORUS_PATH, "Tangent Chorus", 5),
+            (PHASER_PATH, "Tangent Phaser", 6),
             (ECHO_PATH, "Tangent Echo", 4),
             (PLATE_PATH, "Tangent Plate", 4),
             (WAH_PATH, "Tangent Wah", 4),

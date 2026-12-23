@@ -177,6 +177,10 @@ mod bus_e2e;
 /// and in an export: docs/design/unlimited-tracks.md, W7-slot-gaps.
 #[cfg(all(test, feature = "recorder"))]
 mod slot_gaps;
+/// Tangent Phaser in the engine: a song that has it opens to the same sound,
+/// and its switch and its sweep come through the desk.
+#[cfg(all(test, feature = "recorder"))]
+mod phaser_e2e;
 /// What the clips under a Tangent Melody play: listened to, planned and
 /// rendered off the audio thread.
 #[cfg(feature = "recorder")]

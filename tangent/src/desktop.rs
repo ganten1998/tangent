@@ -1917,7 +1917,8 @@ pub struct DesktopApp {
     /// when its inputs differ from the ones that made it. See `Frozen`.
     #[cfg(feature = "recorder")]
     frozen: Frozen,
-    /// Which rows of the insert ledger hold the built-in compressor, so the
+    /// Which rows of the insert ledger hold the built-in compressor, or the
+    /// phaser, which says where its sweep is by the same cell, so the
     /// gain-reduction needles are read from a handful of rows rather than a
     /// walk over twelve thousand mostly-empty ones every frame. Rebuilt when
     /// a bay was announced for loading last frame (the ledger changes only
@@ -3163,11 +3164,7 @@ pub(crate) fn push_builtin_faces(
                 // the UI's own grid — the two crates share the constants,
                 // so the curve the face paints IS the response the block
                 // loop runs.
-                curve_db: if spec.path == crate::builtin_fx::EQ_PATH {
-                    eq_curve_db(values, engine.output().sample_rate as f32)
-                } else {
-                    Vec::new()
-                },
+                curve_db: face_curve(spec.path, values, engine.output().sample_rate as f32),
                 // The Tape's notes, by the kernel's own arithmetic at the
                 // rate the engine runs, as the EQ's line is.
                 notes: if spec.path == crate::builtin_fx::TAPE_PATH {
@@ -3215,6 +3212,19 @@ fn hw_live(
         })
         .collect();
     Some(live)
+}
+
+/// **The picture a unit has on its own panel**, worked out by its kernel's
+/// own maps: the EQ's line, and for the phaser, whose comb moves with the
+/// sound and is drawn by its face, the one thing the face cannot know: the
+/// rate it is run at. Nothing for a unit that draws none.
+#[cfg(feature = "recorder")]
+fn face_curve(path: &str, values: &[f32], sample_rate: f32) -> Vec<f32> {
+    match path {
+        crate::builtin_fx::EQ_PATH => eq_curve_db(values, sample_rate),
+        crate::builtin_fx::PHASER_PATH => vec![sample_rate],
+        _ => Vec::new(),
+    }
 }
 
 /// **The EQ's picture, drawn by the audio path's own math on the UI's own
@@ -3367,11 +3377,7 @@ fn live_face(
                 value: *v,
             })
             .collect(),
-        curve_db: if spec.path == crate::builtin_fx::EQ_PATH {
-            eq_curve_db(&values, sample_rate)
-        } else {
-            Vec::new()
-        },
+        curve_db: face_curve(spec.path, &values, sample_rate),
         extra: Vec::new(),
         notes: if spec.path == crate::builtin_fx::TAPE_PATH {
             tape_notes(&values, sample_rate)
@@ -6780,7 +6786,7 @@ impl DesktopApp {
                     self.recorder
                         .inserts_loaded
                         .iter()
-                        .filter(|(_, l)| l.as_str() == crate::builtin_fx::COMP_PATH)
+                        .filter(|(_, l)| [crate::builtin_fx::COMP_PATH, crate::builtin_fx::PHASER_PATH].contains(&l.as_str()))
                         .map(|(at, _)| *at),
                 );
                 self.comp_rows_stale = false;
@@ -6795,7 +6801,13 @@ impl DesktopApp {
                 // By the bay's identity: the needle of a comp on a track
                 // past the thirty-second row too (W7-slot-gaps).
                 if let Some(sb) = self.bridge.bay_at_engine((rack, bay)) {
-                    self.app.set_bay_gr(sb, db);
+                    // A phaser that says nothing is one whose sweep stands
+                    // still, and its picture with it: not at nought, as a
+                    // needle would be, but where it was.
+                    let still = db == 0.0 && self.recorder.inserts_loaded.get(&(rack, bay)).is_some_and(|l| l == crate::builtin_fx::PHASER_PATH);
+                    if !still {
+                        self.app.set_bay_gr(sb, db);
+                    }
                 }
             }
         }
@@ -19223,16 +19235,26 @@ fn preset_shown_name(path: &std::path::Path, name: &str) -> String {
     }
 }
 
-/// **Every preset of `unit`'s in `dir`, in the order its menu has them**: by
-/// the name of the file, and the one a fresh unit opens on over all of them,
-/// whatever it is called by now (`factory::START_LINE`).
+/// **Every preset of `unit`'s in `dir` with the category it is in, in the
+/// order its menu has them**: the one a fresh unit opens on over all of them,
+/// whatever it is called by now (`factory::START_LINE`), then category by
+/// category (`factory::Shelf`), and within one by the name of the file.
 #[cfg(feature = "recorder")]
-fn presets_in(dir: &std::path::Path, unit: &str) -> Vec<(std::path::PathBuf, tangent_ui::preset::Preset)> {
+fn presets_in(
+    dir: &std::path::Path,
+    unit: &str,
+) -> Vec<(std::path::PathBuf, tangent_ui::preset::Preset, String)> {
+    let shelf = crate::factory::Shelf::of(unit);
     let mut all: Vec<_> = preset_files_in(dir)
         .into_iter()
-        .filter_map(|path| preset_file(&path).filter(|p| p.unit == unit).map(|p| (path, p)))
+        .filter_map(|path| {
+            let p = preset_file(&path).filter(|p| p.unit == unit)?;
+            let category = shelf.category(&path, &p);
+            Some((path, p, category))
+        })
         .collect();
-    all.sort_by_key(|(_, p)| p.extra.get(crate::factory::START_LINE) != Some(&true.into()));
+    let start = |p: &tangent_ui::preset::Preset| p.extra.get(crate::factory::START_LINE) == Some(&true.into());
+    all.sort_by_cached_key(|(_, p, category)| (!start(p), shelf.place(category)));
     all
 }
 
@@ -19273,7 +19295,7 @@ pub(crate) fn preset_sounds_in(
 ) -> tangent_ui::ports::PresetSounds {
     tangent_ui::ports::PresetSounds {
         start: crate::factory::start(unit).map(|p| preset_as_loaded(unit, std::path::Path::new(""), &p, here).0),
-        saved: presets_in(dir, unit).iter().map(|(path, p)| preset_as_loaded(unit, path, p, here).0).collect(),
+        saved: presets_in(dir, unit).iter().map(|(path, p, _)| preset_as_loaded(unit, path, p, here).0).collect(),
     }
 }
 
@@ -19290,10 +19312,11 @@ pub(crate) fn preset_sounds_in(
 pub(crate) fn preset_rows_in(dir: &std::path::Path, unit: &str) -> Vec<tangent_ui::ports::PresetRow> {
     presets_in(dir, unit)
         .into_iter()
-        .map(|(path, p)| tangent_ui::ports::PresetRow {
+        .map(|(path, p, category)| tangent_ui::ports::PresetRow {
             name: preset_shown_name(&path, &p.name),
             path: path.to_string_lossy().into_owned(),
             about: preset_about(&p),
+            category,
         })
         .collect()
 }
@@ -19346,6 +19369,12 @@ fn preset_file_for(dir: &std::path::Path, unit: &str, name: &str) -> std::path::
 /// the way, and the file is the one [`preset_file_for`] names. Answers the
 /// file written, or what the disk said when it said no, for the save to
 /// put in front of the person who pressed it.
+///
+/// **A preset saved over goes on being what it was in the menu**: the file's
+/// category and its line about itself are the new one's too, unless that says
+/// its own. That it came from the build, and that a fresh unit opens on it,
+/// are not true of it any more and are not carried. A new name has no
+/// category, which puts it with the user's own.
 #[cfg(feature = "recorder")]
 fn write_unit_preset(
     dir: &std::path::Path,
@@ -19354,8 +19383,15 @@ fn write_unit_preset(
     std::fs::create_dir_all(dir)?;
     let path = preset_file_for(dir, &preset.unit, &preset.name);
     let tmp = path.with_extension("tangentpreset.tmp");
+    let mut whole = preset.clone();
+    let had = preset_file(&path).map(|p| p.extra).unwrap_or_default();
+    for line in [tangent_ui::preset::CATEGORY_LINE, "about"] {
+        if let Some(said) = had.get(line).filter(|_| !whole.extra.contains_key(line)) {
+            whole.extra.insert(line.to_owned(), said.clone());
+        }
+    }
     // A refused write or rename takes its `.tmp` with it: no crash left it.
-    let written = std::fs::write(&tmp, preset.to_json()).and_then(|()| std::fs::rename(&tmp, &path));
+    let written = std::fs::write(&tmp, whole.to_json()).and_then(|()| std::fs::rename(&tmp, &path));
     if let Err(e) = written {
         let _ = std::fs::remove_file(&tmp);
         return Err(e);
@@ -28884,7 +28920,7 @@ mod tests {
             vec![tangent_ui::ports::PresetRow {
                 name: "Warm Throb".to_owned(),
                 path: path.to_string_lossy().into_owned(),
-                about: String::new(),
+                ..Default::default()
             }],
             "the sound's list is not its one preset"
         );
@@ -29013,6 +29049,53 @@ mod tests {
         assert_eq!(said(Some("deep and wide")), "deep and wide");
         assert_eq!(said(Some("  deep\tand\u{7} wide\nand a second line")), "deep and wide");
         assert_eq!(said(Some(&"long ".repeat(400))).chars().count(), 160);
+        let _ = std::fs::remove_dir_all(root.parent().expect("the scratch"));
+    }
+
+    /// **Saving over a preset leaves it where it stood in the menu.** Its
+    /// category and its line about itself stay, the knobs are the new ones,
+    /// and it stops being the build's and stops being the one a fresh unit
+    /// opens on. One whose file never had a category takes the table's by its
+    /// name, and a new name is in none.
+    ///
+    /// Undone (the two lines not carried over), the first row has no line
+    /// about itself and a category of the user's own is gone.
+    #[test]
+    fn saving_over_a_preset_keeps_its_category_and_its_line() {
+        let amp = crate::builtin_fx::AMP_PATH;
+        let root = preset_scratch("save-over");
+        let dir = root.join("Tangent Amp");
+        let mine = |name: &str| tangent_ui::preset::Preset {
+            unit: amp.to_owned(),
+            name: name.to_owned(),
+            values: vec![("volume".to_owned(), 0.5)],
+            ..Default::default()
+        };
+        assert!(crate::factory::seed(amp, &dir) > 0);
+        let row = |name: &str| preset_rows_in(&dir, amp).into_iter().find(|r| r.name == name).expect(name);
+        // One as an older build left it, with no category in the file.
+        let old = write_unit_preset(&dir, &mine("Long Shadows")).expect("saved");
+        let mut p = preset_file(&old).expect("it");
+        assert!(p.extra.remove(tangent_ui::preset::CATEGORY_LINE).is_some());
+        std::fs::write(&old, p.to_json()).expect("written");
+
+        for (name, category) in [("Front Door", "Clean"), ("Outer Loop", "Ambient"), ("Long Shadows", "Driven")] {
+            let was = row(name);
+            let path = write_unit_preset(&dir, &mine(name)).expect("saved over");
+            assert_eq!(path.to_string_lossy(), was.path, "it went to another file");
+            assert_eq!((row(name).category.as_str(), row(name).about), (category, was.about), "{name}");
+            let file = preset_file(&path).expect("a preset");
+            assert_eq!(file.values, [("volume".to_owned(), 0.5)]);
+            assert!(!file.extra.contains_key("factory"), "{name} still says it is the build's");
+            assert!(!file.extra.contains_key(crate::factory::START_LINE), "{name} still heads the menu");
+        }
+        // A category of somebody's own, kept too; and a new name has none.
+        let mut theirs = mine("Theirs");
+        theirs.extra.insert(tangent_ui::preset::CATEGORY_LINE.to_owned(), "Fuzz".into());
+        write_unit_preset(&dir, &theirs).expect("saved");
+        write_unit_preset(&dir, &mine("Theirs")).expect("saved over");
+        write_unit_preset(&dir, &mine("New")).expect("saved");
+        assert_eq!([row("Theirs").category, row("New").category], ["Fuzz", ""]);
         let _ = std::fs::remove_dir_all(root.parent().expect("the scratch"));
     }
 
@@ -30738,6 +30821,28 @@ mod tests {
         let master = |chain: u16| SeatBay::new(Node::Master, Rack::Chain(chain), 0);
         assert!(live_face(spec, &saved, &m, 1.0, master(0), &tracks, 48_000.0).is_some());
         assert!(live_face(spec, &saved, &m, 1.0, master(1), &tracks, 48_000.0).is_none());
+    }
+
+    /// **The phaser's face is told the rate it is drawn at**, by the push and
+    /// by the overlay an automated dial wears, which replaces the pushed one.
+    ///
+    /// Undone (no arm for it in `face_curve`), it is told nothing.
+    #[cfg(feature = "recorder")]
+    #[test]
+    fn the_phasers_face_is_told_the_rate_it_runs_at() {
+        use tangent_ui::automation::{AutoParam, Automation, Curve, Point, Shape};
+        use tangent_ui::desk_id::{Node, Rack, SeatBay, TrackId};
+        let spec = crate::builtin_fx::spec_for(crate::builtin_fx::PHASER_PATH).expect("the phaser");
+        assert_eq!(face_curve(spec.path, &spec.defaults(), 96_000.0), [96_000.0]);
+        assert!(face_curve(crate::builtin_fx::CHORUS_PATH, &[], 96_000.0).is_empty());
+        let mut auto = Automation::default();
+        let pt = |at_s, value| Point { at_s, value, shape: Shape::Linear };
+        auto.set(Curve::sanitised(0, AutoParam::Plugin { bay: 0, id: 1 }, vec![pt(0.0, 0.1), pt(4.0, 0.9)]));
+        let tracks = [TrackId(1_000)];
+        let bay = SeatBay::new(Node::Track(tracks[0]), Rack::Chain(0), 0);
+        let live = live_face(spec, &spec.defaults(), &auto, 2.0, bay, &tracks, 96_000.0).expect("DEPTH is automated");
+        assert_eq!(live.curve_db, [96_000.0]);
+        assert!((live.params[0].value - 0.5).abs() < 1.0e-6 && live.params.len() == 1);
     }
 
     /// The note `tape_notes` keyed `key`, or a panic naming what it said.

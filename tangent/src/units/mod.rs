@@ -31,6 +31,13 @@ pub mod eq;
 pub(crate) mod halfband;
 pub mod hwinsert;
 pub mod imager;
+/// Runs the arithmetic of the recorder-gated `effects` module, so the
+/// Minimal build, which has none, skips it.
+#[cfg(feature = "recorder")]
+pub mod phaser;
+/// The eight settings the phaser ships with.
+#[cfg(feature = "recorder")]
+pub mod phaser_presets;
 /// Wraps DSP that lives in the recorder-gated `effects` module, so the
 /// Minimal build — which has no effects chain to borrow from — skips it.
 #[cfg(feature = "recorder")]

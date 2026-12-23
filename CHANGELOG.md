@@ -163,6 +163,18 @@ Versions 1.x are the original Python/Qt app; 2.x is the Rust rewrite.
   compresses and breaks up earlier than it used to, and is quieter there.
   The amp now delays its track by 4 frames (0.08 ms at 48 kHz), which
   Tangent makes up for on every other track, bypassed or not.
+- **Tangent Phaser.** The band's phaser, for any track and for any of the
+  amp's seven pedals. RATE goes from a sweep every twenty seconds to eight a
+  second, DEPTH is how far up it goes, FEEDBACK makes the notches ring, and
+  STAGES is one notch, two, three or four. STEREO sets the right side behind
+  the left, until one is up while the other is down, and MIX stops where the
+  notches are deepest. It comes out about as loud as what went in wherever
+  the dials are, no dial clicks when you turn it, and it costs less than the
+  Chorus does. The window draws the notches and moves with them while there is
+  sound. Eight presets come with it, from one soft notch that takes seven
+  seconds to a fast one that goes round your head, and the first of them is
+  the one a new phaser opens on. The phaser in the recorder's band sounds
+  exactly as it did.
 - **A MIDI clip keeps the pitch wheel.** A part recorded with the wheel
   played back and exported without it, and a `.mid` brought in lost its
   bends at the door. The wheel is now recorded into the clip with the notes,

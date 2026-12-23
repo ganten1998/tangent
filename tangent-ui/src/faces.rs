@@ -26,7 +26,7 @@ use crate::ports::{BuiltinFace, BuiltinFaceParam, PresetRow};
 /// panel, and the line under it. The engine's `builtin_fx::UNITS` is the
 /// same list; the PATH is the contract between them, exactly as
 /// `KEYS_PATCH_NAMES` documents for the keyboard.
-pub const SUITE_UNITS: [(&str, &str, &str); 16] = [
+pub const SUITE_UNITS: [(&str, &str, &str); 17] = [
     ("@tangent-eq", "Tangent EQ", "5 bands - no more, no less"),
     (
         "@tangent-imager",
@@ -47,7 +47,9 @@ pub const SUITE_UNITS: [(&str, &str, &str); 16] = [
     // Same naming law as `dialogs::FX_UNITS` — the NAME is Tangent's, the
     // hardware a unit is voiced after lives in the line under it — and the
     // chorus, echo and plate REUSE that table's sentinels and rows exactly,
-    // because they are the fixed chain's own effects made seatable.
+    // because they are the fixed chain's own effects made seatable. The
+    // phaser, seated later, takes that table's sentinel and name, and says
+    // what it does in its own words.
     (
         "@tangent-denoise",
         "Tangent Denoise",
@@ -73,6 +75,7 @@ pub const SUITE_UNITS: [(&str, &str, &str); 16] = [
         "Tangent Chorus",
         "true stereo, after the Boss CE-1",
     ),
+    ("@tangent-phaser", "Tangent Phaser", "notches that travel, slow and wide or quick and thin"),
     (
         "@tangent-echo",
         "Tangent Echo",
@@ -171,7 +174,8 @@ pub fn is_voice_face(path: &str) -> bool {
 #[derive(Default)]
 pub struct FaceLive {
     pub face: BuiltinFace,
-    /// The comp's needle, engine max-hold per frame, positive dB.
+    /// The comp's needle, engine max-hold per frame, positive dB. The
+    /// phaser's says where its sweep is: one and its turn (`faces_phaser`).
     pub gr_db: f32,
     /// Recent stereo frames off the tap, oldest first, for the goniometer.
     pub scope: Vec<(f32, f32)>,
@@ -1134,6 +1138,7 @@ pub fn draw(ui: &mut egui::Ui, st: &FaceStyle, live: &mut FaceLive) -> Option<Fa
         crate::faces_sampler::SAMPLER_PATH => crate::faces_sampler::draw_sampler(ui, st, live),
         crate::faces_bitcrush::BITCRUSH_PATH => crate::faces_bitcrush::draw_bitcrush(ui, st, live),
         crate::faces_hwinsert::HWINSERT_PATH => crate::faces_hwinsert::draw_hwinsert(ui, st, live),
+        crate::faces_phaser::PHASER_PATH => crate::faces_phaser::draw_phaser(ui, st, live),
         crate::faces_tape::TAPE_PATH => crate::faces_tape::draw_tape(ui, st, live),
         // Every unit without a panel of its own, and anything the suite
         // grows before its face does: every parameter as a row, in id
@@ -3273,6 +3278,7 @@ mod tests {
             // to stand in for it has a panel of its own.
             (face::fit::GENERIC_ROWS, 8),
             ("@tangent-bitcrush", 6),
+            ("@tangent-phaser", 6),
         ] {
             for w in [200.0f32, 296.0, 316.0, 376.0, 446.0, 516.0, 900.0, 1400.0] {
                 let mut live = a_full_face(path, n);
@@ -5150,7 +5156,7 @@ mod tests {
     fn a_preset_row_says_what_it_is_on_hover_and_loads_as_before() {
         let line = "the two speakers trading every chord";
         let rows = vec![
-            PresetRow { name: "Night Harbour".to_owned(), path: "/p/night".to_owned(), about: line.to_owned() },
+            PresetRow { name: "Night Harbour".to_owned(), path: "/p/night".to_owned(), about: line.to_owned(), ..Default::default() },
             PresetRow { name: "My Own".to_owned(), path: "/p/own".to_owned(), ..Default::default() },
         ];
         for verbs in [FACE_VERBS, KEYS_VERBS] {

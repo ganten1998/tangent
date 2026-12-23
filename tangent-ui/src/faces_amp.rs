@@ -376,6 +376,7 @@ pub fn hue_of(path: &str) -> Option<Color32> {
         "@tangent-ir" => rgb(0x8c, 0x7a, 0x3c),
         "@tangent-bitcrush" => rgb(0xd0, 0x4a, 0x6c),
         "@tangent-insert" => rgb(0x5e, 0x74, 0x80),
+        "@tangent-phaser" => rgb(0xb8, 0x2e, 0xaa),
         "@tangent-amp" => rgb(0x4c, 0x4c, 0x54),
         "@tangent-melody" => rgb(0x2e, 0x86, 0x6e),
         _ => None,
@@ -1131,11 +1132,12 @@ fn broken(painter: &Painter, text: &str, width: f32, font: &FontId, lines: usize
 const MARK_H: f32 = 13.0;
 
 /// **What the pedal does to a wave, in a line or two**, for the seven the
-/// board is seeded with: the knee of a compressor, the wah's one peak, a wave
-/// with its tops cut off, a wave and its late double, a wave breathing, a
-/// strike and its repeats, and a strike dying away. In a box `0..=1` across
-/// and `-1..=1` up. Empty for everything else, which has its name and is not
-/// in need of a drawing.
+/// board is seeded with and the phaser: the knee of a compressor, the wah's
+/// one peak, a wave with its tops cut off, a wave and its late double, a wave
+/// breathing, a strike and its repeats, a strike dying away, and two notches
+/// moving along a line, with a trace of where they were. In a box `0..=1`
+/// across and `-1..=1` up. Empty for everything else, which has its name and
+/// is not in need of a drawing.
 fn marks_of(path: &str) -> Vec<Vec<(f32, f32)>> {
     use std::f32::consts::{PI, TAU};
     let trace = |n: usize, f: &dyn Fn(f32) -> f32| -> Vec<(f32, f32)> {
@@ -1147,6 +1149,15 @@ fn marks_of(path: &str) -> Vec<Vec<(f32, f32)>> {
         "@tangent-drive" => vec![trace(40, &|x| (1.9 * (TAU * 2.0 * x).sin()).clamp(-0.8, 0.8))],
         "@tangent-chorus" => {
             vec![trace(32, &|x| 0.8 * (TAU * 1.5 * x).sin()), trace(32, &|x| 0.8 * (TAU * 1.5 * x - 1.1).sin())]
+        }
+        "@tangent-phaser" => {
+            let notches = |deep: f32, by: f32| {
+                trace(64, &move |x| {
+                    let dip = |at: f32| 1.0 / (1.0 + ((x - at - by) * 22.0).powi(2));
+                    0.7 - deep * (dip(0.30) + dip(0.74)).min(1.0)
+                })
+            };
+            vec![notches(0.7, -0.14), notches(1.7, 0.0)]
         }
         "@tangent-trem" => {
             vec![trace(72, &|x| (0.18 + 0.82 * (PI * 2.0 * x).sin().abs()) * (TAU * 9.0 * x).sin())]
@@ -2623,7 +2634,7 @@ mod shot {
                     "@tangent-comp",
                     "/x/Vintage Tape Echo Deluxe II.vst3",
                     "@tangent-drive",
-                    "",
+                    "@tangent-phaser",
                     "@tangent-bitcrush",
                     "",
                     "@tangent-plate",

@@ -1195,6 +1195,14 @@ pub struct PresetRow {
     /// hover. Every factory preset has one; the user's own have none unless
     /// they write it into the file.
     pub about: String,
+    /// **The category it stands under**, from its file or, for a preset the
+    /// build ships, from the build. Empty for one that has none, which is
+    /// the group [`crate::preset::YOURS`]. The rows arrive in the order the
+    /// menu shows and a step walks: the one a fresh unit opens on, then the
+    /// unit's own categories in the unit's order, then any a file brought
+    /// with it, by name, then the ones with none. So the rows of a category
+    /// always stand together. Appended at the END, append-only.
+    pub category: String,
 }
 
 /// A preset the host has read back, for the app to apply to `unit`.
@@ -1375,8 +1383,9 @@ pub struct BuiltinFaceParam {
 pub struct BuiltinFace {
     /// The EQ's magnitude response over the face kit's own log grid
     /// (`face::CURVE_POINTS` from `CURVE_LO_HZ` to `CURVE_HI_HZ`), in dB —
-    /// computed with the audio path's math on the host side. Empty for
-    /// units without a curve.
+    /// computed with the audio path's math on the host side. The phaser, which
+    /// draws its own from its dials, is sent one number here: the rate the
+    /// engine runs at. Empty for units without a curve.
     pub curve_db: Vec<f32>,
     /// The bay's extra state lines (the denoise's learned profile, the
     /// IR's file path) - pushed so a face can SHOW what is loaded without
