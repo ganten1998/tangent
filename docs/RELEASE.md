@@ -125,6 +125,16 @@ build - without it makensis ignores the exit code and ships the uninstaller
 unsigned, which was tested); and `build-cross.sh` signs `setup.exe` after
 makensis writes it.
 
+**What the setup.exe does around a Tangent that is open, and after.** It and
+the uninstaller ask an open Tangent to be closed before they change anything
+(`ASK_TO_CLOSE_TANGENT`: the program cannot be opened for writing while it
+runs); a silent run stops there instead. "Open Tangent now" on the last page
+goes through Explorer (`StartAsThePerson`), because the installer runs as an
+administrator and what it starts itself does too. Neither can be tried on the
+Mac that builds it, so both are for a hand on a PC before a release: install
+over an open Tangent, and drag a file from a folder into the Tangent the last
+page started.
+
 **The timestamp is RFC 3161, and that is not optional.**
 `timestamp.acs.microsoft.com` speaks only RFC 3161; jsign's default is the
 legacy Authenticode protocol, and it fails AFTER Azure has signed, as
