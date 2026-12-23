@@ -5511,7 +5511,7 @@ mod tests {
         let mut b = Bridge::new();
         b.sync(app, &mut e);
         load_the_rack(&mut e, &b, app);
-        let open = InputStream { device_channels: Some(1), picks: tangent_record::audio::Picks::EVERYTHING };
+        let open = InputStream { device_channels: Some(1), picks: Picks::EVERYTHING };
         b.sync_inputs(app, &mut e, &open);
         assert!(b.pick_of(app.track_ids()[0]).is_some(), "the guitar's track took no input");
         e.set_monitor_on(true);
@@ -5519,7 +5519,7 @@ mod tests {
         let mut out = vec![0.0f32; 512 * 2];
         e.render_offline(&mut out);
         let (mut jack, ring) = rtrb::RingBuffer::<f32>::new(1 << 15);
-        e.set_monitor(Some((ring, 1, vec![1].into_boxed_slice(), 512, tangent_record::audio::Picks::EVERYTHING)));
+        e.set_monitor(Some((ring, 1, vec![1].into_boxed_slice(), 512, Picks::EVERYTHING)));
         let mut loudest = 0.0f32;
         for block in 0..24 {
             for i in 0..512 {
