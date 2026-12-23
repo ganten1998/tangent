@@ -136,7 +136,8 @@ pub struct Furnish<'a> {
     /// The bays that would not load, one `"<leaf> (<why>)"` each: a batch
     /// reports ONCE, so the caller says how many and names the first.
     pub refused: Vec<String>,
-    /// The clips and frozen files that could not be read, each a sentence.
+    /// The files that could not be read, each a sentence: clips, frozen
+    /// tracks, pads and samples.
     pub unread: Vec<String>,
     /// The clips' Tangent Melody edits, as the desk is playing them
     /// (`MelodyHost::songbook`). `None` works them out here, from the app and
@@ -448,8 +449,10 @@ pub fn full_build_with(
         let mut kit = PadKit::default();
         for (i, path) in app.drumpad_paths_of(row).iter().enumerate() {
             let Some(path) = path else { continue };
-            if let (Ok(c), Some(slot)) = (tangent_record::decode::decode(path, rate), kit.pads.get_mut(i)) {
-                *slot = Some(Arc::new(c));
+            match (tangent_record::decode::decode(path, rate), kit.pads.get_mut(i)) {
+                (Ok(c), Some(slot)) => *slot = Some(Arc::new(c)),
+                (Err(e), _) => ctx.unread.push(crate::desktop::unread_file("a pad's sample", path, &e)),
+                _ => {}
             }
         }
         // An offline engine's op ring is empty here, so the attach lands.
@@ -460,7 +463,8 @@ pub fn full_build_with(
     // Their bays were seated above, file names and all; their audio
     // lives outside the bay and has to be handed over, or a lane the
     // sampler plays renders silent. See `mirror_sampler_samples`.
-    mirror_sampler_samples(&mut e, rate, app.kit_doc().as_deref());
+    let unread = mirror_sampler_samples(&mut e, rate, app.kit_doc().as_deref());
+    ctx.unread.extend(unread);
     // The chips' answer, through the one place either road turns a spec
     // into the engine's two atomics. See `arm_stem_tap`. A freeze taps
     // its lane wet; the probe taps nothing.

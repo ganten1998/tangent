@@ -936,21 +936,31 @@ pub(crate) fn tidy_stems_folder(
 /// stems and anybody's own files in it. The pass used to write straight
 /// into `dir`, emptying each lane's old stem as it began, and a failure
 /// returned with the partial files standing there.
+///
+/// **A stem that did not close is a pass that did not run whole**, and one
+/// that could not be moved is said: both were left out of the folder without a
+/// word, beside "Exported".
 #[cfg(feature = "recorder")]
 fn land_stems(
     writers: Vec<StemWriter>,
     dir: &std::path::Path,
     ran_whole: bool,
-) -> Vec<std::path::PathBuf> {
+) -> Result<Vec<std::path::PathBuf>, String> {
+    let mut problem = None;
     let mut landed = Vec::new();
-    for s in writers {
-        let closed = s.writer.finish().is_ok();
-        let home = s.path.file_name().map(|n| dir.join(n));
+    let closed: Vec<_> = writers.into_iter().map(|s| (s.path, s.loud, s.writer.finish())).collect();
+    if let Some(e) = closed.iter().find_map(|(_, _, c)| c.as_ref().err()) {
+        problem = Some(e.to_string());
+    }
+    let ran_whole = ran_whole && problem.is_none();
+    for (path, loud, _) in closed {
+        let home = path.file_name().map(|n| dir.join(n));
         match home {
-            Some(home) if ran_whole && closed && s.loud => {
+            Some(home) if ran_whole && loud => {
                 let _ = std::fs::create_dir_all(dir);
-                if std::fs::rename(&s.path, &home).is_ok() {
-                    landed.push(home);
+                match std::fs::rename(&path, &home) {
+                    Ok(()) => landed.push(home),
+                    Err(e) => problem = problem.or(Some(stuck(&path, &e))),
                 }
             }
             // **The stage's own file goes; nothing in `dir` is deleted.** A
@@ -959,14 +969,21 @@ fn land_stems(
             // (`tidy_stems_folder`) now retires what an earlier export of
             // Tangent's wrote, into `older/`, and touches nothing else.
             _ => {
-                let _ = std::fs::remove_file(&s.path);
+                let _ = std::fs::remove_file(&path);
             }
         }
     }
     // Empty now, unless a stem could not be moved: then it waits there for
     // the next pass to clear, rather than be destroyed.
     let _ = std::fs::remove_dir(stems_stage(dir));
-    landed
+    problem.map_or(Ok(landed), Err)
+}
+
+/// What is said of a file that rendered whole and could not be put in its
+/// place: where it still is.
+#[cfg(feature = "recorder")]
+fn stuck(path: &std::path::Path, e: &std::io::Error) -> String {
+    format!("a file could not be put in its place ({e}). It is whole, and still at {}", path.display())
 }
 
 /// **Where a full-speed export waits until every file it wrote has
@@ -1002,7 +1019,8 @@ fn open_export_stage(out_dir: &std::path::Path) -> std::path::PathBuf {
 /// that never sounded has no stem, and its old one goes, as it always did
 /// (see [`StemWriter`]). The pass used to write straight into `out_dir`,
 /// emptying each old file as it began, and a writer that failed left the
-/// partial files standing where the last export's had been.
+/// partial files standing where the last export's had been. A file that could
+/// not be moved is an export that failed, and is said with where it is.
 #[cfg(feature = "recorder")]
 fn land_export(
     stage: &std::path::Path,
@@ -1012,6 +1030,7 @@ fn land_export(
     let problem = files
         .iter()
         .find_map(|(_, _, closed)| closed.as_ref().err().map(ToString::to_string));
+    let mut left = None;
     let mut landed = Vec::new();
     let mut silent = 0usize;
     for (path, loud, _) in files {
@@ -1021,8 +1040,9 @@ fn land_export(
                 if let Some(dir) = home.parent() {
                     let _ = std::fs::create_dir_all(dir);
                 }
-                if std::fs::rename(&path, &home).is_ok() {
-                    landed.push(home);
+                match std::fs::rename(&path, &home) {
+                    Ok(()) => landed.push(home),
+                    Err(e) => left = left.or(Some(stuck(&path, &e))),
                 }
             }
             // The stage's file goes; the last export's file of this name
@@ -1044,7 +1064,7 @@ fn land_export(
         }
     }
     let _ = std::fs::remove_dir(stage);
-    match problem {
+    match problem.or(left) {
         Some(p) => Err(p),
         None => Ok((landed, silent)),
     }
@@ -1054,17 +1074,33 @@ fn land_export(
 /// each stem the pass landed (`land_stems`), into `dst_dir` under its own
 /// name, and where each copy went. Only those: the stems folder also holds
 /// what earlier exports wrote for lanes since renamed, and anybody's own
-/// files, and the delivery used to copy the whole folder.
+/// files, and the delivery used to copy the whole folder. The first that could
+/// not be copied is the answer (`deliver_file`): a disk that filled up here
+/// left stems out of the export and said nothing.
 #[cfg(feature = "recorder")]
-fn deliver_stems(landed: &[std::path::PathBuf], dst_dir: &std::path::Path) -> Vec<std::path::PathBuf> {
+fn deliver_stems(landed: &[std::path::PathBuf], dst_dir: &std::path::Path) -> Result<Vec<std::path::PathBuf>, String> {
     let _ = std::fs::create_dir_all(dst_dir);
     landed
         .iter()
-        .filter_map(|stem| {
-            let dst = dst_dir.join(stem.file_name()?);
-            std::fs::copy(stem, &dst).is_ok().then_some(dst)
-        })
+        .filter_map(|stem| Some((stem, dst_dir.join(stem.file_name()?))))
+        .map(|(stem, dst)| deliver_file(stem, dst))
         .collect()
+}
+
+/// One file of a realtime pass, copied out to `dst`, or why not and where the
+/// whole one still is. **Copied beside it and then moved there**: a disk that
+/// fills up leaves neither a part of a song under the export's own name nor the
+/// last export of that name cut short.
+#[cfg(feature = "recorder")]
+fn deliver_file(from: &std::path::Path, dst: std::path::PathBuf) -> Result<std::path::PathBuf, String> {
+    let aside = dst.with_extension("part");
+    match std::fs::copy(from, &aside).and_then(|_| std::fs::rename(&aside, &dst)) {
+        Ok(()) => Ok(dst),
+        Err(e) => {
+            let _ = std::fs::remove_file(&aside);
+            Err(format!("{}: {e}. The pass itself is whole, at {}", dst.display(), from.display()))
+        }
+    }
 }
 
 /// **What is running, as far as starting a pass goes**: the facts
@@ -5108,6 +5144,37 @@ fn frozen_lane_clip(z: &tangent_ui::arrangement::FrozenLane) -> tangent_ui::arra
     }
 }
 
+/// **What an export says of a file it could not read**: what the file was for,
+/// its name and why.
+#[cfg(feature = "recorder")]
+pub(crate) fn unread_file(what: &str, path: &std::path::Path, why: &str) -> String {
+    let name = path.file_name().map_or_else(|| path.to_string_lossy(), |n| n.to_string_lossy());
+    format!("{what} could not be read ({name}: {why})")
+}
+
+/// **What the receipt of a pass says is not in it**, whatever becomes of its
+/// tail: the plugins that would not load and the files that could not be read,
+/// the first by name and the rest by their number, and the frozen tracks a span
+/// cuts (`tail_desk::frozen_word`). Said when the pass begins as well, and
+/// again at its end, because a long one is walked away from.
+#[cfg(feature = "recorder")]
+pub(crate) fn pass_word(
+    app: &TangentApp,
+    span: Option<(f64, f64)>,
+    refused: &[String],
+    unread: &[String],
+) -> Option<String> {
+    let refused = refused.iter().map(|r| format!("a plugin that would not load, {r}"));
+    let mut all = refused.chain(unread.iter().cloned());
+    let missing = all.next().map(|first| match all.count() {
+        0 => format!("Missing from it: {first}."),
+        1 => format!("Missing from it: {first}, and one more."),
+        n => format!("Missing from it: {first}, and {n} more."),
+    });
+    let said: Vec<String> = missing.into_iter().chain(crate::tail_desk::frozen_word(app, span)).collect();
+    (!said.is_empty()).then(|| said.join(" "))
+}
+
 /// **What the export's own engine plays**: every clip of `doc` placed at
 /// `rate`, the audio decoded with a cache of the export's own so the live
 /// engine's cache never learns a wrong-rate clip, and read where `resolve`
@@ -5138,7 +5205,9 @@ pub(crate) fn export_clip_placement(
     resolve: impl Fn(&str) -> std::path::PathBuf,
 ) -> (Vec<crate::instrument::Placed>, Vec<crate::instrument::PlacedMidi>, Vec<String>) {
     let is_frozen = |lane: usize| frozen.iter().any(|z| z.lane == lane);
+    // Each once, however many clips are cut from it, and in the clips' order.
     let mut unread: Vec<String> = Vec::new();
+    let mut gone: std::collections::HashSet<std::path::PathBuf> = std::collections::HashSet::new();
     let mut placed = Vec::new();
     let mut midi_placed = Vec::new();
     let mut cache: std::collections::HashMap<
@@ -5172,6 +5241,9 @@ pub(crate) fn export_clip_placement(
             continue;
         }
         let path = resolve(&clip.path);
+        if gone.contains(&path) {
+            continue;
+        }
         let decoded = match cache.get(&path) {
             Some(c) => Arc::clone(c),
             None => match tangent_record::decode::decode(&path, rate) {
@@ -5180,7 +5252,12 @@ pub(crate) fn export_clip_placement(
                     cache.insert(path.clone(), Arc::clone(&c));
                     c
                 }
-                Err(_) => continue,
+                // Silence where a recording was is said, never only written.
+                Err(e) => {
+                    unread.push(unread_file("a clip's file", &path, &e));
+                    gone.insert(path);
+                    continue;
+                }
             },
         };
         // **The clip's stretch, which the export used to drop** —
@@ -12363,7 +12440,13 @@ impl DesktopApp {
         let plan = crate::tail_desk::PassPlan::read(&self.app, e, &self.bridge, delivery.span, ratio)
             .starting_on((from_s * f64::from(rate)) as u64);
         let watch = plan.watch(crate::pass::PassFiles::count(master.is_some(), stem_writers.len()));
-        let files = crate::pass::PassFiles::new(master, stem_writers, delivery.mono, watch);
+        // The desk plays silence for a clip whose file it could not read, and
+        // so does a pass of the desk.
+        let mut unread: Vec<String> =
+            self.refused_why.iter().map(|(path, why)| unread_file("a clip's file", path, why)).collect();
+        unread.sort();
+        let files = crate::pass::PassFiles::new(master, stem_writers, delivery.mono, watch)
+            .with_word(pass_word(&self.app, delivery.span, &[], &unread));
         Ok((files, stem_dir, slots, own, plan))
     }
 
@@ -12447,27 +12530,35 @@ impl DesktopApp {
                 // takes back what it wrote and leaves the folder as it was.
                 // The master first: a pass whose master did not close did not
                 // run whole.
-                let said = b.files.over().and_then(|o| o.said());
+                let said = b.files.said();
                 let (master, stems) = b.files.into_files();
-                let master = master.and_then(|(path, w)| {
+                let master = master.map(|(path, w)| {
                     if let Err(e) = w.finish() {
                         problem.get_or_insert(e.to_string());
                     }
-                    if problem.is_some() {
-                        let _ = std::fs::remove_file(&path);
-                    }
-                    problem.is_none().then_some(path)
+                    path
                 });
                 let landed = match b.stem_dir.as_deref() {
-                    Some(dir) => {
-                        let landed = land_stems(stems, dir, problem.is_none());
-                        if problem.is_none() {
-                            tidy_stems_folder(dir, &landed, tangent_record::wav::Wallclock::now_utc());
+                    Some(dir) => match land_stems(stems, dir, problem.is_none()) {
+                        Ok(landed) => {
+                            if problem.is_none() {
+                                tidy_stems_folder(dir, &landed, tangent_record::wav::Wallclock::now_utc());
+                            }
+                            landed
                         }
-                        landed
-                    }
+                        Err(e) => {
+                            problem.get_or_insert(e);
+                            Vec::new()
+                        }
+                    },
                     None => Vec::new(),
                 };
+                let master = master.filter(|path| {
+                    if problem.is_some() {
+                        let _ = std::fs::remove_file(path);
+                    }
+                    problem.is_none()
+                });
                 // **The same format pass the offline export runs**, and the
                 // same reason for holding it a frame: a copy per stem and an
                 // mp3 encode per file, all of it on this thread. The writers
@@ -12541,8 +12632,11 @@ impl DesktopApp {
         // "exported  export/track.wav", an internal path nobody asked for,
         // before the delivery had written a byte of the file they did ask
         // for; a receipt is a promise that the thing is on disk.
+        // **The first thing that did not get where it was asked for**: with one
+        // the pass ends on it and never on "Exported".
+        let mut missing: Option<String> = None;
         if let Some(Err(e)) = master.as_ref().map(|wav| std::fs::rename(wav, export_dir.join(&name))) {
-            self.app.notify(Kind::Error, format!("export failed: {e}"));
+            missing = Some(e.to_string());
             // The dialog's master is a COPY of the file that just failed to
             // appear, so there is no master to deliver. The stems are files of
             // their own and are still worth delivering, so only the master is
@@ -12566,20 +12660,27 @@ impl DesktopApp {
         let stem_name = sanitize_file_stem(&spec.name);
         let mut paths = Vec::new();
         if spec.master {
-            let dst = out_dir.join(format!("{stem_name}.wav"));
-            if std::fs::copy(export_dir.join(&name), &dst).is_ok() {
-                paths.push(dst);
+            match deliver_file(&export_dir.join(&name), out_dir.join(format!("{stem_name}.wav"))) {
+                Ok(dst) => paths.push(dst),
+                Err(e) => missing = missing.or(Some(e)),
             }
         }
         if spec.stems {
             // **The stems this pass landed, and only those**: the folder
             // also holds what earlier exports wrote for lanes since
             // renamed, and anybody's own files. See `deliver_stems`.
-            paths.extend(deliver_stems(landed, &out_dir.join(spec.stems_folder())));
+            match deliver_stems(landed, &out_dir.join(spec.stems_folder())) {
+                Ok(stems) => paths.extend(stems),
+                Err(e) => missing = missing.or(Some(e)),
+            }
         }
         self.app.set_export_progress(None);
-        match deliver_formats(&paths, &spec) {
-            Ok(()) => {
+        match (deliver_formats(&paths, &spec), missing) {
+            (Ok(()), Some(e)) => {
+                self.app.notify_lower(EXPORT_RUNNING);
+                self.app.notify(Kind::Error, format!("export failed: {e}"));
+            }
+            (Ok(()), None) => {
                 if spec.stems {
                     let folder = out_dir.join(spec.stems_folder());
                     tidy_stems_folder(&folder, &delivered_files(&paths, &spec), tangent_record::wav::Wallclock::now_utc());
@@ -12592,7 +12693,7 @@ impl DesktopApp {
                     reveal(&out_dir);
                 }
             }
-            Err(e) => {
+            (Err(e), _) => {
                 self.app.notify_lower(EXPORT_RUNNING);
                 self.app.notify(Kind::Error, format!("export: {e}"));
             }
@@ -12793,9 +12894,14 @@ impl DesktopApp {
             };
             self.app.notify(Kind::Error, note);
         }
-        for why in unread {
-            self.app.notify(Kind::Error, format!("export: {why}"));
+        if let Some(first) = unread.first() {
+            let more = match unread.len() {
+                1 => String::new(),
+                n => format!(", and {} more", n - 1),
+            };
+            self.app.notify(Kind::Error, format!("export: {first}{more}"));
         }
+        let word = pass_word(&self.app, spec.span, &refused, &unread);
         // A freeze is rendered at the song's own speed: its clip is varied with
         // the song it plays in.
         let ratio = if freeze.is_some() { 1.0 } else { f64::from(self.app.varispeed_ratio()).clamp(0.5, 2.0) };
@@ -12892,7 +12998,7 @@ impl DesktopApp {
             },
         );
         let watch = plan.watch(crate::pass::PassFiles::count(master.is_some(), stems.len()));
-        let files = crate::pass::PassFiles::new(master, stems, spec.mono, watch);
+        let files = crate::pass::PassFiles::new(master, stems, spec.mono, watch).with_word(word);
         let files = if freeze_job.is_some() { files.without_lead() } else { files };
         self.recorder.offline_bounce = Some(OfflineBounce {
             e,
@@ -12919,7 +13025,7 @@ impl DesktopApp {
         };
         let mut frames = None;
         let failed = files.failed().map(str::to_owned);
-        let said = files.over().and_then(|o| o.said());
+        let said = files.said();
         for s in files.into_files().1 {
             if s.lane != job.lane {
                 let _ = s.writer.finish();
@@ -13029,7 +13135,7 @@ impl DesktopApp {
             ..
         } = b;
         let failed = files.failed().map(str::to_owned);
-        let said = files.over().and_then(|o| o.said());
+        let said = files.said();
         let (master, stems) = files.into_files();
         // **Every file closed first, and moved into place only if every one
         // did** (`land_export`): a failed pass takes back what it wrote and
@@ -19769,12 +19875,13 @@ fn deliver_formats(
         if want_mp3 {
             let decoded = tangent_record::decode::decode(path, spec.rate)
                 .map_err(|e| format!("{}: {e}", path.display()))?;
-            encode_mp3(
-                &decoded.samples,
-                spec.rate,
-                spec.mono,
-                &path.with_extension("mp3"),
-            )?;
+            // Beside its place and then into it, as `deliver_file` does.
+            let (aside, mp3) = (path.with_extension("part.mp3"), path.with_extension("mp3"));
+            encode_mp3(&decoded.samples, spec.rate, spec.mono, &aside)
+                .and_then(|()| std::fs::rename(&aside, &mp3).map_err(|e| format!("mp3: {e}")))
+                .inspect_err(|_| {
+                    let _ = std::fs::remove_file(&aside);
+                })?;
         }
         if !want_wav {
             let _ = std::fs::remove_file(path);
@@ -19962,7 +20069,8 @@ fn sampler_file(stored: &str, doc: Option<&std::path::Path>) -> std::path::PathB
 /// Called after the bays are seated, on this thread: the decode is here, and
 /// the hand-off crosses the engine's own ring, so the audio thread neither
 /// decodes nor frees a file. A file that will not decode leaves its lane
-/// silent, as the live reload does. `doc` is what the desk's own reader
+/// silent, as the live reload does, and is answered as a sentence each, for
+/// the export to say. `doc` is what the desk's own reader
 /// resolves a file stored relative to the project against (`kit_doc`), so
 /// the export reads the file the desk plays.
 #[cfg(feature = "recorder")]
@@ -19970,11 +20078,16 @@ pub(crate) fn mirror_sampler_samples(
     mirror: &mut crate::instrument::Engine,
     rate: u32,
     doc: Option<&std::path::Path>,
-) {
+) -> Vec<String> {
+    let mut unread = Vec::new();
     for (lane, path, root_key) in DesktopApp::sampler_bays_of(mirror, doc) {
         let Some(path) = path else { continue };
-        let Ok(clip) = tangent_record::decode::decode(&path, rate) else {
-            continue;
+        let clip = match tangent_record::decode::decode(&path, rate) {
+            Ok(clip) => clip,
+            Err(e) => {
+                unread.push(unread_file("a sampler's sample", &path, &e));
+                continue;
+            }
         };
         let name = path
             .file_name()
@@ -19990,6 +20103,7 @@ pub(crate) fn mirror_sampler_samples(
             }),
         );
     }
+    unread
 }
 
 /// **The line a take that lost its input stands under**, one per track, so
@@ -26350,7 +26464,7 @@ mod tests {
         };
         let read = |name: &str| std::fs::read(dir.join(name)).ok();
         // Failed: nothing it wrote is left, and nothing that was there is gone.
-        assert_eq!(land_stems(pass(), &dir, false), Vec::<std::path::PathBuf>::new(), "a failed pass landed stems");
+        assert_eq!(land_stems(pass(), &dir, false), Ok(Vec::new()), "a failed pass landed stems");
         assert_eq!(
             read("01-Bass.wav").as_deref(),
             Some(&b"last bass"[..]),
@@ -26367,7 +26481,7 @@ mod tests {
         // never sounded writes none - and deletes nothing: the last file of
         // its name is the stems folder's tidy's to retire, never landing's
         // to delete (`tidy_stems_folder`).
-        assert_eq!(land_stems(pass(), &dir, true), vec![dir.join("01-Bass.wav")]);
+        assert_eq!(land_stems(pass(), &dir, true), Ok(vec![dir.join("01-Bass.wav")]));
         let bass = tangent_record::decode::decode(&dir.join("01-Bass.wav"), 8_000).expect("the new stem decodes");
         assert_eq!(bass.frames(), 32, "the bass that landed is not this pass's");
         assert_eq!(read("02-Keys.wav").as_deref(), Some(&b"last keys"[..]), "landing deleted a file");
@@ -26508,11 +26622,11 @@ mod tests {
         let path = stage.join("03-Lead.wav");
         let mut writer = tangent_record::wav::WavWriter::create(&path, spec, &bext).expect("a stem writer");
         writer.write_interleaved(&[0.5; 64]).expect("a block");
-        let landed = land_stems(vec![StemWriter { lane: 2, path, writer, loud: true }], &dir, true);
+        let landed = land_stems(vec![StemWriter { lane: 2, path, writer, loud: true }], &dir, true).expect("landed");
         assert_eq!(landed, vec![dir.join("03-Lead.wav")], "the pass's stem did not land");
         // The delivery into the dialog's own folder.
         let out = root.join("Exports").join("Song").join(tangent_ui::ports::stems_folder_name(false));
-        let delivered = deliver_stems(&landed, &out);
+        let delivered = deliver_stems(&landed, &out).expect("delivered");
         let mut names: Vec<String> = std::fs::read_dir(&out)
             .expect("the delivery's stems folder")
             .flatten()
@@ -26544,6 +26658,11 @@ mod tests {
                 && !finish.contains("std::fs::read_dir(&src)"),
             "the realtime delivery copies the whole stems folder again"
         );
+        // And what did not get there ends the pass as a failure, never beside
+        // "Exported".
+        let failed = finish.find("(Ok(()), Some(e)) => {").expect("a delivery that is short of a file is told apart");
+        let done = finish.find("(Ok(()), None) => {").expect("a delivery that is whole");
+        assert!(failed < done && !finish[failed..done].contains("self.receipt("), "a short delivery is receipted");
         assert!(
             src.contains("self.finish_bounce(&folder, problem, &landed, delivery);"),
             "the finish is not told which stems its pass landed"
@@ -26794,6 +26913,56 @@ mod tests {
             "somebody's own file went with the export"
         );
         assert!(!stage.exists(), "the stage was left behind");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// **A file that rendered whole and could not be put in its place is
+    /// said**, on every road, with where it still is, and so is a copy that
+    /// failed, which leaves nothing under the export's name. A folder stands
+    /// where each file should land. Red with the failure passed over, as all
+    /// three did: a stem short, and "Exported".
+    #[test]
+    fn a_file_that_cannot_be_put_in_its_place_is_said() {
+        let root = std::env::temp_dir().join(format!("tangent-stuck-{}-{:?}", std::process::id(), std::thread::current().id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let spec = tangent_record::wav::WavSpec {
+            sample_rate: 8_000,
+            channels: 2,
+            format: tangent_record::wav::SampleFormat::Float32,
+        };
+        let made = |path: &std::path::Path| {
+            let bext = tangent_record::wav::Bext::new(tangent_record::wav::Wallclock::now_utc(), spec);
+            std::fs::create_dir_all(path.parent().expect("a folder")).expect("made");
+            let mut w = tangent_record::wav::WavWriter::create(path, spec, &bext).expect("a writer");
+            w.write_interleaved(&[0.5; 64]).expect("a block");
+            w
+        };
+        // In the way of the bass, in each place it is to land.
+        let blocked = |at: std::path::PathBuf| std::fs::create_dir_all(at.join("in the way")).expect("a folder in the way");
+        // Full speed.
+        let out = root.join("full speed");
+        let (stage, bass) = (export_stage(&out), export_stage(&out).join("Bass.wav"));
+        let closed = made(&bass).finish();
+        blocked(out.join("Bass.wav"));
+        let said = land_export(&stage, &out, vec![(bass.clone(), true, closed)]).expect_err("a file that is nowhere was landed");
+        assert!(said.contains(&bass.display().to_string()) && bass.exists(), "{said}");
+        // In real time: the stems' own folder, and the copy out of it.
+        let dir = root.join("stems");
+        let stage = open_stems_stage(&dir);
+        let writer = |name: &str| {
+            let path = stage.join(name);
+            StemWriter { lane: 0, writer: made(&path), path, loud: true }
+        };
+        blocked(dir.join("Bass.wav"));
+        let said = land_stems(vec![writer("Bass.wav"), writer("Keys.wav")], &dir, true).expect_err("a stem that is nowhere was landed");
+        assert!(said.contains("Bass.wav"), "{said}");
+        let (keys, away) = (dir.join("Keys.wav"), root.join("away"));
+        assert!(keys.exists(), "the stem beside it did not land");
+        blocked(away.join("Keys.wav"));
+        let said = deliver_stems(&[keys.clone()], &away).expect_err("a copy that failed was delivered");
+        assert!(said.contains(&keys.display().to_string()), "{said}");
+        assert_eq!(std::fs::read_dir(&away).expect("the folder").count(), 1, "a part of a copy was left behind");
+        assert_eq!(deliver_stems(&[keys], &root.join("free")), Ok(vec![root.join("free").join("Keys.wav")]));
         let _ = std::fs::remove_dir_all(&root);
     }
 
