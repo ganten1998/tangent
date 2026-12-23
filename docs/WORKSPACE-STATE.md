@@ -117,12 +117,8 @@ try is in the last column. The files to listen to are in
    frame of the UI late.
 6. **What moves the interface between 44.1 and 48 kHz** is not known. The log
    names the other programs running audio when it moves.
-7. **Keys**: the electric grand's Pickup does little above a quarter. And a
-   hard strike on a soft treble note that still rings jumps out on the reed
-   pianos, as it always has: at C6 by up to 16 dB on Reed 200 and 8 on Reed
-   Amp, against the same strike from silence. Mending it changes how the two
-   sound as they ship, so it is the owner's to ask for. `KEYS.md` lists this
-   and the tone model's other gaps.
+7. **Keys**: the electric grand's Pickup does little above a quarter.
+   `KEYS.md` lists the tone model's other gaps.
 8. **Fixed-frequency operators on the DX7** bend with the rest. Whether the
    hardware's do has not been checked against one. An emulation question, not
    a fault anybody has heard.

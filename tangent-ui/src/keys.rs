@@ -645,6 +645,7 @@ fn card_rows(gates: Gates, view: HelpView) -> Vec<(&'static str, &'static str)> 
             // so, as the arrangement's row says where it opens there.
             ("C-M", "the metronome panel, at the click strip's sound chip - again to close it"),
             ("FLDR", "the folder glyph: hide or show its tracks"),
+            ("ROUTE", "drag a strip's routing button onto a strip: its sound goes there"),
             ("NOTE", "the \u{266a} at a track's foot: its MIDI to the theory view"),
             ("S-1", "shift+1: the theory view"),
             ("S-2", "shift+2: the arrangement"),
@@ -684,8 +685,8 @@ fn card_rows(gates: Gates, view: HelpView) -> Vec<(&'static str, &'static str)> 
             ("R-DRG", "right-drag empty room: choose the clips it crosses · no drag: the app menu"),
             ("SEAM", "the header's edge: drag to size the headers · click: playhead home"),
             ("WHEEL", "zoom at the playhead - click a bar, wheel zooms there"),
-            ("A-WHL", "alt: move the viewport"),
-            ("A-DRG", "alt-drag empty room: move the viewport"),
+            ("A-WHL", "alt: move the viewport · alt-drag empty room does too"),
+            ("ROUTE", "drag a track's routing button onto a track: its sound goes there"),
             ("CA-WHL", "ctrl+alt: grid finer or coarser"),
             ("NAV", "corner box: drag left/right scrolls · up/down zooms"),
             ("-/=", "zoom out / in, in steps, around the playhead"),
