@@ -327,7 +327,7 @@ pub const DENOISE: Shelf = Shelf {
             set: &[("kernel", STUDIO_FRAME), ("reduce", 0.833), ("release", 0.465), ("treble", 0.0)],
         },
         UnitPreset {
-            name: "Between the Words",
+            name: "Between Words",
             about: "a spoken track, the gaps nearly shut: press Learn over a gap first",
             place: Place::Track,
             set: &[("kernel", BANK), ("reduce", 1.0), ("smooth", 0.85), ("release", 0.268)],
@@ -592,7 +592,7 @@ mod tests {
             ("Hiss Light", Take::Noisy),
             ("Room Quiet", Take::Noisy),
             ("Hum and Buzz", Take::Noisy),
-            ("Between the Words", Take::Noisy),
+            ("Between Words", Take::Noisy),
             ("While Recording", Take::Noisy),
         ],
         meant: &[],
@@ -858,7 +858,7 @@ mod tests {
     fn the_denoisers_quiet_the_room_and_leave_the_voice() {
         let dry = Take::Noisy.dry();
         for (name, asked) in
-            [("Hiss Light", 8.0), ("Room Quiet", 14.0), ("Hum and Buzz", 20.0), ("Between the Words", 17.0), ("While Recording", 10.0)]
+            [("Hiss Light", 8.0), ("Room Quiet", 14.0), ("Hum and Buzz", 20.0), ("Between Words", 17.0), ("While Recording", 10.0)]
         {
             let h = on(&DENOISE_LAW, name, Take::Noisy);
             let (gap, sung) = (beat(11.0)..beat(11.95), beat(4.0)..beat(6.0));

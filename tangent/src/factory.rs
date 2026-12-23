@@ -585,6 +585,29 @@ mod tests {
         assert!(names.iter().any(|n| *n == longest), "{longest:?} does not ship");
     }
 
+    /// **And fifteen letters is the most for a unit whose window goes down to
+    /// 400 points**, which is what its strip has room for in the widest of the
+    /// three fonts (`the_names_that_ship_are_whole_in_the_smallest_windows` in
+    /// `tangent-ui`). The Imager's is narrower and has two lines for it.
+    ///
+    /// Undone ("Between the Words" and "Twelve Bit Drums", as they were), it
+    /// names those two.
+    #[test]
+    fn a_name_is_whole_on_a_strip_of_400_points() {
+        let mut over = Vec::new();
+        let mut units = 0;
+        for unit in crate::builtin_fx::UNITS.iter().map(|u| u.path) {
+            let Some(table) = TABLES.iter().find(|t| (t.owns)(unit)) else { continue };
+            if tangent_ui::dialogs::face_window_size(unit, None).x != 400.0 {
+                continue;
+            }
+            units += 1;
+            over.extend((table.sounds)().iter().map(|s| s.name).filter(|n| n.chars().count() > 15));
+        }
+        assert!(units >= 8, "only {units} units have a window of 400 points");
+        assert!(over.is_empty(), "cut on a strip of 400 points: {over:?}");
+    }
+
     /// **A menu's order is the unit's categories, then a stranger's, then the
     /// user's own**, and a file from before there were categories stands where
     /// its table has it without being written.
