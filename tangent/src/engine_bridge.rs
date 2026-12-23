@@ -6893,4 +6893,8 @@ mod tests {
         let src = src.replace("self.picks.hold(", "");
         assert!(!src.contains("hold_note") && !src.contains(".hold("), "a builder holds a note");
     }
+
+    /// **Tangent Verb, whole**: the app, the host's roads and the engine
+    /// together (`engine_bridge/tests/verb_whole.rs`).
+    mod verb_whole;
 }
