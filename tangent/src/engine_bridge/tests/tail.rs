@@ -14,6 +14,8 @@ use crate::tail::{Ending, Over, SILENCE};
 use crate::tail_desk::PassPlan;
 use tangent_ui::ports::{ExportDepth, ProjectExportSpec};
 
+mod hunt;
+
 const FS: f64 = RATE as f64;
 
 /// A float WAV of interleaved stereo at the corpus's rate.
@@ -675,8 +677,8 @@ fn a_realtime_pass_writes_the_same_files() {
 }
 
 /// **Audio that found no room in the tap fails the pass**, and is never a
-/// file with a stretch missing and nothing said. Red with `stem_lost` never
-/// counted.
+/// file with a stretch missing and nothing said. Red with `stem_lost_at` never
+/// written.
 #[test]
 fn a_realtime_pass_that_lost_audio_is_not_kept() {
     let mut d = Desk::new("lost", 1);
@@ -684,7 +686,8 @@ fn a_realtime_pass_that_lost_audio_is_not_kept() {
     let app = d.open();
     let spec = float(RATE);
     let Built { engine: mut e, bridge } = d.built(&app, &spec, None);
-    let plan = PassPlan::read(&app, &e, &bridge, Some((0.0, 1.0)), 1.0);
+    // A span of forty seconds: what is lost is lost in it.
+    let plan = PassPlan::read(&app, &e, &bridge, Some((0.0, 40.0)), 1.0);
     plan.arm(&e);
     crate::pass::arm_live(&e, &[], &[], false, 7);
     let mut files = PassFiles::new(None, Vec::new(), false, plan.watch(0));
