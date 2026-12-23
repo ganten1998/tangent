@@ -133,10 +133,10 @@ one:
 | Group | Preset | The board | Its space | What it is for |
 |---|---|---|---|---|
 | Clean | Drafting Room | comp, EQ | none | no speaker at all, straight into the desk, flat and quick: for sixteenths that have to be neat |
-| Clean | Both Ends of the Sofa | imager, verb | room | one guitar that sits on both sides of you, in a small room: for open chords strummed under a voice |
+| Clean | Sunday Kitchen | imager, verb | room | one guitar that sits on both sides of you, in a small room: for open chords strummed under a voice |
 | Driven | Quarry Gate | drive, verb | gated | a slab of stone behind every stroke, then nothing: for a riff on the low strings with gaps in it |
 | Driven | Heat off the Road | drive, phaser | none | a thick pedal and a slow phaser after it, three notches that ring: for whole chords held down |
-| Driven | Upstairs Window | EQ, drive | none | the middle pushed hard into the pedal, all nose and no floor: for a lead that cuts through a band |
+| Driven | Upstairs Window | EQ, drive | none | the middle pushed hard into the pedal, nasal and with no bottom to it: for a lead that cuts through |
 | Warm/Classic | Airing Cupboard | tape | none | off a slow reel, soft at both ends and a little unsteady: for close chords in the evening |
 | Warm/Classic | Motel Pool in October | verb, tremolo | spring | a long spring and then a tremolo, so that the splash throbs as well: for two strings and a slow song |
 | Warm/Classic | Net Curtains | comp, phaser | none | round chords with two soft notches going by under them, once in a bar: for sevenths and a singer |
@@ -149,21 +149,21 @@ one:
 | Modulated | Fairground in the Rain | drive, phaser, tremolo | none | a horn that turns six times a second, with some growl in it: for an organ's part on a guitar |
 | Modulated | Houseboat Lounge | tape, verb | room | the pitch itself leans over and comes back, in a low wooden room: for chords broken slowly |
 | Modulated | Rope Bridge | nothing on | none | the amp's vibrato thrown from one speaker to the other: for chords with nothing else on |
-| Experimental | Storm Behind Glass | verb, drive, tape | reverse | a backwards swell driven until it is one wall, and the wall leans: for slow chords, played loud |
+| Experimental | Storm Behind Glass | verb, drive, tape | reverse | a backwards swell driven until it is one wall, and its pitch leans: for slow chords, played loud |
 | Experimental | Radio in the Shed | bitcrush, EQ, verb | spring | four bits, a cheap speaker and a spring in a small tin box: for a hook of four notes, or the intro |
 | Experimental | Coin Down a Well | echo, wah | none | an echo into a filter that listens, so each repeat is darker than the last: for a stab, then wait |
 | Experimental | Level Crossing | comp, verb, tremolo | hall | a hall with a tremolo behind it, so the room goes on and off in eighths at 100: hold one chord |
-| Experimental | Boiler House | echo, verb, phaser, tape | gated | an echo so short that it rings like a pipe, with a clap of bare wall behind it: for muted notes |
+| Experimental | Boiler House | echo, verb | gated | an echo so short that it rings like a pipe, with a clap of bare wall behind it: for muted notes |
 
 **What makes them twenty-two and not one** is counted
 (`units::amp_variety`), and each count is seen to fail with the table changed:
 no two have the same pedals on; twelve have the Verb and between them all seven
 of its keys, none more than twice; the amp's own spring is in none of them and
-the Plate in none; seven have a phaser, and it is slow under a clean chord,
+the Plate in none; six have a phaser, and it is slow under a clean chord,
 thick behind a drive, quick and shallow, and in stereo into a hall; four have
 the comp; tape, EQ, imager and bitcrusher are each in one at least; every
-cabinet and both ends of the microphone's reach are used; ten have no space at
-all; five have their pedals in an order of their own, and in the usual order
+cabinet and both ends of the microphone's reach are used; ten have no reverb,
+and eight of those no echo either; five have their pedals in an order of their own, and in the usual order
 each of those is 3 to 7 dB away from itself.
 
 **And that each does what its line says** is held by the same file, beside the
@@ -235,6 +235,19 @@ lies 9.5 dB apart and a solo high on the neck 15, with Afternoon Shade
 quietest and Dry Lake loudest on both: a preset with its top taken off has
 little to say about a guitar that is all top. That is tone, and no Output
 settles it.
+
+**On two parts nobody voiced them on** (octaves up the neck with a bend; a
+broken bass under stabs a semitone apart), on another guitar than the bench's:
+the stabs played hard lie 5.7 dB apart, the octaves 16, from Afternoon Shade to
+Empty Planetarium. Picked 12 dB softer, the compressed and the driven ones stay
+where they were and the clean ones do not, so there an arrow can be a step of
+12 dB: Coin Down a Well to Level Crossing, Upstairs Window to Afternoon Shade.
+All of them are within 0.4 dB of themselves at 44.1 and 96 kHz.
+
+One costs between 240 and 890 million instructions for a second of sound. The
+amp is 220 of that and 75 more with its spring up, a Drive 330, a Tape 255, the
+Verb 80 to 110 and its spring 205; Storm Behind Glass has the most, a Verb, a
+Drive and a Tape.
 
 **Voicing one** costs a render and not a build. The bench is an ignored test,
 `tangent/src/units/amp_bench.rs`, whose head has the format of a candidate's

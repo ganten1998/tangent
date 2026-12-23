@@ -86,6 +86,47 @@ impl Default for EchoParams {
     }
 }
 
+// ── the motor ───────────────────────────────────────────────────────────────
+
+/// How long the motor takes to reach its speed, and to come to rest from it.
+const MOTOR_S: f64 = 0.010;
+
+/// **What turns the tape to another length.** The machine follows whatever
+/// length it is told as fast as its motor goes and no faster
+/// (`effects::TAPE_SLEW`), but it is at that speed from one frame to the next,
+/// and what is on the tape then has a corner in it: nine times the sharpest a
+/// 220 Hz note has of its own, going from a quick echo to a slow one. So it is
+/// told a length that sets off and arrives by degrees.
+#[derive(Default)]
+struct Motor {
+    /// Where the tape is, and how far it goes in a frame. In `f64`, because a
+    /// start this gentle is less than the last digit of a long delay in `f32`.
+    at: f64,
+    speed: f64,
+}
+
+impl Motor {
+    /// At `to`, standing still.
+    fn stand(&mut self, to: f32) {
+        *self = Self { at: f64::from(to), speed: 0.0 };
+    }
+
+    /// One frame on the way to `to`, no faster than `top`.
+    fn turn(&mut self, to: f32, top: f64, rate: f64) -> f32 {
+        let left = f64::from(to) - self.at;
+        let gain = top / (MOTOR_S * rate);
+        if left.abs() <= gain && self.speed.abs() <= 2.0 * gain {
+            self.stand(to);
+            return to;
+        }
+        // As fast as it may still go and come to rest there.
+        let wanted = (2.0 * gain * left.abs()).sqrt().min(top).copysign(left);
+        self.speed += (wanted - self.speed).clamp(-gain, gain);
+        self.at += self.speed;
+        self.at as f32
+    }
+}
+
 // ── the echo ────────────────────────────────────────────────────────────────
 
 /// The insert. See the module header; see [`Echo::process`] for the contract.
@@ -100,6 +141,13 @@ pub struct Echo {
     sample_rate: f32,
     /// Whether the last call did nothing, so the off-clear runs once.
     idle: bool,
+    /// **Nobody hears it yet**, so the tape is run to the length the dial
+    /// asks for before the next frame, and not over the frames after it. A
+    /// motor needs up to a second or more for that, and what is played then
+    /// comes back at another pitch: the first repeats of a session just
+    /// opened, or of a preset just loaded, slid up to an octave.
+    unheard: bool,
+    motor: Motor,
 }
 
 impl Echo {
@@ -110,6 +158,8 @@ impl Echo {
             chain: effects::Params::default(),
             sample_rate: sr,
             idle: true,
+            unheard: true,
+            motor: Motor::default(),
         }
     }
 
@@ -154,17 +204,24 @@ impl Echo {
         let t = f64::from(dial(params.time, ECHO_TIME_DEFAULT));
         let secs = f64::from(ECHO_TIME_S.0)
             * f64::from(ECHO_TIME_S.1 / ECHO_TIME_S.0).powf(t);
-        // The machine slews toward this like the capstan it is — handing it a
-        // target rather than a length is what keeps the pitch-slide on a
-        // moving dial.
+        // The tape runs toward this like the capstan it is ([`Motor`]):
+        // handing the machine a target rather than a length is what keeps the
+        // pitch-slide on a moving dial.
         let target = (secs * f64::from(self.sample_rate)).max(1.0) as f32;
+
+        if std::mem::take(&mut self.unheard) {
+            self.machine.run_to(target);
+            self.motor.stand(target);
+        }
+        let (rate, top) = (f64::from(self.sample_rate), f64::from(effects::TAPE_SLEW * self.sample_rate));
 
         self.chain.delay_feedback = dial(params.feedback, 0.42);
         self.chain.delay_tone = dial(params.tone, 0.55);
 
         for frame in buf.chunks_exact_mut(channels).take(frames) {
             let dry = [frame[0], frame[1]];
-            let wet = self.machine.process(dry, target, &self.chain);
+            let length = self.motor.turn(target, top, rate);
+            let wet = self.machine.process(dry, length, &self.chain);
             frame[0] = dry[0] + wet[0] * mix;
             frame[1] = dry[1] + wet[1] * mix;
         }
@@ -174,6 +231,12 @@ impl Echo {
     /// circuit, and on a stop.
     pub fn clear(&mut self) {
         self.machine.clear();
+        self.unheard();
+    }
+
+    /// Whatever the dial asks for next is there at once.
+    pub fn unheard(&mut self) {
+        self.unheard = true;
     }
 }
 
@@ -216,6 +279,71 @@ mod tests {
             let before = buf.clone();
             unit.process(&mut buf, frames, 2, &p);
             assert_eq!(buf, before, "mix at zero touched the signal (dials {bits:03b})");
+        }
+    }
+
+    /// **The first repeat comes when the dial says**, at the pitch it was
+    /// played: of a new echo, and of one whose tape was wiped and its dial
+    /// turned while nobody heard it.
+    ///
+    /// Undone (`run_to` left out), a click asked back after 150 ms comes after
+    /// 191.
+    #[test]
+    fn the_first_repeat_of_a_blank_tape_comes_when_the_dial_says() {
+        let first = |unit: &mut Echo, time: f32| {
+            let p = EchoParams { time, feedback: 0.0, tone: 1.0, mix: 1.0 };
+            let mut buf = vec![0.0_f32; 2 * 96_000];
+            (buf[0], buf[1]) = (0.5, 0.5);
+            unit.process(&mut buf, 96_000, 2, &p);
+            let tail = &buf[2 * 100..];
+            let loud = peak(tail);
+            let at = |i: usize| (i / 2 + 100) as f32 / SR;
+            let from = tail.iter().position(|v| v.abs() > loud * 0.2).map_or(0.0, at);
+            let to = tail.iter().rposition(|v| v.abs() > loud * 0.2).map_or(0.0, at);
+            (from, to)
+        };
+        let dial = |secs: f32| (secs / ECHO_TIME_S.0).ln() / (ECHO_TIME_S.1 / ECHO_TIME_S.0).ln();
+        let mut used = Echo::new(SR);
+        for secs in [0.15, 1.5, 0.06, 0.375] {
+            for (what, (from, to)) in [("new", first(&mut Echo::new(SR), dial(secs))), ("wiped", first(&mut used, dial(secs)))] {
+                assert!((from - secs).abs() < 0.01 * secs + 0.001 && to - from < 0.002, "{what}, asked for {secs} s: from {from} to {to}");
+            }
+            used.clear();
+        }
+    }
+
+    /// **Its Time turned under a held note does not tick**, from the quickest
+    /// echo to one of 375 ms and back: the sharpest corner of what comes back
+    /// while the tape runs is of the size of the note's own. And it arrives: a
+    /// second later the repeats are the ones of an echo that stood there.
+    ///
+    /// Measured: 1.7 times one way and 3.1 the other, which is the note at twice
+    /// its speed. Undone (the machine told where to go and not how to set off),
+    /// 15.6 times from the quick one to the slow one.
+    #[test]
+    fn the_tape_sets_off_and_arrives_without_a_tick() {
+        let dial = |secs: f32| (secs / ECHO_TIME_S.0).ln() / (ECHO_TIME_S.1 / ECHO_TIME_S.0).ln();
+        let corner = |x: &[f32]| {
+            let one: Vec<f32> = x.iter().step_by(2).copied().collect();
+            one.windows(3).map(|w| (w[0] - 2.0 * w[1] + w[2]).abs()).fold(0.0_f32, f32::max)
+        };
+        let frames = SR as usize;
+        let note = sine(220.0, 0.2, 4 * frames, SR);
+        let own = corner(&note);
+        for (from, to) in [(0.03, 0.375), (0.375, 0.03)] {
+            let (mut unit, mut there) = (Echo::new(SR), Echo::new(SR));
+            let at = |secs: f32| EchoParams { time: dial(secs), feedback: 0.0, tone: 1.0, mix: 1.0 };
+            let mut got = note.clone();
+            let mut stood = note.clone();
+            unit.process(&mut got[..4 * frames], 2 * frames, 2, &at(from));
+            unit.process(&mut got[4 * frames..], 2 * frames, 2, &at(to));
+            there.process(&mut stood, 4 * frames, 2, &at(to));
+            let ran = corner(&got[4 * frames - 16..6 * frames]);
+            println!("from {from} s to {to} s: {:.1} times", ran / own);
+            // Twice the speed is four times the corner, and the note is under it.
+            assert!(ran < 6.0 * own, "from {from} s to {to} s it ticked: {:.1} times the note's own corner", ran / own);
+            assert_eq!(unit.motor.at, unit.machine.length(), "the motor and the tape are in two places");
+            assert_eq!(unit.machine.length(), there.machine.length(), "it never arrived");
         }
     }
 

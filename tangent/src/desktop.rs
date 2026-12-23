@@ -19580,7 +19580,7 @@ fn preset_file_for(dir: &std::path::Path, unit: &str, name: &str) -> std::path::
 /// are not true of it any more and are not carried. A new name has no
 /// category, which puts it with the user's own.
 #[cfg(feature = "recorder")]
-fn write_unit_preset(
+pub(crate) fn write_unit_preset(
     dir: &std::path::Path,
     preset: &tangent_ui::preset::Preset,
 ) -> std::io::Result<std::path::PathBuf> {

@@ -188,6 +188,33 @@ fn the_last_twenty_two_are_as_many_kinds_of_sound_as_were_asked_for() {
     assert_eq!(said.len(), 23, "a count nobody has broken");
 }
 
+/// **The page has the twenty-two as they are**: the group, what is on in the
+/// order the signal runs, the space and the line, a row for each.
+///
+/// Undone (the page as it was first written), Boiler House's row has a phaser
+/// and a tape that the preset does not.
+#[test]
+fn the_page_has_the_table_as_it_is() {
+    let page = include_str!("../../../docs/design/presets-1979.md");
+    let spelled = |path: &str| match word(path) {
+        "trem" => "tremolo",
+        "eq" => "EQ",
+        w => w,
+    }
+    .to_owned();
+    let mut missing = Vec::new();
+    for p in &shipped()[BEFORE..] {
+        let on: Vec<String> = p.heard().map(|b| spelled(b.path)).collect();
+        let on = if on.is_empty() { "nothing on".to_owned() } else { on.join(", ") };
+        let space = key(p).map_or("none", |k| ["room", "hall", "dome", "plate", "spring", "gated", "reverse"][k]);
+        let row = format!("| {} | {} | {on} | {space} | {} |", p.category, p.name, p.about);
+        if !page.lines().any(|l| l == row) {
+            missing.push(row);
+        }
+    }
+    assert!(missing.is_empty(), "the page has not got:\n{}", missing.join("\n"));
+}
+
 /// The table, by name, and the same patch with something undone.
 struct Rig {
     all: Vec<Patch>,
@@ -377,7 +404,9 @@ fn what_a_line_says_of_the_movement_is_heard() {
 /// seen to fail: Quarry Gate's slab is at -12 dB and then at -152, where a hall
 /// is still at -25; Slow Thaw comes up 9.9 dB in the first second, where a hall
 /// has gone down 8.5; Level Crossing's hall goes on and off by 16 dB, and by 4
-/// with the Tremolo in front of it.
+/// with the Tremolo in front of it. Boiler House's wall puts 2.4 dB on its pipe
+/// right behind a hit; with the Verb's Mix at 0.36, as it was first voiced on a
+/// pipe that was not yet at its note, it took 1.5 dB away.
 #[test]
 fn what_a_line_says_of_the_tail_is_heard() {
     let rig = Rig::new();
@@ -470,9 +499,9 @@ fn what_a_line_says_of_the_tail_is_heard() {
 /// **What the line says of the tone is there**, on the part it is for, and is
 /// not without the pedal or the knob that does it.
 ///
-/// Measured beside the same without it: the Sofa's sides are 2.6 dB under its
-/// middle and 15 with no Imager; Upstairs Window's nose 17 dB over its floor
-/// and 8 with no EQ; Radio in the Shed's band 23 dB over the rest and 13 with
+/// Measured beside the same without it: Sunday Kitchen's sides are 2.6 dB
+/// under its middle and 15 with no Imager; what Upstairs Window has of a nose
+/// is 17 dB over its bottom and 8 with no EQ; Radio in the Shed's band 23 dB over the rest and 13 with
 /// no EQ; the tape takes 5.9 dB off Airing Cupboard's top.
 #[test]
 fn what_a_line_says_of_the_tone_is_heard() {
@@ -489,15 +518,15 @@ fn what_a_line_says_of_the_tone_is_heard() {
         band_db(&side, low, high) + rms_db(&side) - band_db(x, low, high) - rms_db(&mono(x))
     };
 
-    let (sofa, one) = (part(rig.patch("Both Ends of the Sofa")), without("Both Ends of the Sofa", "imager"));
-    holds(bad, "Both Ends of the Sofa, the sides over the middle, dB", wide(&sofa, 355.0, 2_800.0), -6.0..=3.0);
-    holds(bad, "Both Ends of the Sofa, its bottom in the middle, dB", wide(&sofa, 30.0, 90.0), -ANY..=-12.0);
+    let (two, one) = (part(rig.patch("Sunday Kitchen")), without("Sunday Kitchen", "imager"));
+    holds(bad, "Sunday Kitchen, the sides over the middle, dB", wide(&two, 355.0, 2_800.0), -6.0..=3.0);
+    holds(bad, "Sunday Kitchen, its bottom in the middle, dB", wide(&two, 30.0, 90.0), -ANY..=-12.0);
     holds(bad, "  without the Imager, dB", wide(&one, 355.0, 2_800.0), -ANY..=-10.0);
 
-    let (x, floor) = (part(rig.patch("Upstairs Window")), without("Upstairs Window", "eq"));
+    let (x, bottom) = (part(rig.patch("Upstairs Window")), without("Upstairs Window", "eq"));
     let nose = |x: &[f32]| band_db(x, 710.0, 2_800.0) - band_db(x, 30.0, 355.0);
-    holds(bad, "Upstairs Window, the nose over the floor, dB", nose(&x), 14.0..=ANY);
-    holds(bad, "  without the EQ, dB", nose(&floor), -ANY..=10.0);
+    holds(bad, "Upstairs Window, nasal, over its bottom, dB", nose(&x), 14.0..=ANY);
+    holds(bad, "  without the EQ, dB", nose(&bottom), -ANY..=10.0);
 
     let (x, open) = (part(rig.patch("Radio in the Shed")), without("Radio in the Shed", "eq"));
     let speaker = |x: &[f32]| band_db(x, 300.0, 3_000.0) - band_db(x, 30.0, 180.0).max(band_db(x, 5_000.0, 12_000.0));

@@ -1592,7 +1592,7 @@ pub(crate) const MAX_TAPE_SECS: f32 = 6.0;
 /// length jumps is a click; one whose length ramps is a varispeed, and a
 /// varispeed is what a capstan changing speed IS. Slow enough to hear the
 /// slide, fast enough to arrive inside a bar.
-const TAPE_SLEW: f32 = 0.000_02;
+pub(crate) const TAPE_SLEW: f32 = 0.000_02;
 
 /// Wow: the slow one, in hertz and in fraction of the delay.
 ///
@@ -1921,6 +1921,18 @@ impl TapeEcho {
             wet[1] += s;
         }
         wet
+    }
+
+    /// The tape at the length for a delay of `target` samples, now: nothing
+    /// is on it that could be heard to slide.
+    pub(crate) fn run_to(&mut self, target: f32) {
+        self.len = target;
+    }
+
+    /// How long the delay is at this moment, in samples.
+    #[cfg(test)]
+    pub(crate) fn length(&self) -> f64 {
+        f64::from(self.len)
     }
 
     pub(crate) fn clear(&mut self) {

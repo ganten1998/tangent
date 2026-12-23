@@ -180,8 +180,9 @@ Versions 1.x are the original Python/Qt app; 2.x is the Rust rewrite.
   pitch that leans; the EQ, the Imager and the Bitcrush. In some the order is
   the sound: a spring before the tremolo, so the splash throbs, or an echo
   before the phaser, so no two repeats are alike. Ten have no reverb or room
-  in them at all. They sit within 3 dB of each other, so going down the menu
-  changes the tone and not the level. The eighteen there were sound exactly as
+  in them at all. On a part played as loud as one is recorded they sit within
+  3 dB of each other; pick softly and the compressed and the driven ones come
+  out louder than the clean ones, as they do on an amp. The eighteen there were sound exactly as
   they did, and the new ones arrive once in a preset folder you already have.
 - **The amp's reverb pedal is Tangent Verb.** The last of the seven pedals a
   new amp comes with was the Plate. It is the Verb now, off as the others are,
@@ -414,6 +415,18 @@ Versions 1.x are the original Python/Qt app; 2.x is the Rust rewrite.
   out now, the new one fades in, and one with a delay of its own, like the
   Tape, is waited for. Where the Tape comes or goes the other tracks still
   skip once, for up to 26 ms, because the whole song is lined up anew.
+- **Tangent Echo's first repeats come back at the pitch you played.** When a
+  song was opened or exported, or an Echo was switched on by hand or by a
+  preset, its tape was still running to the Time you had set while the first
+  notes were already on it, so they came back bent, up to an octave out, for
+  as long as a second. The tape is where it should be before the first note
+  now. A song that uses the Echo from its first bar sounds different there,
+  and right. Turning Time under a note still bends it, and no longer ticks
+  where the bend begins.
+- **A pedal that a preset switches off goes quietly.** Its knobs were turned to
+  the next preset's while it was still being heard, which on an echo was a
+  chirp in the tail of the last chord. It goes out as it stood now, and its
+  knobs move once it is out.
 - **A button under the pointer looks different from one at rest on every
   theme.** On Stillwater, Causeway, Pinewood, Meltwater, Daybreak and Sandstone
   the two were the same colour, or as good as, in Tangent's own windows, menus

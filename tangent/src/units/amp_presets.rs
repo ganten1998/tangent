@@ -291,7 +291,7 @@ pub const FACTORY: [Factory; 40] = [
         board: [on(COMP, &[("threshold", 0.63), ("ratio", 0.45), ("attack", 0.32), ("release", 0.36), ("makeup", 0.61), ("key_hpf", 0.6)]), on(EQ, &[("b2_on", 1.0), ("b2_freq", 0.434), ("b2_gain", 0.436), ("b4_on", 1.0), ("b4_freq", 0.727), ("b4_gain", 0.561), ("b5_on", 1.0), ("b5_kind", 0.8), ("b5_freq", 0.813)]), off(DRIVE), off(CHORUS), off(TREM), off(ECHO), off(VERB)],
     },
     Factory {
-        name: "Both Ends of the Sofa",
+        name: "Sunday Kitchen",
         category: "Clean",
         about: "one guitar that sits on both sides of you, in a small room: for open chords strummed under a voice",
         amp: &[("volume", 0.62), ("middle", 0.62), ("bass", 0.14), ("reverb", 0.0), ("mic_dist", 0.85), ("output", 0.67)],
@@ -318,7 +318,7 @@ pub const FACTORY: [Factory; 40] = [
     Factory {
         name: "Upstairs Window",
         category: "Driven",
-        about: "the middle pushed hard into the pedal, all nose and no floor: for a lead that cuts through a band",
+        about: "the middle pushed hard into the pedal, nasal and with no bottom to it: for a lead that cuts through",
         amp: &[("volume", 0.92), ("treble", 0.1), ("bass", 0.1), ("reverb", 0.0), ("cab", ONE_TWELVE), ("mic_dist", 0.0), ("output", 0.22)],
         board: [off(COMP), on(EQ, &[("b1_on", 1.0), ("b1_kind", 0.6), ("b1_freq", 0.333), ("b1_q", 0.481), ("b3_on", 1.0), ("b3_freq", 0.58), ("b3_gain", 0.645), ("b3_q", 0.527)]), on(DRIVE, &[("drive", 0.95), ("level", 0.8), ("symmetry", 1.0)]), off(CHORUS), off(TREM), off(ECHO), off(VERB)],
     },
@@ -418,7 +418,7 @@ pub const FACTORY: [Factory; 40] = [
     Factory {
         name: "Storm Behind Glass",
         category: "Experimental",
-        about: "a backwards swell driven until it is one wall, and the wall leans: for slow chords, played loud",
+        about: "a backwards swell driven until it is one wall, and its pitch leans: for slow chords, played loud",
         amp: &[("treble", 0.45), ("middle", 0.7), ("bass", 0.35), ("reverb", 0.0), ("mic_pos", 0.45), ("output", 0.44)],
         board: [off(COMP), off(WAH), off(CHORUS), off(TREM), on(VERB, &[("kind", KIND_REVERSE), ("time", 0.566), ("size", 0.7), ("predelay", 0.0), ("tone", 0.6), ("low_cut", 0.68), ("shape", 0.4), ("edge", 0.3), ("width", 1.0), ("mix", 0.58)]), on(DRIVE, &[("drive", 0.18), ("tone", 0.55), ("level", 0.55)]), on(TAPE, &[("drive", 0.4), ("wobble", 0.85), ("hiss", 0.0), ("flutter", 0.0), ("rate", 0.35), ("wow_range", 1.0)])],
     },
@@ -455,8 +455,8 @@ pub const FACTORY: [Factory; 40] = [
         name: "Boiler House",
         category: "Experimental",
         about: "an echo so short that it rings like a pipe, with a clap of bare wall behind it: for muted notes",
-        amp: &[("volume", 0.65), ("middle", 0.6), ("bass", 0.4), ("reverb", 0.0), ("mic_dist", 0.05), ("output", 0.38)],
-        board: [off(COMP), off(WAH), off(DRIVE), off(CHORUS), off(TREM), on(ECHO, &[("time", 0.0), ("feedback", 0.65), ("tone", 0.7), ("mix", 0.7)]), on(VERB, &[("kind", KIND_GATED), ("time", 0.35), ("size", 0.3), ("predelay", 0.0), ("tone", 0.6), ("low_cut", 0.6), ("shape", 0.35), ("edge", 0.15), ("drive", 0.3), ("width", 1.0), ("mix", 0.36)])],
+        amp: &[("volume", 0.65), ("middle", 0.6), ("bass", 0.4), ("reverb", 0.0), ("mic_dist", 0.05), ("output", 0.365)],
+        board: [off(COMP), off(WAH), off(DRIVE), off(CHORUS), off(TREM), on(ECHO, &[("time", 0.0), ("feedback", 0.65), ("tone", 0.7), ("mix", 0.7)]), on(VERB, &[("kind", KIND_GATED), ("time", 0.35), ("size", 0.3), ("predelay", 0.0), ("tone", 0.6), ("low_cut", 0.6), ("shape", 0.6), ("edge", 0.15), ("drive", 0.3), ("width", 1.0), ("mix", 0.5)])],
     },
 ];
 

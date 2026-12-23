@@ -133,7 +133,7 @@ pub(super) struct Patch {
     /// Which try at its name it is, from 1.
     try_no: usize,
     pub(super) category: String,
-    about: String,
+    pub(super) about: String,
     part: (Phrase, Pickup),
     /// Every dial of the amp in its own order.
     pub(super) amp: Vec<f32>,
@@ -164,7 +164,7 @@ impl Patch {
         self.board.iter().filter(|p| p.on)
     }
 
-    fn title(&self) -> String {
+    pub(super) fn title(&self) -> String {
         if self.try_no == 1 { self.name.clone() } else { format!("{} ({})", self.name, self.try_no) }
     }
 
@@ -361,6 +361,11 @@ fn patches_in(text: &str, whose: Whose) -> Result<Vec<Patch>, String> {
         });
     }
     Ok(out)
+}
+
+/// Candidates out of a file's text, for whoever plays them another way.
+pub(super) fn candidates(text: &str) -> Result<Vec<Patch>, String> {
+    patches_in(text, Whose::Mine)
 }
 
 /// The patch as a candidate file has it, every knob as a number.
@@ -786,7 +791,7 @@ fn kept(dir: &Path, bench: &Bench, p: &Patch) -> Read {
 }
 
 /// `work` over every one of `items`, in order, on a few threads (`THREADS`).
-fn each<T: Sync, R: Send>(items: &[T], work: impl Fn(&T) -> R + Sync) -> Vec<R> {
+pub(super) fn each<T: Sync, R: Send>(items: &[T], work: impl Fn(&T) -> R + Sync) -> Vec<R> {
     let threads = std::env::var("THREADS").ok().and_then(|v| v.parse::<usize>().ok()).unwrap_or(4).max(1);
     let next = std::sync::atomic::AtomicUsize::new(0);
     let done = std::sync::Mutex::new((0..items.len()).map(|_| None).collect::<Vec<Option<R>>>());
