@@ -462,8 +462,8 @@ impl TangentApp {
     /// **The places follow the plugins a gesture carried between bays**, and
     /// so does whatever is waiting for the host: settings sent to a plugin
     /// that is moved in the same frame are its settings in the bay it lands
-    /// in. A bay's entry goes where its plugin went; one whose plugin was
-    /// written over goes with it.
+    /// in. A set is always a trade of bays, a move into an empty one too, so
+    /// no two entries end in one bay.
     pub(super) fn carry_presets(&mut self, set: &[BayRelabel]) {
         let to = |bay: SeatBay| set.iter().find(|r| r.from == bay).map_or(bay, |r| r.to);
         self.rekey_presets(to);
