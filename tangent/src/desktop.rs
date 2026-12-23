@@ -19771,7 +19771,7 @@ fn deliver_formats(
 #[cfg(feature = "recorder")]
 #[cfg(feature = "mp3")]
 fn encode_mp3(stereo: &[f32], rate: u32, mono: bool, path: &std::path::Path) -> Result<(), String> {
-    use mp3lame_encoder::{Bitrate, Builder, DualPcm, FlushNoGap, MonoPcm, Quality};
+    use mp3lame_encoder::{Bitrate, Builder, DualPcm, FlushGap, MonoPcm, Quality};
     let mut b = Builder::new().ok_or("mp3: the encoder would not initialise")?;
     b.set_num_channels(if mono { 1 } else { 2 })
         .map_err(|e| format!("mp3: {e}"))?;
@@ -19801,7 +19801,11 @@ fn encode_mp3(stereo: &[f32], rate: u32, mono: bool, path: &std::path::Path) -> 
         )
         .map_err(|e| format!("mp3: {e}"))?;
     }
-    enc.flush_to_vec::<FlushNoGap>(&mut out)
+    // **The samples the encoder still holds as well**, padded to a whole
+    // frame: up to a twentieth of a second. The other flush gives back what is
+    // encoded and drops them, the last thing in a song that ends on its last
+    // sound.
+    enc.flush_to_vec::<FlushGap>(&mut out)
         .map_err(|e| format!("mp3: {e}"))?;
     std::fs::write(path, &out).map_err(|e| format!("mp3: {e}"))?;
     Ok(())
@@ -36744,6 +36748,30 @@ mod tests {").expect("the tests module")];
         let peak = decoded.samples.iter().fold(0.0f32, |a, b| a.max(b.abs()));
         assert!(peak > 0.3 && peak < 0.8, "the sine came back at {peak}");
         let _ = std::fs::remove_file(&path);
+    }
+
+    /// **An mp3 holds the whole of its song, to the last sample**: a tone that
+    /// stops dead comes back with all of its energy, at every rate and folded.
+    /// Red with the encoder's own buffer never emptied (`FlushNoGap`): a
+    /// twentieth of a second was gone off the end of every mp3, which nobody
+    /// heard while two seconds of nothing were added to every export.
+    #[cfg(feature = "mp3")]
+    #[test]
+    fn an_mp3_holds_the_last_of_its_song() {
+        let dir = std::env::temp_dir().join(format!("tangent-mp3-last-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let path = dir.join("last.mp3");
+        for (rate, mono) in [(44_100u32, false), (48_000, true), (48_000, false)] {
+            let stereo: Vec<f32> = (0..rate as usize / 2)
+                .flat_map(|i| [(i as f32 * 440.0 * std::f32::consts::TAU / rate as f32).sin() * 0.5; 2])
+                .collect();
+            encode_mp3(&stereo, rate, mono, &path).expect("encode");
+            let decoded = tangent_record::decode::decode(&path, rate).expect("decode");
+            let energy = |s: &[f32]| s.iter().map(|v| f64::from(*v).powi(2)).sum::<f64>();
+            let kept = energy(&decoded.samples) / energy(&stereo);
+            assert!((0.985..1.015).contains(&kept), "{rate}, mono {mono}: {kept:.4} of the song is in its mp3");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     // ── loading somebody else's IR ───────────────────────────────────────────
