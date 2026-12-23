@@ -394,7 +394,7 @@ fn keys_pictures(font: fonts::FontChoice, set: &crate::settings::Settings, title
     let mut params: [f32; KEYS_PARAMS] = std::array::from_fn(|k| KEYS_PARAM_SPECS[0][k].2);
     let mut film = fit::Film::default();
     let mut clock = 0.0;
-    let mut frame = |events: Vec<egui::Event>| {
+    let mut frame = |rows: &[PresetRow], events: Vec<egui::Event>| {
         clock += 0.05;
         let input = egui::RawInput {
             screen_rect: Some(Rect::from_min_size(Pos2::ZERO, KEYS_MIN)),
@@ -404,7 +404,7 @@ fn keys_pictures(font: fonts::FontChoice, set: &crate::settings::Settings, title
         };
         let out = ctx.run(input, |ctx| {
             egui::CentralPanel::default().frame(egui::Frame::NONE).show(ctx, |ui| {
-                let _ = keys_panel(ui, face, 0, &mut selected, &mut params, &rows, &mut name);
+                let _ = keys_panel(ui, face, 0, &mut selected, &mut params, rows, &mut name);
             });
         });
         film.soak(&out.textures_delta);
@@ -422,17 +422,20 @@ fn keys_pictures(font: fonts::FontChoice, set: &crate::settings::Settings, title
         let (button, modifiers) = (egui::PointerButton::Primary, egui::Modifiers::NONE);
         vec![egui::Event::PointerMoved(pos), egui::Event::PointerButton { pos, button, pressed, modifiers }]
     };
-    let _ = frame(Vec::new());
-    let shut = frame(Vec::new());
+    let _ = frame(&rows, Vec::new());
+    let shut = frame(&rows, Vec::new());
     let menu = find(&shut, "load\u{2026}").expect("the Keys strip has no menu");
-    let _ = frame(press(menu, true));
-    let _ = frame(press(menu, false));
-    let _ = frame(Vec::new());
-    let open = frame(Vec::new());
+    let _ = frame(&rows, press(menu, true));
+    let _ = frame(&rows, press(menu, false));
+    let _ = frame(&rows, Vec::new());
+    let open = frame(&rows, Vec::new());
     let over = find(&open, "Evening Rain").expect("the list did not open");
-    let _ = frame(vec![egui::Event::PointerMoved(over)]);
-    let lit = frame(Vec::new());
-    for (state, shapes) in [("1-shut", shut), ("2-open", open), ("4-preset", lit)] {
+    let _ = frame(&rows, vec![egui::Event::PointerMoved(over)]);
+    let lit = frame(&rows, Vec::new());
+    // Nothing of the owner's saved: the arrows are there and do not press.
+    let _ = frame(&[], vec![egui::Event::PointerMoved(Pos2::new(4.0, 4.0))]);
+    let empty = frame(&[], Vec::new());
+    for (state, shapes) in [("1-shut", shut), ("2-open", open), ("4-preset", lit), ("6-empty", empty)] {
         let (w, h, px) = fit::develop(&film, &ctx, fit::SHOT_SCALE, KEYS_MIN, face, shapes);
         fit::write_png(&Path::new(&dir).join(format!("{title}-{state}.png")), &px, w, h);
     }
