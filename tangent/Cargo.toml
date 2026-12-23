@@ -144,6 +144,9 @@ ttf-parser = "0.25"
 # supporter fixture is signed by a test-only key that no shipped build
 # accepts, and the same check proves none carries it.
 tangent-core = { path = "../tangent-core", features = ["test-home", "test-keyring"] }
+# A plugin of plain Rust to seat in a bay, so that no test needs one that is
+# installed on this machine.
+tangent-host = { path = "../tangent-host", features = ["fakes"] }
 # The synthetic singer, whose every note comes with an answer key.
 tangent-melody = { path = "../tangent-melody", features = ["synth"] }
 # One `#[ignore]` probe measures what the per-frame home lookups cost before

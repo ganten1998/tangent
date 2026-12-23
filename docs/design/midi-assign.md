@@ -266,16 +266,70 @@ for ever, and a release of a note that is not down does nothing.
   button and no rows of its own for it, and the routing window is not one of
   these surfaces.
 
+## Plugins from others
+
+| File | What it is |
+|---|---|
+| `tangent-host/src/params.rs` | `Knobs`: a VST3 plugin's parameters set, read and picked, and the table that carries a value to its processor. |
+| `tangent-host/src/lv2.rs` | The same table, at the head of an LV2 instance's block. |
+| `tangent-host/src/fake.rs` | A plugin of plain Rust, both halves, for tests. In no shipped build. |
+| `tangent/src/hosted_params.rs` | From a bay to its plugin, for the engine. |
+| `tangent/src/hosted_watch.rs` | Once a frame, between the app and the plugins. |
+| `tangent-ui/src/app_hosted.rs` | What the app reads, sets and picks. |
+
+**A plugin is two halves**, and a set moves both or neither. The processor is
+given a point at the head of its next block, by the road its own window uses,
+the same for an effect and an instrument. The controller is told with
+`setParamNormalized` on the main thread, so the plugin's window follows. The
+request is the one a built-in's knob makes, `RecorderRequest::SetInsertParam`.
+
+- **What is asked is what is read back**, until something else moves the
+  knob. A plugin that rounds is not another hand, which would make the
+  controller let go.
+- **A plugin that answers with another value has the last word**, and that
+  value is the one that plays.
+- **A stepped parameter** goes to its step by the format's own rule, and a
+  sweep inside one step sends nothing.
+- **A parked track is woken for it.** What a plugin saves is what its
+  processor has. A plugin that is bypassed is not run, so there the turn
+  waits: it is heard when the plugin comes back, and a project saved before
+  that does not have it. The plugin's own window has the same limit.
+- **A curve** holds an effect's parameter, and the controller does nothing. On
+  a hosted instrument a drawn curve does not play today, so it holds nothing.
+
+**The limit.** The table to the processor cannot grow, because the audio
+thread reads it. A plugin's own window has 64 places in the life of one
+instance, one per different parameter, as before. A controller has 32 more
+that the window cannot take, because one preset chosen in a window can use up
+all of its own. When both are gone the next parameter is refused in both
+halves, its reading says `Full`, and `hosted_param_read` answers `None`, as
+for a control that is not there. The ones that have a place go on working.
+Loading the plugin again empties the table. LV2 has a place for every control.
+
+**Picking one by touching it.** While a person is assigning, the parameter
+whose knob they took last in the plugin's window is the one to pick:
+`TangentApp::take_touched_param`. A touch is the plugin's own word that a hand
+has a knob (`beginEdit`), or a value from a plugin that never says that. What
+it answers to a controller is none, nor is a preset, which is more than eight
+different parameters between two looks.
+
+**The host says where they stand** once a frame, before the messages are
+heard, and only for the parameters that are assigned or just touched. So a
+knob moved in the plugin's window while Tangent drew nothing is where it is,
+and the controller waits to reach it.
+
+**LV2** has one writer, the host, which keeps the record. A set goes into the
+record, to the sound and to the window. The plugin's own window goes by the
+same road, so the later of the two is what plays, and an instrument hears its
+window as an effect does.
+
 ## What the rest has to do
 
-- **Every press counts, and only the last value of a knob.** A press and its
-  release inside one frame are still a press.
-- **A movement that is not over** holds back the frame's own commit
-  (`commit_view_change`) and the save that a new tempo makes.
-- **Keeping.** A project that has no list replaces the last project's with
-  none. A bay that moves takes its assignments along.
-- **Plugins from others** need a setter for the processor and one for the
-  plugin's own window, or the sound and the picture part.
+- **The Assign mode itself**: the lit controls, the click that picks and does
+  nothing else, the badges and the list of assignments. It calls
+  `start_assigning`, `pick_control` and `stop_assigning`.
+- **Presets**: `tie_presets` answers that nothing happened until a unit's
+  presets can be stepped through with its window shut.
 
 ## Tests
 
