@@ -626,7 +626,7 @@ mod tests {
             let s = ships.iter().find(|s| s.name == name).unwrap_or_else(|| panic!("{name} is gone"));
             let mut p = s.preset();
             assert!(p.extra.remove(CATEGORY_LINE).is_some(), "{name} has no category to leave out");
-            for b in renew::as_it_was(s).into_iter().next().unwrap_or_else(|| p.to_json()).bytes() {
+            for b in as_it_was(s).into_iter().next().unwrap_or_else(|| p.to_json()).bytes() {
                 print = (print ^ u64::from(b)).wrapping_mul(0x0000_0100_0000_01b3);
             }
         }

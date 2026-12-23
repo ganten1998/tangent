@@ -78,6 +78,8 @@ fn turned(app: &mut TangentApp, p: &Bridge, e: &mut Engine) {
 /// the engine's own reading and the kernel's own tail, before a preset and
 /// after it, and its neighbours stay where they were.
 ///
+/// A preset is one step back, and the arrows walk its menu, as on every unit.
+///
 /// Undone (no picture sent for the Verb, `desktop::face_curve`), the face has
 /// nothing to read.
 #[test]
@@ -149,7 +151,9 @@ fn a_fresh_verb_is_the_sitting_room_wherever_it_is_put_and_init_goes_back() {
 
     // A preset, read off the file the app wrote.
     let cistern = sounds.saved.iter().find(|p| p.name == "Winter Cistern").expect("its file").clone();
-    app.set_preset_loaded(cistern);
+    let (unit, path) = (VERB_PATH.to_owned(), cistern.path.clone());
+    app.apply_dialog_action(DialogAction::FaceLoadPreset { bay: verb, unit, path });
+    app.set_preset_loaded(tangent_ui::ports::PresetLoaded { bay: Some(verb), ..cistern });
     key(&mut app, egui::Key::F24, egui::Modifiers::NONE);
     frame(&mut app, &mut p, &mut e, &mut displaced);
     let set = place("Winter Cistern");
@@ -160,6 +164,25 @@ fn a_fresh_verb_is_the_sitting_room_wherever_it_is_put_and_init_goes_back() {
     for sb in &seats[1..] {
         assert_eq!(plays(&p, &e, *sb), rest, "{:?} took the preset too", sb.seat);
     }
+    // One step back is the Sitting Room, one forward the cistern again.
+    key(&mut app, egui::Key::Z, egui::Modifiers::COMMAND);
+    frame(&mut app, &mut p, &mut e, &mut displaced);
+    assert_eq!(plays(&p, &e, verb), rest, "one undo is not where it was before the preset");
+    key(&mut app, egui::Key::Z, egui::Modifiers::COMMAND | egui::Modifiers::SHIFT);
+    frame(&mut app, &mut p, &mut e, &mut displaced);
+    assert_eq!(plays(&p, &e, verb), set);
+    // The arrows: on to the next in the menu, and back.
+    let mut walk = |app: &mut TangentApp, by: i32| {
+        app.preset_step(verb, by);
+        key(app, egui::Key::F24, egui::Modifiers::NONE);
+        frame(app, &mut p, &mut e, &mut displaced);
+        (app.preset_standing(verb), plays(&p, &e, verb))
+    };
+    let (next, sound) = walk(&mut app, 1);
+    let next = next.expect("the arrow landed on no preset");
+    assert_ne!(next, "Winter Cistern");
+    assert_eq!(sound, place(&next));
+    assert_eq!(walk(&mut app, -1), (Some("Winter Cistern".to_owned()), set.to_vec()));
 
     // The SPRING key: no dial moves, and what they read is the spring's.
     let at = p.engine_bay(verb).expect("the Verb");
