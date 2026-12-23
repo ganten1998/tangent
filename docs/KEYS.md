@@ -165,6 +165,23 @@ with the knob at 1 between 2 and 4 % of a voice while they ring and 1 to 2 %
 over a held note (instructions, 32 voices). The numbers and the reasons are at `BARE_PULL`
 and `METAL_DB` in `reed.rs`.
 
+**A strike on a reed that still rings comes in at its own gain**
+(`Landing` in `reed.rs`). The level law sets a gain per gap of swing, and in
+the treble a soft note's is far the higher: a C6 swings 27 dB further at v110
+than at v40 for 6.5 dB of level, so the two gains stand 20 dB apart. Until
+2026-12-22 the one gain went from the old to the new over the control block
+after the strike, 128 frames, while the hammer has the new swing in the reed
+within 30, and the loud strike was read at the soft note's gain: 16 dB over
+the same strike from silence at C6 on Reed 200, 18 at the worst from C4 to C8,
+and 13 on Reed Amp. Now the plate is read at the strike's own gain from its
+first frame, and for as long as the hammer is on the reed the ringing motion
+runs beside it on its own, at the gain it was heard at, and is taken over by
+the share of its pulse the hammer has given. Nothing steps when it lands and
+nothing is left when it leaves. The bar's own modes come in the same way. It
+runs only where the gain has to fall; one that rises is what it was, and so is
+every strike from silence, to the bit. It costs one more read of the plate
+for the half to one and a half milliseconds of the contact.
+
 ## Why a model and not a recording
 
 The same argument the DX7 makes, one size larger. A convincing sampled piano
@@ -596,14 +613,22 @@ the lane reports in the study folder have the tables.
     stay muted until the choked voices finish (up to 1.7 s on the electric
     grand), until a key is struck; and keys outside A0..C8 are silent on
     the two pianos and the electric grand.
-16. **A hard strike on a soft treble reed that still rings** spikes, on both
-    reed pianos as they ship and at every setting of Reed. The gain follows
-    the swing across a whole control block, and the hammer brings the swing
-    in a quarter of that. At v110 on a v40 note struck 0.3 s before, the peak
-    is 16 dB over the same strike from silence at C6 on Reed 200 (+0.8 dBFS,
-    one note) and 8 on Reed Amp; v100 on v60 reads 7 and 6. Under C5 it is
-    within 1 dB on both. Found on 2026-12-22 and left alone, because mending
-    it changes how both sounds ship.
+16. **A hard strike on a soft tine that still rings** jumps on EP Mk.1, as it
+    did on the reeds until 2026-12-22. At v110 on v40 the peak is 12.1 dB over
+    the louder of the two at C5, 9.9 at D5, 8.9 at A4 and 4 to 8 from A3 to
+    G5, whether the note is 30 ms old or 1.5 s; the first 60 ms are 4.8 dB
+    louder at the most. Measured with the reeds and left alone. The Suitcase
+    does not (2.5 dB at the most), nor does the guitar (1.9). The grands read
+    up to 4.3, the electric grand 4.6 and the clav 3.8, nearly all of it the
+    same strike repeated, or a soft one on a loud note, where two sounds of a
+    size add up. The wah reads 6.8, its filter opening on the second strike.
+17. **Two strikes of a size on a reed still add up**: with the knobs as they
+    ship the same strike twice peaks up to 2.5 dB over one (an A4 at v80, 30
+    ms apart), and a harder one on a softer up to 1.8, where the two meet in
+    step. At the ends of the knobs a few go further, 2.9 dB with Reed at 0
+    and 3.4 with Voicing at 1 on Reed 200: a strike from silence builds its
+    fundamental up under the hammer's knock, and one on a ringing reed has
+    both at once. It was so before the mend above, and is no gain's doing.
 
 ## The bench
 
