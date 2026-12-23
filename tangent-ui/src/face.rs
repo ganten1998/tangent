@@ -2514,32 +2514,7 @@ pub(crate) mod fit {
     ) -> (usize, usize, Vec<u8>) {
         ctx.set_pixels_per_point(scale);
         let room = Vec2::new(window.x, window.y - crate::shell::CHROME_BAR_H);
-        let w = (room.x * scale).round() as usize;
-        let h = (room.y * scale).round() as usize;
         let screen = Rect::from_min_size(egui::pos2(0.0, 0.0), room);
-        let mut atlas: Option<(usize, usize, Vec<f32>)> = None;
-        let soak = |d: &egui::TexturesDelta, atlas: &mut Option<(usize, usize, Vec<f32>)>| {
-            for (id, img) in &d.set {
-                if *id != egui::TextureId::Managed(0) {
-                    continue;
-                }
-                let egui::ImageData::Color(c) = &img.image;
-                let cov: Vec<f32> = c.pixels.iter().map(|p| f32::from(p.a()) / 255.0).collect();
-                match (img.pos, atlas.as_mut()) {
-                    (Some([px, py]), Some((aw, _, ref mut a))) => {
-                        for row in 0..c.size[1] {
-                            for col in 0..c.size[0] {
-                                let dst = (py + row) * *aw + px + col;
-                                if dst < a.len() {
-                                    a[dst] = cov[row * c.size[0] + col];
-                                }
-                            }
-                        }
-                    }
-                    _ => *atlas = Some((c.size[0], c.size[1], cov)),
-                }
-            }
-        };
         let run = |body: &mut dyn FnMut(&mut egui::Ui)| {
             ctx.run(
                 egui::RawInput {
@@ -2567,15 +2542,67 @@ pub(crate) mod fit {
                 },
             )
         };
-        let first = run(body);
-        soak(&first.textures_delta, &mut atlas);
+        let mut film = Film::default();
+        film.soak(&run(body).textures_delta);
         let out = run(body);
-        soak(&out.textures_delta, &mut atlas);
+        film.soak(&out.textures_delta);
+        develop(&film, ctx, scale, room, s.bg, out.shapes)
+    }
+
+    /// **What a shot is made on**: the font atlas, gathered over every frame
+    /// that has been run, and the rasteriser that puts one frame's shapes on
+    /// it ([`develop`]). [`shoot_at`] runs two frames of a panel nobody
+    /// touches; a picture of something a hand has to open is a film with the
+    /// hand's frames in it.
+    #[derive(Default)]
+    pub struct Film {
+        atlas: Option<(usize, usize, Vec<f32>)>,
+    }
+
+    impl Film {
+        /// Keep what a frame changed of the font atlas. EVERY frame's, from a
+        /// context's first: a later one sends only a patch.
+        pub fn soak(&mut self, d: &egui::TexturesDelta) {
+            for (id, img) in &d.set {
+                if *id != egui::TextureId::Managed(0) {
+                    continue;
+                }
+                let egui::ImageData::Color(c) = &img.image;
+                let cov: Vec<f32> = c.pixels.iter().map(|p| f32::from(p.a()) / 255.0).collect();
+                match (img.pos, self.atlas.as_mut()) {
+                    (Some([px, py]), Some((aw, _, ref mut a))) => {
+                        for row in 0..c.size[1] {
+                            for col in 0..c.size[0] {
+                                let dst = (py + row) * *aw + px + col;
+                                if dst < a.len() {
+                                    a[dst] = cov[row * c.size[0] + col];
+                                }
+                            }
+                        }
+                    }
+                    _ => self.atlas = Some((c.size[0], c.size[1], cov)),
+                }
+            }
+        }
+    }
+
+    /// One frame's shapes as `(width, height, rgba)`, on a ground.
+    pub fn develop(
+        film: &Film,
+        ctx: &egui::Context,
+        scale: f32,
+        room: Vec2,
+        ground: Color32,
+        shapes: Vec<egui::epaint::ClippedShape>,
+    ) -> (usize, usize, Vec<u8>) {
+        let atlas = &film.atlas;
+        let w = (room.x * scale).round() as usize;
+        let h = (room.y * scale).round() as usize;
 
         // The ground first, so a shot of a panel that paints nothing is the
         // panel's own colour rather than black.
-        let mut buf = vec![[s.bg.r(), s.bg.g(), s.bg.b()]; w * h];
-        for prim in &ctx.tessellate(out.shapes, scale) {
+        let mut buf = vec![[ground.r(), ground.g(), ground.b()]; w * h];
+        for prim in &ctx.tessellate(shapes, scale) {
             let egui::epaint::Primitive::Mesh(m) = &prim.primitive else {
                 continue;
             };
