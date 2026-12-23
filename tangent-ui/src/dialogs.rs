@@ -2999,6 +2999,19 @@ const MAKER_MAX: usize = 46;
 /// Said under the SYSTEM row: the lit system is a control too.
 const SYSTEM_AGAIN: &str = "press the lit one to open the audio again";
 
+/// **Which chip opens the audio again, by name where the lit one is not it.**
+/// `lit` is the system running and `chosen` the one the settings name. When
+/// the chosen one would not open, a stand-in runs and is lit, and a press on
+/// the stand-in chooses it for good, the output picked for the other system
+/// gone with it: somebody told to press the lit one, to have an interface
+/// back that another program held, lost the interface by it.
+fn system_again_line(lit: Option<&str>, chosen: Option<&str>) -> String {
+    match chosen {
+        Some(c) if lit != Some(c) => format!("{c} did not open - press it to try again"),
+        _ => SYSTEM_AGAIN.to_owned(),
+    }
+}
+
 /// **What "the system's own" is under ASIO**, said under Setup's OUTPUT row
 /// while ASIO is the system running. ASIO has no default device: cpal opens
 /// the first driver in Windows' list that answers (`resolve_output` skips
@@ -11235,10 +11248,12 @@ fn show_on(
                                 ui.horizontal_wrapped(|ui| {
                                     for name in systems.iter() {
                                         let on = system.as_deref() == Some(name.as_str());
-                                        // **The lit one answers too**: it
-                                        // opens the audio again, which is how
-                                        // a driver another program had is had
-                                        // back (`DialogAction::SetAudioSystem`).
+                                        // **The lit one answers too**: the
+                                        // chosen system pressed again opens
+                                        // the audio again, which is how a
+                                        // driver another program had is had
+                                        // back (`DialogAction::SetAudioSystem`,
+                                        // and the line below for which).
                                         if ui.selectable_label(on, name).clicked() {
                                             *system = Some(name.clone());
                                             action = Some(DialogAction::SetAudioSystem(Some(
@@ -11247,7 +11262,12 @@ fn show_on(
                                         }
                                     }
                                 });
-                                for line in ["the device list changes with it", SYSTEM_AGAIN] {
+                                // While a change of system is on its way
+                                // the list, and so the name it is for, is
+                                // still the old one's.
+                                let chosen = listed_for.as_deref().filter(|_| !*outputs_stale);
+                                let again = system_again_line(system.as_deref(), chosen);
+                                for line in ["the device list changes with it", again.as_str()] {
                                     ui.label(RichText::new(line).font(plain(10.0)).color(dim));
                                 }
                             }
@@ -17709,8 +17729,9 @@ at: None,
             "a take with a PROBLEM says so either way".to_owned(),
             // The OUTPUT row's line under ASIO, small print at 10.
             ASIO_OWN_OUTPUT.to_owned(),
-            // And the SYSTEM row's second line, the same.
+            // And the SYSTEM row's second line, the same, in both its words.
             SYSTEM_AGAIN.to_owned(),
+            system_again_line(Some("ASIO"), Some("WASAPI")),
         ];
         let mut widest = 0.0_f32;
         let _ = ctx.run(egui::RawInput::default(), |ctx| {
@@ -17725,7 +17746,7 @@ at: None,
                         // The output-path block: its heading is bold at 11
                         // and everything under it is small print at 10.
                         15 => (11.0, fonts::courier_bold()),
-                        14 | 16..=18 | 21..=23 => (10.0, fonts::courier()),
+                        14 | 16..=18 | 21..=24 => (10.0, fonts::courier()),
                         _ => (11.0, fonts::courier()),
                     };
                     let g = ui.painter().layout_no_wrap(
@@ -17914,6 +17935,44 @@ at: None,
                 ),
             }
         }
+    }
+
+    /// **While a stand-in plays, the row names the system to press**, and it
+    /// is not the lit one: a press on that chooses the stand-in. Fails with
+    /// the line the same in both, as it was: it said to press the lit one,
+    /// and the interface somebody was after went out of the settings.
+    #[test]
+    fn the_system_row_names_the_one_to_press_while_another_stands_in() {
+        let says = |lit: &str, chosen: Option<&str>, outputs_stale: bool, line: &str| {
+            let mut slot = Slot::new(Dialog::AudioSetup {
+                status: crate::recorder::AudioStatus::default(),
+                buffer: None,
+                ahead: 0.0,
+                rate: None,
+                systems: vec!["ASIO".to_owned(), "WASAPI".to_owned()],
+                system: Some(lit.to_owned()),
+                outputs: Vec::new(),
+                output: None,
+                outputs_stale,
+                listed_for: chosen.map(str::to_owned),
+                rates: Vec::new(),
+                input_channels: 0,
+                exposed: Vec::new(),
+                take_summary: true,
+                alias: String::new(),
+                output_path: crate::ports::OutputPath::default(),
+            });
+            slot.settle();
+            slot.says(line)
+        };
+        let try_asio = "ASIO did not open - press it to try again";
+        assert!(says("WASAPI", Some("ASIO"), false, try_asio), "nothing names the system that did not open");
+        assert!(!says("WASAPI", Some("ASIO"), false, SYSTEM_AGAIN), "it says to press the stand-in");
+        for (lit, chosen) in [("ASIO", Some("ASIO")), ("WASAPI", None)] {
+            assert!(says(lit, chosen, false, SYSTEM_AGAIN), "{lit} lit, {chosen:?} chosen");
+        }
+        // On the way from one to the other nothing has failed to open.
+        assert!(says("WASAPI", Some("ASIO"), true, SYSTEM_AGAIN), "a change of system reads as a failure");
     }
 
     /// **A list that could not be read still has the way back.** When the

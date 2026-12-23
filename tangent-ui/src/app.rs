@@ -36808,6 +36808,17 @@ fn matches_stock(d: &crate::arrangement::DeskSnap, shipped: &[(usize, &str)]) ->
         self.audio_open_asks
     }
 
+    /// **The audio has been opened again**, and an open Setup lights what
+    /// came of it: its SYSTEM row lights the chip that was pressed, and a
+    /// system that would not open is not the one that plays. Called by the
+    /// host once per opening.
+    pub fn audio_path_opened(&mut self) {
+        let running = self.audio_setup.as_ref().and_then(|s| s.active_system());
+        if let (Some(Dialog::AudioSetup { system, .. }), Some(running)) = (self.dialog.as_mut(), running) {
+            *system = Some(running);
+        }
+    }
+
     /// **The input chosen under another audio system is let go of**, because
     /// its name means nothing to the one that is opening now: ASIO has no
     /// "Microphone (USB Audio)" to open. Called by the host as it changes the
@@ -52205,6 +52216,28 @@ mod tests {
         // Nothing chosen yet: the lit one is the platform's own.
         assert_eq!(press("", "WASAPI", "WASAPI"), (1, String::new(), true), "the running system does not answer");
         assert_eq!(press("", "WASAPI", "ASIO"), (0, "ASIO".to_owned(), false));
+    }
+
+    /// **An open Setup lights the system that came of a press**, not the one
+    /// pressed: with the driver still held, the stand-in plays on, and the
+    /// row then names the one to press again. Fails with `audio_path_opened`
+    /// emptied: ASIO stays lit over a session playing through the other.
+    #[test]
+    fn a_press_the_driver_refused_leaves_the_stand_in_lit() {
+        let (_ctx, mut app) = headless(Caps::DESKTOP);
+        app.settings.audio_system = "ASIO".to_owned();
+        app.set_audio_setup(Some(Box::new(Switching::on(Some("WASAPI"), true))));
+        app.open_audio_setup();
+        // What the row does to the panel it is in, and the press itself.
+        if let Some(Dialog::AudioSetup { system, .. }) = app.dialog.as_mut() {
+            *system = Some("ASIO".to_owned());
+        }
+        app.apply_dialog_action(DialogAction::SetAudioSystem(Some("ASIO".to_owned())));
+        app.audio_path_opened();
+        assert!(
+            matches!(&app.dialog, Some(Dialog::AudioSetup { system: Some(s), .. }) if s == "WASAPI"),
+            "the row lights a system that is not playing"
+        );
     }
 
     /// **The old system's input is let go of in the settings too**, or the
