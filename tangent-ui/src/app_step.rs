@@ -127,9 +127,19 @@ pub(super) struct Steps {
     /// The drum panel's arrow under the pointer, -1 or 1, and whether it is
     /// held down.
     hand: Option<(i32, bool)>,
-    /// The file a bay was asked to play, while the host still pushes the one
-    /// before it, and for how many more pushes.
-    extras: HashMap<SeatBay, (Vec<(String, String)>, u8)>,
+    /// What a bay was asked for that is no knob (its file, its levels), while
+    /// the host still pushes what was there before.
+    extras: HashMap<SeatBay, Held>,
+}
+
+/// What a bay's face says while the host is on its way there.
+struct Held {
+    want: Vec<(String, String)>,
+    /// What the host may still be pushing: what stood there before, and what
+    /// was asked for on the way.
+    before: Vec<Vec<(String, String)>>,
+    /// For how many more pushes.
+    left: u8,
 }
 
 impl Steps {
@@ -164,21 +174,25 @@ impl Steps {
         self.extras = std::mem::take(&mut self.extras).into_iter().map(|(bay, e)| (rekey.bay(bay), e)).collect();
     }
 
-    /// `bay` was asked to play `extra`, which its face is to say from now on.
-    pub(super) fn hold_extra(&mut self, bay: SeatBay, extra: &[(String, String)]) {
-        self.extras.insert(bay, (extra.to_vec(), EXTRA_SHIELD));
+    /// `bay` was asked for `want`, which its face is to say from now on;
+    /// `stood` is what it said until now.
+    pub(super) fn hold_extra(&mut self, bay: SeatBay, stood: Vec<(String, String)>, want: &[(String, String)]) {
+        let mut before = self.extras.remove(&bay).map(|held| held.before).unwrap_or_default();
+        before.push(stood);
+        self.extras.insert(bay, Held { want: want.to_vec(), before, left: EXTRA_SHIELD });
     }
 
-    /// The host's push for `bay`, with the file it was asked for in place of
-    /// the one it has not let go of yet.
+    /// The host's push for `bay`, with what it was asked for in place of what
+    /// it has not let go of yet. Something that is neither came by another
+    /// road (a preset brought its own file) and is what the bay has.
     pub(super) fn shield_extra(&mut self, bay: SeatBay, extra: &mut Vec<(String, String)>) {
-        let Some((want, left)) = self.extras.get_mut(&bay) else { return };
-        if *extra == *want || *left == 0 {
+        let Some(held) = self.extras.get_mut(&bay) else { return };
+        if !held.before.contains(extra) || *extra == held.want || held.left == 0 {
             self.extras.remove(&bay);
             return;
         }
-        *left -= 1;
-        extra.clone_from(want);
+        held.left -= 1;
+        extra.clone_from(&held.want);
     }
 }
 

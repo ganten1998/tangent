@@ -101,8 +101,8 @@ impl TangentApp {
                 }
             }
             if face.extra != s.extra {
-                face.extra.clone_from(&s.extra);
-                self.steps.hold_extra(s.bay, &s.extra);
+                let stood = std::mem::replace(&mut face.extra, s.extra.clone());
+                self.steps.hold_extra(s.bay, stood, &s.extra);
             }
         } else {
             // Another plugin's knobs held against the pushes this one brings

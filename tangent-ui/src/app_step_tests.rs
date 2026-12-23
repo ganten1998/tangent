@@ -895,7 +895,8 @@ fn an_empty_ir_begins_at_the_first_impulse() {
 /// or has had long enough, the bay says what the host says.
 ///
 /// Undone (`shield_extra` taken out of `set_bay_face`), a push between two
-/// presses sends the hand back.
+/// presses sends the hand back; and with every push held off alike, a preset
+/// that brings its own impulse in the middle is not the one the face says.
 #[test]
 fn a_push_of_the_impulse_before_does_not_send_the_hand_back() {
     let (root, mut app, bay) = an_ir("irshield", "arena.wav");
@@ -911,6 +912,21 @@ fn a_push_of_the_impulse_before_does_not_send_the_hand_back() {
     assert_eq!(plays(&mut app).as_deref(), Some("Plate.wav"));
     assert_eq!(push(&mut app, "Plate.wav"), "Plate.wav");
     assert_eq!(push(&mut app, "arena.wav"), "arena.wav", "the host's own change was held off");
+    // Three on, and the host has not moved: what it is asked for is said, and
+    // so it is while the ones on the way go by.
+    let says: Vec<String> = (0..3)
+        .map(|_| {
+            app.impulse_step(bay, 1);
+            push(&mut app, "arena.wav")
+        })
+        .collect();
+    assert_eq!(says, ["Hall.wav", "Plate.wav", "arena.wav"]);
+    app.impulse_step(bay, 1);
+    app.impulse_step(bay, 1);
+    assert_eq!(push(&mut app, "Hall.wav"), "Plate.wav", "a file on the way was believed");
+    // A preset with an impulse of its own, bound past all of this.
+    assert_eq!(push(&mut app, "more/Barn.wav"), "Barn.wav", "what another road brought was held off");
+    assert_eq!(push(&mut app, "arena.wav"), "arena.wav");
     app.impulse_step(bay, 1);
     let held = (0..500).position(|_| push(&mut app, "arena.wav") == "arena.wav");
     assert!(held.is_some_and(|n| n > 30), "a unit that never took it is believed for ever: {held:?}");
