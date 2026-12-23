@@ -47,6 +47,8 @@ browser stands in.
   rows, so nothing moves under the pointer. Never taller than the window less 24.
   The right column scrolls, the left does not; in a window too low for the
   categories it is flat.
+- A wheel lights what it brings under a pointer that has not moved. What is lit
+  is always what a click loads.
 - It opens over the strip, or under it where there is more room, and never covers
   it.
 - **A slant from a category to a preset keeps the category.** While the pointer

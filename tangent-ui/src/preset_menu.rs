@@ -385,6 +385,8 @@ struct Open {
     /// pointer as moving for up to a tenth of a second after it has stopped,
     /// which would nearly double [`REST`].
     moved: f64,
+    /// The frames for which a wheel's turn is still to be seen: see `columns`.
+    rolls: u8,
     /// Bring the lit row into the right column's view this frame.
     reveal: bool,
 }
@@ -398,6 +400,7 @@ impl Open {
             shelf,
             from: None,
             moved: 0.0,
+            rolls: 0,
             reveal: true,
         }
     }
@@ -525,7 +528,9 @@ pub(crate) fn preset_menu(ui: &mut egui::Ui, s: &Surface, m: &Menu<'_>) -> Optio
             set = Some(true);
         }
     }
-    if matches!(asked, Some(Asked::Load(_) | Asked::Delete(_))) {
+    // The folder can be emptied from outside with the list open over it.
+    let gone = open.is_some() && m.rows.is_empty();
+    if gone || matches!(asked, Some(Asked::Load(_) | Asked::Delete(_))) {
         set = Some(false);
     }
     match set {
@@ -802,6 +807,18 @@ fn columns(ui: &mut egui::Ui, s: &Surface, m: &Menu<'_>, id: Id, rect: Rect, ope
         if at.is_some_and(|p| right.contains(p)) {
             open.from = None;
         }
+    }
+
+    // **A wheel moves the rows and not the pointer**, which is over another
+    // preset then. They stand in their new place on the frame after its turn,
+    // and egui knows what is under the pointer there one frame later.
+    if ui.input(|i| i.smooth_scroll_delta.y != 0.0) {
+        open.rolls = 3;
+    }
+    let moved = moved || open.rolls > 0;
+    if open.rolls > 0 {
+        open.rolls -= 1;
+        ui.ctx().request_repaint();
     }
 
     // The presets of the lit category, or all of them.
@@ -1417,6 +1434,44 @@ mod tests {
         h.key(Key::Escape);
         assert!(!h.is_open(), "Escape left the list open");
         assert_eq!(h.key(Key::ArrowRight), Some(Asked::Step(1)), "Escape took the focus");
+    }
+
+    /// **A wheel lights what it brings under the pointer**, which has not
+    /// moved: what is lit is what a click or Enter loads.
+    ///
+    /// Undone (`rolls` left at 0), "Own 03" stays lit, five rows away.
+    #[test]
+    fn a_wheel_lights_what_it_brings_under_the_pointer() {
+        let mut h = Hand::new();
+        h.rows.extend((0..90).map(|i| saved(&format!("Own {i:02}"), "")));
+        h.on = Some(11);
+        h.open();
+        let (at, next) = (h.at_word("Own 03"), h.at_word("Own 04"));
+        h.moves(at);
+        let delta = Vec2::new(0.0, -5.0 * (next.y - at.y));
+        let (unit, modifiers) = (egui::MouseWheelUnit::Point, egui::Modifiers::NONE);
+        h.go(vec![egui::Event::MouseWheel { unit, delta, modifiers }]);
+        for _ in 0..20 {
+            h.go(Vec::new());
+        }
+        assert!((h.at_word("Own 08").y - at.y).abs() < 2.0, "the list did not scroll by five");
+        assert_eq!(h.key(Key::Enter), Some(Asked::Load("/p/Own 08".to_owned())));
+    }
+
+    /// A rescan can find the folder emptied from outside while the list is
+    /// open over it.
+    ///
+    /// Undone (`gone` always false), the list stands open with nothing in it.
+    #[test]
+    fn a_list_with_nothing_left_in_it_shuts() {
+        let mut h = Hand::new();
+        h.on = Some(0);
+        h.open();
+        assert!(h.is_open());
+        h.rows.clear();
+        h.on = None;
+        h.go(Vec::new());
+        assert!(!h.is_open(), "the list stands open with nothing in it");
     }
 
     /// **A list opened with the pointer takes no focus**, so Space is still
