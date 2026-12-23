@@ -74,6 +74,7 @@
 //! amp in the second of them wears the same board as one in the first: one
 //! board per channel, run once over the summed group.
 
+use crate::control_report::{report, Drawn};
 use crate::face::{self, FaceStyle};
 use crate::faces::{FaceAction, FaceLive};
 use crate::fonts;
@@ -369,6 +370,7 @@ pub fn hue_of(path: &str) -> Option<Color32> {
         "@tangent-trem" => rgb(0xd0, 0x95, 0x22),
         "@tangent-echo" => rgb(0xb8, 0x4a, 0x3a),
         "@tangent-plate" => rgb(0xb8, 0x5c, 0x90),
+        "@tangent-verb" => rgb(0x7f, 0x9a, 0x1e),
         "@tangent-eq" => rgb(0x55, 0x60, 0xc0),
         "@tangent-imager" => rgb(0x4a, 0xa0, 0xd0),
         "@tangent-tape" => rgb(0x9c, 0x62, 0x38),
@@ -376,6 +378,7 @@ pub fn hue_of(path: &str) -> Option<Color32> {
         "@tangent-ir" => rgb(0x8c, 0x7a, 0x3c),
         "@tangent-bitcrush" => rgb(0xd0, 0x4a, 0x6c),
         "@tangent-insert" => rgb(0x5e, 0x74, 0x80),
+        "@tangent-phaser" => rgb(0xb8, 0x2e, 0xaa),
         "@tangent-amp" => rgb(0x4c, 0x4c, 0x54),
         "@tangent-melody" => rgb(0x2e, 0x86, 0x6e),
         _ => None,
@@ -487,6 +490,7 @@ fn control_strip(
     let least = strip.dial_box();
     for &(c, cell) in &strip.cells {
         let Some(p) = param(live, c.id) else { continue };
+        report(ui, Drawn::Param(c.id), cell);
         let id = ui.id().with(("amp", c.id));
         let asked = match c.kind {
             Kind::Rocker => {
@@ -553,6 +557,7 @@ fn pilot(
 ) -> Option<FaceAction> {
     let bypassed = live.bypassed;
     let resp = ui.interact(cell, ui.id().with(("amp", "pilot")), Sense::click());
+    report(ui, Drawn::Bypass, cell);
     face::fitted_word(
         painter,
         Pos2::new(cell.center().x, cell.top() + 1.0),
@@ -719,6 +724,7 @@ fn grille(
         let w = (at.width() * 0.19).clamp(96.0, 150.0).min(at.width() - 12.0);
         let row = Rect::from_min_size(at.right_bottom() - Vec2::new(w + 6.0, row_h + 6.0), Vec2::new(w, row_h));
         plate(row);
+        report(ui, Drawn::Param(P_CAB), row);
         let id = ui.id().with(("amp", P_CAB));
         let asked = face::segments(ui, painter, st, id, "cabinet", row, p.value, p.default, CAB_WORDS);
         face::keep(&mut out, asked.map(|value| FaceAction::Set { id: P_CAB, value }));
@@ -752,6 +758,9 @@ fn grille(
                 (P_MIC_POS, half(row.left() + 7.0, a), place.as_str(), pos.reading.as_str()),
                 (P_MIC_DIST, half(row.left() + 7.0 + a + gap, b), dist.reading.as_str(), dist.reading.as_str()),
             ] {
+                // The mic itself is both numbers at once, so it is here, on
+                // the words, that each of the two is found.
+                report(ui, Drawn::Param(id), r);
                 let key = ui.id().with(("amp-mic", id));
                 let name = if id == P_MIC_POS { "mic place" } else { "mic distance" };
                 let typed = face::reading_at(ui, key, r, name, reading, || {
@@ -1011,6 +1020,9 @@ fn board(
         let resp = ui.interact(seat, ui.id().with(("amp-pedal", i)), sense);
         let foot = (!chips && !t.empty)
             .then(|| ui.interact(footswitch_at(seat), ui.id().with(("amp-foot", i)), Sense::click()));
+        if let Some(foot) = &foot {
+            report(ui, Drawn::PedalBypass(i), foot.rect);
+        }
         // The left button only: the right one is reaching for the menu, and
         // a menu press that slipped a few points must not move a pedal.
         let dropped = resp.drag_stopped_by(egui::PointerButton::Primary);
@@ -1131,11 +1143,13 @@ fn broken(painter: &Painter, text: &str, width: f32, font: &FontId, lines: usize
 const MARK_H: f32 = 13.0;
 
 /// **What the pedal does to a wave, in a line or two**, for the seven the
-/// board is seeded with: the knee of a compressor, the wah's one peak, a wave
-/// with its tops cut off, a wave and its late double, a wave breathing, a
-/// strike and its repeats, and a strike dying away. In a box `0..=1` across
-/// and `-1..=1` up. Empty for everything else, which has its name and is not
-/// in need of a drawing.
+/// board is seeded with, the phaser and the Verb: the knee of a compressor,
+/// the wah's one peak, a wave with its tops cut off, a wave and its late
+/// double, a wave breathing, a strike and its repeats, a strike dying away,
+/// two notches moving along a line, with a trace of where they were, and a
+/// tail closing in on both sides. In a box `0..=1` across and `-1..=1` up.
+/// Empty for everything else, which has its name and is not in need of a
+/// drawing.
 fn marks_of(path: &str) -> Vec<Vec<(f32, f32)>> {
     use std::f32::consts::{PI, TAU};
     let trace = |n: usize, f: &dyn Fn(f32) -> f32| -> Vec<(f32, f32)> {
@@ -1147,6 +1161,15 @@ fn marks_of(path: &str) -> Vec<Vec<(f32, f32)>> {
         "@tangent-drive" => vec![trace(40, &|x| (1.9 * (TAU * 2.0 * x).sin()).clamp(-0.8, 0.8))],
         "@tangent-chorus" => {
             vec![trace(32, &|x| 0.8 * (TAU * 1.5 * x).sin()), trace(32, &|x| 0.8 * (TAU * 1.5 * x - 1.1).sin())]
+        }
+        "@tangent-phaser" => {
+            let notches = |deep: f32, by: f32| {
+                trace(64, &move |x| {
+                    let dip = |at: f32| 1.0 / (1.0 + ((x - at - by) * 22.0).powi(2));
+                    0.7 - deep * (dip(0.30) + dip(0.74)).min(1.0)
+                })
+            };
+            vec![notches(0.7, -0.14), notches(1.7, 0.0)]
         }
         "@tangent-trem" => {
             vec![trace(72, &|x| (0.18 + 0.82 * (PI * 2.0 * x).sin().abs()) * (TAU * 9.0 * x).sin())]
@@ -1160,6 +1183,10 @@ fn marks_of(path: &str) -> Vec<Vec<(f32, f32)>> {
             let side = if (x * 22.0).round() as i32 % 2 == 0 { 1.0 } else { -1.0 };
             side * (-2.6 * x).exp()
         })],
+        // The tail on both sides of its middle, where the plate has a string.
+        "@tangent-verb" => {
+            vec![trace(24, &|x| 0.9 * (-2.2 * x).exp()), trace(24, &|x| -0.9 * (-2.2 * x).exp())]
+        }
         _ => Vec::new(),
     }
 }
@@ -1334,18 +1361,10 @@ pub(crate) mod tests_support {
     use super::*;
 
     /// The style a real window wears for these settings: the face the app
-    /// hands `dialogs::show`, derived as `TangentApp::panel_face` derives it.
+    /// hands `dialogs::show`.
     pub fn style_of(set: &crate::settings::Settings) -> FaceStyle {
-        let face = if set.dark_mode {
-            set.dark_role("fx_strip").map_or_else(
-                || crate::mixer_panel::shade_face(set.fx_strip_color.to_color32(), 0.88),
-                |c| c.to_color32(),
-            )
-        } else {
-            set.fx_strip_color.to_color32()
-        };
         let p = crate::recorder_panel::palette(set);
-        FaceStyle::new(face, p.lcd, p.lcd_face)
+        FaceStyle::new(crate::recorder_panel::panel_face(set), p.lcd, p.lcd_face)
     }
 
     /// The first `n` rows of the whole table, as the contract gives them,
@@ -1549,7 +1568,7 @@ mod tests {
         let p = crate::recorder_panel::palette(&set);
         let st = FaceStyle::new(p.bg, p.lcd, p.lcd_face);
         let names = [
-            "comp", "wah", "drive", "chorus", "trem", "echo", "plate",
+            "comp", "wah", "drive", "chorus", "trem", "echo", "verb",
         ];
         for width in (150..=620).step_by(5).map(|w| w as f32) {
             let mut live = FaceLive {
@@ -2623,10 +2642,10 @@ mod shot {
                     "@tangent-comp",
                     "/x/Vintage Tape Echo Deluxe II.vst3",
                     "@tangent-drive",
-                    "",
+                    "@tangent-phaser",
                     "@tangent-bitcrush",
                     "",
-                    "@tangent-plate",
+                    crate::faces_verb::VERB_PATH,
                 ]);
                 live.pedals_off = [false, false, true, false, false, false, true];
             }

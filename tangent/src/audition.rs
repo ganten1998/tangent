@@ -183,6 +183,12 @@ pub enum Phrase {
     Pairs,
     /// Whole chords across six strings, struck and left standing.
     Stand,
+    /// Two bars of a riff under the palm on the lowest string, fifths struck
+    /// between, and the last one held.
+    Riff,
+    /// A chord every four beats with the guitar's own volume turned up behind
+    /// the pick ([`guitar`] does the turning), so that no front is heard.
+    Swell,
 }
 
 /// F9 with a major seventh, G13, E minor 9, A minor 9: four, five, three,
@@ -576,6 +582,43 @@ impl Phrase {
                 }
                 p.score(1.2)
             }
+            Phrase::Riff => {
+                let mut p = Page::at(96.0);
+                // (step, how many steps it lasts, its fret on the low string
+                // and whether the two strings over it are struck as well)
+                let bar: [(u8, f32, u8, bool); 11] = [
+                    (0, 1.6, 40, true),
+                    (2, 0.5, 40, false),
+                    (3, 0.5, 40, false),
+                    (4, 1.4, 43, true),
+                    (6, 0.5, 40, false),
+                    (7, 0.5, 40, false),
+                    (8, 1.4, 45, true),
+                    (10, 0.5, 40, false),
+                    (11, 0.8, 46, false),
+                    (12, 1.4, 45, true),
+                    (14, 1.6, 43, true),
+                ];
+                for twice in 0..2u8 {
+                    for (step, long, low, fifth) in bar {
+                        let at = f32::from(twice) * 4.0 + f32::from(step) * 0.25;
+                        if fifth {
+                            p.strum(at, long * 0.25, &[low, low + 7, low + 12], 108, true);
+                        } else {
+                            p.note(at, long * 0.25, low, 92);
+                        }
+                    }
+                }
+                p.strum(8.0, 2.6, &[40, 47, 52], 110, true);
+                p.score(1.2)
+            }
+            Phrase::Swell => {
+                let mut p = Page::at(SWELL_BPM);
+                for (bar, keys) in [[45u8, 52, 59, 64, 67], [41, 52, 57, 60, 67]].iter().enumerate() {
+                    p.strum(bar as f32 * 4.0, 3.9, keys, 90, true);
+                }
+                p.score(1.6)
+            }
         }
     }
 
@@ -677,7 +720,7 @@ pub const ANALOG_PARTS: [(&str, Phrase); 37] = [
 ];
 
 /// See [`KEYS_PARTS`]: the amp's, each with the pickup it is played on.
-pub const AMP_PARTS: [(&str, Phrase, Pickup); 18] = [
+pub const AMP_PARTS: [(&str, Phrase, Pickup); 40] = [
     ("Front Door", Phrase::Solo, Pickup::Neck),
     ("Room Twelve", Phrase::Verse, Pickup::Neck),
     ("Morning Downbeat", Phrase::Rolling, Pickup::Bridge),
@@ -696,6 +739,28 @@ pub const AMP_PARTS: [(&str, Phrase, Pickup); 18] = [
     ("Hillside Drive", Phrase::Solo, Pickup::Neck),
     ("Long Shadows", Phrase::Solo, Pickup::Bridge),
     ("Standing Room", Phrase::Stand, Pickup::Bridge),
+    ("Drafting Room", Phrase::Chop, Pickup::Bridge),
+    ("Sunday Kitchen", Phrase::Brush, Pickup::Neck),
+    ("Quarry Gate", Phrase::Riff, Pickup::Bridge),
+    ("Heat off the Road", Phrase::Stand, Pickup::Bridge),
+    ("Upstairs Window", Phrase::Solo, Pickup::Bridge),
+    ("Airing Cupboard", Phrase::Under, Pickup::Neck),
+    ("Motel Pool in October", Phrase::Pairs, Pickup::Bridge),
+    ("Net Curtains", Phrase::Comp, Pickup::Neck),
+    ("Lighthouse Road", Phrase::Hold, Pickup::Neck),
+    ("Empty Planetarium", Phrase::Swell, Pickup::Neck),
+    ("Slow Thaw", Phrase::Hold, Pickup::Bridge),
+    ("Across the Reservoir", Phrase::Solo, Pickup::Neck),
+    ("Poplars in the Wind", Phrase::Rolling, Pickup::Neck),
+    ("Passing Carriages", Phrase::Double, Pickup::Neck),
+    ("Fairground in the Rain", Phrase::Under, Pickup::Bridge),
+    ("Houseboat Lounge", Phrase::Picked, Pickup::Neck),
+    ("Rope Bridge", Phrase::Rolling, Pickup::Neck),
+    ("Storm Behind Glass", Phrase::Stand, Pickup::Neck),
+    ("Radio in the Shed", Phrase::Double, Pickup::Neck),
+    ("Coin Down a Well", Phrase::Hits, Pickup::Bridge),
+    ("Level Crossing", Phrase::Hold, Pickup::Bridge),
+    ("Boiler House", Phrase::Double, Pickup::Bridge),
 ];
 
 /// **The part every preset of one Keys sound is compared on**, by the
@@ -901,7 +966,7 @@ pub fn throb_db(channel: &[f32]) -> f32 {
 /// 12 kHz every 43 ms, in dB against the render's own loudness, each channel
 /// on its own, because a throb between two speakers is not there in their
 /// sum. Taken once and compared as often as it is needed.
-pub struct Picture(Vec<[f32; 25]>);
+pub struct Picture(pub Vec<[f32; 25]>);
 
 pub fn picture(stereo: &[f32]) -> Picture {
     let lufs = loudness(stereo);
@@ -1052,8 +1117,26 @@ const GUITAR_LUFS: f32 = -18.0;
 /// **A phrase on a plain electric guitar, straight in**: the same signal on
 /// both sides, as a mono track hands an insert.
 pub fn guitar(phrase: Phrase, pickup: Pickup) -> Vec<f32> {
-    plucked(&phrase.score(), pickup, GUITAR_LUFS)
+    let mut out = plucked(&phrase.score(), pickup, GUITAR_LUFS);
+    if phrase == Phrase::Swell {
+        // The little finger on the guitar's volume: shut for each chord's
+        // pick, and round to full over a second and a quarter behind it.
+        let bar = (4.0 * 60.0 / SWELL_BPM * RATE) as usize;
+        let open = |i: usize| {
+            let since = if i < 2 * bar { i % bar } else { i - bar };
+            let up = (since as f32 / (1.25 * RATE)).min(1.0);
+            let shut = if i < bar { ((bar - i % bar) as f32 / (0.03 * RATE)).min(1.0) } else { 1.0 };
+            up * up * (3.0 - 2.0 * up) * shut
+        };
+        out.chunks_exact_mut(2).enumerate().for_each(|(i, f)| f.iter_mut().for_each(|v| *v *= open(i)));
+        let gain = 10.0_f32.powf((GUITAR_LUFS - loudness(&out)) / 20.0);
+        out.iter_mut().for_each(|v| *v *= gain);
+    }
+    out
 }
+
+/// The pace of [`Phrase::Swell`], whose bars [`guitar`] has to find again.
+const SWELL_BPM: f32 = 66.0;
 
 /// **A guitar tuned down a fourth and played hard on its low strings**,
 /// straight in: the same player on [`Phrase::Bass`], and 3.7 dB louder than
@@ -1072,6 +1155,18 @@ pub fn low_guitar() -> Vec<f32> {
         }
     }
     plucked(&score, Pickup::Neck, GUITAR_LUFS + 3.7)
+}
+
+/// **A bass guitar straight in**, on [`Phrase::Bass`] an octave down: the
+/// same strings, as long as a bass has them, over its neck pickup.
+pub fn bass_guitar() -> Vec<f32> {
+    let mut score = Phrase::Bass.score();
+    for (_, ev) in &mut score.events {
+        if let Ev::On(key, _) | Ev::Off(key) = ev {
+            *key -= 12;
+        }
+    }
+    plucked(&score, Pickup::Neck, GUITAR_LUFS)
 }
 
 /// A score on the plucked strings, through one pickup, brought to `lufs`.
@@ -1186,4 +1281,93 @@ pub fn stray(stereo: &[f32]) -> f32 {
         })
         .sum();
     ((all - played).max(0.0) / played.max(1e-30)).sqrt() as f32
+}
+
+// ── a drummer ───────────────────────────────────────────────────────────────
+
+/// The tempo of [`drums`], and of [`Phrase::Comp`] that goes with it.
+pub const DRUMS_BPM: f32 = 104.0;
+
+/// **Two bars and a stop on a drum kit in a room**, stereo: a bass drum, a
+/// snare with two ghost strokes, a hat in eighths that opens once, and the
+/// room behind them. Sharp fronts and a body under them, which is what a
+/// compressor, a tape and a crusher are told apart by.
+///
+/// Worked out and not recorded: a falling tone with a knock on it, two skin
+/// tones under a burst of noise, and noise over 7 kHz.
+pub fn drums() -> Vec<f32> {
+    let beat = 60.0 / DRUMS_BPM;
+    let frames = ((8.0 * beat + 1.6) * RATE) as usize;
+    let mut seed = 0x02F6_E2B1_u32;
+    let mut noise = move || {
+        seed ^= seed << 13;
+        seed ^= seed >> 17;
+        seed ^= seed << 5;
+        seed as f32 / u32::MAX as f32 * 2.0 - 1.0
+    };
+    let mut close = vec![[0.0_f32; 2]; frames];
+    // `voice` is handed the seconds since the stroke.
+    let mut hit = |at: f32, level: f32, pan: f32, secs: f32, voice: &mut dyn FnMut(f32) -> f32| {
+        let from = (at * beat * RATE) as usize;
+        for i in 0..(secs * RATE) as usize {
+            let Some(f) = close.get_mut(from + i) else { break };
+            let v = level * voice(i as f32 / RATE);
+            f[0] += v * (1.0 - pan.max(0.0));
+            f[1] += v * (1.0 + pan.min(0.0));
+        }
+    };
+    let turn = std::f32::consts::TAU;
+    for bar in 0..2 {
+        let b = bar as f32 * 4.0;
+        for (at, level) in [(0.0, 1.0), (0.75, 0.6), (2.0, 0.95), (2.5, 0.8)] {
+            hit(b + at, level, 0.0, 0.5, &mut |t| {
+                let phase = 47.0 * t + 1.9 * (1.0 - (-t / 0.02).exp());
+                let knock = noise() * (-t / 0.0015).exp() * 0.35;
+                ((turn * phase).sin() * (-t / 0.14).exp() + knock) * 0.9
+            });
+        }
+        for (at, level) in [(1.0, 1.0), (1.75, 0.18), (3.0, 1.0), (3.25, 0.14)] {
+            let (mut low, mut high) = (0.0_f32, 0.0_f32);
+            hit(b + at, level, 0.08, 0.45, &mut |t| {
+                let n = noise();
+                high += 0.55 * (n - high);
+                low += 0.14 * (high - low);
+                let skin = (turn * 186.0 * t).sin() * 0.55 + (turn * 331.0 * t).sin() * 0.3;
+                skin * (-t / 0.06).exp() + (high - low) * (-t / 0.09).exp() * 0.95
+            });
+        }
+        for eighth in 0..8 {
+            let open = bar == 1 && eighth == 7;
+            let level = if eighth % 2 == 0 { 0.26 } else { 0.17 };
+            let (mut a, mut c) = (0.0_f32, 0.0_f32);
+            hit(b + eighth as f32 * 0.5, level, 0.35, 0.6, &mut |t| {
+                let n = noise();
+                a += 0.6 * (n - a);
+                let once = n - a;
+                c += 0.6 * (once - c);
+                (once - c) * (-t / if open { 0.16 } else { 0.028 }).exp()
+            });
+        }
+    }
+    hit(8.0, 1.0, 0.0, 0.5, &mut |t| (turn * (47.0 * t + 1.9 * (1.0 - (-t / 0.02).exp()))).sin() * (-t / 0.16).exp() * 0.9);
+    // The room: four combs a side, no two alike, half a second long, their
+    // tops going first.
+    let mut out = Vec::with_capacity(frames * 2);
+    let lengths = [[1_423usize, 1_777, 2_111, 2_539], [1_511, 1_693, 2_239, 2_393]];
+    let mut lines = lengths.map(|side| side.map(|n| (vec![0.0_f32; n], 0.0_f32)));
+    for (i, f) in close.iter().enumerate() {
+        let sent = 0.5 * (f[0] + f[1]);
+        for (ch, side) in lines.iter_mut().enumerate() {
+            let mut wet = 0.0;
+            for (line, last) in side.iter_mut() {
+                let at = i % line.len();
+                let back = line[at];
+                *last += 0.45 * (back - *last);
+                line[at] = sent + *last * 10.0_f32.powf(-3.0 * line.len() as f32 / (0.5 * RATE));
+                wet += back;
+            }
+            out.push(0.5 * (f[ch] + 0.07 * wet));
+        }
+    }
+    out
 }

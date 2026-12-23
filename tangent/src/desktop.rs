@@ -32,8 +32,9 @@ use crate::shelf::{incoming_state, shelve_displaced, DisplacedShelf};
 
 /// A real MIDI input, opened with `midir`.
 ///
-/// Holds the egui context so the callback thread can wake the UI on every
-/// event: repaints are event-driven rather than busy-looped (D-UI-3).
+/// Holds the egui context so the callback thread can wake the UI for what it
+/// shows and for an assigned controller: repaints are event-driven rather
+/// than busy-looped (D-UI-3).
 pub struct DeviceMidi {
     ctx: egui::Context,
     /// **One connection PER OPEN DEVICE**, not one for the app.
@@ -76,7 +77,9 @@ pub struct DeviceMidi {
 }
 
 impl DeviceMidi {
-    pub fn new(ctx: egui::Context) -> Self {
+    /// `assigned` is the app's own table (`TangentApp::control_table`), one
+    /// for its life, which every connection's callback asks.
+    pub fn new(ctx: egui::Context, assigned: Arc<tangent_ui::control_map::ControlTable>) -> Self {
         Self {
             ctx,
             conns: Vec::new(),
@@ -84,7 +87,7 @@ impl DeviceMidi {
             // ~10 minutes of dense playing before anything is shed, which is
             // far more than the pre-roll needs and cheap: a few hundred KB.
             tap: Arc::new(midi::RawMidiTap::new(60_000)),
-            lane: Arc::new(midi::MidiFastLane::new()),
+            lane: Arc::new(midi::MidiFastLane::new(assigned)),
             #[cfg(feature = "recorder")]
             timebase: tangent_record::audio::Timebase::new(),
         }
@@ -426,6 +429,15 @@ struct Recorder {
     /// `reconcile_audio` will settle to "missing" and say so.
     rate_open: Option<u32>,
     system_open: Option<String>,
+    /// The press on the chosen system the streams were last opened for
+    /// (`TangentApp::audio_open_asks`).
+    open_asks_seen: u64,
+    /// The next open was asked for by a press, so an answer already given
+    /// (a stand-in still standing in) is given again (`start_engine`).
+    open_by_hand: bool,
+    /// The input last open under each audio system, asked for again on the
+    /// way back to it (`devices::InputsBySystem`).
+    inputs_by_system: crate::devices::InputsBySystem,
     /// The output the streams were opened on, so a change to the choice
     /// reopens them - the `system_open` shape, and for the same reason: a
     /// setting nothing watches is a picker that does nothing until relaunch.
@@ -615,59 +627,38 @@ struct Recorder {
     take_head_s: f64,
 }
 
-/// **Fold one block into a wave's columns**, by where the block sits in
-/// the whole render. `per` samples a frame, interleaved. Min and max rather
-/// than a mean: a peak that only exists for two samples is exactly what
-/// somebody watching an export is looking for. Written by position, so a
-/// block that spans two columns fills both and a stalled render leaves no
-/// gap.
-#[cfg(feature = "recorder")]
-fn fold_peaks(peaks: &mut [(f32, f32)], done: u64, until: u64, block: &[f32], per: usize) {
-    if until == 0 || peaks.is_empty() || per == 0 {
-        return;
-    }
-    let cols = peaks.len() as u64;
-    let last = peaks.len() - 1;
-    for (f, frame) in block.chunks_exact(per).enumerate() {
-        let at = ((done + f as u64) * cols / until) as usize;
-        let cell = &mut peaks[at.min(last)];
-        for &v in frame {
-            cell.0 = cell.0.min(v);
-            cell.1 = cell.1.max(v);
-        }
-    }
-}
-
 /// **What the export window is handed this frame.** A stems pass hands a
 /// named row per stem (and the master's at their head when it writes one);
 /// a single file and a freeze hand the one wave, as they always have.
 #[cfg(feature = "recorder")]
-fn export_progress_of(b: &OfflineBounce, fraction: f32, label: &str) -> tangent_ui::ports::ExportProgress {
+fn export_progress_of(b: &OfflineBounce, label: &str) -> tangent_ui::ports::ExportProgress {
+    let (mix, stems) = b.files.waves();
+    let (fraction, tail_s) = (b.files.fraction(), b.files.ringing_s());
     if b.stem_rows.is_empty() {
         return tangent_ui::ports::ExportProgress {
             fraction,
+            tail_s,
             label: label.to_owned(),
-            peaks: b.peaks.clone(),
+            peaks: mix,
             rows: Vec::new(),
         };
     }
-    let master = b.master.is_some().then(|| tangent_ui::ports::ExportRow {
+    let master = b.files.has_master().then(|| tangent_ui::ports::ExportRow {
         name: "Master".to_owned(),
-        peaks: b.peaks.clone(),
+        peaks: mix,
+    });
+    let stems = b.stem_rows.iter().zip(stems).map(|(name, peaks)| tangent_ui::ports::ExportRow {
+        name: name.clone(),
+        peaks,
     });
     tangent_ui::ports::ExportProgress {
         fraction,
+        tail_s,
         label: label.to_owned(),
         peaks: Vec::new(),
-        rows: master.into_iter().chain(b.stem_rows.iter().cloned()).collect(),
+        rows: master.into_iter().chain(stems).collect(),
     }
 }
-
-/// **The ring-out every export renders past its END**, in song seconds:
-/// the reverbs' and delays' tails are part of the track. Both roads add it
-/// after whatever span the TIME row chose.
-#[cfg(feature = "recorder")]
-pub(crate) const EXPORT_TAIL_S: f64 = 2.0;
 
 /// **The song seconds an export renders, before its tail**: the TIME row's
 /// span when it names one, else the whole song from 0:00. A start before
@@ -693,18 +684,40 @@ fn nothing_to_export(span: Option<(f64, f64)>) -> &'static str {
     }
 }
 
-/// **The frames a full-speed export renders**: where its transport starts
-/// (`from` at the export's rate, program time) and how many device frames
-/// it pulls, the span plus [`EXPORT_TAIL_S`], divided by the varispeed
-/// ratio because a span is PROGRAM time and the count is of DEVICE frames
-/// (at 115% the piece is over in 87% of its written length).
+/// `x` frames as whole frames, none of the sound left out: a part of a frame
+/// is a frame, and a hair over a whole one, which is only the arithmetic, is
+/// not another.
+#[cfg(feature = "recorder")]
+pub(crate) fn whole_frames(x: f64) -> u64 {
+    (x - 1.0e-6).ceil().max(0.0) as u64
+}
+
+/// **The frames an export's files hold up to the END**, and where its
+/// transport starts (`from` at the export's rate, program time): the span
+/// divided by the varispeed ratio, because a span is PROGRAM time and the
+/// files are in DEVICE frames. At 115% the piece is over in 87% of its written
+/// length, and at 85% it needs eighteen percent more. What rings on after the
+/// END is `crate::tail`'s to measure: two seconds used to be added here,
+/// whatever was still sounding.
 #[cfg(feature = "recorder")]
 pub(crate) fn export_frames(span: Option<(f64, f64)>, song_s: f64, rate: u32, ratio: f64) -> (u64, u64) {
     let (from, to) = export_bounds(span, song_s);
     let rate = f64::from(rate);
-    let first = (from * rate).round() as u64;
-    let count = if to > from { (((to - from + EXPORT_TAIL_S) / ratio) * rate).ceil() as u64 } else { 0 };
-    (first, count)
+    (((from * rate).round()) as u64, whole_frames((to - from) * rate / ratio))
+}
+
+/// What the files of an export asked for with `spec` hold, at `rate`.
+#[cfg(feature = "recorder")]
+pub(crate) fn export_wav_spec(spec: &tangent_ui::ports::ProjectExportSpec, rate: u32) -> tangent_record::wav::WavSpec {
+    tangent_record::wav::WavSpec {
+        sample_rate: rate,
+        channels: if spec.mono { 1 } else { 2 },
+        format: match spec.depth {
+            tangent_ui::ports::ExportDepth::Pcm16 => tangent_record::wav::SampleFormat::Int16,
+            tangent_ui::ports::ExportDepth::Pcm24 => tangent_record::wav::SampleFormat::Int24,
+            tangent_ui::ports::ExportDepth::Float32 => tangent_record::wav::SampleFormat::Float32,
+        },
+    }
 }
 
 /// **What the export window calls a stem's row**: its file's name without
@@ -724,22 +737,13 @@ fn export_row_name(file: &str) -> String {
 struct OfflineBounce {
     e: crate::instrument::Engine,
     spec: tangent_ui::ports::ProjectExportSpec,
-    /// Frames to render, and how many have been.
-    until: u64,
-    done: u64,
-    block: Vec<f32>,
-    master: Option<(std::path::PathBuf, tangent_record::wav::WavWriter)>,
-    stems: Vec<StemWriter>,
-    stem_scratch: Vec<f32>,
+    /// Its files, what has been rendered into them, and where they end.
+    files: crate::pass::PassFiles,
     out_dir: std::path::PathBuf,
-    /// The wave as it is heard, one (min, max) per drawn column. Written by
-    /// position rather than appended, so a block that spans two columns fills
-    /// both and a render that stalls leaves no gap.
-    peaks: Vec<(f32, f32)>,
-    /// **A wave per stem, beside `stems` and in its order** - desk order,
-    /// named for the track. Empty for a single file and for a freeze, which
-    /// draw `peaks` alone. See `ports::ExportProgress::rows`.
-    stem_rows: Vec<tangent_ui::ports::ExportRow>,
+    /// **What each stem's wave is called, in the stems' own order** - desk
+    /// order, named for the file. Empty for a single file and for a freeze,
+    /// which draw the mix's wave alone. See `ports::ExportProgress::rows`.
+    stem_rows: Vec<String>,
     /// The render is over and the FORMAT pass is what is left.
     ///
     /// A phase and not a bool anybody reads for fun: it is what keeps the
@@ -764,10 +768,6 @@ struct FreezeJob {
     lane: usize,
     /// Relative to the document, the way the app stores a clip's path.
     rel_path: String,
-    /// Frames still to drop off the front of the stem: the render's latency
-    /// lead, read once the first block has gone through. See
-    /// `Engine::offline_stem_lead`.
-    skip: Option<u64>,
 }
 
 /// **One stem being written, and whether anything has reached it yet.**
@@ -781,21 +781,32 @@ struct FreezeJob {
 /// digital zero ever arrived, and a stem that never got one is removed
 /// when the render finishes rather than shipped. See [`any_sound`].
 #[cfg(feature = "recorder")]
-struct StemWriter {
+pub(crate) struct StemWriter {
     /// The LANE whose column of the stem tap this file is cut from: the
     /// row's track's lane, bound at the press (design 7.13: "stems bind
     /// `(slot, gen)` at the press").
-    lane: usize,
-    path: std::path::PathBuf,
-    writer: tangent_record::wav::WavWriter,
-    loud: bool,
+    pub(crate) lane: usize,
+    pub(crate) path: std::path::PathBuf,
+    pub(crate) writer: tangent_record::wav::WavWriter,
+    pub(crate) loud: bool,
+}
+
+/// **What a realtime pass left behind it**, for the delivery: the master, each
+/// stem where it is now (`land_stems`), and what the receipt has to say about
+/// how the pass ended.
+#[cfg(feature = "recorder")]
+#[derive(Debug, Default, Clone, PartialEq)]
+struct Landed {
+    master: Option<std::path::PathBuf>,
+    stems: Vec<std::path::PathBuf>,
+    said: Option<String>,
 }
 
 /// Whether a block of samples carries anything at all. One sample off
 /// digital zero is enough: the question is "did this lane ever sound", and
 /// a lane that sounds for one sample is a lane with a stem. Digital silence
 /// is exactly zero, so a fade-out, a reverb tail or dither all count.
-fn any_sound(samples: &[f32]) -> bool {
+pub(crate) fn any_sound(samples: &[f32]) -> bool {
     samples.iter().any(|s| *s != 0.0)
 }
 
@@ -937,21 +948,31 @@ pub(crate) fn tidy_stems_folder(
 /// stems and anybody's own files in it. The pass used to write straight
 /// into `dir`, emptying each lane's old stem as it began, and a failure
 /// returned with the partial files standing there.
+///
+/// **A stem that did not close is a pass that did not run whole**, and one
+/// that could not be moved is said: both were left out of the folder without a
+/// word, beside "Exported".
 #[cfg(feature = "recorder")]
 fn land_stems(
     writers: Vec<StemWriter>,
     dir: &std::path::Path,
     ran_whole: bool,
-) -> Vec<std::path::PathBuf> {
+) -> Result<Vec<std::path::PathBuf>, String> {
+    let mut problem = None;
     let mut landed = Vec::new();
-    for s in writers {
-        let closed = s.writer.finish().is_ok();
-        let home = s.path.file_name().map(|n| dir.join(n));
+    let closed: Vec<_> = writers.into_iter().map(|s| (s.path, s.loud, s.writer.finish())).collect();
+    if let Some(e) = closed.iter().find_map(|(_, _, c)| c.as_ref().err()) {
+        problem = Some(e.to_string());
+    }
+    let ran_whole = ran_whole && problem.is_none();
+    for (path, loud, _) in closed {
+        let home = path.file_name().map(|n| dir.join(n));
         match home {
-            Some(home) if ran_whole && closed && s.loud => {
+            Some(home) if ran_whole && loud => {
                 let _ = std::fs::create_dir_all(dir);
-                if std::fs::rename(&s.path, &home).is_ok() {
-                    landed.push(home);
+                match std::fs::rename(&path, &home) {
+                    Ok(()) => landed.push(home),
+                    Err(e) => problem = problem.or(Some(stuck(&path, &e))),
                 }
             }
             // **The stage's own file goes; nothing in `dir` is deleted.** A
@@ -960,14 +981,21 @@ fn land_stems(
             // (`tidy_stems_folder`) now retires what an earlier export of
             // Tangent's wrote, into `older/`, and touches nothing else.
             _ => {
-                let _ = std::fs::remove_file(&s.path);
+                let _ = std::fs::remove_file(&path);
             }
         }
     }
     // Empty now, unless a stem could not be moved: then it waits there for
     // the next pass to clear, rather than be destroyed.
     let _ = std::fs::remove_dir(stems_stage(dir));
-    landed
+    problem.map_or(Ok(landed), Err)
+}
+
+/// What is said of a file that rendered whole and could not be put in its
+/// place: where it still is.
+#[cfg(feature = "recorder")]
+fn stuck(path: &std::path::Path, e: &std::io::Error) -> String {
+    format!("a file could not be put in its place ({e}). It is whole, and still at {}", path.display())
 }
 
 /// **Where a full-speed export waits until every file it wrote has
@@ -1003,7 +1031,8 @@ fn open_export_stage(out_dir: &std::path::Path) -> std::path::PathBuf {
 /// that never sounded has no stem, and its old one goes, as it always did
 /// (see [`StemWriter`]). The pass used to write straight into `out_dir`,
 /// emptying each old file as it began, and a writer that failed left the
-/// partial files standing where the last export's had been.
+/// partial files standing where the last export's had been. A file that could
+/// not be moved is an export that failed, and is said with where it is.
 #[cfg(feature = "recorder")]
 fn land_export(
     stage: &std::path::Path,
@@ -1013,6 +1042,7 @@ fn land_export(
     let problem = files
         .iter()
         .find_map(|(_, _, closed)| closed.as_ref().err().map(ToString::to_string));
+    let mut left = None;
     let mut landed = Vec::new();
     let mut silent = 0usize;
     for (path, loud, _) in files {
@@ -1022,8 +1052,9 @@ fn land_export(
                 if let Some(dir) = home.parent() {
                     let _ = std::fs::create_dir_all(dir);
                 }
-                if std::fs::rename(&path, &home).is_ok() {
-                    landed.push(home);
+                match std::fs::rename(&path, &home) {
+                    Ok(()) => landed.push(home),
+                    Err(e) => left = left.or(Some(stuck(&path, &e))),
                 }
             }
             // The stage's file goes; the last export's file of this name
@@ -1045,7 +1076,7 @@ fn land_export(
         }
     }
     let _ = std::fs::remove_dir(stage);
-    match problem {
+    match problem.or(left) {
         Some(p) => Err(p),
         None => Ok((landed, silent)),
     }
@@ -1055,17 +1086,33 @@ fn land_export(
 /// each stem the pass landed (`land_stems`), into `dst_dir` under its own
 /// name, and where each copy went. Only those: the stems folder also holds
 /// what earlier exports wrote for lanes since renamed, and anybody's own
-/// files, and the delivery used to copy the whole folder.
+/// files, and the delivery used to copy the whole folder. The first that could
+/// not be copied is the answer (`deliver_file`): a disk that filled up here
+/// left stems out of the export and said nothing.
 #[cfg(feature = "recorder")]
-fn deliver_stems(landed: &[std::path::PathBuf], dst_dir: &std::path::Path) -> Vec<std::path::PathBuf> {
+fn deliver_stems(landed: &[std::path::PathBuf], dst_dir: &std::path::Path) -> Result<Vec<std::path::PathBuf>, String> {
     let _ = std::fs::create_dir_all(dst_dir);
     landed
         .iter()
-        .filter_map(|stem| {
-            let dst = dst_dir.join(stem.file_name()?);
-            std::fs::copy(stem, &dst).is_ok().then_some(dst)
-        })
+        .filter_map(|stem| Some((stem, dst_dir.join(stem.file_name()?))))
+        .map(|(stem, dst)| deliver_file(stem, dst))
         .collect()
+}
+
+/// One file of a realtime pass, copied out to `dst`, or why not and where the
+/// whole one still is. **Copied beside it and then moved there**: a disk that
+/// fills up leaves neither a part of a song under the export's own name nor the
+/// last export of that name cut short.
+#[cfg(feature = "recorder")]
+fn deliver_file(from: &std::path::Path, dst: std::path::PathBuf) -> Result<std::path::PathBuf, String> {
+    let aside = dst.with_extension("part");
+    match std::fs::copy(from, &aside).and_then(|_| std::fs::rename(&aside, &dst)) {
+        Ok(()) => Ok(dst),
+        Err(e) => {
+            let _ = std::fs::remove_file(&aside);
+            Err(format!("{}: {e}. The pass itself is whole, at {}", dst.display(), from.display()))
+        }
+    }
 }
 
 /// **What is running, as far as starting a pass goes**: the facts
@@ -1088,6 +1135,9 @@ struct Running {
     /// A count-in a recording begins on (`arr_rec_wait`,
     /// `take_count_pending`).
     counting: bool,
+    /// The song's files, still being read or stretched (`run_warm`): a clip is
+    /// silent on the desk until its file is there, and as long as nobody knows.
+    reading: bool,
 }
 
 /// The pass a press asks for.
@@ -1152,20 +1202,26 @@ fn pass_refusal(now: Running, asked: NewPass) -> Option<&'static str> {
             "A realtime export waits for the count-in - it would start inside the recording the count begins.",
         );
     }
+    if now.reading {
+        return Some(if freeze {
+            "The song's files are still being read - freeze the track again in a moment."
+        } else {
+            "The song's files are still being read - export again in a moment."
+        });
+    }
     None
 }
 
 #[cfg(feature = "recorder")]
 struct Bounce {
-    /// Stop when the playhead passes this — the span plus a tail for the
-    /// reverbs to ring out.
-    until_s: f64,
+    /// **Its files, written from the engine's own tap as it plays**, the
+    /// master and the stems in one frame (`Engine::arm_pass`), and where they
+    /// end (`crate::tail`). The pass is over when they are: a playhead two
+    /// seconds past the END ended it before, whatever was still sounding, and
+    /// the master was cut from the take, at the take's own depth and with the
+    /// take's own head and end.
+    files: crate::pass::PassFiles,
     finishing: bool,
-    /// One WAV per used lane, fed from the engine's stem tap as the pass
-    /// runs — never buffered whole: a long song is a lot of floats.
-    stem_writers: Vec<StemWriter>,
-    /// The drain buffer, reused.
-    stem_scratch: Vec<f32>,
     /// **The engine went mid-pass, and that is what ended it** - see
     /// `tick_bounce`. Filed as a failure.
     engine_lost: bool,
@@ -1178,6 +1234,12 @@ struct Bounce {
     /// made with it and handed to the finish with it, so it can neither
     /// outlive the pass nor be another pass's.
     delivery: tangent_ui::ports::ProjectExportSpec,
+    /// The varispeed at the press, held for the length of the pass: its files'
+    /// END is counted at it.
+    ratio: f32,
+    /// **The frozen tracks it plays live**, for as long as it runs and no longer
+    /// (`thaw::standing`, asked by the frame's push).
+    thaw: crate::thaw::Thaw,
     /// The hardware loops' slips when the pass began (taken on its first
     /// frame), and whether the pass has already said a loop failed it. See
     /// `tick_hw_inserts`.
@@ -1908,7 +1970,8 @@ pub struct DesktopApp {
     /// when its inputs differ from the ones that made it. See `Frozen`.
     #[cfg(feature = "recorder")]
     frozen: Frozen,
-    /// Which rows of the insert ledger hold the built-in compressor, so the
+    /// Which rows of the insert ledger hold the built-in compressor, or the
+    /// phaser, which says where its sweep is by the same cell, so the
     /// gain-reduction needles are read from a handful of rows rather than a
     /// walk over twelve thousand mostly-empty ones every frame. Rebuilt when
     /// a bay was announced for loading last frame (the ledger changes only
@@ -2128,6 +2191,10 @@ pub struct DesktopApp {
     /// clear on an engine restart.
     #[cfg(feature = "recorder")]
     pad_cache: std::collections::HashMap<std::path::PathBuf, Decoded>,
+    /// The pads' files that were written again while the crew was reading
+    /// them. See `pad_files.rs`.
+    #[cfg(feature = "recorder")]
+    pads_rewritten: crate::pad_files::Rewritten,
     /// The sampler bays' decoded files, by resolved path — its own cache for
     /// the reason the kit has its own: `track_cache` evicts by what the
     /// ARRANGEMENT references, and an instrument's sample is not the
@@ -3153,12 +3220,8 @@ pub(crate) fn push_builtin_faces(
                 // The EQ's picture, drawn by the audio path's own math on
                 // the UI's own grid — the two crates share the constants,
                 // so the curve the face paints IS the response the block
-                // loop runs.
-                curve_db: if spec.path == crate::builtin_fx::EQ_PATH {
-                    eq_curve_db(values, engine.output().sample_rate as f32)
-                } else {
-                    Vec::new()
-                },
+                // loop runs. The Verb's tail travels the same way.
+                curve_db: face_curve(spec.path, values, engine.output().sample_rate as f32),
                 // The Tape's notes, by the kernel's own arithmetic at the
                 // rate the engine runs, as the EQ's line is.
                 notes: if spec.path == crate::builtin_fx::TAPE_PATH {
@@ -3187,7 +3250,7 @@ pub(crate) fn push_builtin_faces(
 /// desk's: the outputs the desk's hardware routes play tracks on, which the
 /// face warns a send would land on top of.
 #[cfg(feature = "recorder")]
-fn hw_live(
+pub(crate) fn hw_live(
     app: &TangentApp,
     engine: &crate::instrument::Engine,
     rack: crate::instrument::RackAddr,
@@ -3206,6 +3269,22 @@ fn hw_live(
         })
         .collect();
     Some(live)
+}
+
+/// **The picture a unit has on its own panel**, worked out by its kernel's
+/// own maps: the EQ's line, or the Verb's tail (`units::verb::picture`). For
+/// the phaser, whose comb moves with the sound and is drawn by its face, it is
+/// the one thing the face cannot know: the rate it is run at. Nothing for a
+/// unit that draws none.
+#[cfg(feature = "recorder")]
+fn face_curve(path: &str, values: &[f32], sample_rate: f32) -> Vec<f32> {
+    use crate::units::verb::{picture, VerbParams};
+    match path {
+        crate::builtin_fx::EQ_PATH => eq_curve_db(values, sample_rate),
+        crate::builtin_fx::PHASER_PATH => vec![sample_rate],
+        crate::builtin_fx::VERB_PATH => picture(&VerbParams::from_values(values)),
+        _ => Vec::new(),
+    }
 }
 
 /// **The EQ's picture, drawn by the audio path's own math on the UI's own
@@ -3294,8 +3373,11 @@ fn tape_notes(values: &[f32], sample_rate: f32) -> Vec<(String, String)> {
 /// master's two racks are ordered the other way for display only), and
 /// answers ONLY the automated params — their values, their readings
 /// (computed against the whole overlaid bay, since a reading can depend on a
-/// sibling) — plus the EQ's line drawn through them. Display only: the app
-/// overlays it on the saved face and never writes it back.
+/// sibling), plus the unit's picture drawn through them, and any other param
+/// that reads otherwise because of them: with the Verb's CATEGORY on a curve,
+/// a TIME nobody moves is 700 ms in the Room and five seconds in the Dome.
+/// Display only: the app overlays it on the saved face and never writes it
+/// back.
 ///
 /// It matched in the frozen map's seat space, which has no seat for a track
 /// past its thirty-second row (W7-slot-gaps).
@@ -3345,7 +3427,10 @@ fn live_face(
             .params
             .iter()
             .zip(&values)
-            .filter(|(p, _)| moved.contains(&p.id))
+            .filter(|(p, v)| {
+                let reads = |bay: &[f32]| crate::builtin_fx::describe(spec.path, p.id, **v, bay);
+                moved.contains(&p.id) || reads(&values) != reads(saved)
+            })
             .map(|(p, v)| tangent_ui::ports::BuiltinFaceParam {
                 id: p.id,
                 symbol: p.symbol.to_owned(),
@@ -3358,11 +3443,7 @@ fn live_face(
                 value: *v,
             })
             .collect(),
-        curve_db: if spec.path == crate::builtin_fx::EQ_PATH {
-            eq_curve_db(&values, sample_rate)
-        } else {
-            Vec::new()
-        },
+        curve_db: face_curve(spec.path, &values, sample_rate),
         extra: Vec::new(),
         notes: if spec.path == crate::builtin_fx::TAPE_PATH {
             tape_notes(&values, sample_rate)
@@ -3512,6 +3593,7 @@ fn cartridge_info(
         voices: cart.names(),
         error: error.to_owned(),
         on_default,
+        blank: crate::dx7::staging::blank_places(&cart.voices),
     }
 }
 
@@ -4257,6 +4339,29 @@ struct Reprobe {
 #[cfg(feature = "recorder")]
 fn fallback_wanted(chosen: Option<&str>) -> bool {
     chosen == Some("ASIO")
+}
+
+/// **Whether a press on the system that is chosen already opens the audio
+/// now** (`TangentApp::audio_open_asks`): one nobody has answered yet, and
+/// nothing being recorded that a reopening would cut. A press during a
+/// recording is kept, and answered when the recording ends.
+#[cfg(feature = "recorder")]
+fn opens_again(asks: u64, answered: u64, recording: bool) -> bool {
+    asks != answered && !recording
+}
+
+/// **Whether the frame's look at the input stands back**, because the whole
+/// path is about to be opened: `open_audio_path` announces itself and opens a
+/// frame later, and that open closes the input, starts the output and brings
+/// the input up last, on purpose.
+///
+/// A change of system lets go of the input that was chosen, so on the frame
+/// between the two the input read as due and was opened by itself, with no
+/// output beside it: the new system's first driver, loaded and thrown away
+/// again a frame before the output asked for it.
+#[cfg(feature = "recorder")]
+fn input_waits_for_the_path(owed: Option<&Chore>) -> bool {
+    matches!(owed, Some(Chore::AudioPath))
 }
 
 /// **What the ASIO fallback says, by what the open said.**
@@ -5105,6 +5210,39 @@ fn frozen_lane_clip(z: &tangent_ui::arrangement::FrozenLane) -> tangent_ui::arra
     }
 }
 
+/// **What an export says of a file it could not read**: what the file was for,
+/// its name and why.
+#[cfg(feature = "recorder")]
+pub(crate) fn unread_file(what: &str, path: &std::path::Path, why: &str) -> String {
+    let name = path.file_name().map_or_else(|| path.to_string_lossy(), |n| n.to_string_lossy());
+    format!("{what} could not be read ({name}: {why})")
+}
+
+/// **What the receipt of a pass says is not in it**, whatever becomes of its
+/// tail: the plugins that would not load and the files that could not be read,
+/// the first by name and the rest by their number, and the frozen tracks it
+/// should have played live and could not (`Thaw::word`). Said when the pass
+/// begins as well, and again at its end, because a long one is walked away
+/// from.
+#[cfg(feature = "recorder")]
+pub(crate) fn pass_word(
+    app: &TangentApp,
+    spec: &tangent_ui::ports::ProjectExportSpec,
+    thaw: &crate::thaw::Thaw,
+    refused: &[String],
+    unread: &[String],
+) -> Option<String> {
+    let refused = refused.iter().map(|r| format!("a plugin that would not load, {r}"));
+    let mut all = refused.chain(unread.iter().cloned());
+    let missing = all.next().map(|first| match all.count() {
+        0 => format!("Missing from it: {first}."),
+        1 => format!("Missing from it: {first}, and one more."),
+        n => format!("Missing from it: {first}, and {n} more."),
+    });
+    let said: Vec<String> = missing.into_iter().chain(thaw.word(app, spec)).collect();
+    (!said.is_empty()).then(|| said.join(" "))
+}
+
 /// **What the export's own engine plays**: every clip of `doc` placed at
 /// `rate`, the audio decoded with a cache of the export's own so the live
 /// engine's cache never learns a wrong-rate clip, and read where `resolve`
@@ -5122,7 +5260,9 @@ fn frozen_lane_clip(z: &tangent_ui::arrangement::FrozenLane) -> tangent_ui::arra
 /// its raw clips with no inserts, silence through a hosted instrument, and
 /// without its file. A frozen file that cannot be read leaves its lane
 /// silent, as it does live, and its sentence is answered with the
-/// placement: the placed audio, the placed MIDI, and what could not be read.
+/// placement: the placed audio, the placed MIDI, and what could not be read,
+/// each file once for each lane that wanted it. `frozen` is the lanes that play
+/// their file in this pass (`Thaw::frozen_lanes`), not every frozen one.
 ///
 /// `book` holds the Tangent Melody edits the desk is playing
 /// (`MelodyHost::songbook`): a clip with one is placed as it is heard.
@@ -5133,9 +5273,12 @@ pub(crate) fn export_clip_placement(
     rate: u32,
     book: &crate::melody_host::Songbook,
     resolve: impl Fn(&str) -> std::path::PathBuf,
-) -> (Vec<crate::instrument::Placed>, Vec<crate::instrument::PlacedMidi>, Vec<String>) {
+) -> (Vec<crate::instrument::Placed>, Vec<crate::instrument::PlacedMidi>, Vec<(usize, String)>) {
     let is_frozen = |lane: usize| frozen.iter().any(|z| z.lane == lane);
-    let mut unread: Vec<String> = Vec::new();
+    // Each once a lane, however many clips are cut from it, and in the clips'
+    // order.
+    let mut unread: Vec<(usize, String)> = Vec::new();
+    let mut gone: std::collections::HashMap<std::path::PathBuf, String> = std::collections::HashMap::new();
     let mut placed = Vec::new();
     let mut midi_placed = Vec::new();
     let mut cache: std::collections::HashMap<
@@ -5169,6 +5312,13 @@ pub(crate) fn export_clip_placement(
             continue;
         }
         let path = resolve(&clip.path);
+        if let Some(said) = gone.get(&path) {
+            let lost = (clip.lane, said.clone());
+            if !unread.contains(&lost) {
+                unread.push(lost);
+            }
+            continue;
+        }
         let decoded = match cache.get(&path) {
             Some(c) => Arc::clone(c),
             None => match tangent_record::decode::decode(&path, rate) {
@@ -5177,7 +5327,13 @@ pub(crate) fn export_clip_placement(
                     cache.insert(path.clone(), Arc::clone(&c));
                     c
                 }
-                Err(_) => continue,
+                // Silence where a recording was is said, never only written.
+                Err(e) => {
+                    let said = unread_file("a clip's file", &path, &e);
+                    unread.push((clip.lane, said.clone()));
+                    gone.insert(path, said);
+                    continue;
+                }
             },
         };
         // **The clip's stretch, which the export used to drop** —
@@ -5212,7 +5368,7 @@ pub(crate) fn export_clip_placement(
                     c
                 }
                 Err(e) => {
-                    unread.push(format!("frozen file: {e}"));
+                    unread.push((z.lane, format!("frozen file: {e}")));
                     continue;
                 }
             },
@@ -6474,11 +6630,44 @@ impl DesktopApp {
         // a different event with a different watcher, and `follow_device_rate`
         // is the one that answers it.
         let want_rate = self.engine_rate();
-        let path_changed = self.recorder.buffer_open != want_buffer
+        let asks = self.app.audio_open_asks();
+        let open_again = opens_again(
+            asks,
+            self.recorder.open_asks_seen,
+            self.recorder.session.is_recording()
+                || self.recorder.arr_rec.is_some()
+                || self.recorder.arr_rec_wait
+                || self.recorder.take_count_pending,
+        );
+        let path_changed = open_again
+            || self.recorder.buffer_open != want_buffer
             || self.recorder.rate_open != want_rate
             || self.recorder.system_open != want_system
             || self.recorder.output_open != want_output;
         if path_changed && !self.recorder.session.is_recording() {
+            // Any reopening answers a press that was waiting.
+            self.recorder.open_asks_seen = asks;
+            if open_again {
+                // **Somebody says it is worth trying again**, so nothing that
+                // was keeping the chosen system from being asked still does:
+                // one set aside for serving nothing gets its turn
+                // (`DeadOnArrival`), and the spent retries and the watch for
+                // the hardware start over with this open.
+                self.recorder.doa.hardware_changed();
+                self.recorder.engine_retry = None;
+                self.recorder.reprobe = None;
+                // And whoever asked is answered, the same answer included.
+                self.recorder.open_by_hand = true;
+            }
+            let system_moved = self.recorder.system_open != want_system;
+            if system_moved {
+                // **The input chosen was the old system's**, by a name the
+                // new one has never heard of. Both halves here, at the
+                // switch: let go of any earlier, the reconcile below would
+                // find the old system's box again and write it back.
+                crate::devices::forget_input(&self.recorder.audio);
+                self.app.forget_audio_input();
+            }
             self.recorder.buffer_open = want_buffer;
             self.recorder.rate_open = want_rate;
             self.recorder.system_open = want_system.clone();
@@ -6512,6 +6701,21 @@ impl DesktopApp {
             // After the retire, which may still owe the log a line counted
             // from the old mark.
             self.recorder.xruns_seen = 0;
+            if open_again {
+                // A server that was not running when it was first asked for
+                // is looked for again; nothing plays through the old answer
+                // any more.
+                tangent_record::audio::ask_the_system_again();
+            }
+            if system_moved {
+                // **And the new system's own input is wanted again**, if one
+                // was open under it before: by its name now that the process
+                // is on it, so "the platform's own" and that system chosen by
+                // name are one.
+                self.recorder
+                    .inputs_by_system
+                    .ask_again(&tangent_record::audio::active_system(), &self.recorder.audio);
+            }
             self.open_audio_path(ctx);
         }
 
@@ -6700,7 +6904,7 @@ impl DesktopApp {
                     self.recorder
                         .inserts_loaded
                         .iter()
-                        .filter(|(_, l)| l.as_str() == crate::builtin_fx::COMP_PATH)
+                        .filter(|(_, l)| [crate::builtin_fx::COMP_PATH, crate::builtin_fx::PHASER_PATH].contains(&l.as_str()))
                         .map(|(at, _)| *at),
                 );
                 self.comp_rows_stale = false;
@@ -6715,7 +6919,13 @@ impl DesktopApp {
                 // By the bay's identity: the needle of a comp on a track
                 // past the thirty-second row too (W7-slot-gaps).
                 if let Some(sb) = self.bridge.bay_at_engine((rack, bay)) {
-                    self.app.set_bay_gr(sb, db);
+                    // A phaser that says nothing is one whose sweep stands
+                    // still, and its picture with it: not at nought, as a
+                    // needle would be, but where it was.
+                    let still = db == 0.0 && self.recorder.inserts_loaded.get(&(rack, bay)).is_some_and(|l| l == crate::builtin_fx::PHASER_PATH);
+                    if !still {
+                        self.app.set_bay_gr(sb, db);
+                    }
                 }
             }
         }
@@ -7236,6 +7446,12 @@ impl DesktopApp {
                 ctx.request_repaint_after(std::time::Duration::from_millis(16));
             }
         }
+        // Where the plugins' knobs stand, before the controllers are heard.
+        if let Some(e) = self.recorder.engine.as_mut() {
+            if crate::hosted_watch::hosted_params(&mut self.app, &self.bridge, e, self.pushed_auto.as_ref()) {
+                ctx.request_repaint_after(std::time::Duration::from_millis(33));
+            }
+        }
 
         // The always-on MIDI tap, drained whether or not a take is running.
         //
@@ -7252,7 +7468,9 @@ impl DesktopApp {
         let mut arr = self.recorder.arr_rec.as_mut();
         let stands = &mut self.recorder.stands;
         let recent = &mut self.recorder.recent_midi;
-        self.recorder.session.pump_midi(|src, t, bytes| {
+        // Before the settings go to the engine below: a knob is heard in the
+        // frame it was turned in.
+        midi::hear_the_ports(&mut self.app, &mut self.recorder.session, ctx, |src, t, bytes| {
             // The last second of it, for a record begun on a count's go.
             if let [status, data1, data2] = *bytes {
                 recent.push_back((src, t, [status, data1, data2]));
@@ -7354,9 +7572,12 @@ impl DesktopApp {
                 self.recorder.reprobe = None;
             }
         } else if open {
-            self.reconcile_audio(false);
+            if !input_waits_for_the_path(self.chore.as_ref()) {
+                self.reconcile_audio(false);
+            }
             self.reconcile_camera(false, ctx);
             self.push_monitor_settings();
+            self.lay_clips_again(ctx);
         }
         // Beside the per-frame push and gated on change — see `push_maps`.
         self.push_maps();
@@ -7652,14 +7873,16 @@ impl DesktopApp {
                 }
             }
         }
-        // **An amp preset's settings, or its undo's**, before the reconcile
+        // **A preset's settings, or its undo's**, before the reconcile
         // too: what is playing is turned here, and what the reconcile is
         // about to seat finds them on the shelf (`board::land_settings`).
         let settings = self.app.take_bay_settings();
         if !settings.is_empty() {
             let engine = self.recorder.engine.as_mut();
+            let loaded = &self.recorder.inserts_loaded;
+            let due = |at| loaded.get(&at).is_some_and(|l| l == RELOAD);
             let again =
-                crate::board::land_settings(&mut self.app, &self.bridge, engine, &mut self.displaced_states, settings);
+                crate::board::land_settings(&mut self.app, &self.bridge, engine, &mut self.displaced_states, due, settings);
             for at in again.into_iter().filter_map(|sb| self.bridge.engine_bay(sb)) {
                 self.recorder.inserts_loaded.insert(at, RELOAD.to_owned());
             }
@@ -7872,6 +8095,17 @@ impl DesktopApp {
             late_change(ctx, made);
         }
 
+        // A run of kit steps wrote these under names other samples had. Before
+        // the kit that names them is asked for.
+        let again = self.app.take_media_rewritten();
+        let pool = &self.pool;
+        self.pads_rewritten.note(
+            again,
+            &mut self.pad_cache,
+            &mut self.warm_refused,
+            &mut self.refused_why,
+            |file| pool.holds(true, file),
+        );
         // **The drumpad's kit, on the same bargain**: a drop, a clear or a
         // project switch marks; this decodes and pushes the samples whole.
         if std::mem::take(&mut self.recorder.pads_retry) || self.app.take_drumpad_dirty() {
@@ -8823,18 +9057,17 @@ impl DesktopApp {
                     }
                 }
                 // ── presets ─────────────────────────────────────────────
-                // The preset road's disk half. Every arm ends by re-scanning
-                // the unit's folder and re-pushing the rows, so what a panel
-                // shows is what the disk holds — the rule the request enum
-                // promises.
+                // The preset road's disk half. Every arm that changes the
+                // folder ends by scanning it again and pushing the rows, so
+                // what a panel shows is what the disk holds, the rule the
+                // request enum promises. A load changes nothing there: it
+                // reads the one file it was asked for, and stepping through
+                // a list must not read the whole folder at every step.
                 R::SavePreset { unit, name, values, extra } => {
                     self.save_unit_preset(&unit, &name, &values, &extra);
                     self.push_preset_rows(&unit);
                 }
-                R::LoadPreset { unit, path } => {
-                    self.load_unit_preset(&unit, std::path::Path::new(&path));
-                    self.push_preset_rows(&unit);
-                }
+                R::LoadPreset { bay, unit, path } => self.load_unit_preset(bay, &unit, std::path::Path::new(&path)),
                 R::DeletePreset { path } => {
                     self.delete_unit_preset(std::path::Path::new(&path));
                 }
@@ -9208,8 +9441,14 @@ impl DesktopApp {
                 e.load_insert_at(rack, bay, path, state.as_deref())
             };
             match seated {
-                Ok(_) => {
+                Ok(loaded) => {
                     *error = None;
+                    // **Whether it plays notes is known from here on**, which
+                    // is what its track may be waiting to be told
+                    // (`app_seat_rule.rs`).
+                    if let (Some(l), Some(p), Some(sb)) = (loaded, engine_want, sb) {
+                        app.plugin_loaded(sb, p, l.voice);
+                    }
                     // **A shelved state is spent once it is seated.** The
                     // plugin plays it now, and its next departure shelves
                     // it afresh; left standing it would outrank the file
@@ -9248,8 +9487,10 @@ impl DesktopApp {
                 }
                 Err(err) => {
                     if let Some(sb) = sb {
-                        // The auto-open belongs to a load that happened.
+                        // The auto-open belongs to a load that happened,
+                        // and so does what the plugin makes of its track.
                         let _ = app.take_open_bay_on_load(sb);
+                        app.plugin_did_not_load(sb);
                         // A failed load leaves the bay empty, so the menu
                         // must not go on offering the last plugin's
                         // parameters.
@@ -9303,8 +9544,9 @@ impl DesktopApp {
         crate::factory::seed(unit, &dir);
         self.app.set_preset_rows(unit.to_owned(), preset_rows_in(&dir, unit));
         // And where each of them stands, for the strip to say which one the
-        // panel is on. The Keys sounds' strip says none, so none is read.
-        if crate::builtin_fx::spec_for(unit).is_some() {
+        // panel is on and for a step to the next one to land without the
+        // disk (`TangentApp::preset_step`).
+        if crate::builtin_fx::spec_for(unit).is_some() || tangent_ui::preset::keys_sound(unit).is_some() {
             let sounds = preset_sounds_in(&dir, unit, &|b| self.preset_pedal_here(b));
             self.app.set_preset_sounds(unit.to_owned(), sounds);
         }
@@ -9366,12 +9608,15 @@ impl DesktopApp {
     /// knob of the unit, those the file does not name at what a saved bay
     /// without them reads as, so a file from an older build puts the knobs
     /// added since back at their defaults instead of leaving them where the
-    /// bay had them. The app lands what it is handed, knob by knob.
-    fn load_unit_preset(&mut self, unit: &str, path: &std::path::Path) {
+    /// bay had them. The app lands what it is handed, on the `bay` that asked
+    /// and no other, which the answer names. A file that does not read is
+    /// answered too, or the bay would go on waiting for it.
+    fn load_unit_preset(&mut self, bay: tangent_ui::desk_id::SeatBay, unit: &str, path: &std::path::Path) {
         let p = match read_unit_preset(unit, path) {
             Ok(p) => p,
             Err(e) => {
                 self.app.notify(Kind::Error, e);
+                self.app.preset_refused(bay, &path.to_string_lossy());
                 return;
             }
         };
@@ -9379,6 +9624,7 @@ impl DesktopApp {
         if let Some(line) = crate::board::missing_line(&loaded.name, &missing) {
             self.app.notify(Kind::Error, line);
         }
+        let loaded = tangent_ui::ports::PresetLoaded { bay: Some(bay), ..loaded };
         self.app.set_preset_loaded(loaded);
     }
 
@@ -9566,7 +9812,7 @@ impl DesktopApp {
             let Some(live) = hw_live(&self.app, e, at.0, at.1) else {
                 continue;
             };
-            if !self.app.out_of_circuit().contains(&sb) {
+            if !self.app.out_of_circuit().contains(&sb) && !self.bridge.thaw().rests(&self.app, sb) {
                 slips = slips.saturating_add(live.slips);
                 if !live.connected && down.is_none() {
                     down = Some(live.status.clone());
@@ -9645,11 +9891,18 @@ impl DesktopApp {
         if spec.path != crate::builtin_fx::IR_PATH {
             return false;
         }
-        let mut extra = e.builtin_extra_at(at.0, at.1).to_vec();
-        extra.retain(|(k, _)| k != "ir_path");
-        extra.push(("ir_path".to_owned(), path.to_owned()));
-        let blob = crate::builtin_fx::state_text(spec, values, &extra).into_bytes();
+        let plays = (values, e.builtin_extra_at(at.0, at.1));
+        let (extra, blob) =
+            crate::board::bind_lines(&mut self.displaced_states, sb, spec, plays, &[("ir_path", path.to_owned())]);
         self.write_bay_state(sb, spec.path, &blob);
+        // **The engine's own record and the face, now**, as the sampler's
+        // binder writes them. The reload is a frame away, and a preset or an
+        // undo that comes first asks these what the bay holds: told the old
+        // impulse, the undo of a preset found nothing to put back.
+        if let Some(e) = self.recorder.engine.as_mut() {
+            e.set_builtin_extra_at(at.0, at.1, extra);
+            push_builtin_faces(&mut self.app, e, (sb.seat, at.0));
+        }
         self.recorder.inserts_loaded.insert(at, RELOAD.to_owned());
         true
     }
@@ -9737,12 +9990,9 @@ impl DesktopApp {
         } else {
             crate::instrument::SAMPLER_ROOT_KEY
         };
-        let mut extra = e.builtin_extra_at(at.0, at.1).to_vec();
-        extra.retain(|(k, _)| !matches!(k.as_str(), "sample_path" | "sample_name" | "root_key"));
-        extra.push(("sample_path".to_owned(), path.to_owned()));
-        extra.push(("sample_name".to_owned(), name));
-        extra.push(("root_key".to_owned(), root.to_string()));
-        let blob = crate::builtin_fx::state_text(spec, values, &extra).into_bytes();
+        let plays = (values, e.builtin_extra_at(at.0, at.1));
+        let file = [("sample_path", path.to_owned()), ("sample_name", name), ("root_key", root.to_string())];
+        let (extra, blob) = crate::board::bind_lines(&mut self.displaced_states, sb, spec, plays, &file);
         self.write_bay_state(sb, spec.path, &blob);
         // **The engine's own record, now.** See this function's head: this
         // line is the difference between a bay that plays the file and one
@@ -9797,10 +10047,8 @@ impl DesktopApp {
         if spec.path != crate::builtin_fx::IR_PATH {
             return false;
         }
-        let mut extra = e.builtin_extra_at(at.0, at.1).to_vec();
-        extra.retain(|(k, _)| k != "ir_path");
-        extra.push(("ir_path".to_owned(), String::new()));
-        let blob = crate::builtin_fx::state_text(spec, values, &extra).into_bytes();
+        let plays = (values, e.builtin_extra_at(at.0, at.1));
+        let (_, blob) = crate::board::bind_lines(&mut self.displaced_states, sb, spec, plays, &[("ir_path", String::new())]);
         self.write_bay_state(sb, spec.path, &blob);
         self.recorder.inserts_loaded.insert(at, RELOAD.to_owned());
         true
@@ -10389,7 +10637,8 @@ impl DesktopApp {
             Some(s) => format!("staged bank, slot {}", s + 1),
             None => "the staged bank, which is full".to_owned(),
         };
-        let edit = crate::dx7::edit::to_edit(&v, &destination);
+        let mut edit = crate::dx7::edit::to_edit(&v, &destination);
+        edit.stuck = self.edit_dirty && self.editing_slot.is_none() && self.staging.first_free().is_none();
         self.app.set_patch_edit(edit, note);
     }
 
@@ -12064,7 +12313,14 @@ impl DesktopApp {
             take: self.recorder.session.is_recording(),
             arr_record: self.recorder.arr_rec.is_some(),
             counting: self.recorder.arr_rec_wait || self.recorder.take_count_pending,
+            reading: self.owes_audio(),
         }
+    }
+
+    /// Whether a file of the song is still on its way to the engine: owed,
+    /// queued, or in the crew's hands.
+    fn owes_audio(&self) -> bool {
+        self.clips_owed || self.pads_owed || self.sampler_owed || !self.warm.is_empty() || !self.pool.idle()
     }
 
     /// **Refuse a pass `req` asks for while it cannot start, saying why**,
@@ -12108,8 +12364,8 @@ impl DesktopApp {
     /// `ports::stems_folder_name`, from this one spec. A second copy of the
     /// answer would be a second thing that can disagree. The delivery copies
     /// the stems the pass landed, handed to it, never the folder's listing.
-    fn start_bounce(&mut self, delivery: tangent_ui::ports::ProjectExportSpec) {
-        let (stems, stems_dry, span) = (delivery.stems, delivery.stems_dry, delivery.span);
+    fn start_bounce(&mut self, ctx: &egui::Context, delivery: tangent_ui::ports::ProjectExportSpec) {
+        let (stems_dry, span) = (delivery.stems_dry, delivery.span);
         // **A standing message stands until somebody lowers it.** The request
         // raises `EXPORT_RUNNING` before it knows whether the pass can even
         // start, which is right — the user pressed Export and deserves to see
@@ -12140,21 +12396,48 @@ impl DesktopApp {
             self.app.notify(Kind::Error, why);
             refuse!();
         }
+        // **The frozen tracks whose tails this span would cut play live in it**
+        // (`crate::thaw`), but for the ones the desk could not play whole now.
+        let mut thaw = crate::thaw::Thaw::read(&self.app, span);
+        if let Some(e) = self.recorder.engine.as_ref() {
+            thaw.hold_what_the_desk_lacks(&self.app, e, &self.bridge, &self.refused_why);
+        }
         // **A real pass records what plays**, and a clip whose Melody render
         // is still on its way plays its last one.
-        if self.melody.owes() {
+        if self.melody.owes() || self.melody.owes_any(&thaw.clips(&self.app)) {
             self.app.notify(Kind::Info, "Melody is still working on a clip - export again in a moment.");
             refuse!();
         }
         // The same span the full-speed pass renders (`export_bounds`), and
-        // the same tail after its end.
+        // the same end (`crate::tail`).
         let (from_s, to_s) = export_bounds(span, self.app.arr_span_s());
-        let until_s = to_s + EXPORT_TAIL_S;
         if to_s <= from_s {
             self.app.notify(Kind::Error, nothing_to_export(span));
             refuse!();
         }
         let root = self.app.record_root();
+        // ── the files, before anything moves ──
+        //
+        // A file that cannot be made refuses the pass: it used to leave its
+        // stem out without a word. The one door, so a scratch made real by an
+        // export keeps its kit.
+        self.app.materialize_project_dir();
+        let Some(export_dir) = self.app.project_doc().and_then(|d| d.parent().map(|p| p.join("export"))) else {
+            self.app.notify(Kind::Error, "export: no project open");
+            refuse!();
+        };
+        // Before the files, which end where the desk as it will play lets
+        // them. A pass that is refused from here on leaves the tracks to the
+        // frame's push, which has them back on their files at once.
+        self.wake_frozen(ctx, thaw);
+        let made = self.realtime_files(&delivery, &export_dir);
+        let (files, stem_dir, slots, own, plan) = match made {
+            Ok(made) => made,
+            Err(why) => {
+                self.app.notify(Kind::Error, format!("export: {why}"));
+                refuse!();
+            }
+        };
         // **The selected tracks alone, before the first block rolls.** The
         // frame's push keeps this for the length of the pass (it reads the
         // pass's own spec); published here as well so the head of the take
@@ -12179,6 +12462,9 @@ impl DesktopApp {
         if let Some(e) = self.recorder.engine.as_ref() {
             e.park_tape_motor();
             e.set_live_play(false);
+            // And where the song stops by itself, before the locate that
+            // begins it.
+            plan.arm(e);
         }
         // From the span's head, rolling before the take opens — the same
         // press-order the transport itself keeps.
@@ -12195,6 +12481,9 @@ impl DesktopApp {
         // its first sample as the full-speed export plays it.
         if let Some(e) = self.recorder.engine.as_ref() {
             e.land_gains_at(self.recorder.transport.generation());
+            // **And the files' first frame is that block's first**: the tap
+            // opens on the first chunk that rolls from this locate.
+            crate::pass::arm_live(e, &slots, &own, stems_dry, self.recorder.transport.generation());
         }
         let spec = tangent_ui::recorder::ExportSpec {
             audio: true,
@@ -12207,6 +12496,7 @@ impl DesktopApp {
         // pass reports — see the contract's `notify_raise`. Pushed as an
         // event it would age out halfway through a five-minute song and leave
         // the desk looking idle while it was still rendering.
+        self.app.notify_lower(PASS_WORD);
         self.app.notify_raise(
             EXPORT_RUNNING,
             Kind::Info,
@@ -12221,162 +12511,211 @@ impl DesktopApp {
         self.recorder.session.set_take_head(0.0);
         self.recorder.session.set_take_place(from_s, true);
         self.recorder.session.toggle(&root, Some("bounce"), 0, spec);
-        // The stems: one writer per USED lane — clips on it, or a kind —
-        // fed live from the engine's tap so nothing is buffered whole.
-        let mut stem_writers = Vec::new();
-        let mut stem_dir = None;
-        if stems {
-            if let (Some(e), Some(dir)) = (
-                self.recorder.engine.as_ref(),
-                self.app
-                    .project_doc()
-                    .and_then(|d| {
-                        d.parent().map(|p| {
-                            // Named for what is in it, by the one namer the
-                            // finish's copy also calls through the spec —
-                            // see `ports::stems_folder_name`.
-                            p.join("export")
-                                .join(tangent_ui::ports::stems_folder_name(stems_dry))
-                        })
-                    }),
-            ) {
-                // The one door, so a scratch made real by an export keeps
-                // its kit - see `finish_bounce`.
-                self.app.materialize_project_dir();
-                // **Written aside, and moved in by a pass that ran whole**
-                // (`land_stems`): straight into `dir`, a pass that failed
-                // left its partial stems where the last export's had been.
-                let stage = open_stems_stage(&dir);
-                let rate = e.output().sample_rate;
-                let spec = tangent_record::wav::WavSpec {
-                    sample_rate: rate,
-                    channels: 2,
-                    format: tangent_record::wav::SampleFormat::Float32,
-                };
-                // **The same stems, under the same names, as the full-speed
-                // pass** (`engine_bridge::stem_files`): never a folder's
-                // group (a folder's own row when it has one), a bus as its
-                // own mix, only the checked tracks, each file named for its
-                // track. This road used to keep its own rule (clips, or a
-                // folder collecting children) and its own names, and wrote
-                // every folder's children twice.
-                let mut own = Vec::new();
-                for (row, file) in crate::engine_bridge::stem_files(&self.app, &delivery) {
-                    // **Bound to the row's lane at the press** (design 7.13:
-                    // stems bind `(slot, gen)` at the press): the tap's column
-                    // is the lane's, and the name is the row's as it reads now.
-                    let Some(lane) = self.bridge.lane(row).map(|l| l.slot.0 as usize) else {
-                        continue;
-                    };
-                    let path = stage.join(&file);
-                    let bext =
-                        tangent_record::wav::Bext::new(tangent_record::wav::Wallclock::now_utc(), spec);
-                    if let Ok(w) = tangent_record::wav::WavWriter::create(&path, spec, &bext) {
-                        stem_writers.push(StemWriter { lane, path: path.clone(), writer: w, loud: false });
-                        if self.app.is_folder(row) {
-                            own.push(crate::desk_plan::Slot(lane as u32));
-                        }
-                    }
-                }
-                stem_dir = Some(dir);
-                // The same door the offline twin arms its tap through, so the
-                // two passes cannot disagree about what a mode means. See
-                // `arm_stem_tap`. **For the lanes this pass writes**, and no
-                // others: the ring is built now, for them (design 7.12).
-                let slots: Vec<crate::desk_plan::Slot> = stem_writers
-                    .iter()
-                    .map(|w| crate::desk_plan::Slot(w.lane as u32))
-                    .collect();
-                arm_stem_tap_own(e, true, &slots, &own, stems_dry);
-            }
-        }
         // **The delivery is the pass's own**, made with it past the last
         // refusal above. It stood beside the pass once, set ahead of those
         // refusals, so an Export dialog pass refused behind a running one
         // replaced that pass's delivery with its own, and the running pass's
         // files went to the refused one's folder under its name.
         self.recorder.bounce = Some(Bounce {
-            // Two seconds of tail: the reverbs' ring-out is part of the
-            // track.
-            until_s,
+            files,
             finishing: false,
-            stem_writers,
-            stem_scratch: Vec::new(),
             engine_lost: false,
             stem_dir,
+            ratio: self.app.varispeed_ratio(),
+            thaw: self.bridge.thaw().clone(),
             delivery,
             hw_slips: None,
             hw_flagged: false,
         });
     }
 
-    /// Feed the stem writers whatever the tap has — every frame a bounce
-    /// with stems runs, and once more at the finish.
-    fn drain_stem_tap(&mut self) {
-        let Some(b) = self.recorder.bounce.as_mut() else {
-            return;
-        };
-        if b.stem_writers.is_empty() {
-            return;
-        }
-        let Some(e) = self.recorder.engine.as_mut() else {
-            return;
-        };
-        b.stem_scratch.clear();
-        e.drain_stems(&mut b.stem_scratch);
-        // As wide as the engine's spine, bound when the tap was armed: see
-        // `Engine::stem_frame_width`.
-        let wide = e.stem_frame_width().max(2);
-        let frames = b.stem_scratch.len() / wide;
-        if frames == 0 {
+    /// **The frozen tracks of `thaw` made live for the pass about to begin**:
+    /// their lanes woken (`thaw::wake`) and their own clips placed, before
+    /// anything of the pass is armed or moves. The desk is pushed as it stands
+    /// first, so all that changes here is theirs. With none of them to wake
+    /// nothing is touched.
+    fn wake_frozen(&mut self, ctx: &egui::Context, thaw: crate::thaw::Thaw) {
+        if !thaw.any() {
+            self.bridge.set_thaw(thaw);
             return;
         }
-        let mut lane_buf = Vec::with_capacity(frames * 2);
-        for s in &mut b.stem_writers {
-            // The lane's own column of the tap, armed for these writers.
-            let Some(col) = e.stem_column(crate::desk_plan::Slot(s.lane as u32)) else {
-                continue;
-            };
-            lane_buf.clear();
-            for f in 0..frames {
-                lane_buf.push(b.stem_scratch[f * wide + col * 2]);
-                lane_buf.push(b.stem_scratch[f * wide + col * 2 + 1]);
+        self.push_monitor_settings();
+        let Some(e) = self.recorder.engine.as_mut() else { return };
+        let synced = crate::thaw::wake(&self.app, &mut self.bridge, e, thaw);
+        let voices: Vec<_> = synced.made_dx7.iter().map(|(row, slot)| (*slot, self.voice_for_strip(*row))).collect();
+        if let Some(e) = self.recorder.engine.as_mut() {
+            for (slot, voice) in voices {
+                e.set_builtin_voice(slot, voice);
             }
-            s.loud |= any_sound(&lane_buf);
-            let _ = s.writer.write_interleaved(&lane_buf);
+        }
+        self.lay_clips_again(ctx);
+    }
+
+    /// **The clips placed for the tracks that play their file now**, when a
+    /// pass that plays some of them live has begun or ended since the last
+    /// placement. From what is decoded, which is all of it: a pass waits for
+    /// the song to be read, and a frozen track's file stays in the cache.
+    fn lay_clips_again(&mut self, ctx: &egui::Context) {
+        if self.bridge.owes_clips() && self.reload_clips(Decode::CachedOnly, ctx) {
+            self.clips_owed = true;
+        }
+    }
+
+    /// **The files of a realtime pass**: the master in `export_dir`, under a
+    /// name nobody sees until the pass has run whole, and one stem per lane
+    /// with something to say, staged beside the stems folder; with the lanes
+    /// the tap is armed for, and the plan the pass runs to. An error leaves
+    /// nothing behind.
+    #[allow(clippy::type_complexity)]
+    fn realtime_files(
+        &self,
+        delivery: &tangent_ui::ports::ProjectExportSpec,
+        export_dir: &std::path::Path,
+    ) -> Result<
+        (
+            crate::pass::PassFiles,
+            Option<std::path::PathBuf>,
+            Vec<crate::desk_plan::Slot>,
+            Vec<crate::desk_plan::Slot>,
+            crate::tail_desk::PassPlan,
+        ),
+        String,
+    > {
+        use crate::desk_plan::Slot;
+        let e = self.recorder.engine.as_ref().ok_or("the audio path is closed")?;
+        let rate = e.output().sample_rate;
+        let spec = export_wav_spec(delivery, rate);
+        let create = |path: &std::path::Path| {
+            let bext = tangent_record::wav::Bext::new(tangent_record::wav::Wallclock::now_utc(), spec);
+            let _ = std::fs::remove_file(path);
+            tangent_record::wav::WavWriter::create(path, spec, &bext).map_err(|e| format!("{}: {e}", path.display()))
+        };
+        std::fs::create_dir_all(export_dir).map_err(|e| e.to_string())?;
+        let mut stem_writers: Vec<StemWriter> = Vec::new();
+        let mut own = Vec::new();
+        let mut stem_dir = None;
+        if delivery.stems {
+            // Named for what is in it, by the one namer the finish's copy
+            // also calls through the spec: see `ports::stems_folder_name`.
+            let dir = export_dir.join(tangent_ui::ports::stems_folder_name(delivery.stems_dry));
+            // **Written aside, and moved in by a pass that ran whole**
+            // (`land_stems`): straight into `dir`, a pass that failed
+            // left its partial stems where the last export's had been.
+            let stage = open_stems_stage(&dir);
+            // **The same stems, under the same names, as the full-speed
+            // pass** (`engine_bridge::stem_files`): never a folder's
+            // group (a folder's own row when it has one), a bus as its
+            // own mix, only the checked tracks, each file named for its
+            // track. This road used to keep its own rule (clips, or a
+            // folder collecting children) and its own names, and wrote
+            // every folder's children twice.
+            for (row, file) in crate::engine_bridge::stem_files(&self.app, delivery) {
+                // **Bound to the row's lane at the press** (design 7.13:
+                // stems bind `(slot, gen)` at the press): the tap's column
+                // is the lane's, and the name is the row's as it reads now.
+                let Some(lane) = self.bridge.lane(row).map(|l| l.slot.0 as usize) else {
+                    continue;
+                };
+                let path = stage.join(&file);
+                match create(&path) {
+                    Ok(writer) => stem_writers.push(StemWriter { lane, path, writer, loud: false }),
+                    Err(why) => {
+                        let _ = std::fs::remove_dir_all(&stage);
+                        return Err(why);
+                    }
+                }
+                if self.app.is_folder(row) {
+                    own.push(Slot(lane as u32));
+                }
+            }
+            stem_dir = Some(dir);
+        }
+        let master = if delivery.master {
+            let path = export_dir.join(".track.writing.wav");
+            match create(&path) {
+                Ok(w) => Some((path, w)),
+                Err(why) => {
+                    if let Some(dir) = &stem_dir {
+                        let _ = std::fs::remove_dir_all(stems_stage(dir));
+                    }
+                    return Err(why);
+                }
+            }
+        } else {
+            None
+        };
+        let slots = stem_writers.iter().map(|w| Slot(w.lane as u32)).collect();
+        let ratio = f64::from(self.app.varispeed_ratio()).clamp(0.5, 2.0);
+        // On the frame the transport's locate lands on, which is cut and not
+        // rounded.
+        let (from_s, _) = export_bounds(delivery.span, self.app.arr_span_s());
+        let plan = crate::tail_desk::PassPlan::read(&self.app, e, &self.bridge, delivery.span, ratio)
+            .starting_on((from_s * f64::from(rate)) as u64);
+        let watch = plan.watch(crate::pass::PassFiles::count(master.is_some(), stem_writers.len()));
+        // The desk plays silence for a clip whose file it could not read, and
+        // so does a pass of the desk. What only a track that plays its frozen
+        // file would have wanted is missing from nothing.
+        let idle = crate::thaw::idle_files(&self.app, e, &self.bridge);
+        let missed = self.refused_why.iter().filter(|(path, _)| !idle.contains(*path));
+        let mut unread: Vec<String> = missed.map(|(path, why)| unread_file("a clip's file", path, why)).collect();
+        unread.sort();
+        let files = crate::pass::PassFiles::new(master, stem_writers, delivery.mono, watch)
+            .with_word(pass_word(&self.app, delivery, self.bridge.thaw(), &[], &unread))
+            .with_limit(self.bridge.thaw().too_much(&self.app));
+        Ok((files, stem_dir, slots, own, plan))
+    }
+
+    /// **A pass's receipt**, with what it has to say about how the pass ended
+    /// (`tail::Over::said`). One that has something to say stands until it is
+    /// clicked away or the next pass begins: a long export is a thing people
+    /// walk away from, and nothing may be cut without a word.
+    fn receipt(&mut self, done: String, said: Option<&str>) {
+        match said {
+            None => self.app.notify(Kind::Success, done),
+            Some(word) => {
+                self.app.notify_lower(PASS_WORD);
+                self.app.notify_raise(PASS_WORD, Kind::Success, format!("{done}. {word}"));
+            }
         }
     }
 
     /// Drive a bounce: stop at the end, wait for the files, file the WAV.
     fn tick_bounce(&mut self, ctx: &egui::Context) {
-        self.drain_stem_tap();
         let Some(b) = self.recorder.bounce.as_mut() else {
             return;
         };
+        // Write whatever the tap has, every frame the pass runs.
+        if let Some(e) = self.recorder.engine.as_mut() {
+            b.files.take_tap(e);
+        }
         if !b.finishing {
-            let rate = self
-                .recorder
-                .engine
-                .as_ref()
-                .map_or(48_000.0, |e| f64::from(e.output().sample_rate).max(1.0));
-            let pos = self
-                .recorder
-                .transport
-                .position_s(self.recorder.engine.as_ref(), rate);
-            // **An engine that goes ends the pass, as a failure.** With no
-            // engine the playhead is the last one known and never moves, so
-            // `until_s` was never reached: "Exporting..." stood until Stop,
-            // and the short or silent-tailed pass was then filed as a success.
-            let lost = self.recorder.engine.is_none();
-            // Past the end — or somebody pressed Stop, which ends the pass
-            // early and exports what there is.
-            if lost || pos >= b.until_s || !self.recorder.session.is_recording() {
+            // **An engine that goes ends the pass, as a failure**, and so does
+            // one put in its place, which has no tap for it. With no engine
+            // nothing more is ever written, so the pass was never over:
+            // "Exporting..." stood until Stop, and the short or silent-tailed
+            // pass was then filed as a success.
+            let lost = self.recorder.engine.as_ref().is_none_or(|e| e.stem_frame_width() == 0);
+            // Everything it writes is silent and has been for longer than the
+            // desk can hold a sound back (`crate::tail`), or the pass cannot
+            // be kept - or somebody pressed Stop, which ends the pass early
+            // and exports what there is.
+            if lost || b.files.done() || !self.recorder.session.is_recording() {
+                b.files.stop();
                 self.recorder.session.stop();
                 self.recorder.transport.stop();
                 // And it ends at once: held past the pass's filing.
                 self.recorder.motor_hold = true;
                 b.finishing = true;
                 b.engine_lost = lost;
+                if let Some(e) = self.recorder.engine.as_ref() {
+                    crate::pass::end_live(e);
+                }
+            } else if let Some(s) = b.files.ringing_s() {
+                self.app.notify_raise(
+                    EXPORT_RUNNING,
+                    Kind::Info,
+                    format!("Exporting: the tail is ringing out, {s:.0} s so far"),
+                );
             }
         } else if !self.recorder.session.is_recording() {
             let lost = b.engine_lost;
@@ -12388,15 +12727,15 @@ impl DesktopApp {
                 let problem = sum.problem.clone().or_else(|| {
                     lost.then(|| "the audio engine stopped during the export".to_owned())
                 });
+                let mut problem = problem.or_else(|| b.files.failed().map(str::to_owned));
+                // **The tap off, and its ring let go.** This pass ran on the
+                // LIVE engine, which outlives it: the ring held seconds of
+                // every file the pass wrote until the next export replaced
+                // it, while the desk sat idle (design 7.12). Its files were
+                // ended when it was (`PassFiles::done`), so nothing in the
+                // ring is anybody's any more.
                 if let Some(e) = self.recorder.engine.as_ref() {
                     e.set_stems(false);
-                }
-                self.drain_stem_tap();
-                // **And the ring let go, after that last drain.** This pass
-                // ran on the LIVE engine, which outlives it: the ring held
-                // four seconds of every stem the pass wrote until the next
-                // export replaced it, while the desk sat idle (design 7.12).
-                if let Some(e) = self.recorder.engine.as_ref() {
                     e.release_stems();
                 }
                 let Some(b) = self.recorder.bounce.take() else {
@@ -12404,16 +12743,37 @@ impl DesktopApp {
                 };
                 // Into place only for a pass that ran whole; a failed one
                 // takes back what it wrote and leaves the folder as it was.
-                let landed = match b.stem_dir.as_deref() {
-                    Some(dir) => {
-                        let landed = land_stems(b.stem_writers, dir, problem.is_none());
-                        if problem.is_none() {
-                            tidy_stems_folder(dir, &landed, tangent_record::wav::Wallclock::now_utc());
-                        }
-                        landed
+                // The master first: a pass whose master did not close did not
+                // run whole.
+                let said = b.files.said();
+                let (master, stems) = b.files.into_files();
+                let master = master.map(|(path, w)| {
+                    if let Err(e) = w.finish() {
+                        problem.get_or_insert(e.to_string());
                     }
+                    path
+                });
+                let landed = match b.stem_dir.as_deref() {
+                    Some(dir) => match land_stems(stems, dir, problem.is_none()) {
+                        Ok(landed) => {
+                            if problem.is_none() {
+                                tidy_stems_folder(dir, &landed, tangent_record::wav::Wallclock::now_utc());
+                            }
+                            landed
+                        }
+                        Err(e) => {
+                            problem.get_or_insert(e);
+                            Vec::new()
+                        }
+                    },
                     None => Vec::new(),
                 };
+                let master = master.filter(|path| {
+                    if problem.is_some() {
+                        let _ = std::fs::remove_file(path);
+                    }
+                    problem.is_none()
+                });
                 // **The same format pass the offline export runs**, and the
                 // same reason for holding it a frame: a copy per stem and an
                 // mp3 encode per file, all of it on this thread. The writers
@@ -12426,7 +12786,7 @@ impl DesktopApp {
                     Chore::FinishBounce {
                         folder,
                         problem,
-                        landed,
+                        landed: Landed { master, stems: landed, said },
                         delivery: b.delivery,
                     },
                 );
@@ -12434,7 +12794,7 @@ impl DesktopApp {
         }
     }
 
-    /// The pass is done: the take's WAV is staged as `export/track.wav`
+    /// The pass is done: its master is staged as `export/track.wav`
     /// (counted up past what exists), then delivered where and in the shapes
     /// the Export dialog asked (`spec`, the pass's own delivery), and the
     /// delivery's receipt says where.
@@ -12442,9 +12802,10 @@ impl DesktopApp {
         &mut self,
         folder: &str,
         problem: Option<String>,
-        landed: &[std::path::PathBuf],
+        landed: &Landed,
         mut spec: tangent_ui::ports::ProjectExportSpec,
     ) {
+        let Landed { master, stems: landed, said } = landed;
         // The reveal-when-done watcher must not open a Finder window for a
         // bounce — the export note says where the real file went.
         self.recorder.seen_take = Some(folder.to_owned());
@@ -12453,7 +12814,6 @@ impl DesktopApp {
             self.app.notify(Kind::Error, format!("export failed: {p}"));
             return;
         }
-        let take_dir = self.app.record_root().join(folder);
         let Some(export_dir) = self
             .app
             .project_doc()
@@ -12467,17 +12827,6 @@ impl DesktopApp {
         // The one door, so a scratch made real by an export keeps its kit.
         self.app.materialize_project_dir();
         let _ = std::fs::create_dir_all(&export_dir);
-        let wav = std::fs::read_dir(&take_dir).ok().and_then(|rd| {
-            rd.flatten()
-                .map(|e| e.path())
-                .find(|p| p.extension().is_some_and(|e| e == "wav"))
-        });
-        let Some(wav) = wav else {
-            self.app.notify_lower(EXPORT_RUNNING);
-            self.app
-                .notify(Kind::Error, "export: the take produced no audio file");
-            return;
-        };
         let mut n = 1usize;
         let name = loop {
             let cand = if n == 1 {
@@ -12498,13 +12847,16 @@ impl DesktopApp {
         // "exported  export/track.wav", an internal path nobody asked for,
         // before the delivery had written a byte of the file they did ask
         // for; a receipt is a promise that the thing is on disk.
-        if let Err(e) = std::fs::copy(&wav, export_dir.join(&name)) {
-            self.app.notify(Kind::Error, format!("export failed: {e}"));
+        // **The first thing that did not get where it was asked for**: with one
+        // the pass ends on it and never on "Exported".
+        let mut missing: Option<String> = None;
+        if let Some(Err(e)) = master.as_ref().map(|wav| std::fs::rename(wav, export_dir.join(&name))) {
+            missing = Some(e.to_string());
             // The dialog's master is a COPY of the file that just failed to
-            // appear, so there is no master to deliver. Its stems are written
-            // straight from the take and are still worth delivering, so only
-            // the master is dropped, and the standing message stays up until
-            // the delivery reports on what is left.
+            // appear, so there is no master to deliver. The stems are files of
+            // their own and are still worth delivering, so only the master is
+            // dropped, and the standing message stays up until the delivery
+            // reports on what is left.
             spec.master = false;
         }
         // Deliver into the chosen folder in the chosen shapes. The engine's
@@ -12523,34 +12875,40 @@ impl DesktopApp {
         let stem_name = sanitize_file_stem(&spec.name);
         let mut paths = Vec::new();
         if spec.master {
-            let dst = out_dir.join(format!("{stem_name}.wav"));
-            if std::fs::copy(export_dir.join(&name), &dst).is_ok() {
-                paths.push(dst);
+            match deliver_file(&export_dir.join(&name), out_dir.join(format!("{stem_name}.wav"))) {
+                Ok(dst) => paths.push(dst),
+                Err(e) => missing = missing.or(Some(e)),
             }
         }
         if spec.stems {
             // **The stems this pass landed, and only those**: the folder
             // also holds what earlier exports wrote for lanes since
             // renamed, and anybody's own files. See `deliver_stems`.
-            paths.extend(deliver_stems(landed, &out_dir.join(spec.stems_folder())));
+            match deliver_stems(landed, &out_dir.join(spec.stems_folder())) {
+                Ok(stems) => paths.extend(stems),
+                Err(e) => missing = missing.or(Some(e)),
+            }
         }
         self.app.set_export_progress(None);
-        match deliver_formats_inner(&paths, &spec, true) {
-            Ok(()) => {
+        match (deliver_formats(&paths, &spec), missing) {
+            (Ok(()), Some(e)) => {
+                self.app.notify_lower(EXPORT_RUNNING);
+                self.app.notify(Kind::Error, format!("export failed: {e}"));
+            }
+            (Ok(()), None) => {
                 if spec.stems {
                     let folder = out_dir.join(spec.stems_folder());
                     tidy_stems_folder(&folder, &delivered_files(&paths, &spec), tangent_record::wav::Wallclock::now_utc());
                 }
                 self.app.notify_lower(EXPORT_RUNNING);
-                self.app
-                    .notify(Kind::Success, format!("Exported  {}", out_dir.display()));
+                self.receipt(format!("Exported  {}", out_dir.display()), said.as_deref());
                 // A long export is a thing people walk away from; the
                 // first thing they want on returning is the file.
                 if spec.open_when_done {
                     reveal(&out_dir);
                 }
             }
-            Err(e) => {
+            (Err(e), _) => {
                 self.app.notify_lower(EXPORT_RUNNING);
                 self.app.notify(Kind::Error, format!("export: {e}"));
             }
@@ -12708,7 +13066,11 @@ impl DesktopApp {
             .collect();
         // The Melody edits as the desk hears them, at the desk's rate
         // whatever rate the file is: see `MelodyHost::songbook`.
-        let book = self.melody_book(None);
+        let thaw = match freeze {
+            Some(_) => crate::thaw::Thaw::default(),
+            None => crate::thaw::Thaw::at_full_speed(&self.app, spec.span),
+        };
+        let book = self.melody_book(thaw.songbook(&self.app).as_deref());
         let mut furnish = crate::engine_bridge::Furnish {
             live: self.recorder.engine.as_ref().map(|e| (e, &self.bridge)),
             dx7,
@@ -12722,7 +13084,7 @@ impl DesktopApp {
             build,
             &mut furnish,
         );
-        let crate::engine_bridge::Furnish { refused, unread, .. } = furnish;
+        let crate::engine_bridge::Furnish { refused, unread, thaw, .. } = furnish;
         let crate::engine_bridge::Built { engine: e, bridge: mirror } = match made {
             Ok(built) => built,
             Err(err) => {
@@ -12751,23 +13113,23 @@ impl DesktopApp {
             };
             self.app.notify(Kind::Error, note);
         }
-        for why in unread {
-            self.app.notify(Kind::Error, format!("export: {why}"));
+        if let Some(first) = unread.first() {
+            let more = match unread.len() {
+                1 => String::new(),
+                n => format!(", and {} more", n - 1),
+            };
+            self.app.notify(Kind::Error, format!("export: {first}{more}"));
         }
-        let ratio = f64::from(self.app.varispeed_ratio()).clamp(0.5, 2.0);
-        let (first_frame, until) = export_frames(spec.span, self.app.arr_span_s(), rate, ratio);
-        e.set_transport(1, first_frame);
+        let word = pass_word(&self.app, &spec, &thaw, &refused, &unread);
+        // A freeze is rendered at the song's own speed: its clip is varied with
+        // the song it plays in.
+        let ratio = if freeze.is_some() { 1.0 } else { f64::from(self.app.varispeed_ratio()).clamp(0.5, 2.0) };
+        let plan = crate::tail_desk::PassPlan::read(&self.app, &e, &mirror, spec.span, ratio);
+        plan.arm(&e);
+        e.set_transport(1, plan.first);
         e.set_rolling(true);
         // ── the files ──
-        let wav_spec = tangent_record::wav::WavSpec {
-            sample_rate: rate,
-            channels: if spec.mono { 1 } else { 2 },
-            format: match spec.depth {
-                tangent_ui::ports::ExportDepth::Pcm16 => tangent_record::wav::SampleFormat::Int16,
-                tangent_ui::ports::ExportDepth::Pcm24 => tangent_record::wav::SampleFormat::Int24,
-                tangent_ui::ports::ExportDepth::Float32 => tangent_record::wav::SampleFormat::Float32,
-            },
-        };
+        let wav_spec = export_wav_spec(&spec, rate);
         let bext = tangent_record::wav::Bext::new(tangent_record::wav::Wallclock::now_utc(), wav_spec);
         let stem_name = sanitize_file_stem(&spec.name);
         // **Written aside, and moved in only by a pass whose every file
@@ -12813,7 +13175,7 @@ impl DesktopApp {
                     return;
                 }
             }
-            freeze_job = Some(FreezeJob { id, lane, rel_path: format!("media/{name}"), skip: None });
+            freeze_job = Some(FreezeJob { id, lane, rel_path: format!("media/{name}") });
         } else if spec.stems {
             let dir = stage.join(spec.stems_folder());
             if let Err(e) = std::fs::create_dir_all(&dir) {
@@ -12828,30 +13190,24 @@ impl DesktopApp {
                     continue;
                 };
                 let path = dir.join(&file);
-                if let Ok(w) = tangent_record::wav::WavWriter::create(&path, wav_spec, &bext) {
-                    stems.push(StemWriter { lane, path, writer: w, loud: false });
-                    // The row says what the FILE is called, so two tracks of
-                    // one name read "Bass" and "Bass 2" here as on disk.
-                    stem_rows.push(tangent_ui::ports::ExportRow {
-                        name: export_row_name(&file),
-                        peaks: vec![(0.0, 0.0); tangent_ui::ports::EXPORT_PEAKS],
-                    });
+                match tangent_record::wav::WavWriter::create(&path, wav_spec, &bext) {
+                    Ok(w) => stems.push(StemWriter { lane, path, writer: w, loud: false }),
+                    // A stem that cannot be written fails the export: it was
+                    // left out without a word.
+                    Err(err) => {
+                        let _ = std::fs::remove_dir_all(&stage);
+                        self.app.notify(Kind::Error, format!("export: {file}: {err}"));
+                        refuse!();
+                    }
                 }
+                // The row says what the FILE is called, so two tracks of
+                // one name read "Bass" and "Bass 2" here as on disk.
+                stem_rows.push(export_row_name(&file));
             }
         }
-        // **Divided by the varispeed ratio, because `span` is PROGRAM time
-        // and this is a count of DEVICE frames.**
-        //
-        // At 115% the piece is over in 87% of its written length, and an
-        // export that still ran for the full span would end in thirteen
-        // percent silence. Slower is the worse half: at 85% the piece needs
-        // eighteen percent longer than it is written, and an export bounded
-        // by the written length would simply stop before the end of the
-        // music. Both are silent failures in a file somebody sends
-        // somewhere.
-        // (`until` is `export_frames`' count, above.)
         // The render is a condition too, and this one really does run for
         // minutes. Lowered wherever the pass ends — see `write_export`.
+        self.app.notify_lower(PASS_WORD);
         self.app.notify_raise(
             EXPORT_RUNNING,
             Kind::Info,
@@ -12860,18 +13216,15 @@ impl DesktopApp {
                 None => format!("Rendering at full speed… ({} stem writers)", stems.len()),
             },
         );
+        let watch = plan.watch(crate::pass::PassFiles::count(master.is_some(), stems.len()));
+        let files = crate::pass::PassFiles::new(master, stems, spec.mono, watch).with_word(word);
+        let files = if freeze_job.is_some() { files.without_lead() } else { files };
         self.recorder.offline_bounce = Some(OfflineBounce {
             e,
             spec,
-            until,
-            done: 0,
+            files,
             writing: false,
-            block: vec![0.0; 1024 * 2],
-            master,
-            stems,
-            stem_scratch: Vec::new(),
             out_dir,
-            peaks: vec![(0.0, 0.0); tangent_ui::ports::EXPORT_PEAKS],
             stem_rows,
             freeze: freeze_job,
         });
@@ -12883,20 +13236,23 @@ impl DesktopApp {
         let Some(b) = self.recorder.offline_bounce.take() else {
             return;
         };
-        let OfflineBounce { stems, freeze, spec, .. } = b;
+        let OfflineBounce { files, freeze, spec, .. } = b;
         self.app.notify_lower(EXPORT_RUNNING);
         self.app.set_export_progress(None);
         let Some(job) = freeze else {
             return;
         };
         let mut frames = None;
-        for s in stems {
+        let failed = files.failed().map(str::to_owned);
+        let said = files.said();
+        for s in files.into_files().1 {
             if s.lane != job.lane {
                 let _ = s.writer.finish();
                 continue;
             }
+            // The clip is as long as its file, tail and all.
             let n = s.writer.frames();
-            match s.writer.finish() {
+            match s.writer.finish().map_err(|e| e.to_string()).and(failed.clone().map_or(Ok(()), Err)) {
                 Ok(()) => frames = Some(n),
                 Err(e) => {
                     let _ = std::fs::remove_file(&s.path);
@@ -12910,14 +13266,21 @@ impl DesktopApp {
         if let Some(n) = frames {
             let len_s = n as f64 / f64::from(spec.rate.max(1));
             match self.app.row_of(job.id) {
-                Some(row) => self.app.note_frozen(row, job.rel_path, len_s),
+                Some(row) => {
+                    self.app.note_frozen(row, job.rel_path, len_s);
+                    if said.is_some() {
+                        let name = self.app.channel_display_name(row);
+                        self.receipt(format!("Froze {name}"), said.as_deref());
+                    }
+                }
                 None => self.app.notify(Kind::Error, "freeze: the track was removed while it rendered"),
             }
         }
     }
 
     /// Drive the full-speed export: as many blocks as ~80 ms allows, every
-    /// UI frame, until the span (plus a two-second tail) has rendered.
+    /// UI frame, until the span has rendered and everything it set ringing is
+    /// digital silence (`crate::tail`).
     fn tick_offline_bounce(&mut self, ctx: &egui::Context) {
         let Some(mut b) = self.recorder.offline_bounce.take() else {
             return;
@@ -12930,90 +13293,14 @@ impl DesktopApp {
             return;
         }
         let budget = std::time::Instant::now();
-        let mut fold = Vec::new();
-        while b.done < b.until {
-            let n = 1024usize.min((b.until - b.done) as usize);
-            let out = &mut b.block[..n * 2];
-            out.fill(0.0);
-            b.e.render_offline(out);
-            // The stem tap's frame, as wide as the mirror's spine (two floats
-            // a slot) and not the desk, bound when the tap was armed and read
-            // once a block has published it: `Engine::stem_frame_width`.
-            let wide = b.e.stem_frame_width().max(2);
-            if let Some(job) = b.freeze.as_mut() {
-                if job.skip.is_none() {
-                    job.skip = Some(u64::from(b.e.offline_stem_lead(job.lane)));
-                }
-            }
-            if let Some((_, w)) = b.master.as_mut() {
-                if b.spec.mono {
-                    fold.clear();
-                    for f in 0..n {
-                        fold.push((out[f * 2] + out[f * 2 + 1]) * 0.5);
-                    }
-                    let _ = w.write_interleaved(&fold);
-                } else {
-                    let _ = w.write_interleaved(out);
-                }
-            }
-            if !b.stems.is_empty() {
-                b.stem_scratch.clear();
-                b.e.drain_stems(&mut b.stem_scratch);
-                let frames = b.stem_scratch.len() / wide;
-                for (k, s) in b.stems.iter_mut().enumerate() {
-                    // The lane's own column of the tap, which was armed for
-                    // the stems this pass writes and no others.
-                    let Some(col) = b.e.stem_column(crate::desk_plan::Slot(s.lane as u32)) else {
-                        continue;
-                    };
-                    fold.clear();
-                    for f in 0..frames {
-                        let l = b.stem_scratch[f * wide + col * 2];
-                        let r = b.stem_scratch[f * wide + col * 2 + 1];
-                        if b.spec.mono {
-                            fold.push((l + r) * 0.5);
-                        } else {
-                            fold.push(l);
-                            fold.push(r);
-                        }
-                    }
-                    s.loud |= any_sound(&fold);
-                    // This stem's own wave, bucketed exactly as the master's
-                    // below, so every row's playhead stands on the same x.
-                    if let Some(row) = b.stem_rows.get_mut(k) {
-                        fold_peaks(&mut row.peaks, b.done, b.until, &fold, if b.spec.mono { 1 } else { 2 });
-                    }
-                    // A freeze drops its latency lead off the front, once.
-                    let mut drop = 0usize;
-                    if let Some(job) = b.freeze.as_mut() {
-                        if job.lane == s.lane {
-                            let left = job.skip.unwrap_or(0);
-                            drop = usize::try_from(left).unwrap_or(usize::MAX).min(frames);
-                            job.skip = Some(left - drop as u64);
-                        }
-                    }
-                    let per = if b.spec.mono { 1 } else { 2 };
-                    let _ = s.writer.write_interleaved(&fold[drop * per..]);
-                }
-            }
-            // The wave, bucketed by where this block sits in the whole
-            // render. Min and max rather than a mean: a peak that only
-            // exists for two samples is exactly what somebody watching an
-            // export is looking for.
-            fold_peaks(&mut b.peaks, b.done, b.until, out, 2);
-            b.done += n as u64;
+        while b.files.pull(&mut b.e) {
             if budget.elapsed() > std::time::Duration::from_millis(80) {
                 break;
             }
         }
-        if b.done < b.until {
-            let fraction = (b.done as f64 / b.until as f64) as f32;
-            self.app
-                .set_export_progress(Some(export_progress_of(
-                    &b,
-                    fraction,
-                    if b.freeze.is_some() { "Freezing" } else { "Rendering" },
-                )));
+        if !b.files.done() {
+            let label = if b.freeze.is_some() { "Freezing" } else { "Rendering" };
+            self.app.set_export_progress(Some(export_progress_of(&b, label)));
             self.recorder.offline_bounce = Some(b);
             return;
         }
@@ -13032,7 +13319,7 @@ impl DesktopApp {
         // the cover as well as into the export window.
         b.writing = true;
         self.app
-            .set_export_progress(Some(export_progress_of(&b, 1.0, "Writing files")));
+            .set_export_progress(Some(tangent_ui::ports::ExportProgress { tail_s: None, ..export_progress_of(&b, "Writing files") }));
         // The second format is the slow one when there is one: a wav is
         // written as it renders, an mp3 is a whole encode after the fact.
         let detail = Some(match b.spec.secondary {
@@ -13062,11 +13349,13 @@ impl DesktopApp {
         // ── done: close the files, land them, then the format pass ──
         let OfflineBounce {
             spec,
-            master,
-            stems,
+            files,
             out_dir,
             ..
         } = b;
+        let failed = files.failed().map(str::to_owned);
+        let said = files.said();
+        let (master, stems) = files.into_files();
         // **Every file closed first, and moved into place only if every one
         // did** (`land_export`): a failed pass takes back what it wrote and
         // leaves the folder as it was. A used lane that never sounded is not
@@ -13074,6 +13363,10 @@ impl DesktopApp {
         // the folder's contents and the message agree.
         let mut files: Vec<_> = master.into_iter().map(|(path, w)| (path, true, w.finish())).collect();
         files.extend(stems.into_iter().map(|s| (s.path, s.loud, s.writer.finish())));
+        // A pass with a hole in it did not close either.
+        if let (Some(why), Some(first)) = (failed, files.first_mut()) {
+            first.2 = Err(std::io::Error::other(why));
+        }
         let (paths, silent) = match land_export(&export_stage(&out_dir), &out_dir, files) {
             Ok(landed) => landed,
             Err(p) => {
@@ -13101,8 +13394,7 @@ impl DesktopApp {
             1 => "  (one silent lane skipped)".to_owned(),
             n => format!("  ({n} silent lanes skipped)"),
         };
-        self.app
-            .notify(Kind::Success, format!("Exported  {}{skipped}", out_dir.display()));
+        self.receipt(format!("Exported  {}{skipped}", out_dir.display()), said.as_deref());
         self.app.set_export_progress(None);
         if spec.open_when_done {
             reveal(&out_dir);
@@ -13545,7 +13837,7 @@ impl DesktopApp {
                     // The realtime pass: the live engine, the live rate. The
                     // spec's shaping (name, dir, formats, mono) is applied
                     // when the pass lands — see `finish_bounce`.
-                    self.start_bounce(spec);
+                    self.start_bounce(ctx, spec);
                 } else {
                     self.start_offline_bounce(spec);
                 }
@@ -14563,6 +14855,18 @@ impl DesktopApp {
         let mut clips = false;
         let mut notes: Vec<String> = Vec::new();
         for done in landed {
+            if let Warm::Pad(path) = &done.item {
+                // Written again while it was read: this is the sample before.
+                if self.pads_rewritten.stale(path) {
+                    self.pads_owed = true;
+                    continue;
+                }
+                // Of a kit a run of steps has left, its file gone with it.
+                // Nobody is waiting for it, so it is no refusal.
+                if done.result.is_err() && !self.app.kits_name(path) {
+                    continue;
+                }
+            }
             match (done.item, done.result) {
                 (Warm::Stretch(key), Ok(made)) => {
                     // Kept whether or not the clip still wants this ratio:
@@ -14769,6 +15073,10 @@ impl DesktopApp {
         let mut stretched_ids: Vec<u64> = Vec::new();
         let mut notes: Vec<String> = Vec::new();
         let mut sung = self.melody.open(&self.app, ctx, std::time::Instant::now());
+        // **The frozen lanes that play their file now**: all of them, but for
+        // the ones a realtime pass is playing live (`Bridge::set_thaw`).
+        let files = self.bridge.frozen_lanes(&self.app);
+        let on_file = |lane: usize| files.iter().any(|z| z.lane == lane);
         for clip in &self.app.arrangement().clips {
             // A MIDI item is a schedule of its own: notes in frames from
             // the clip's drawn left edge — the trim (`offset_s`) already
@@ -14782,7 +15090,7 @@ impl DesktopApp {
                 let notes = midi_clip_notes(clip, f64::from(rate));
                 // A frozen lane's clips stay on the page and off the engine:
                 // its file plays instead, placed below the loop.
-                if !notes.is_empty() && self.app.lane_frozen(clip.lane).is_none() {
+                if !notes.is_empty() && !on_file(clip.lane) {
                     midi_placed.push(crate::instrument::PlacedMidi {
                         strip: clip.lane,
                         start: frames(clip.start_s),
@@ -15002,7 +15310,7 @@ impl DesktopApp {
             }
             let len_s = clip.play_len_s(file_s);
             span = span.max(clip.start_s + len_s);
-            if stand_in.is_none() && self.app.lane_frozen(clip.lane).is_none() {
+            if stand_in.is_none() && !on_file(clip.lane) {
                 placed.extend(audio_clip_passes(
                     clip,
                     &decoded.clip,
@@ -15049,7 +15357,10 @@ impl DesktopApp {
                 // The one spelling an export's engine plays it by too.
                 let whole = frozen_lane_clip(&z);
                 span = span.max(decoded.clip.seconds());
-                placed.extend(audio_clip_passes(&whole, &decoded.clip, f64::from(rate), 1.0));
+                // A track a pass plays live keeps its file warm for after it.
+                if on_file(z.lane) {
+                    placed.extend(audio_clip_passes(&whole, &decoded.clip, f64::from(rate), 1.0));
+                }
             }
         }
         let heard = self.melody.close(sung, doc_path.is_some().then_some(&live_files), &mut live_stretches);
@@ -15145,6 +15456,7 @@ impl DesktopApp {
             e.set_clips_slotted(placed);
             e.set_midi_slotted(midi_placed);
         }
+        self.bridge.clips_laid();
         let mut info = info.unwrap_or_default();
         info.seconds = span;
         info.error = error;
@@ -15437,7 +15749,7 @@ impl DesktopApp {
     /// `doc` is the document the session's media is read from, for a file
     /// stored relative to the project - see [`sampler_file`].
     #[cfg(feature = "recorder")]
-    fn sampler_bays_of(
+    pub(crate) fn sampler_bays_of(
         e: &crate::instrument::Engine,
         doc: Option<&std::path::Path>,
     ) -> Vec<(usize, Option<std::path::PathBuf>, u8)> {
@@ -16331,7 +16643,7 @@ impl DesktopApp {
             // not outrank it. See `incoming_state`.
             self.forget_displaced(to_bay, &bundle);
         }
-        self.app.set_plugin(to_bay, Some(&bundle));
+        self.app.land_plugin(to_bay, &bundle);
         self.follow_insert_window(from, to_bay);
     }
 
@@ -16437,7 +16749,7 @@ impl DesktopApp {
         if let Some(at) = self.bridge.engine_bay(to) {
             self.recorder.inserts_loaded.insert(at, RELOAD.to_owned());
         }
-        self.app.set_plugin(to, Some(&bundle));
+        self.app.land_plugin(to, &bundle);
         self.follow_insert_window(from, to);
     }
 
@@ -16719,6 +17031,7 @@ impl DesktopApp {
         self.recorder.session.close_input();
         self.start_engine(ctx);
         self.reconcile_audio(true);
+        self.app.audio_path_opened();
     }
 
     /// Bring the ReaStream sender in line with the engine and the setting.
@@ -17155,6 +17468,10 @@ impl DesktopApp {
             return;
         }
         let _opening = crate::blockwatch::doing(crate::blockwatch::Doing::OpeningTheEngine);
+        // **A stand-in is said once and not at every rebuild, except to
+        // somebody who has just pressed SYSTEM to be rid of it**: the same
+        // answer without a word reads as a press that does nothing.
+        let by_hand = std::mem::take(&mut self.recorder.open_by_hand);
         // The CHOICE, and nothing when there is none — so a device left to
         // itself opens at its own rate and Tangent follows it. The input is
         // then given the rate this actually got, which is what keeps the two
@@ -17213,7 +17530,7 @@ impl DesktopApp {
         // error, so it says so for itself.
         if set_aside {
             if let Ok(e) = &started {
-                let already_standing_in = self.recorder.fallback.is_some();
+                let already_standing_in = self.recorder.fallback.is_some() && !by_hand;
                 self.recorder.fallback = chosen.clone();
                 if !already_standing_in {
                     self.app.notify(
@@ -17261,7 +17578,7 @@ impl DesktopApp {
                 // — but a rebuild storm must not put the same red toast up
                 // thirteen times. A stand-in that ends restores the marker to
                 // `None`, so the next genuine fallback speaks again.
-                let already_standing_in = self.recorder.fallback.is_some();
+                let already_standing_in = self.recorder.fallback.is_some() && !by_hand;
                 log::warn!(
                     "no audio output through ASIO: {e} - opening the platform default for \
                      this session instead; the setting stays ASIO and the interface is \
@@ -17317,7 +17634,7 @@ impl DesktopApp {
                     "the chosen audio output {name:?} would not open ({e}) - opening the \
                      system's own output in its place; the setting still names it"
                 );
-                let already_standing_in = self.recorder.output_stand_in.as_deref() == Some(name);
+                let already_standing_in = self.recorder.output_stand_in.as_deref() == Some(name) && !by_hand;
                 started = crate::instrument::Engine::start_sized(
                     None,
                     self.recorder.session.timebase(),
@@ -17354,11 +17671,15 @@ impl DesktopApp {
                 // person the ASIO they chose is what is playing again.
                 if tangent_record::audio::system().is_some() {
                     if let Some(was) = self.recorder.fallback.take() {
-                        log::info!("audio: back on {was} - {}", e.output().device);
-                        self.app.notify(
-                            Kind::Success,
-                            format!("Back on {was} - {}", e.output().device),
-                        );
+                        // Unless the setting has moved on from it: the
+                        // stand-in chosen for good is no way back.
+                        if chosen.as_deref() == Some(was.as_str()) {
+                            log::info!("audio: back on {was} - {}", e.output().device);
+                            self.app.notify(
+                                Kind::Success,
+                                format!("Back on {was} - {}", e.output().device),
+                            );
+                        }
                     }
                 }
                 // **And the chosen OUTPUT back**, the same way - unless the
@@ -17671,11 +17992,15 @@ impl DesktopApp {
         // ring over needs `&mut`. Here rather than on an edge because this runs
         // every frame the band is open: whenever both halves exist, they are
         // joined, and neither one has to know which was built first.
-        if let Some(tap) = self.recorder.pending_monitor.take() {
-            match self.recorder.engine.as_mut() {
-                Some(e) => e.set_monitor(Some(tap)),
-                // No engine yet — put it back and try next frame.
-                None => self.recorder.pending_monitor = Some(tap),
+        //
+        // **And not before the input says how much it brings at a time**
+        // (`record::input_block`), which under ASIO only its first callback
+        // can. No engine, or no callback, yet: it stays here for next frame.
+        if let (Some(e), Some(block)) = (self.recorder.engine.as_mut(), self.recorder.session.input_block()) {
+            if let Some(mut tap) = self.recorder.pending_monitor.take() {
+                log::info!("monitoring: the input brings {block} frames at a time");
+                tap.3 = block;
+                e.set_monitor(Some(tap));
             }
         }
         // The SESSION's copy first, and outside the engine gate. It is what the
@@ -17724,6 +18049,10 @@ impl DesktopApp {
                         .as_ref()
                         .and_then(|b| crate::engine_bridge::export_left_out(&self.app, &b.delivery)),
                 );
+                // **And the frozen tracks it plays live are live for exactly as
+                // long**, whatever ends it. See `thaw::standing`.
+                let pass = self.recorder.bounce.as_ref().filter(|b| !b.finishing).map(|b| &b.thaw);
+                self.bridge.set_thaw(crate::thaw::standing(pass, Some(&*e)));
                 synced = self.bridge.sync_with(&self.app, e, &mut |e, id, lane| {
                     Self::forget_lane(ledger, &shelf, e, id, lane)
                 });
@@ -17732,7 +18061,7 @@ impl DesktopApp {
                 // then finds every bay as it was and reloads nothing.
                 Self::reclaim_lanes(&mut self.recorder.inserts_loaded, &synced);
             }
-            None => {}
+            None => self.bridge.set_thaw(crate::thaw::standing(None, None)),
         }
         // **A lane that came or went is owed everything sent by `(slot,
         // gen)`**: the clips, the MIDI, the curves and the kits are pushed
@@ -17834,19 +18163,16 @@ impl DesktopApp {
         for (slot, v) in voices {
             e.set_builtin_voice(slot, v);
         }
-        let gains = self.app.gains();
-        e.set_metronome_gain(gains.metronome);
+        e.set_metronome_gain(self.app.gains().metronome);
         e.set_drums(self.app.drums_gain(), self.app.drums_pan());
         // A fresh engine forgets the pads with everything else: the bridge
         // says when it adopted one.
         if synced.primed {
             self.pushed_pads.clear();
         }
-        e.set_master_gain(gains.master);
-        // **The channel that had no fader before there was a mixer**, and the
-        // routing that decides what reaches the effects bus. Pushed whole
-        // every frame, like the gains above and for the same reason.
-        e.set_fx_return(gains.fx_return);
+        // The settings are the one live value, so a knob dragged, a project
+        // loaded and a settings file edited by hand all arrive by this road.
+        crate::engine_bridge::push_band(&self.app, e);
         // The drumpad's knobs, on the same on-change bargain as the tables:
         // atomic stores of numbers that only move when a hand is on them,
         // compared here so a hand that is not on them costs a compare.
@@ -17902,30 +18228,14 @@ impl DesktopApp {
         // See `Transport::push`, called after the tick.
         let track_gain = self.app.track_playback();
         e.set_track_gain(track_gain);
-        // Pushed every frame with the gains, and for the same reason: the
-        // settings are the one live value, so a knob dragged, a project loaded
-        // and a settings file hand-edited all arrive by the same path.
-        let [reverb, delay, chorus, phaser, hpf, lpf, gain, limiter] = self.app.effect_sends();
-        e.set_effects(crate::effects::Sends {
-            reverb,
-            delay,
-            chorus,
-            phaser,
-            hpf,
-            lpf,
-            gain,
-            limiter,
-        });
-        // The parameters too, and `set_effect_params` is what makes this cheap:
-        // it compares before it takes the lock, so pushing the same eleven
-        // numbers sixty times a second costs one comparison.
-        e.set_effect_params(effect_params_from(self.app.effect_params()));
-        // **And the varispeed, with the same knobs and for the same reason.**
+        // **And the varispeed, with the band's knobs and for the same reason.**
         // In an EXPORT this reaches the offline renderer exactly as it
         // reaches the live one — the owner's words were that it "applies to
         // exports when engaged", and it does so by being one more thing the
         // desk is pushed rather than a special case anywhere.
-        e.set_varispeed(self.app.varispeed_ratio());
+        // A realtime pass holds the one it began at: its END is counted at it.
+        let dial = self.recorder.bounce.as_ref().map_or_else(|| self.app.varispeed_ratio(), |b| b.ratio);
+        e.set_varispeed(dial);
         // The setting, pushed every frame like the dial beside it, and held
         // off whenever the tape must not move (see `motor_quiet`).
         let ss = self.app.start_stop();
@@ -17941,7 +18251,6 @@ impl DesktopApp {
         e.set_live_play(self.recorder.bounce.is_none());
         e.set_metronome_enabled(self.app.metronome_on());
         e.set_metronome_in_take(self.app.metronome_in_take());
-        e.set_tempo(self.app.tempo_bpm());
         // The signature drives both halves of the click: which beat is accented
         // and how long a beat lasts. In 6/8 those are "every sixth" and "half a
         // quarter" — get the second wrong and the count-in is twice as long as
@@ -18246,6 +18555,24 @@ impl DesktopApp {
         self.busy_chunk_done(Busied::Camera);
     }
 
+    /// The input asked for is the one the session now has, or as near as it
+    /// came: said to the picker, and kept as this system's own for the way
+    /// back to it. One place for both, because an input can change without
+    /// its stream being opened again, and the way back then led to the one
+    /// before it.
+    fn settle_audio_input(&mut self) {
+        let opened = crate::devices::selection(&self.recorder.audio).wanted;
+        crate::devices::settle(
+            &self.recorder.audio,
+            opened,
+            self.recorder.session.audio_device_name().map(str::to_owned),
+            self.recorder.session.audio_error().map(str::to_owned),
+        );
+        self.recorder
+            .inputs_by_system
+            .keep(&tangent_record::audio::active_system(), &self.recorder.audio);
+    }
+
     /// Open the audio input the user asked for, if it is not already open.
     fn reconcile_audio(&mut self, force: bool) {
         // **The session's device IS the settings' device, always.** The
@@ -18290,13 +18617,7 @@ impl DesktopApp {
                     // same thing before and after — and is told which columns
                     // each pick reads by the bridge, on the next frame, from
                     // the picks the session now holds (`Bridge::sync_inputs`).
-                    let opened = crate::devices::selection(&self.recorder.audio).wanted;
-                    crate::devices::settle(
-                        &self.recorder.audio,
-                        opened,
-                        self.recorder.session.audio_device_name().map(str::to_owned),
-                        self.recorder.session.audio_error().map(str::to_owned),
-                    );
+                    self.settle_audio_input();
                     return;
                 }
             }
@@ -18402,20 +18723,19 @@ impl DesktopApp {
             // opened the built-in microphone and put its name in the band.
             None => self.recorder.session.close_input(),
         }
-        let opened = crate::devices::selection(&self.recorder.audio).wanted;
-        crate::devices::settle(
-            &self.recorder.audio,
-            opened,
-            self.recorder.session.audio_device_name().map(str::to_owned),
-            self.recorder.session.audio_error().map(str::to_owned),
-        );
+        self.settle_audio_input();
         // **The device's width, measured HERE — on the reconcile edge — and
         // pushed once.** The UI reads the stored number every frame; asking
         // `AudioSetup::input_channels` per frame enumerates every device
         // through CoreAudio (cpal builds an AudioUnit per query) and buried
         // the app under blocked IPC — the owner's "ludicrous" lag.
-        self.app
-            .set_input_width(crate::devices::wanted_device_width(&self.recorder.audio));
+        // **The open stream answers where the chosen device cannot**: one
+        // that is not there has no width, and the menu then offered the
+        // names of the interfaces in place of the inputs of the one playing.
+        self.app.set_input_width(crate::devices::menu_width(
+            crate::devices::wanted_device_width(&self.recorder.audio),
+            self.recorder.session.device_channels(),
+        ));
         // **A multichannel interface arrives fully exposed** — every mono
         // input and the natural pairs, ticked the first time the device is
         // met. Once per device: the chooser can prune, and pruning sticks.
@@ -19109,16 +19429,26 @@ fn preset_shown_name(path: &std::path::Path, name: &str) -> String {
     }
 }
 
-/// **Every preset of `unit`'s in `dir`, in the order its menu has them**: by
-/// the name of the file, and the one a fresh unit opens on over all of them,
-/// whatever it is called by now (`factory::START_LINE`).
+/// **Every preset of `unit`'s in `dir` with the category it is in, in the
+/// order its menu has them**: the one a fresh unit opens on over all of them,
+/// whatever it is called by now (`factory::START_LINE`), then category by
+/// category (`factory::Shelf`), and within one by the name of the file.
 #[cfg(feature = "recorder")]
-fn presets_in(dir: &std::path::Path, unit: &str) -> Vec<(std::path::PathBuf, tangent_ui::preset::Preset)> {
+fn presets_in(
+    dir: &std::path::Path,
+    unit: &str,
+) -> Vec<(std::path::PathBuf, tangent_ui::preset::Preset, String)> {
+    let shelf = crate::factory::Shelf::of(unit);
     let mut all: Vec<_> = preset_files_in(dir)
         .into_iter()
-        .filter_map(|path| preset_file(&path).filter(|p| p.unit == unit).map(|p| (path, p)))
+        .filter_map(|path| {
+            let p = preset_file(&path).filter(|p| p.unit == unit)?;
+            let category = shelf.category(&path, &p);
+            Some((path, p, category))
+        })
         .collect();
-    all.sort_by_key(|(_, p)| p.extra.get(crate::factory::START_LINE) != Some(&true.into()));
+    let start = |p: &tangent_ui::preset::Preset| p.extra.get(crate::factory::START_LINE) == Some(&true.into());
+    all.sort_by_cached_key(|(_, p, category)| (!start(p), shelf.place(category)));
     all
 }
 
@@ -19143,6 +19473,10 @@ fn preset_as_loaded(
         sample: preset_sample(unit, &p.state),
         impulse: preset_impulse(unit, &p.state),
         board,
+        bay: None,
+        path: path.to_string_lossy().into_owned(),
+        missing: String::new(),
+        extra: crate::board::learned_levels(unit, &p.state),
     };
     (loaded, missing.unwrap_or_default())
 }
@@ -19157,9 +19491,16 @@ pub(crate) fn preset_sounds_in(
     unit: &str,
     here: &dyn Fn(&str) -> bool,
 ) -> tangent_ui::ports::PresetSounds {
+    // A step lands one of these with nobody asked to read it, so what a load
+    // would say of the pedals it could not stand goes with it.
+    let whole = |path: &std::path::Path, p: &tangent_ui::preset::Preset| {
+        let (loaded, missing) = preset_as_loaded(unit, path, p, here);
+        let missing = crate::board::missing_line(&loaded.name, &missing).unwrap_or_default();
+        tangent_ui::ports::PresetLoaded { missing, ..loaded }
+    };
     tangent_ui::ports::PresetSounds {
-        start: crate::factory::start(unit).map(|p| preset_as_loaded(unit, std::path::Path::new(""), &p, here).0),
-        saved: presets_in(dir, unit).iter().map(|(path, p)| preset_as_loaded(unit, path, p, here).0).collect(),
+        start: crate::factory::start(unit).map(|p| whole(std::path::Path::new(""), &p)),
+        saved: presets_in(dir, unit).iter().map(|(path, p, _)| whole(path, p)).collect(),
     }
 }
 
@@ -19176,10 +19517,11 @@ pub(crate) fn preset_sounds_in(
 pub(crate) fn preset_rows_in(dir: &std::path::Path, unit: &str) -> Vec<tangent_ui::ports::PresetRow> {
     presets_in(dir, unit)
         .into_iter()
-        .map(|(path, p)| tangent_ui::ports::PresetRow {
+        .map(|(path, p, category)| tangent_ui::ports::PresetRow {
             name: preset_shown_name(&path, &p.name),
             path: path.to_string_lossy().into_owned(),
             about: preset_about(&p),
+            category,
         })
         .collect()
 }
@@ -19232,16 +19574,29 @@ fn preset_file_for(dir: &std::path::Path, unit: &str, name: &str) -> std::path::
 /// the way, and the file is the one [`preset_file_for`] names. Answers the
 /// file written, or what the disk said when it said no, for the save to
 /// put in front of the person who pressed it.
+///
+/// **A preset saved over goes on being what it was in the menu**: the file's
+/// category and its line about itself are the new one's too, unless that says
+/// its own. That it came from the build, and that a fresh unit opens on it,
+/// are not true of it any more and are not carried. A new name has no
+/// category, which puts it with the user's own.
 #[cfg(feature = "recorder")]
-fn write_unit_preset(
+pub(crate) fn write_unit_preset(
     dir: &std::path::Path,
     preset: &tangent_ui::preset::Preset,
 ) -> std::io::Result<std::path::PathBuf> {
     std::fs::create_dir_all(dir)?;
     let path = preset_file_for(dir, &preset.unit, &preset.name);
     let tmp = path.with_extension("tangentpreset.tmp");
+    let mut whole = preset.clone();
+    let had = preset_file(&path).map(|p| p.extra).unwrap_or_default();
+    for line in [tangent_ui::preset::CATEGORY_LINE, "about"] {
+        if let Some(said) = had.get(line).filter(|_| !whole.extra.contains_key(line)) {
+            whole.extra.insert(line.to_owned(), said.clone());
+        }
+    }
     // A refused write or rename takes its `.tmp` with it: no crash left it.
-    let written = std::fs::write(&tmp, preset.to_json()).and_then(|()| std::fs::rename(&tmp, &path));
+    let written = std::fs::write(&tmp, whole.to_json()).and_then(|()| std::fs::rename(&tmp, &path));
     if let Err(e) = written {
         let _ = std::fs::remove_file(&tmp);
         return Err(e);
@@ -19793,51 +20148,20 @@ fn deliver_formats(
     paths: &[std::path::PathBuf],
     spec: &tangent_ui::ports::ProjectExportSpec,
 ) -> Result<(), String> {
-    deliver_formats_inner(paths, spec, false)
-}
-
-/// As [`deliver_formats`]; `rewrite_depth` re-encodes the WAVs at the
-/// spec's word size — the REALTIME pass records float and delivers copies,
-/// where the offline writers already wrote the asked depth directly.
-#[cfg(feature = "recorder")]
-fn deliver_formats_inner(
-    paths: &[std::path::PathBuf],
-    spec: &tangent_ui::ports::ProjectExportSpec,
-    rewrite_depth: bool,
-) -> Result<(), String> {
     use tangent_ui::ports::ExportFormat;
     let want_wav = spec.primary == ExportFormat::Wav || spec.secondary == Some(ExportFormat::Wav);
     let want_mp3 = spec.primary == ExportFormat::Mp3 || spec.secondary == Some(ExportFormat::Mp3);
     for path in paths {
-        if rewrite_depth && want_wav && spec.depth != tangent_ui::ports::ExportDepth::Float32 {
-            let decoded = tangent_record::decode::decode(path, spec.rate)
-                .map_err(|e| format!("{}: {e}", path.display()))?;
-            let wav_spec = tangent_record::wav::WavSpec {
-                sample_rate: spec.rate,
-                channels: 2,
-                format: match spec.depth {
-                    tangent_ui::ports::ExportDepth::Pcm16 => tangent_record::wav::SampleFormat::Int16,
-                    _ => tangent_record::wav::SampleFormat::Int24,
-                },
-            };
-            let bext =
-                tangent_record::wav::Bext::new(tangent_record::wav::Wallclock::now_utc(), wav_spec);
-            let tmp = path.with_extension("depth.tmp.wav");
-            let mut w = tangent_record::wav::WavWriter::create(&tmp, wav_spec, &bext)
-                .map_err(|e| format!("{}: {e}", tmp.display()))?;
-            let _ = w.write_interleaved(&decoded.samples);
-            w.finish().map_err(|e| e.to_string())?;
-            std::fs::rename(&tmp, path).map_err(|e| e.to_string())?;
-        }
         if want_mp3 {
             let decoded = tangent_record::decode::decode(path, spec.rate)
                 .map_err(|e| format!("{}: {e}", path.display()))?;
-            encode_mp3(
-                &decoded.samples,
-                spec.rate,
-                spec.mono,
-                &path.with_extension("mp3"),
-            )?;
+            // Beside its place and then into it, as `deliver_file` does.
+            let (aside, mp3) = (path.with_extension("part.mp3"), path.with_extension("mp3"));
+            encode_mp3(&decoded.samples, spec.rate, spec.mono, &aside)
+                .and_then(|()| std::fs::rename(&aside, &mp3).map_err(|e| format!("mp3: {e}")))
+                .inspect_err(|_| {
+                    let _ = std::fs::remove_file(&aside);
+                })?;
         }
         if !want_wav {
             let _ = std::fs::remove_file(path);
@@ -19851,7 +20175,7 @@ fn deliver_formats_inner(
 #[cfg(feature = "recorder")]
 #[cfg(feature = "mp3")]
 fn encode_mp3(stereo: &[f32], rate: u32, mono: bool, path: &std::path::Path) -> Result<(), String> {
-    use mp3lame_encoder::{Bitrate, Builder, DualPcm, FlushNoGap, MonoPcm, Quality};
+    use mp3lame_encoder::{Bitrate, Builder, DualPcm, FlushGap, MonoPcm, Quality};
     let mut b = Builder::new().ok_or("mp3: the encoder would not initialise")?;
     b.set_num_channels(if mono { 1 } else { 2 })
         .map_err(|e| format!("mp3: {e}"))?;
@@ -19881,7 +20205,11 @@ fn encode_mp3(stereo: &[f32], rate: u32, mono: bool, path: &std::path::Path) -> 
         )
         .map_err(|e| format!("mp3: {e}"))?;
     }
-    enc.flush_to_vec::<FlushNoGap>(&mut out)
+    // **The samples the encoder still holds as well**, padded to a whole
+    // frame: up to a twentieth of a second. The other flush gives back what is
+    // encoded and drops them, the last thing in a song that ends on its last
+    // sound.
+    enc.flush_to_vec::<FlushGap>(&mut out)
         .map_err(|e| format!("mp3: {e}"))?;
     std::fs::write(path, &out).map_err(|e| format!("mp3: {e}"))?;
     Ok(())
@@ -20021,7 +20349,8 @@ fn sampler_file(stored: &str, doc: Option<&std::path::Path>) -> std::path::PathB
 /// Called after the bays are seated, on this thread: the decode is here, and
 /// the hand-off crosses the engine's own ring, so the audio thread neither
 /// decodes nor frees a file. A file that will not decode leaves its lane
-/// silent, as the live reload does. `doc` is what the desk's own reader
+/// silent, as the live reload does, and is answered as its slot and a sentence
+/// each, for the export to say. `doc` is what the desk's own reader
 /// resolves a file stored relative to the project against (`kit_doc`), so
 /// the export reads the file the desk plays.
 #[cfg(feature = "recorder")]
@@ -20029,18 +20358,24 @@ pub(crate) fn mirror_sampler_samples(
     mirror: &mut crate::instrument::Engine,
     rate: u32,
     doc: Option<&std::path::Path>,
-) {
+) -> Vec<(crate::desk_plan::Slot, String)> {
+    let mut unread = Vec::new();
     for (lane, path, root_key) in DesktopApp::sampler_bays_of(mirror, doc) {
+        let slot = crate::desk_plan::Slot(u32::try_from(lane).unwrap_or(u32::MAX));
         let Some(path) = path else { continue };
-        let Ok(clip) = tangent_record::decode::decode(&path, rate) else {
-            continue;
+        let clip = match tangent_record::decode::decode(&path, rate) {
+            Ok(clip) => clip,
+            Err(e) => {
+                unread.push((slot, unread_file("a sampler's sample", &path, &e)));
+                continue;
+            }
         };
         let name = path
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_default();
         mirror.set_sampler_sample(
-            crate::desk_plan::Slot(u32::try_from(lane).unwrap_or(u32::MAX)),
+            slot,
             Some(crate::instrument::SamplerSample {
                 clip: Arc::new(clip),
                 name,
@@ -20049,6 +20384,7 @@ pub(crate) fn mirror_sampler_samples(
             }),
         );
     }
+    unread
 }
 
 /// **The line a take that lost its input stands under**, one per track, so
@@ -22515,7 +22851,7 @@ impl DesktopApp {
                  retry."
             ));
         }
-        let device = DeviceMidi::new(cc.egui_ctx.clone());
+        let device = DeviceMidi::new(cc.egui_ctx.clone(), app.control_table());
         // Grabbed BEFORE the connection is made and before the session exists,
         // because everything that stamps a time has to share one epoch. Two
         // `Timebase::new()` calls would silently place the MIDI and the audio
@@ -22640,6 +22976,9 @@ impl DesktopApp {
                 buffer_open: app.buffer_frames(),
                 rate_open: app.sample_rate(),
                 system_open: app.audio_system(),
+                open_asks_seen: app.audio_open_asks(),
+                open_by_hand: false,
+                inputs_by_system: crate::devices::InputsBySystem::default(),
                 output_open: app.audio_output_device(),
                 rate_watch: RateWatch::default(),
                 out_block_logged: None,
@@ -22800,6 +23139,8 @@ impl DesktopApp {
             stretch_cache: std::collections::HashMap::new(),
             #[cfg(feature = "recorder")]
             pad_cache: std::collections::HashMap::new(),
+            #[cfg(feature = "recorder")]
+            pads_rewritten: Default::default(),
             #[cfg(feature = "recorder")]
             sampler_cache: std::collections::HashMap::new(),
             #[cfg(feature = "recorder")]
@@ -24517,12 +24858,12 @@ enum Chore {
     /// renders them first. See `normalize_clips`.
     NormalizeClips(Vec<u64>),
     /// The realtime pass landed: copy it out, run the format pass, say where.
-    /// `landed` is where each of its stems is now (`land_stems`), and
-    /// `delivery` the pass's own (`Bounce::delivery`).
+    /// `landed` is where its master and each of its stems is now
+    /// (`land_stems`), and `delivery` the pass's own (`Bounce::delivery`).
     FinishBounce {
         folder: String,
         problem: Option<String>,
-        landed: Vec<std::path::PathBuf>,
+        landed: Landed,
         delivery: tangent_ui::ports::ProjectExportSpec,
     },
 }
@@ -25001,6 +25342,11 @@ fn run_decode_job(decoder: &Decoder, job: &DecodeJob) -> Result<Decoded, String>
 /// contract's `notify_raise`.
 #[cfg(feature = "recorder")]
 const EXPORT_RUNNING: &str = "export-running";
+
+/// The key of what the last pass had to say about how it ended
+/// (`DesktopApp::receipt`): taken down when the next one begins.
+#[cfg(feature = "recorder")]
+const PASS_WORD: &str = "pass-word";
 
 /// **Something changed AFTER the frame that would have drawn it — ask for
 /// the frame that will.**
@@ -26336,11 +26682,11 @@ mod tests {
         );
     }
 
-    /// **An export whose engine goes ends, and fails.** With no engine the
-    /// playhead freezes where it stopped (`position_s` with no engine is
-    /// the last one known), so `until_s` was never reached: "Exporting..."
+    /// **An export whose engine goes ends, and fails.** With no engine
+    /// nothing more is written and the pass was never over: "Exporting..."
     /// stood until somebody pressed Stop, and the short or silent-tailed
-    /// pass was then filed as `export/track.wav` with no error. The take's
+    /// pass was then filed as `export/track.wav` with no error. An engine
+    /// built in its place has no tap for the pass, so it is gone too. The take's
     /// own report says where its writer saw the desk go
     /// (`record::tests::a_tap_that_dies_mid_take_is_reported_at_stop`).
     #[test]
@@ -26350,11 +26696,11 @@ mod tests {
         let at = src.find("fn tick_bounce(&mut self").expect("tick_bounce");
         let body = squash(&src[at..at + src[at..].find("\n    fn ").expect("its end")]);
         let lost = body
-            .find("let lost = self.recorder.engine.is_none();")
+            .find("let lost = self.recorder.engine.as_ref().is_none_or(|e| e.stem_frame_width() == 0);")
             .expect("an export never asks whether its engine is still there");
         let ends = body
-            .find("if lost || pos >= b.until_s")
-            .expect("an export whose engine went waits for a playhead that froze");
+            .find("if lost || b.files.done() || !self.recorder.session.is_recording() { b.files.stop();")
+            .expect("an export whose engine went waits for audio that never comes");
         assert!(lost < ends, "the pass ends on a loss it has not asked about yet");
         assert!(
             body.contains("b.engine_lost = lost;") && body.contains(".or_else(|| { lost.then("),
@@ -26404,7 +26750,7 @@ mod tests {
         };
         let read = |name: &str| std::fs::read(dir.join(name)).ok();
         // Failed: nothing it wrote is left, and nothing that was there is gone.
-        assert_eq!(land_stems(pass(), &dir, false), Vec::<std::path::PathBuf>::new(), "a failed pass landed stems");
+        assert_eq!(land_stems(pass(), &dir, false), Ok(Vec::new()), "a failed pass landed stems");
         assert_eq!(
             read("01-Bass.wav").as_deref(),
             Some(&b"last bass"[..]),
@@ -26421,7 +26767,7 @@ mod tests {
         // never sounded writes none - and deletes nothing: the last file of
         // its name is the stems folder's tidy's to retire, never landing's
         // to delete (`tidy_stems_folder`).
-        assert_eq!(land_stems(pass(), &dir, true), vec![dir.join("01-Bass.wav")]);
+        assert_eq!(land_stems(pass(), &dir, true), Ok(vec![dir.join("01-Bass.wav")]));
         let bass = tangent_record::decode::decode(&dir.join("01-Bass.wav"), 8_000).expect("the new stem decodes");
         assert_eq!(bass.frames(), 32, "the bass that landed is not this pass's");
         assert_eq!(read("02-Keys.wav").as_deref(), Some(&b"last keys"[..]), "landing deleted a file");
@@ -26490,7 +26836,7 @@ mod tests {
     fn the_realtime_pass_stages_its_stems_and_lands_them_only_when_it_ran_whole() {
         let whole = include_str!("desktop.rs");
         let src = &whole[..whole.find("\nmod tests {").expect("this module")];
-        let at = src.find("fn start_bounce(").expect("start_bounce");
+        let at = src.find("fn realtime_files(").expect("realtime_files");
         let start = &src[at..at + src[at..].find("\n    fn ").expect("its end")];
         assert!(
             start.contains("let stage = open_stems_stage(&dir);")
@@ -26501,28 +26847,34 @@ mod tests {
         let at = src.find("fn tick_bounce(&mut self").expect("tick_bounce");
         let tick = &src[at..at + src[at..].find("\n    fn ").expect("its end")];
         assert!(
-            tick.contains("land_stems(b.stem_writers, dir, problem.is_none())"),
+            tick.contains("land_stems(stems, dir, problem.is_none())")
+                && tick.contains("problem.or_else(|| b.files.failed().map(str::to_owned))"),
             "a pass's stems land whether or not it ran whole"
         );
     }
 
-    /// **A realtime export lets its stem ring go when it ends, after its
-    /// last drain** (design 7.12: memory sized by use). The pass runs on the
-    /// LIVE engine, which outlives it, and the ring was kept for the next
-    /// export: four seconds of every stem the pass wrote, held while the desk
-    /// sat idle. The finish disarms the tap, drains what is left, and only
-    /// then lets the ring go; what that gives back is measured by
+    /// **A realtime export lets its ring go when it ends** (design 7.12:
+    /// memory sized by use). The pass runs on the LIVE engine, which outlives
+    /// it, and the ring was kept for the next export: seconds of every file
+    /// the pass wrote, held while the desk sat idle. The tap is emptied into
+    /// the files on every frame before the pass asks whether they are done, so
+    /// at the finish it is disarmed and the ring let go; what that gives back
+    /// is measured by
     /// `instrument::memory_inputs::idle_stem_and_capture_memory_stays_flat_as_lanes_are_added`.
     #[test]
-    fn a_realtime_export_lets_its_stem_ring_go_after_its_last_drain() {
+    fn a_realtime_export_empties_its_tap_and_lets_the_ring_go() {
         let whole = include_str!("desktop.rs");
         let src = &whole[..whole.find("\nmod tests {").expect("this module")];
         let at = src.find("fn tick_bounce(&mut self").expect("tick_bounce");
         let tick = &src[at..at + src[at..].find("\n    fn ").expect("its end")];
+        let last = tick.find("b.files.take_tap(e);").expect("the pass no longer empties its tap");
+        let asks = tick.find("b.files.done()").expect("the pass no longer asks whether its files are done");
         let off = tick.find("e.set_stems(false);").expect("the finish no longer disarms the stem tap");
-        let last = off + tick[off..].find("self.drain_stem_tap();").expect("the finish no longer drains the tap's last");
         let gone = tick.find("e.release_stems();").expect("the finish keeps the stem ring for the next export");
-        assert!(last < gone, "the stem ring is let go before its last drain");
+        assert!(last < asks && asks < off && off < gone, "the stem ring is let go before its last drain");
+        // And the engine is the live desk's again, the moment the pass is over.
+        let over = tick.find("crate::pass::end_live(e);").expect("the engine keeps the pass's END");
+        assert!(asks < over && over < off, "the engine is told the pass is over somewhere else");
     }
 
     /// **The Export dialog's realtime delivery carries the stems its pass
@@ -26556,11 +26908,11 @@ mod tests {
         let path = stage.join("03-Lead.wav");
         let mut writer = tangent_record::wav::WavWriter::create(&path, spec, &bext).expect("a stem writer");
         writer.write_interleaved(&[0.5; 64]).expect("a block");
-        let landed = land_stems(vec![StemWriter { lane: 2, path, writer, loud: true }], &dir, true);
+        let landed = land_stems(vec![StemWriter { lane: 2, path, writer, loud: true }], &dir, true).expect("landed");
         assert_eq!(landed, vec![dir.join("03-Lead.wav")], "the pass's stem did not land");
         // The delivery into the dialog's own folder.
         let out = root.join("Exports").join("Song").join(tangent_ui::ports::stems_folder_name(false));
-        let delivered = deliver_stems(&landed, &out);
+        let delivered = deliver_stems(&landed, &out).expect("delivered");
         let mut names: Vec<String> = std::fs::read_dir(&out)
             .expect("the delivery's stems folder")
             .flatten()
@@ -26592,6 +26944,11 @@ mod tests {
                 && !finish.contains("std::fs::read_dir(&src)"),
             "the realtime delivery copies the whole stems folder again"
         );
+        // And what did not get there ends the pass as a failure, never beside
+        // "Exported".
+        let failed = finish.find("(Ok(()), Some(e)) => {").expect("a delivery that is short of a file is told apart");
+        let done = finish.find("(Ok(()), None) => {").expect("a delivery that is whole");
+        assert!(failed < done && !finish[failed..done].contains("self.receipt("), "a short delivery is receipted");
         assert!(
             src.contains("self.finish_bounce(&folder, problem, &landed, delivery);"),
             "the finish is not told which stems its pass landed"
@@ -26711,6 +27068,13 @@ mod tests {
         assert!(pass_refusal(counting, Realtime).is_some_and(|s| !s.is_empty()), "a realtime export started under a count-in");
         assert_eq!(pass_refusal(counting, FullSpeed), None, "a full-speed export now waits on a count-in");
         assert_eq!(pass_refusal(counting, Freeze), None, "a freeze now waits on a count-in");
+        // **Nor does one start on a song that is still being read**: a clip
+        // whose file is not there yet plays nothing in a realtime pass, and one
+        // nobody has measured ends any pass half a second into it. Both did.
+        for asked in [Realtime, FullSpeed, Freeze] {
+            let said = pass_refusal(Running { reading: true, ..idle }, asked);
+            assert!(said.is_some_and(|s| s.contains("still being read")), "{asked:?} started on half a song: {said:?}");
+        }
 
         let whole = include_str!("desktop.rs");
         let src = &whole[..whole.find("\nmod tests {").expect("this module")];
@@ -26835,6 +27199,56 @@ mod tests {
             "somebody's own file went with the export"
         );
         assert!(!stage.exists(), "the stage was left behind");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// **A file that rendered whole and could not be put in its place is
+    /// said**, on every road, with where it still is, and so is a copy that
+    /// failed, which leaves nothing under the export's name. A folder stands
+    /// where each file should land. Red with the failure passed over, as all
+    /// three did: a stem short, and "Exported".
+    #[test]
+    fn a_file_that_cannot_be_put_in_its_place_is_said() {
+        let root = std::env::temp_dir().join(format!("tangent-stuck-{}-{:?}", std::process::id(), std::thread::current().id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let spec = tangent_record::wav::WavSpec {
+            sample_rate: 8_000,
+            channels: 2,
+            format: tangent_record::wav::SampleFormat::Float32,
+        };
+        let made = |path: &std::path::Path| {
+            let bext = tangent_record::wav::Bext::new(tangent_record::wav::Wallclock::now_utc(), spec);
+            std::fs::create_dir_all(path.parent().expect("a folder")).expect("made");
+            let mut w = tangent_record::wav::WavWriter::create(path, spec, &bext).expect("a writer");
+            w.write_interleaved(&[0.5; 64]).expect("a block");
+            w
+        };
+        // In the way of the bass, in each place it is to land.
+        let blocked = |at: std::path::PathBuf| std::fs::create_dir_all(at.join("in the way")).expect("a folder in the way");
+        // Full speed.
+        let out = root.join("full speed");
+        let (stage, bass) = (export_stage(&out), export_stage(&out).join("Bass.wav"));
+        let closed = made(&bass).finish();
+        blocked(out.join("Bass.wav"));
+        let said = land_export(&stage, &out, vec![(bass.clone(), true, closed)]).expect_err("a file that is nowhere was landed");
+        assert!(said.contains(&bass.display().to_string()) && bass.exists(), "{said}");
+        // In real time: the stems' own folder, and the copy out of it.
+        let dir = root.join("stems");
+        let stage = open_stems_stage(&dir);
+        let writer = |name: &str| {
+            let path = stage.join(name);
+            StemWriter { lane: 0, writer: made(&path), path, loud: true }
+        };
+        blocked(dir.join("Bass.wav"));
+        let said = land_stems(vec![writer("Bass.wav"), writer("Keys.wav")], &dir, true).expect_err("a stem that is nowhere was landed");
+        assert!(said.contains("Bass.wav"), "{said}");
+        let (keys, away) = (dir.join("Keys.wav"), root.join("away"));
+        assert!(keys.exists(), "the stem beside it did not land");
+        blocked(away.join("Keys.wav"));
+        let said = deliver_stems(&[keys.clone()], &away).expect_err("a copy that failed was delivered");
+        assert!(said.contains(&keys.display().to_string()), "{said}");
+        assert_eq!(std::fs::read_dir(&away).expect("the folder").count(), 1, "a part of a copy was left behind");
+        assert_eq!(deliver_stems(&[keys], &root.join("free")), Ok(vec![root.join("free").join("Keys.wav")]));
         let _ = std::fs::remove_dir_all(&root);
     }
 
@@ -28767,7 +29181,7 @@ mod tests {
             vec![tangent_ui::ports::PresetRow {
                 name: "Warm Throb".to_owned(),
                 path: path.to_string_lossy().into_owned(),
-                about: String::new(),
+                ..Default::default()
             }],
             "the sound's list is not its one preset"
         );
@@ -28899,6 +29313,53 @@ mod tests {
         let _ = std::fs::remove_dir_all(root.parent().expect("the scratch"));
     }
 
+    /// **Saving over a preset leaves it where it stood in the menu.** Its
+    /// category and its line about itself stay, the knobs are the new ones,
+    /// and it stops being the build's and stops being the one a fresh unit
+    /// opens on. One whose file never had a category takes the table's by its
+    /// name, and a new name is in none.
+    ///
+    /// Undone (the two lines not carried over), the first row has no line
+    /// about itself and a category of the user's own is gone.
+    #[test]
+    fn saving_over_a_preset_keeps_its_category_and_its_line() {
+        let amp = crate::builtin_fx::AMP_PATH;
+        let root = preset_scratch("save-over");
+        let dir = root.join("Tangent Amp");
+        let mine = |name: &str| tangent_ui::preset::Preset {
+            unit: amp.to_owned(),
+            name: name.to_owned(),
+            values: vec![("volume".to_owned(), 0.5)],
+            ..Default::default()
+        };
+        assert!(crate::factory::seed(amp, &dir) > 0);
+        let row = |name: &str| preset_rows_in(&dir, amp).into_iter().find(|r| r.name == name).expect(name);
+        // One as an older build left it, with no category in the file.
+        let old = write_unit_preset(&dir, &mine("Long Shadows")).expect("saved");
+        let mut p = preset_file(&old).expect("it");
+        assert!(p.extra.remove(tangent_ui::preset::CATEGORY_LINE).is_some());
+        std::fs::write(&old, p.to_json()).expect("written");
+
+        for (name, category) in [("Front Door", "Clean"), ("Outer Loop", "Ambient"), ("Long Shadows", "Driven")] {
+            let was = row(name);
+            let path = write_unit_preset(&dir, &mine(name)).expect("saved over");
+            assert_eq!(path.to_string_lossy(), was.path, "it went to another file");
+            assert_eq!((row(name).category.as_str(), row(name).about), (category, was.about), "{name}");
+            let file = preset_file(&path).expect("a preset");
+            assert_eq!(file.values, [("volume".to_owned(), 0.5)]);
+            assert!(!file.extra.contains_key("factory"), "{name} still says it is the build's");
+            assert!(!file.extra.contains_key(crate::factory::START_LINE), "{name} still heads the menu");
+        }
+        // A category of somebody's own, kept too; and a new name has none.
+        let mut theirs = mine("Theirs");
+        theirs.extra.insert(tangent_ui::preset::CATEGORY_LINE.to_owned(), "Fuzz".into());
+        write_unit_preset(&dir, &theirs).expect("saved");
+        write_unit_preset(&dir, &mine("Theirs")).expect("saved over");
+        write_unit_preset(&dir, &mine("New")).expect("saved");
+        assert_eq!([row("Theirs").category, row("New").category], ["Fuzz", ""]);
+        let _ = std::fs::remove_dir_all(root.parent().expect("the scratch"));
+    }
+
     /// **The host's preset roads go through the functions held above**, and
     /// the Keys window's list request is answered with a scan. A
     /// `DesktopApp` cannot be built to show it, so this reads the source:
@@ -28951,6 +29412,106 @@ mod tests {
             body("fn load_unit_preset(").contains("read_unit_preset(unit, path)"),
             "the load no longer reads through read_unit_preset"
         );
+    }
+
+    /// **A load reads the one file it was asked for and names the bay that
+    /// asked**, and scans nothing. It scanned the unit's folder again after
+    /// every load, reading every preset in it, for a list the load cannot have
+    /// changed; a save, a delete and a panel opening still do. And a file that
+    /// does not read is answered as well, or the bay goes on waiting for it
+    /// and the next step starts from a preset that never came.
+    ///
+    /// Undone (the arm pushing the rows again), it fails on the first line.
+    #[test]
+    fn a_load_scans_nothing_and_answers_the_bay_that_asked() {
+        let whole = include_str!("desktop.rs");
+        let src = &whole[..whole.find("
+mod tests {").expect("this module")];
+        let between = |from: &str, to: &str| {
+            let at = src.find(from).unwrap_or_else(|| panic!("`{from}` is gone"));
+            &src[at..at + src[at..].find(to).unwrap_or_else(|| panic!("`{to}` is gone after it"))]
+        };
+        let arm = between("R::LoadPreset { bay, unit, path } =>", "R::DeletePreset { path } =>");
+        assert!(!arm.contains("push_preset_rows"), "a load scans the folder again: {arm}");
+        assert!(arm.contains("self.load_unit_preset(bay, "), "a load does not say whose it is: {arm}");
+        let load = between("fn load_unit_preset(", "\n    }\n");
+        assert!(!load.contains("push_preset_rows") && !load.contains("preset_sounds_in"), "the load scans the folder");
+        assert!(load.contains("bay: Some(bay), ..loaded"), "the answer names no bay");
+        assert!(load.contains("self.app.preset_refused(bay, "), "a refused load leaves its bay waiting");
+        for arm in [
+            between("R::SavePreset { unit, name, values, extra } =>", "R::LoadPreset {"),
+            between("fn delete_unit_preset(", "\n    }\n"),
+            between("R::ListPresets { unit } =>", "// ── the IR wizard"),
+        ] {
+            assert!(arm.contains("push_preset_rows("), "the list on screen is not what the folder holds after: {arm}");
+        }
+    }
+
+    /// **A file bound to a bay is in the engine's record at once**, both
+    /// binders, though the bay is built again only a frame later. The undo of
+    /// a preset asks that record whether the bay holds another file than the
+    /// one it is putting back. A source scan, because `DesktopApp` cannot be
+    /// built in a test.
+    ///
+    /// Undone (the record left to the reload), it names the convolver's.
+    #[test]
+    fn a_file_bound_to_a_bay_is_in_the_engines_record_at_once() {
+        let whole = include_str!("desktop.rs");
+        let src = &whole[..whole.find("\nmod tests {").expect("this module")];
+        for binder in ["fn bind_insert_ir(", "fn bind_insert_sample("] {
+            let at = src.find(binder).unwrap_or_else(|| panic!("`{binder}` is gone"));
+            let body = &src[at..at + src[at..].find("\n    }\n").expect("its end")];
+            assert!(body.contains("set_builtin_extra_at(") && body.contains("push_builtin_faces("), "{binder}");
+        }
+        let at = src.find("let settings = self.app.take_bay_settings();").expect("the landing");
+        assert!(
+            src[at..at + 900].contains("l == RELOAD"),
+            "settings are turned on a plugin that is about to be built again"
+        );
+    }
+
+    /// **What the host pushes is what a step lands**: every row of a unit's
+    /// menu with its preset whole beside it, in one order and by one file, for
+    /// a Keys sound as for a built-in. The Keys sounds' were never read, for
+    /// their window had nothing to say with them.
+    ///
+    /// Undone (the file left out of `preset_as_loaded`), the sounds name no
+    /// file, and a step has no row to leave from.
+    #[test]
+    fn a_units_rows_and_its_sounds_are_one_list() {
+        let root = preset_scratch("one-list");
+        use crate::builtin_fx::{ANALOG_PATH, PHASER_PATH, VERB_PATH};
+        for unit in [crate::builtin_fx::AMP_PATH, "keys:0", ANALOG_PATH, PHASER_PATH, VERB_PATH] {
+            let dir = root.join(unit.replace(['@', ':'], ""));
+            crate::factory::seed(unit, &dir);
+            let rows = preset_rows_in(&dir, unit);
+            let sounds = preset_sounds_in(&dir, unit, &|_| false);
+            assert!(rows.len() > 1, "{unit}: nothing to compare");
+            let of = |p: &tangent_ui::ports::PresetLoaded| (p.name.clone(), p.path.clone());
+            assert_eq!(
+                rows.iter().map(|r| (r.name.clone(), r.path.clone())).collect::<Vec<_>>(),
+                sounds.saved.iter().map(of).collect::<Vec<_>>(),
+                "{unit}"
+            );
+            assert!(sounds.saved.iter().all(|p| p.unit == unit && p.bay.is_none() && !p.values.is_empty()), "{unit}");
+            assert!(sounds.saved.iter().all(|p| p.missing.is_empty()), "{unit}: a sound of ours asks for what is not here");
+        }
+        // One that asks for a pedal this machine does not have says so.
+        let amp = crate::builtin_fx::AMP_PATH;
+        let mut asks = tangent_ui::preset::Preset { unit: amp.to_owned(), name: "Far".to_owned(), ..Default::default() };
+        asks.state.push((tangent_ui::preset::board_key(0), "/Plug-Ins/Gone.vst3\non\n".to_owned()));
+        let path = write_unit_preset(&root.join("far"), &asks).expect("saved");
+        let far = preset_sounds_in(&root.join("far"), amp, &|_| false).saved;
+        assert_eq!((far.len(), far[0].path.as_str()), (1, &*path.to_string_lossy()));
+        assert_eq!(far[0].missing, "Far: Gone is not on this machine, so its place is empty.");
+        let whole = include_str!("desktop.rs");
+        assert!(
+            whole[..whole.find("
+mod tests {").expect("this module")]
+                .contains("|| tangent_ui::preset::keys_sound(unit).is_some() {"),
+            "the Keys sounds are pushed without where they stand"
+        );
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     /// The body of `preset_as_loaded`, for the scans that hold what a load
@@ -29988,7 +30549,7 @@ mod tests {
         let (placed, _, unread) = export_clip_placement(&doc, &gone, RATE, &Default::default(), at);
         let _ = std::fs::remove_dir_all(&dir);
         assert!(!placed.iter().any(|p| p.strip == LANE), "a lane whose frozen file is gone played its own clips");
-        assert!(unread.iter().any(|w| w.contains("frozen file")), "a frozen file that is gone said nothing");
+        assert!(unread.iter().any(|w| w.1.contains("frozen file")), "a frozen file that is gone said nothing");
 
         // The export places through the function above, keeps a frozen
         // lane's built-ins quiet as the desk does, and the desk spells the
@@ -30012,11 +30573,16 @@ mod tests {
         let at = bridge.find("pub fn full_build_with(").expect("full_build_with");
         let render = &bridge[at..at + bridge[at..].find("\n}\n").expect("its end")];
         assert!(
-            render.contains("export_clip_placement(app.arrangement(), &app.frozen_lanes(), rate, &book, |rel| {"),
+            render.contains("export_clip_placement(app.arrangement(), &thaw.frozen_lanes(app), rate, &book, |rel| {"),
             "the export does not place its clips through `export_clip_placement`, frozen lanes and all"
         );
         let at = bridge.find("fn plan_inputs(").expect("plan_inputs");
         let plan = &bridge[at..at + bridge[at..].find("\n    }\n").expect("its end")];
+        // The lanes that play their file, asked of the one place that knows.
+        assert!(
+            plan.contains("self.frozen_lanes(app).iter().map(|z| z.lane).collect();") && !plan.contains("app.frozen_lanes()"),
+            "the plan freezes lanes by a rule of its own"
+        );
         for strips in [".with(F::BUILTIN, ", ".with(F::KEYS, "] {
             let at = plan.find(strips).unwrap_or_else(|| panic!("`{strips}` is gone"));
             let line = &plan[at..at + plan[at..].find('\n').expect("its end")];
@@ -30623,6 +31189,63 @@ mod tests {
         assert!(live_face(spec, &saved, &m, 1.0, master(1), &tracks, 48_000.0).is_none());
     }
 
+    /// **The phaser's face is told the rate it is drawn at**, by the push and
+    /// by the overlay an automated dial wears, which replaces the pushed one.
+    ///
+    /// Undone (no arm for it in `face_curve`), it is told nothing.
+    #[cfg(feature = "recorder")]
+    #[test]
+    fn the_phasers_face_is_told_the_rate_it_runs_at() {
+        use tangent_ui::automation::{AutoParam, Automation, Curve, Point, Shape};
+        use tangent_ui::desk_id::{Node, Rack, SeatBay, TrackId};
+        let spec = crate::builtin_fx::spec_for(crate::builtin_fx::PHASER_PATH).expect("the phaser");
+        assert_eq!(face_curve(spec.path, &spec.defaults(), 96_000.0), [96_000.0]);
+        assert!(face_curve(crate::builtin_fx::CHORUS_PATH, &[], 96_000.0).is_empty());
+        let mut auto = Automation::default();
+        let pt = |at_s, value| Point { at_s, value, shape: Shape::Linear };
+        auto.set(Curve::sanitised(0, AutoParam::Plugin { bay: 0, id: 1 }, vec![pt(0.0, 0.1), pt(4.0, 0.9)]));
+        let tracks = [TrackId(1_000)];
+        let bay = SeatBay::new(Node::Track(tracks[0]), Rack::Chain(0), 0);
+        let live = live_face(spec, &spec.defaults(), &auto, 2.0, bay, &tracks, 96_000.0).expect("DEPTH is automated");
+        assert_eq!(live.curve_db, [96_000.0]);
+        assert!((live.params[0].value - 0.5).abs() < 1.0e-6 && live.params.len() == 1);
+    }
+
+    /// **The Verb's glass is its kernel's picture, and a CATEGORY on a curve
+    /// takes every reading with it**: with the key walking from Room to Dome,
+    /// a TIME nobody moves reads 700 ms and then five seconds, as it sounds,
+    /// though its own place stays where it was saved. The picture is the one
+    /// the whole overlaid bay makes. A dial that reads the same under every
+    /// key is not sent.
+    ///
+    /// Undone (only the automated params sent), TIME stays at the Room's.
+    #[cfg(feature = "recorder")]
+    #[test]
+    fn an_automated_verb_face_reads_in_the_place_it_is_in() {
+        use crate::units::verb::{picture, VerbParams, PICTURE_COLUMNS};
+        use tangent_ui::automation::{AutoParam, Automation, Curve, Point, Shape};
+        use tangent_ui::desk_id::{Node, Rack, SeatBay, TrackId};
+        let spec = crate::builtin_fx::spec_for(crate::builtin_fx::VERB_PATH).expect("the Verb");
+        let mut saved = spec.defaults();
+        assert_eq!(face_curve(spec.path, &saved, 48_000.0), picture(&VerbParams::default()));
+        assert!(face_curve(spec.path, &saved, 48_000.0).len() > 3 * PICTURE_COLUMNS);
+        assert!(face_curve(crate::builtin_fx::PLATE_PATH, &saved, 48_000.0).is_empty());
+        let tracks = [TrackId(7)];
+        let sb = SeatBay::new(Node::Track(tracks[0]), Rack::Chain(0), 0);
+        let mut auto = Automation::default();
+        let pt = |at_s, value| Point { at_s, value, shape: Shape::Linear };
+        auto.set(Curve::sanitised(0, AutoParam::Plugin { bay: 0, id: 0 }, vec![pt(0.0, 0.0), pt(2.0, 1.0 / 3.0)]));
+        let at = |t: f64| live_face(spec, &saved, &auto, t, sb, &tracks, 48_000.0).expect("an overlay");
+        let time = |f: &tangent_ui::ports::BuiltinFace| f.params.iter().find(|p| p.id == 1).map(|p| (p.value, p.reading.clone()));
+        let (room, dome) = (at(0.0), at(3.0));
+        assert_eq!(room.params.iter().map(|p| p.id).collect::<Vec<_>>(), [0], "nothing else reads otherwise yet");
+        assert_eq!(dome.params[0].reading, "Dome");
+        assert_eq!(time(&dome), Some((0.5, "5.00 s".to_owned())));
+        assert!(!dome.params.iter().any(|p| p.id == 14), "WIDTH reads the same everywhere");
+        saved[0] = dome.params[0].value;
+        assert_eq!(dome.curve_db, picture(&VerbParams::from_values(&saved)));
+    }
+
     /// The note `tape_notes` keyed `key`, or a panic naming what it said.
     #[cfg(feature = "recorder")]
     fn tape_note(notes: &[(String, String)], key: &str) -> String {
@@ -31218,11 +31841,13 @@ mod tests {
     }
 
     /// **The span an export renders, by TIME choice, and its frames**: the
-    /// whole song from 0:00, a span from its START, both to their END plus
-    /// the tail, divided by the varispeed; an END not after its START is no
-    /// span (the whole song), and a START before 0:00 starts at 0:00.
+    /// whole song from 0:00, a span from its START, both to their END,
+    /// divided by the varispeed; an END not after its START is no
+    /// span (the whole song), and a START before 0:00 starts at 0:00. What
+    /// rings on after the END is `crate::tail`'s, and two seconds are not
+    /// added here for it any more.
     #[test]
-    fn an_export_renders_its_span_plus_the_tail_and_nothing_else() {
+    fn an_export_renders_its_span_to_the_frame_and_nothing_else() {
         assert_eq!(export_bounds(None, 30.0), (0.0, 30.0));
         assert_eq!(export_bounds(Some((4.0, 12.0)), 30.0), (4.0, 12.0));
         // An empty or backward span is an empty range, refused - never the
@@ -31231,11 +31856,14 @@ mod tests {
         assert_eq!(export_bounds(Some((-3.0, -1.0)), 30.0), (0.0, -1.0));
         assert_eq!(export_frames(Some((12.0, 4.0)), 30.0, 48_000, 1.0).1, 0);
         assert_eq!(export_bounds(Some((-1.0, 2.0)), 30.0), (0.0, 2.0));
-        assert_eq!(export_frames(None, 30.0, 48_000, 1.0), (0, 32 * 48_000));
-        assert_eq!(export_frames(Some((4.0, 12.0)), 30.0, 48_000, 1.0), (4 * 48_000, 10 * 48_000));
-        assert_eq!(export_frames(Some((1.5, 2.5)), 30.0, 44_100, 1.0), (66_150, 3 * 44_100));
+        assert_eq!(export_frames(None, 30.0, 48_000, 1.0), (0, 30 * 48_000));
+        assert_eq!(export_frames(Some((4.0, 12.0)), 30.0, 48_000, 1.0), (4 * 48_000, 8 * 48_000));
+        assert_eq!(export_frames(Some((1.5, 2.5)), 30.0, 44_100, 1.0), (66_150, 44_100));
         // At 125% the span is over in 80% of its written length.
-        assert_eq!(export_frames(Some((4.0, 12.0)), 30.0, 48_000, 1.25), (4 * 48_000, 8 * 48_000));
+        assert_eq!(export_frames(Some((4.0, 12.0)), 30.0, 48_000, 1.25), (4 * 48_000, 64 * 4_800));
+        // A part of a frame is in the file, and the arithmetic's own hair is not.
+        assert_eq!(export_frames(Some((0.0, 1.000_01)), 30.0, 48_000, 1.0).1, 48_001);
+        assert_eq!(export_frames(Some((0.1, 0.4)), 30.0, 48_000, 1.0).1, 14_400);
         // Nothing to render is nothing rendered.
         assert_eq!(export_frames(None, 0.0, 48_000, 1.0).1, 0);
     }
@@ -31243,12 +31871,14 @@ mod tests {
     /// **The realtime pass renders the same span as the full-speed one and
     /// hears the same tracks** - the road a Tangent Insert forces every
     /// export onto. A source scan, because `DesktopApp` cannot be built in
-    /// a test: `start_bounce` reads its span through `export_bounds` and
-    /// stops at its END plus `EXPORT_TAIL_S`, publishes the left-out tracks
-    /// before it rolls, and the frame's push keeps them for exactly as long
-    /// as the pass runs. What those three answer is held by
-    /// `an_export_renders_its_span_plus_the_tail_and_nothing_else` and
-    /// `engine_bridge`'s live-plan test.
+    /// a test: `start_bounce` reads its span through `export_bounds`, tells
+    /// the engine where the song ends before it moves, publishes the left-out
+    /// tracks before it rolls, and the frame's push keeps them for exactly as
+    /// long as the pass runs; its files begin with the locate it makes and it
+    /// is over when they are. What those answer is held by
+    /// `an_export_renders_its_span_to_the_frame_and_nothing_else`,
+    /// `engine_bridge`'s live-plan test and
+    /// `engine_bridge::tests::tail::a_realtime_pass_writes_the_same_files`.
     #[test]
     fn the_realtime_pass_renders_the_span_and_hears_the_tracks_the_dialog_chose() {
         let whole = include_str!("desktop.rs");
@@ -31256,7 +31886,12 @@ mod tests {
         let at = src.find("fn start_bounce(").expect("start_bounce");
         let start = &src[at..at + src[at..].find("\n    fn ").expect("its end")];
         let bounds = start.find("export_bounds(span, self.app.arr_span_s())").expect("the realtime pass reads its own span");
-        assert!(start.contains("let until_s = to_s + EXPORT_TAIL_S;"), "the realtime pass stops somewhere else");
+        let armed = start.find("plan.arm(e);").expect("the engine is not told where the song ends");
+        let moves = start.find("self.recorder.transport.locate(from_s);").expect("the pass locates");
+        let tapped = start
+            .find("crate::pass::arm_live(e, &slots, &own, stems_dry, self.recorder.transport.generation());")
+            .expect("the pass's files do not begin with its locate");
+        assert!(armed < moves && moves < tapped, "the engine learns of the pass out of order");
         let left = start.find("self.bridge.set_left_out(Some(out));").expect("the pass does not publish its left-out tracks");
         let rolls = start.find("self.recorder.transport.toggle_play();").expect("the pass rolls");
         assert!(bounds < rolls && left < rolls, "the pass rolls before its span or its tracks are set");
@@ -31267,9 +31902,12 @@ mod tests {
             start.contains("e.land_gains_at(self.recorder.transport.generation());"),
             "the realtime pass does not land its own locate"
         );
+        let at = src.find("fn realtime_files(").expect("realtime_files");
+        let files = &src[at..at + src[at..].find("\n    fn ").expect("its end")];
         assert!(
-            start.contains("crate::engine_bridge::stem_files(&self.app, &delivery)"),
-            "the realtime pass names its stems by a rule of its own"
+            files.contains("crate::engine_bridge::stem_files(&self.app, delivery)")
+                && files.contains("crate::tail_desk::PassPlan::read(&self.app, e, &self.bridge, delivery.span, ratio)"),
+            "the realtime pass names its stems, or finds its end, by a rule of its own"
         );
         assert!(
             src.contains(".and_then(|b| crate::engine_bridge::export_left_out(&self.app, &b.delivery))"),
@@ -34637,12 +35275,123 @@ mod tests {
                 "`{from}` makes its folder behind `materialize_project_dir`'s back"
             );
         }
-        let stems = between("fn start_bounce(", "let rate = e.output().sample_rate;");
-        let door = stems.find("self.app.materialize_project_dir();").expect("the stems road's door");
+        // The realtime road makes every folder and file of a pass in one place,
+        // its master's and its stems', and the door comes before it.
+        let start = between("fn start_bounce(", "\n    fn realtime_files(");
+        let door = start.find("self.app.materialize_project_dir();").expect("the realtime road's door");
+        let made = start.find("self.realtime_files(&delivery, &export_dir)").expect("the realtime road's files");
         assert!(
-            Some(door) < stems.find("let stage = open_stems_stage(&dir);"),
-            "the stems road makes its folder before the door"
+            door < made && !start.contains("create_dir") && !start.contains("open_stems_stage"),
+            "the realtime road makes its folder before the door"
         );
+    }
+
+    /// **The window plays a frozen track live for its pass alone**: the parts
+    /// `engine_bridge::tests::tail::thaw` drives by hand, wired in their order.
+    ///
+    /// The press reads the rule and what the desk lacks, waits for a Melody
+    /// still at work on a track it is about to play live, wakes the lanes and
+    /// lays their clips before the pass's files are made or anything rolls. The
+    /// frame's push asks the pass whether they are live yet, whatever became of
+    /// it, and the clips follow it in the same frame. A source scan, because
+    /// `DesktopApp` cannot be built in a test.
+    #[test]
+    fn the_window_plays_a_frozen_track_live_for_its_pass_alone() {
+        let whole = include_str!("desktop.rs");
+        let src = squash(&whole[..whole.find("\nmod tests {").expect("this module")]);
+        let body = |name: &str| {
+            let at = src.find(name).unwrap_or_else(|| panic!("`{name}` is gone"));
+            let end = src[at + 1..].find(" fn ").map_or(src.len(), |n| at + 1 + n);
+            &src[at..end]
+        };
+        let in_order = |what: &str, body: &str, parts: &[&str]| {
+            let mut from = 0;
+            for part in parts {
+                let at = body[from..].find(part).unwrap_or_else(|| panic!("{what}: `{part}` is gone or out of its place"));
+                from += at + part.len();
+            }
+        };
+        in_order(
+            "the press",
+            body("fn start_bounce("),
+            &[
+                "crate::thaw::Thaw::read(&self.app, span);",
+                "thaw.hold_what_the_desk_lacks(&self.app, e, &self.bridge, &self.refused_why);",
+                "self.melody.owes() || self.melody.owes_any(&thaw.clips(&self.app))",
+                "self.app.materialize_project_dir();",
+                "self.wake_frozen(ctx, thaw);",
+                "self.realtime_files(&delivery, &export_dir)",
+                "plan.arm(e);",
+                "self.recorder.transport.locate(from_s);",
+                "thaw: self.bridge.thaw().clone(),",
+            ],
+        );
+        in_order(
+            "the waking",
+            body("fn wake_frozen("),
+            &[
+                "if !thaw.any() {",
+                "self.push_monitor_settings();",
+                "crate::thaw::wake(&self.app, &mut self.bridge, e, thaw);",
+                "synced.made_dx7",
+                "e.set_builtin_voice(slot, voice);",
+                "self.lay_clips_again(ctx);",
+            ],
+        );
+        for name in ["fn wake_frozen(", "fn lay_clips_again("] {
+            assert!(!body(name).contains("self.app."), "`{name}` does something to the song");
+        }
+        in_order(
+            "the clips",
+            body("fn lay_clips_again("),
+            &["self.bridge.owes_clips() && self.reload_clips(Decode::CachedOnly, ctx)", "self.clips_owed = true;"],
+        );
+        in_order(
+            "the reload",
+            body("fn reload_clips("),
+            &["if on_file(z.lane) { placed.extend(", "e.set_midi_slotted(midi_placed);", "self.bridge.clips_laid();"],
+        );
+        in_order(
+            "the frame's push",
+            body("fn push_monitor_settings("),
+            &[
+                "self.recorder.bounce.as_ref().filter(|b| !b.finishing).map(|b| &b.thaw);",
+                "self.bridge.set_thaw(crate::thaw::standing(pass, Some(&*e)));",
+                "synced = self.bridge.sync_with(",
+                "None => self.bridge.set_thaw(crate::thaw::standing(None, None)),",
+            ],
+        );
+        assert!(
+            body("fn after_frame(").contains("self.push_monitor_settings(); self.lay_clips_again(ctx);"),
+            "the clips do not follow the push"
+        );
+        in_order(
+            "the pass's files",
+            body("fn realtime_files("),
+            &[
+                "crate::thaw::idle_files(&self.app, e, &self.bridge);",
+                "pass_word(&self.app, delivery, self.bridge.thaw(), &[], &unread)",
+                ".with_limit(self.bridge.thaw().too_much(&self.app))",
+            ],
+        );
+        in_order(
+            "the full-speed road",
+            body("fn start_offline_render("),
+            &[
+                "Some(_) => crate::thaw::Thaw::default(),",
+                "None => crate::thaw::Thaw::at_full_speed(&self.app, spec.span),",
+                "self.melody_book(thaw.songbook(&self.app).as_deref());",
+                "Furnish { refused, unread, thaw, .. } = furnish;",
+                "pass_word(&self.app, &spec, &thaw, &refused, &unread);",
+            ],
+        );
+        // A loop on a track that plays its file carries nothing of the pass.
+        assert!(
+            body("fn tick_hw_inserts(").contains("&& !self.bridge.thaw().rests(&self.app, sb) {"),
+            "a frozen track's loop fails a pass it is not in"
+        );
+        // And nobody else decides it.
+        assert_eq!(src.matches("Thaw::read(").count(), 1, "a second place asks the rule");
     }
 
     /// **Every road that reads a clip's file finds it where `clip_doc` says
@@ -34676,10 +35425,11 @@ mod tests {
     fn every_road_that_reads_a_clips_file_resolves_it_through_clip_doc() {
         let whole = include_str!("desktop.rs");
         let src = &whole[..whole.find("\nmod tests {").expect("the tests module")];
-        // And the bridge's, where the export's furnishing lives now.
+        // And the bridge's, where the export's furnishing lives now, and what
+        // a frozen track needs to be played live.
         let bridge = include_str!("engine_bridge.rs");
         let bridge = &bridge[..bridge.find("#[cfg(test)]\nmod tests {").expect("the bridge's tests")];
-        let src = format!("{src}\n{bridge}");
+        let src = format!("{src}\n{bridge}\n{}", include_str!("thaw.rs"));
         // Whole-line comments out, so a sentence ABOUT a road is not read as
         // the road.
         let code: String = src
@@ -34737,7 +35487,7 @@ mod tests {
             }
             roads.push(road);
         }
-        for road in ["fn queue_warm", "fn land_decodes", "fn reload_clips", "pub fn full_build_with"] {
+        for road in ["fn queue_warm", "fn land_decodes", "fn reload_clips", "pub fn full_build_with", "fn files_of"] {
             assert!(
                 roads.iter().any(|r| r == road),
                 "`{road}` no longer resolves a clip's file, so this scan proves nothing about it"
@@ -35199,29 +35949,6 @@ mod tests {").expect("the tests module")];
         // A take whose camera has died: the pictures are not coming, and the
         // take's own term on the ledger is what keeps the window live.
         assert!(!camera_frames_owed(FrameWant::Every, false));
-    }
-
-    /// **A block lands in the columns of the render it belongs to**, for a
-    /// stem's wave as for the master's: by position in the whole render,
-    /// min and max over every channel, mono or stereo. Each stem row's
-    /// playhead stands on the same x as the master's only because both
-    /// are bucketed by this one function.
-    #[test]
-    fn a_block_folds_into_the_columns_of_its_place_in_the_render() {
-        let mut peaks = vec![(0.0_f32, 0.0_f32); 4];
-        // Frames 4..8 of a 16-frame render: column 1 of 4, stereo.
-        let block = [0.1, -0.2, 0.3, 0.0, -0.5, 0.2, 0.0, 0.4];
-        fold_peaks(&mut peaks, 4, 16, &block, 2);
-        assert_eq!(peaks, vec![(0.0, 0.0), (-0.5, 0.4), (0.0, 0.0), (0.0, 0.0)]);
-        // Mono, straddling columns 2 and 3.
-        fold_peaks(&mut peaks, 10, 16, &[0.9, -0.1, 0.0, -0.7], 1);
-        assert_eq!(peaks[2], (-0.1, 0.9));
-        assert_eq!(peaks[3], (-0.7, 0.0));
-        // Past the end clamps to the last column; a zero-length render is a no-op.
-        fold_peaks(&mut peaks, 40, 16, &[0.95], 1);
-        assert_eq!(peaks[3], (-0.7, 0.95));
-        fold_peaks(&mut peaks, 0, 0, &[1.0], 1);
-        assert_eq!(peaks[0], (0.0, 0.0));
     }
 
     /// **Digital silence is not a stem, and one sample off it is.** The
@@ -35700,7 +36427,10 @@ mod tests {").expect("the tests module")];
         assert!(!push.contains("run.take"), "a take holds the motor off again: a take films the spin");
         let borrow = push.find("let Some(e) = self.recorder.engine.as_mut() else {").expect("the engine borrow");
         assert!(quiet < borrow, "the quiet is read under the engine's borrow");
-        let dial = push.find("e.set_varispeed(self.app.varispeed_ratio());").expect("the dial's push");
+        // A realtime pass holds the dial it began at.
+        let dial = push
+            .find("map_or_else(|| self.app.varispeed_ratio(), |b| b.ratio);\n        e.set_varispeed(dial);")
+            .expect("the dial's push");
         let told = push
             .find("e.set_tape_motor(ss.on() && !motor_quiet, ss.start_s(), ss.stop_s());")
             .expect("the setting is not pushed");
@@ -35787,7 +36517,8 @@ mod tests {").expect("the tests module")];
     /// Through a Stop's coast the drawn playhead, and the automated faces
     /// beside it, follow the tape as it slows (`Transport::shown_s`), while
     /// every reading the host decides on (a record's start and end, a take's
-    /// place, an export's end, a song started on a take's downbeat) is the
+    /// place, a song started on a take's downbeat; an export's end is what its
+    /// files hold, and no reading of the playhead) is the
     /// position it asked for (`Transport::position_s`), which through that
     /// coast is the cursor. Every reader in this file is one or the other,
     /// and each is named.
@@ -35812,7 +36543,7 @@ mod tests {").expect("the tests module")];
         assert_eq!(shown, ["fill_recorder_state", "push_live_faces"], "the band draws the playhead from somewhere else");
         assert_eq!(
             asked,
-            ["finish_arr_record", "push_monitor_settings", "song_started_on_take_downbeat", "start_arr_record", "tick_bounce"],
+            ["finish_arr_record", "push_monitor_settings", "song_started_on_take_downbeat", "start_arr_record"],
             "a reader of the requested position is not one of the host's own decisions"
         );
         let fill = &src[src.find("fn fill_recorder_state(&mut self").expect("fill_recorder_state")..];
@@ -36132,9 +36863,13 @@ mod tests {").expect("the tests module")];
         };
         let reload = body_of("fn reload_clips(&mut self");
         assert_eq!(
-            reload.matches("self.app.lane_frozen(clip.lane).is_none()").count(),
+            reload.matches("&& !on_file(clip.lane) {").count(),
             2,
             "a frozen lane's MIDI and audio clips are not both withheld"
+        );
+        assert!(
+            reload.contains("let files = self.bridge.frozen_lanes(&self.app);") && !reload.contains("lane_frozen("),
+            "the reload has a rule of its own for which frozen lanes play their file"
         );
         assert!(reload.contains("self.app.frozen_lanes().to_vec()"), "the frozen file is no longer placed");
         // The render and the per-frame push are the bridge's now: the
@@ -36151,9 +36886,18 @@ mod tests {").expect("the tests module")];
             body_of("fn finish_freeze(&mut self").contains("match self.app.row_of(job.id)"),
             "a freeze lands on a row rather than on its track"
         );
+        // The lead goes off in the hand that writes every pass's files.
+        assert!(
+            render.contains("if freeze_job.is_some() { files.without_lead() } else { files }"),
+            "a freeze keeps its latency lead"
+        );
+        let pass = include_str!("pass.rs");
+        assert!(
+            pass.contains("e.offline_stem_lead(s.lane)") && pass.contains("tapped.chunks_exact(wide).skip(drop)"),
+            "the lead is no longer cut"
+        );
         let tick = body_of("fn tick_offline_bounce(&mut self");
-        assert!(tick.contains("offline_stem_lead(job.lane)"), "the tick no longer reads the lead");
-        assert!(tick.contains("write_interleaved(&fold[drop * per..])"), "the lead is no longer cut");
+        assert!(tick.contains("b.files.pull(&mut b.e)"), "the tick writes its files itself again");
         assert!(tick.contains("Chore::FinishFreeze"), "a freeze ends in the export's chore");
         let bridge = include_str!("engine_bridge.rs");
         let bridge = &bridge[..bridge.find("#[cfg(test)]\nmod tests {").expect("the bridge's tests")];
@@ -36805,6 +37549,30 @@ mod tests {").expect("the tests module")];
         let peak = decoded.samples.iter().fold(0.0f32, |a, b| a.max(b.abs()));
         assert!(peak > 0.3 && peak < 0.8, "the sine came back at {peak}");
         let _ = std::fs::remove_file(&path);
+    }
+
+    /// **An mp3 holds the whole of its song, to the last sample**: a tone that
+    /// stops dead comes back with all of its energy, at every rate and folded.
+    /// Red with the encoder's own buffer never emptied (`FlushNoGap`): a
+    /// twentieth of a second was gone off the end of every mp3, which nobody
+    /// heard while two seconds of nothing were added to every export.
+    #[cfg(feature = "mp3")]
+    #[test]
+    fn an_mp3_holds_the_last_of_its_song() {
+        let dir = std::env::temp_dir().join(format!("tangent-mp3-last-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let path = dir.join("last.mp3");
+        for (rate, mono) in [(44_100u32, false), (48_000, true), (48_000, false)] {
+            let stereo: Vec<f32> = (0..rate as usize / 2)
+                .flat_map(|i| [(i as f32 * 440.0 * std::f32::consts::TAU / rate as f32).sin() * 0.5; 2])
+                .collect();
+            encode_mp3(&stereo, rate, mono, &path).expect("encode");
+            let decoded = tangent_record::decode::decode(&path, rate).expect("decode");
+            let energy = |s: &[f32]| s.iter().map(|v| f64::from(*v).powi(2)).sum::<f64>();
+            let kept = energy(&decoded.samples) / energy(&stereo);
+            assert!((0.985..1.015).contains(&kept), "{rate}, mono {mono}: {kept:.4} of the song is in its mp3");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     // ── loading somebody else's IR ───────────────────────────────────────────
@@ -42702,3 +43470,9 @@ mod kits_owed {
         assert!(!DesktopApp::deliver_kits(None, &bridge, &mut app, &mut cache), "no engine: not delivered, so retried");
     }
 }
+
+/// **What a first evening with a guitar on a PC met** and nothing here can
+/// hear (`first_guitar_tests.rs`).
+#[cfg(all(test, feature = "recorder"))]
+#[path = "first_guitar_tests.rs"]
+mod first_guitar_tests;

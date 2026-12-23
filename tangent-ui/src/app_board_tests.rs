@@ -2,7 +2,7 @@
 //! what a load lands, and what one Cmd+Z takes back. The host's half, where
 //! the settings reach the plugins, is `engine_bridge`'s.
 
-use super::tests::{headless, headless_with};
+use super::tests::{headless, headless_with, preset_answered};
 use super::*;
 use crate::desk_id::SeatBay;
 use crate::faces_amp::AMP_PATH;
@@ -12,6 +12,7 @@ use crate::preset::{board_key, board_of};
 const COMP: &str = "@tangent-comp";
 const DRIVE: &str = "@tangent-drive";
 const ECHO: &str = "@tangent-echo";
+const PLATE: &str = "@tangent-plate";
 const HOSTED: &str = "/Library/Audio/Plug-Ins/VST3/Room.vst3";
 
 /// A face with two knobs, standing where it is told to.
@@ -126,7 +127,7 @@ fn an_amp_preset_is_one_moment_and_undo_puts_back_the_amp_and_every_pedal() {
     let mut board = vec![SeatLoaded::default(); recorder::AMP_PEDALS];
     board[0] = seat(COMP, false, 0.1, 0.4);
     board[1] = seat(DRIVE, true, 0.8, 0.5);
-    app.set_preset_loaded(PresetLoaded {
+    preset_answered(&mut app, amp, PresetLoaded {
         unit: AMP_PATH.to_owned(),
         name: "Tone".to_owned(),
         values: vec![("a".to_owned(), 0.25), ("b".to_owned(), 0.2)],
@@ -173,7 +174,7 @@ fn an_amp_preset_is_one_moment_and_undo_puts_back_the_amp_and_every_pedal() {
 fn a_preset_with_no_board_turns_the_amp_and_leaves_the_pedals() {
     let (ctx, mut app, amp, pedals) = an_amp_with_a_board();
     let load = |app: &mut TangentApp| {
-        app.set_preset_loaded(PresetLoaded {
+        preset_answered(app, amp, PresetLoaded {
             unit: AMP_PATH.to_owned(),
             values: vec![("a".to_owned(), 0.25), ("b".to_owned(), 0.2)],
             ..Default::default()
@@ -202,7 +203,7 @@ fn an_amp_with_no_board_takes_the_knobs_alone() {
     app.set_bay_face(master, face(AMP_PATH, 0.7, 0.2));
     app.dialog = Some(Dialog::InsertFace { bay: master, live: Box::default() });
     let bays = app.settings.plugins.clone();
-    app.set_preset_loaded(PresetLoaded {
+    preset_answered(&mut app, master, PresetLoaded {
         unit: AMP_PATH.to_owned(),
         values: vec![("a".to_owned(), 0.25)],
         board: Some(vec![seat(COMP, true, 0.5, 0.5); recorder::AMP_PEDALS]),
@@ -292,6 +293,46 @@ fn the_strip_names_the_preset_the_panel_is_on() {
     app.undo();
     app.set_bay_face(amp, face(AMP_PATH, 0.7, 0.2));
     assert_eq!((on(&app, amp), on(&app, next)), (start, None), "its undo lost the name");
+}
+
+/// **An amp from before the Verb is still on its preset**: a song keeps the
+/// Plate its board was saved with, and while neither reverb is in circuit the
+/// strip goes on saying the name. Switched in, or a knob of anything else
+/// turned, or any other pedal in the Verb's place, and it does not; and a
+/// preset with its Verb on is another sound than a Plate that is off.
+///
+/// Undone (the Plate not passed over in `stands_on`), every amp in every song
+/// loses its name.
+#[test]
+fn an_older_boards_plate_does_not_take_the_presets_name_away() {
+    use crate::faces_verb::VERB_PATH;
+    let (_ctx, mut app, amp, pedals) = an_amp_with_a_board();
+    let sounds = |verb_on: bool| {
+        let mut sounds = a_start(&[]);
+        let board = sounds.start.as_mut().and_then(|p| p.board.as_mut()).expect("a board");
+        board[6] = seat(VERB_PATH, verb_on, 0.5, 0.5);
+        sounds
+    };
+    app.set_preset_sounds(AMP_PATH.to_owned(), sounds(false));
+    assert_eq!(app.preset_standing(amp), None, "nothing stands in the last place");
+    app.set_plugin(pedals[6], Some(PLATE));
+    app.set_bay_bypass(pedals[6], true);
+    app.set_bay_face(pedals[6], face(PLATE, 0.34, 0.8));
+    let start = Some("Start".to_owned());
+    assert_eq!(app.preset_standing(amp), start);
+    app.set_bay_bypass(pedals[6], false);
+    assert_eq!(app.preset_standing(amp), None, "the Plate is heard");
+    app.set_bay_bypass(pedals[6], true);
+    app.set_bay_param(amp, 0, 0.71);
+    assert_eq!(app.preset_standing(amp), None, "a knob of the amp");
+    app.set_bay_param(amp, 0, 0.7);
+    app.set_preset_sounds(AMP_PATH.to_owned(), sounds(true));
+    assert_eq!(app.preset_standing(amp), None, "the preset's own reverb is on");
+    app.set_preset_sounds(AMP_PATH.to_owned(), sounds(false));
+    app.set_plugin(pedals[6], Some(DRIVE));
+    app.set_bay_bypass(pedals[6], true);
+    assert_eq!(app.preset_standing(amp), None, "a drive in the reverb's place");
+    assert_eq!(app.plugin(pedals[6]), Some(DRIVE), "looking changed the board");
 }
 
 /// **Init on a unit that opens on a preset is that preset landed**: one

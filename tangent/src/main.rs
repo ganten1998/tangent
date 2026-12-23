@@ -89,6 +89,9 @@ mod builtin_fx;
 /// An amp preset's pedals: which this machine has, and where their knobs go.
 #[cfg(feature = "recorder")]
 mod board;
+/// A pad's sample file written again under another sample's name.
+#[cfg(feature = "recorder")]
+mod pad_files;
 /// The hand-rolled WAV reader the IR unit loads its impulse responses with.
 #[cfg(feature = "recorder")]
 mod wavread;
@@ -103,6 +106,19 @@ mod loudness;
 /// Minimal build for it to sit between.
 #[cfg(feature = "recorder")]
 mod varispeed;
+/// Where a render ends: the one rule both export roads and a track's freeze
+/// ask. Inside `recorder` with the engine it is asked about.
+#[cfg(feature = "recorder")]
+mod tail;
+/// What a pass has to know about the desk to find its end.
+#[cfg(feature = "recorder")]
+mod tail_desk;
+/// The frozen tracks a pass plays live, decided in one place.
+#[cfg(feature = "recorder")]
+mod thaw;
+/// The files of one pass, written and cut in one place for every road.
+#[cfg(feature = "recorder")]
+mod pass;
 /// The tape's start and stop: the motor that spins the whole desk up at Play
 /// and winds it down at Stop, through the varispeed path. Inside `recorder`
 /// with the path it drives.
@@ -147,6 +163,9 @@ mod rt_bench;
 /// now, and what only the tests use is `#[cfg(test)]` where it stands.
 #[cfg(feature = "recorder")]
 mod laneset;
+/// A pan, a send and the master, walked to a new value instead of jumped.
+#[cfg(feature = "recorder")]
+mod knob_walk;
 #[cfg(feature = "recorder")]
 mod desk_plan;
 #[cfg(feature = "recorder")]
@@ -164,6 +183,9 @@ mod render_golden;
 /// docs/design/unlimited-tracks.md, C9.
 #[cfg(feature = "recorder")]
 mod engine_bridge;
+/// Where a hosted plugin's knobs stand, for the controllers.
+#[cfg(feature = "recorder")]
+mod hosted_watch;
 /// The Konami and paywall suite past thirty-two rows, end to end through the
 /// bridge: docs/design/unlimited-tracks.md, 11.2 and W6-rows-unlimited.
 #[cfg(all(test, feature = "recorder"))]
@@ -177,6 +199,10 @@ mod bus_e2e;
 /// and in an export: docs/design/unlimited-tracks.md, W7-slot-gaps.
 #[cfg(all(test, feature = "recorder"))]
 mod slot_gaps;
+/// Tangent Phaser in the engine: a song that has it opens to the same sound,
+/// and its switch and its sweep come through the desk.
+#[cfg(all(test, feature = "recorder"))]
+mod phaser_e2e;
 /// What the clips under a Tangent Melody play: listened to, planned and
 /// rendered off the audio thread.
 #[cfg(feature = "recorder")]
@@ -193,6 +219,7 @@ mod shelf;
 #[cfg(target_os = "freebsd")]
 mod umidi;
 mod midi;
+mod midi_gate;
 /// The recording session. Absent from a Minimal build, where `tangent-record` is
 /// not linked at all — the exclusion the compiler enforces rather than a flag
 /// anyone can flip (docs/RECORDER-PLAN.md §12a).

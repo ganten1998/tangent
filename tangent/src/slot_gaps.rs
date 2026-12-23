@@ -80,7 +80,7 @@ const SUBJECTS: [usize; 6] = [1, 31, 32, 33, 40, 200];
 const ROWS: usize = 201;
 
 /// A folder of this test's own under the temp dir, emptied, with a `media/`.
-fn scratch(tag: &str) -> PathBuf {
+pub(crate) fn scratch(tag: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!(
         "tangent-slot-gaps-{}-{:?}-{tag}",
         std::process::id(),
@@ -186,7 +186,7 @@ fn open(tag: &str, settings: Settings, doc: &Arrangement, dir: &Path) -> Tangent
 }
 
 /// [`open`] on a document already saved at `path`.
-fn open_saved(tag: &str, settings: Settings, path: &Path) -> TangentApp {
+pub(crate) fn open_saved(tag: &str, settings: Settings, path: &Path) -> TangentApp {
     let ctx = egui::Context::default();
     let mut app = TangentApp::with_license(&ctx, settings, QUIET, tiers::supporter(tag));
     app.open_project(path);
@@ -204,9 +204,11 @@ fn open_saved(tag: &str, settings: Settings, path: &Path) -> TangentApp {
 /// `DesktopApp`'s own functions, so a road of the host's that stops at the
 /// thirty-second row stops here too.
 #[derive(Default)]
-struct Host {
+pub(crate) struct Host {
     shelf: PathBuf,
-    ledger: InsertLedger,
+    /// Open to the test of a controller's road (`midi_road_tests.rs`), which
+    /// runs its frames through this host too and has a plugin seated by hand.
+    pub(crate) ledger: InsertLedger,
     displaced: DisplacedShelf,
     error: Option<String>,
     sampler_have: BTreeMap<usize, Option<(PathBuf, u8)>>,
@@ -219,7 +221,7 @@ struct Host {
 
 impl Host {
     /// A host whose live shelf is `dir/state`.
-    fn at(dir: &Path) -> Self {
+    pub(crate) fn at(dir: &Path) -> Self {
         Self {
             shelf: dir.join("state"),
             ..Self::default()
@@ -254,7 +256,7 @@ impl Host {
     ///   when they are owed; every frame here is one whose desk moved, so
     ///   every frame owes them. The kits keep the host's own rule, which is
     ///   what decides whether a track that takes the drumpad hears its kit.
-    fn frame(&mut self, app: &mut TangentApp, e: &mut Engine, p: &mut Bridge) {
+    pub(crate) fn frame(&mut self, app: &mut TangentApp, e: &mut Engine, p: &mut Bridge) {
         let synced = {
             let (ledger, shelf) = (&mut self.ledger, &self.shelf);
             p.sync_with(app, e, &mut |e, id, lane| DesktopApp::forget_lane(ledger, shelf, e, id, lane))
@@ -372,7 +374,7 @@ fn levels(e: &mut Engine, p: &Bridge, rows: &[usize]) -> Vec<f32> {
         .collect()
 }
 
-fn cleanup(dir: &Path, tags: &[&str]) {
+pub(crate) fn cleanup(dir: &Path, tags: &[&str]) {
     let _ = std::fs::remove_dir_all(dir);
     for tag in tags {
         let _ = std::fs::remove_dir_all(tiers::dir(tag));

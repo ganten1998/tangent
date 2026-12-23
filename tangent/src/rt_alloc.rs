@@ -366,6 +366,52 @@ mod tests {
         }
     }
 
+    /// **Nor does the Verb, whichever of its keys is down.** The walk above
+    /// leaves it in one category at one place on every dial; this presses all
+    /// seven with every other dial thrown from end to end under a sound,
+    /// lets each settle, turns them while it is out of circuit, empties it
+    /// and lets it fall asleep and wake: everything its kernel ever does
+    /// after it is built, at the rate that runs it straight and at the one
+    /// that runs it at half.
+    ///
+    /// Undone (the wet's two buffers made anew each block), every block is
+    /// counted.
+    #[test]
+    fn no_key_of_the_verb_allocates() {
+        let spec = crate::builtin_fx::spec_for(crate::builtin_fx::VERB_PATH).expect("the Verb");
+        let frames = 512;
+        let input: Vec<Vec<f32>> =
+            (0..2).map(|c| (0..frames).map(|i| ((i * (c + 2)) as f32 * 0.03).sin() * 0.5).collect()).collect();
+        let quiet = vec![vec![0.0f32; frames]; 2];
+        for rate in [48_000.0, 96_000.0] {
+            let mut unit = spec.create(rate, &spec.defaults());
+            let mut out = vec![vec![0.0f32; frames]; 2];
+            for kind in [1, 2, 3, 4, 5, 6, 0] {
+                let at = |end: f64| -> Vec<tangent_host::ParamPoint> {
+                    let place = |id| if id == 0 { f64::from(kind) / 6.0 } else { end };
+                    spec.params.iter().map(|p| tangent_host::ParamPoint { offset: 0, id: p.id, value: place(p.id) }).collect()
+                };
+                let (low, high) = (at(0.1), at(0.9));
+                let ((), c) = least_of(1, || {
+                    for points in [&low, &high, &low] {
+                        unit.apply(points);
+                        for _ in 0..12 {
+                            unit.process(&input, frames, &mut out);
+                        }
+                    }
+                    unit.apply_unheard(&high);
+                    unit.process(&input, frames, &mut out);
+                    unit.clear();
+                    for _ in 0..4 {
+                        unit.process(&quiet, frames, &mut out);
+                    }
+                    unit.process(&input, frames, &mut out);
+                });
+                assert_eq!(c, Counted::default(), "category {kind} at {rate} Hz went to the allocator");
+            }
+        }
+    }
+
     /// The 32-lane desk the baseline renders: noise on every lane, an EQ in
     /// every first bay, the fork on so the hands do real work.
     fn baseline_desk() -> Engine {

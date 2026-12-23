@@ -356,6 +356,19 @@ pub fn park_edit(
     }
 }
 
+/// **The places of a bank that hold nobody's patch**: the INIT VOICE, which is
+/// what a short bank is padded with and what an empty slot is written as,
+/// under whatever name it wears; and a voice with every operator turned down,
+/// which plays nothing. A patch somebody made is one whatever it is called,
+/// INIT VOICE among the names.
+pub fn blank_places(voices: &[Voice]) -> Vec<usize> {
+    let init = Voice::default();
+    let blank = |v: &Voice| {
+        Voice { name: init.name, ..*v } == init || v.ops.iter().all(|op| op.output_level == 0)
+    };
+    voices.iter().enumerate().filter(|(_, v)| blank(v)).map(|(i, _)| i).collect()
+}
+
 /// The bank the instrument opens on when a strip names no cartridge of its
 /// own: `default.syx` in the SYSEX shelf if the user has saved one there,
 /// and the bank compiled into the app if not.
@@ -383,6 +396,25 @@ mod tests {
         let mut v = Voice::default();
         v.set_name(n);
         v
+    }
+
+    /// **What the arrows pass over is what plays nobody's patch**: the padding
+    /// of a short bank, under any name, and a voice with all six operators
+    /// down. A patch that is somebody's is not blank for being called that.
+    ///
+    /// Undone (`blank_places` going by the name), the patch called INIT VOICE
+    /// is passed over and the renamed padding is not.
+    #[test]
+    fn a_blank_place_is_one_by_its_sound() {
+        let mut theirs = named("INIT VOICE");
+        theirs.ops[1].output_level = 80;
+        let mut silent = named("GHOST");
+        silent.ops.iter_mut().for_each(|op| op.output_level = 0);
+        let mut brass = named("BRASS");
+        brass.ops[0].output_level = 70;
+        let bank = [brass, Voice::default(), theirs, named("EMPTY 4"), silent];
+        assert_eq!(blank_places(&bank), [1, 3, 4]);
+        assert!(blank_places(&[]).is_empty());
     }
 
     /// A fresh bank is thirty-two empties, and the mirror says so slot by

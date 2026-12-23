@@ -390,6 +390,7 @@ pub(crate) fn desk_of(s: &Settings) -> DeskSnap {
         lufs_window: Some(s.lufs_window),
         varispeed: Some(s.varispeed),
         start_stop: Some(s.start_stop),
+        controls: s.desk_midi_controls.clone(),
         click: Some(crate::arrangement::Click {
             div: s.metronome_div,
             in_take: s.metronome_in_take,

@@ -493,6 +493,14 @@ impl Engine {
 /// together. See [`CONV_SPREAD`].
 static NEXT_PHASE: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
+#[cfg(test)]
+thread_local! {
+    /// The phase of every convolver this thread makes, for a test that holds
+    /// one render against another to the bit: where the steps fall is in the
+    /// last bits of what comes out.
+    pub(crate) static ONE_PHASE: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
+}
+
 pub struct Convolver {
     sample_rate: f32,
     /// Where this instance's staging starts, and returns to after a
@@ -522,6 +530,10 @@ impl Convolver {
     /// A convolver whose steps fall where the last one's did not. See
     /// [`CONV_SPREAD`] for why that matters and why it is free.
     pub fn new(sample_rate: f32) -> Self {
+        #[cfg(test)]
+        if let Some(phase) = ONE_PHASE.get() {
+            return Self::at_phase(sample_rate, phase);
+        }
         let n = NEXT_PHASE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         Self::at_phase(sample_rate, (n % CONV_SPREAD) * (CONV_PARTITION / CONV_SPREAD))
     }

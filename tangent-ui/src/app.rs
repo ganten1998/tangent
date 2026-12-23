@@ -43,6 +43,14 @@ use std::time::{Duration, Instant};
 
 #[path = "app_board.rs"]
 mod board;
+#[path = "app_seat_rule.rs"]
+mod seat_rule;
+#[path = "app_presets.rs"]
+mod presets;
+#[path = "app_preset_files.rs"]
+mod preset_files;
+#[path = "app_step.rs"]
+mod step;
 
 /// **The velocity a note is written at**, and the one a double-click on a
 /// velocity head puts it back to.
@@ -1332,7 +1340,7 @@ pub struct TangentApp {
     /// like `relabels_since_moment`, for the commit that keeps them in
     /// `Moment::rows_closed`. Filled by `close_auto_rows`.
     rows_closed_since_moment: ClosedRows,
-    /// **Settings waiting for the HOST** (`take_bay_settings`): what an amp
+    /// **Settings waiting for the HOST** (`take_bay_settings`): what a
     /// preset, its undo or its redo turns, by the bay.
     bay_settings: Vec<crate::ports::BaySettings>,
     /// The same since the standing moment, before and after, for the commit
@@ -1342,6 +1350,9 @@ pub struct TangentApp {
     /// of its face says where it stands: a second undo pressed before then
     /// reads them here (`settings_now`).
     settings_coming: HashMap<crate::desk_id::SeatBay, crate::ports::BaySettings>,
+    /// What the arrows of the FM instrument, the drum pad and the IR's
+    /// browser remember, by the track or the bay. See `app_step.rs`.
+    steps: step::Steps,
     /// The marquee'd SET of clips, beside the single selection — the
     /// right-drag band fills it, Delete empties it with the clips.
     arr_multi: Vec<u64>,
@@ -1611,6 +1622,12 @@ pub struct TangentApp {
     /// The hand on the band's transport row: the button it is over or holding
     /// down, read beside `band_pointer`. See `app_touch.rs`.
     row_hand: app_touch::RowHand,
+    /// The MIDI controllers: what is assigned, and what the frame's messages
+    /// come to. See `app_controls.rs`.
+    controls: app_controls::Controls,
+    /// What the host says of hosted plugins' own parameters. See
+    /// `app_hosted.rs`.
+    hosted: app_hosted::HostedParams,
     /// **Did this frame's primary click complete a PAIR?** See
     /// `decide_primary_pair`, which is the only writer, and which every
     /// double-click gesture in this app reads instead of egui's own flag.
@@ -1701,20 +1718,18 @@ pub struct TangentApp {
     /// Where each of those stands, keyed as they are and pushed with them:
     /// what [`TangentApp::preset_standing`] reads a panel against.
     preset_sounds: HashMap<String, crate::ports::PresetSounds>,
-    /// A preset the host has read back for a face to apply, latched until
-    /// [`TangentApp::take_preset_loaded`] drains it.
-    preset_loaded: Option<crate::ports::PresetLoaded>,
-    /// **The Keys window's load in flight**: the track whose window asked,
-    /// and the sound it asked for. The answer comes a frame later, and lands
-    /// on that track's sound or nowhere (`land_keys_preset`).
-    keys_preset_ask: Option<(crate::desk_id::TrackId, usize)>,
-    /// **A sampler preset's file, held one frame behind its knobs**: the
-    /// bay, by identity, and the file the preset names. Binding a sample rebuilds
-    /// the bay from the state written as it binds (`bind_insert_sample`'s
-    /// reload), and the host binds a frame's samples before that frame's knob
-    /// asks reach the engine; held back a frame, the knobs are in the engine
-    /// when the state is written, and survive the rebuild.
-    preset_sample: Option<(crate::desk_id::SeatBay, std::path::PathBuf)>,
+    /// The presets the host has read back, each naming the bay it is for,
+    /// until the next frame lands them (`land_presets`).
+    preset_loaded: std::collections::VecDeque<crate::ports::PresetLoaded>,
+    /// **Where each bay is with its presets**: the one on its way there, and
+    /// the last one loaded or stepped to (`presets::PresetPlace`).
+    preset_places: HashMap<crate::desk_id::SeatBay, presets::PresetPlace>,
+    /// **The run of preset steps under way**, and the bay it is on: the next
+    /// step within it lands in the same undo moment (`land_preset`).
+    preset_run: Option<(crate::desk_id::SeatBay, presets::StepRun)>,
+    /// A preset was asked for, answered or stepped to since the last landing,
+    /// so a frame is owed however still the window is (`animation_due`).
+    presets_woken: bool,
     /// The host's scan of the IRs shelf — every capture under `IRs/`, one
     /// level deep. Pushed like the preset rows; the app never opens the
     /// folder itself.
@@ -1812,6 +1827,13 @@ pub struct TangentApp {
     /// Which bay the open picker is filling, if it is filling one, by
     /// identity: a reorder under the picker lands the pick on its bay.
     picker_insert: Option<crate::desk_id::SeatBay>,
+    /// **What each hosted plugin said it is once it loaded**, by its path:
+    /// `true` for one that plays notes. See `app_seat_rule.rs`.
+    plugin_says: HashMap<String, bool>,
+    /// Bays whose plugin came by hand onto a track with no input and has not
+    /// loaded yet, each with the words of the moment that seated it
+    /// (`TangentApp::plugin_loaded`).
+    arrivals: Vec<(crate::desk_id::SeatBay, std::sync::Arc<Vec<u64>>)>,
     /// Every VST3 bundle the host found, for the picker.
     ///
     /// Supplied by the host rather than discovered here: `tangent-ui` cannot
@@ -2009,6 +2031,11 @@ pub struct TangentApp {
     /// missing; without a count, "the same settings again" would be no
     /// change and Retry would do nothing.
     device_send_asks: u64,
+    /// **How many times the user has pressed the audio system that is chosen
+    /// already**, which asks for the streams to be opened again. Counted for
+    /// `device_send_asks`'s reason: the same choice again is no change, and
+    /// the host opens on a change.
+    audio_open_asks: u64,
     /// Notes sounding because a gesture is holding them: the audition key, or
     /// a mouse button on a key or a fret.
     ///
@@ -2907,7 +2934,7 @@ struct Moment {
     /// gesture takes (`ClosedRows::takes`), one opened since the undo
     /// included, and keeps what it shut here, for the next undo to open.
     rows_closed: Option<std::sync::Arc<ClosedRows>>,
-    /// **The settings an amp preset turned to make this moment**, before and
+    /// **The settings a preset turned to make this moment**, before and
     /// after. The words name a pedal and whether it is in circuit, never
     /// where its knobs are, so a preset that only turns knobs is a moment
     /// with the same words as the one before it: kept for these.
@@ -3926,14 +3953,7 @@ fn copy_into_media(doc: &std::path::Path, src: &std::path::Path) -> Option<Strin
 fn write_into_media(doc: &std::path::Path, name: &str, bytes: &[u8]) -> Option<String> {
     let media = doc.parent()?.join("media");
     std::fs::create_dir_all(&media).ok()?;
-    // A name from someone else's disk is not to be trusted with the path
-    // separators still in it: a kit naming `../../.zshrc` must land in
-    // media/ like everything else.
-    let name = name
-        .rsplit(['/', '\\'])
-        .next()
-        .filter(|n| !n.is_empty() && *n != "." && *n != "..")
-        .unwrap_or("sample.wav");
+    let name = plain_file_name(name);
     let (stem, ext) = match name.rsplit_once('.') {
         Some((s, e)) => (s.to_owned(), format!(".{e}")),
         None => (name.to_owned(), String::new()),
@@ -3959,6 +3979,16 @@ fn write_into_media(doc: &std::path::Path, name: &str, bytes: &[u8]) -> Option<S
     }
     std::fs::write(media.join(&chosen), bytes).ok()?;
     Some(format!("media/{chosen}"))
+}
+
+/// **A name from someone else's disk is not to be trusted with the path
+/// separators still in it**: a kit naming `../../.zshrc` must land in `media/`
+/// like everything else.
+fn plain_file_name(name: &str) -> &str {
+    name.rsplit(['/', '\\'])
+        .next()
+        .filter(|n| !n.is_empty() && *n != "." && *n != "..")
+        .unwrap_or("sample.wav")
 }
 
 /// Cheap same-file check for the dedup above: same length is close enough
@@ -4265,9 +4295,16 @@ fn unused_mid(dir: &std::path::Path, stem: &str) -> std::path::PathBuf {
     first
 }
 
+/// **Whether a press on `pressed` in the SYSTEM row is the chosen system
+/// pressed again**: the one the setting names, or, while it names none, the
+/// one that is running, which is the one the row lights.
+fn system_press_is_again(pressed: &str, chosen: Option<&str>, running: Option<&str>) -> bool {
+    chosen.or(running).unwrap_or("") == pressed.trim()
+}
+
 fn plugin_display_name(path: &str) -> &str {
     if path == dialogs::BUILTIN_PATH {
-        return "TANGENT DX7";
+        return "TANGENT FM";
     }
     if path == dialogs::DRUMPAD_PATH {
         return "TANGENT DRUMS";
@@ -4922,6 +4959,7 @@ impl TangentApp {
             bay_settings: Vec::new(),
             settings_since_moment: None,
             settings_coming: HashMap::new(),
+            steps: step::Steps::default(),
             arr_multi: Vec::new(),
             arr_sel_seen: (None, Vec::new()),
             arr_band: None,
@@ -4988,6 +5026,8 @@ impl TangentApp {
             },
             band_pointer: None,
             row_hand: app_touch::RowHand::default(),
+            controls: app_controls::Controls::default(),
+            hosted: app_hosted::HostedParams::default(),
             primary_paired: false,
             click_anchor: None,
             click_pass: None,
@@ -5008,9 +5048,10 @@ impl TangentApp {
             staged: vec![None; dialogs::CARTRIDGE_VOICES],
             preset_rows: HashMap::new(),
             preset_sounds: HashMap::new(),
-            preset_loaded: None,
-            keys_preset_ask: None,
-            preset_sample: None,
+            preset_loaded: std::collections::VecDeque::new(),
+            preset_places: HashMap::new(),
+            preset_run: None,
+            presets_woken: false,
             ir_rows: Vec::new(),
             ir_scan_gen: 0,
             sampler_info: HashMap::new(),
@@ -5028,6 +5069,8 @@ impl TangentApp {
             #[cfg(test)]
             desk_index_gathers: std::cell::Cell::new(0),
             picker_insert: None,
+            plugin_says: HashMap::new(),
+            arrivals: Vec::new(),
             grabbed: None,
             num_edit: None,
             track: crate::ports::TrackInfo::default(),
@@ -5044,6 +5087,7 @@ impl TangentApp {
             device_outs: 2,
             device_send_status: crate::ports::DeviceSendStatus::Off,
             device_send_asks: 0,
+            audio_open_asks: 0,
             export_progress: None,
             surface_cover: None,
             route_labels: Vec::new(),
@@ -5151,6 +5195,7 @@ impl TangentApp {
         if let Some(why) = me.settings.desk_notice.take() {
             me.notify(crate::notify::Kind::Error, why);
         }
+        me.adopt_controls();
         me
     }
 
@@ -5192,7 +5237,9 @@ impl TangentApp {
         }
     }
 
-    /// **Every MIDI device the desk wants open right now.**
+    /// **Every MIDI device the desk wants for itself right now**, the
+    /// controllers' apart (`wanted_midi_ports`, in `app_control_ports.rs`,
+    /// adds those).
     ///
     /// The union of what the tracks ask for, resolved against the ports that
     /// are actually there. A track listening to every device (the default)
@@ -5204,21 +5251,12 @@ impl TangentApp {
     /// single priority-chain pick is already standing and still feeds the
     /// chord display, and widening that to every port on a desk nobody has
     /// asked anything of would be a change nobody wanted.
-    ///
-    /// `-p NAME` overrides the lot — see `connect_midi_named`.
-    pub fn wanted_midi_ports(&self) -> Vec<String> {
-        if let Some(one) = self.midi_port_override.as_ref() {
-            return vec![one.clone()];
-        }
+    fn ports_the_desk_wants(&self) -> Vec<String> {
         let kinds: Vec<_> = (0..self.desk_extent())
             .map(|ch| self.channel_kind(ch))
             .collect();
         if !kinds.iter().any(|k| *k == Some(recorder::ChannelKind::Midi)) {
-            return self
-                .ports
-                .as_ref()
-                .map(|p| p.open_ports())
-                .unwrap_or_default();
+            return self.ports_kept_open();
         }
         self.midi_ports_seen
             .iter()
@@ -5248,6 +5286,12 @@ impl TangentApp {
     /// rather than being a box somebody clicks away that says nothing about
     /// whether the next attempt worked.
     pub fn reconcile_midi_ports(&mut self) {
+        self.open_wanted_midi_ports();
+        // After the ports, which may just have been given their slots.
+        self.note_the_slots();
+    }
+
+    fn open_wanted_midi_ports(&mut self) {
         // **Nothing until the ports have been asked once.** Before
         // `midi_auto_connect` runs, `midi_ports_seen` is empty because it has
         // not been READ, not because nothing is plugged in — and acting on
@@ -5257,6 +5301,11 @@ impl TangentApp {
             return;
         }
         let want = self.wanted_midi_ports();
+        // Whose each one is, kept from the same readings `want` was made of
+        // and before any of it is opened or closed.
+        let midi_desk =
+            (0..self.desk_extent()).any(|ch| self.channel_kind(ch) == Some(recorder::ChannelKind::Midi));
+        self.note_lent_ports(midi_desk);
         // **Compared against what was ASKED FOR, not against what is open.**
         //
         // A device that will not open is never in `open_ports`, so comparing
@@ -5295,21 +5344,15 @@ impl TangentApp {
     /// remembered answer, so it can be said every frame without re-opening
     /// anything. See `reconcile_midi_ports`.
     fn say_midi_open_failure(&mut self) {
-        let failed = self.midi_open_failed.clone();
-        match failed.first() {
+        // The first one somebody needs: see `midi_open_failure_text`.
+        let text = self.midi_open_failed.iter().find_map(|(name, why)| self.midi_open_failure_text(name, why));
+        match text {
             None => self.notify_lower(MIDI_PORT_KEY),
             // `notify_raise` and not `insist`: this is a per-frame re-check,
             // so a dismissal has to stick — the refusal is never silence,
             // because the next frame says it again. See `notify_insist` for
             // which callers want the other door.
-            Some((name, why)) => self.notify_raise(
-                MIDI_PORT_KEY,
-                crate::notify::Kind::Error,
-                format!(
-                    "Could not open the MIDI device \u{201c}{name}\u{201d}: {why}. \
-                     Its track hears nothing until it comes back."
-                ),
-            ),
+            Some(text) => self.notify_raise(MIDI_PORT_KEY, crate::notify::Kind::Error, text),
         }
     }
 
@@ -8479,6 +8522,7 @@ impl TangentApp {
             caps: self.caps,
             tuning: self.settings.fretboard_spec().tuning.name.to_string(),
             capo: self.settings.fretboard_spec().capo,
+            assigning: self.assigning().is_some(),
             next_font: {
                 use crate::fonts::FontChoice;
                 // The face the next click will actually give you. Same method
@@ -10176,10 +10220,13 @@ impl TangentApp {
                         .collect(),
                 }],
                 bank_path: "staged bank, slot 1".to_owned(),
+                stuck: false,
             },
             group: 0,
             name: "INIT VOICE".to_owned(),
             note: String::new(),
+            staged: None,
+            steps: true,
         });
     }
 
@@ -11365,6 +11412,7 @@ impl TangentApp {
             // The tape's start and stop: the live desk says it, as every
             // late field, so a save always writes it.
             start_stop: Some(s.start_stop),
+            controls: &s.desk_midi_controls,
             click: Some(crate::arrangement::ClickRef {
                 div: s.metronome_div,
                 in_take: s.metronome_in_take,
@@ -11654,6 +11702,11 @@ impl TangentApp {
         // always does, so undo puts back exactly what it took. Its times
         // cannot be held outside the reach, so what is said lands as it is.
         self.settings.start_stop = d.start_stop.unwrap_or_default();
+        // **And so is what its controls are assigned to**, on the same terms:
+        // a desk that does not say has none, and an undo puts back what the
+        // moment held.
+        self.settings.desk_midi_controls = d.controls.clone();
+        self.adopt_controls();
         if let Some(c) = d.click.as_ref() {
             // 0 is "once a bar"; anything past 8 is a buzz, not a click —
             // the settings reader's own bound, in its own words.
@@ -12407,6 +12460,9 @@ impl TangentApp {
             Some(recorder::ChannelKind::Audio)
         };
         let was = self.channel_kind(ch);
+        // A track that stands without an input already had its send set to
+        // rest when it was added, and what it says now is somebody's hand.
+        let bare = self.row(ch).is_some_and(|r| r.added);
         // **A track that loses its input KEEPS EXISTING.** The input is the
         // kind, so clearing it clears the kind - and a channel whose only
         // claim to being on the desk WAS that kind then vanished the moment
@@ -12421,10 +12477,13 @@ impl TangentApp {
             }
             row.kind = kind.map(recorder::ChannelKind::row_kind);
         }
-        if was.is_none() && kind.is_some() {
+        if was.is_none() && kind.is_some() && !bare {
             // **A fresh binding's send rests at ZERO** — the owner's ruling:
             // only the shipped piano track arrives wired to the reverb; every
-            // track anybody adds starts dry until they turn it up.
+            // track anybody adds starts dry until they turn it up. Turned up
+            // before the input is chosen, which is the order an amp invites
+            // (`app_seat_rule.rs`), it is up: the bare track it stands on
+            // was born dry (`add_bare_track`).
             self.settings.set_strip_send(recorder::StripRef::Row(ch), 0.0);
             // **No arm.** A fresh binding used to arm itself — first
             // additively (the phantom multi-record), then exclusively
@@ -12536,8 +12595,8 @@ impl TangentApp {
     pub fn unfreeze_track(&mut self, lane: usize) {
         // Moves a fact the desk index reads; see `desk_index_dirty`.
         self.desk_index_dirty();
-        // Not under a realtime export, which is playing the frozen file:
-        // see `freezes_held`.
+        // Not under a realtime export, which plays the track one way from its
+        // start to its end: see `freezes_held`.
         if self.lane_frozen(lane).is_some() && self.freezes_held() {
             return;
         }
@@ -12620,6 +12679,7 @@ impl TangentApp {
     /// taken yet**: two swaps in one slow frame must both be carried.
     fn send_relabels(&mut self, set: &[crate::desk_id::BayRelabel]) {
         self.bay_relabels = crate::desk_id::compose_relabels(&self.bay_relabels, set);
+        self.carry_presets(set);
     }
 
     /// **Whether the desk's shape is held, saying so when it is** (design
@@ -12784,7 +12844,10 @@ impl TangentApp {
     /// it froze to, and the live engine takes that on the next frame (the
     /// frozen mask, `reload_clips`), so under a realtime export the file
     /// changed sound partway through, with the undo that could freeze it
-    /// again refused until the export ends - `tracks_held`'s shape. A freeze
+    /// again refused until the export ends - `tracks_held`'s shape. An export
+    /// that plays some of them live itself, for the tails its range would cut
+    /// (the host's `thaw::Thaw`), settles at its start which ones and leaves the
+    /// desk's rows as they are, so the answer is the same for those. A freeze
     /// is a render of its own and the host refuses it while any pass runs
     /// (`pass_refusal`). A full-speed export or a freeze reads the frozen
     /// state once, at its start, and needs no hold; an arrangement record
@@ -12795,7 +12858,7 @@ impl TangentApp {
         if self.recorder.exporting {
             self.notify(
                 crate::notify::Kind::Info,
-                "A frozen track stays frozen while an export runs - it is playing the frozen file.",
+                "A frozen track stays frozen while an export runs. Unfreeze it when the export is done.",
             );
         }
         self.recorder.exporting
@@ -14012,6 +14075,7 @@ impl TangentApp {
             k.seat = rekey.bay(k.seat);
             k.from = rekey.node(k.from);
         }
+        s.desk_midi_controls.rekey(&rekey);
         for r in &mut s.routes.0 {
             r.from = rekey.node(r.from);
             if let crate::routing::Target::Node(n) = &mut r.target {
@@ -14049,6 +14113,7 @@ impl TangentApp {
                 .collect();
             self.arrangement.automation = crate::automation::Automation::from_curves(curves);
         }
+        self.adopt_controls();
         self.retarget_bay_aims(&rekey);
     }
 
@@ -14088,10 +14153,14 @@ impl TangentApp {
         let bay = |sb: crate::desk_id::SeatBay| rekey.bay(sb);
         self.open_insert_on_load = self.open_insert_on_load.map(bay);
         self.picker_insert = self.picker_insert.map(bay);
+        for (sb, _) in &mut self.arrivals {
+            *sb = bay(*sb);
+        }
         self.fx_clipboard = self.fx_clipboard.map(bay);
         self.bay_carry = self.bay_carry.map(|(sb, p, live)| (bay(sb), p, live));
         self.arr_fx_menu = self.arr_fx_menu.map(|(sb, p)| (bay(sb), p));
-        self.preset_sample = self.preset_sample.take().map(|(sb, f)| (bay(sb), f));
+        self.rekey_presets(bay);
+        self.steps.rekey(rekey);
         for (sb, _) in &mut self.sampler_load {
             *sb = bay(*sb);
         }
@@ -15133,8 +15202,11 @@ fn matches_stock(d: &crate::arrangement::DeskSnap, shipped: &[(usize, &str)]) ->
             // and stop, which is the project's and off until switched on
             // (`apply_desk_snapshot`). A document like this never switched it
             // on, and the live switch carried the motor of whichever session
-            // had it into the project, and into its next save.
+            // had it into the project, and into its next save. And what the
+            // last project's controls were assigned to, for the same reason.
             self.settings.start_stop = crate::motor::StartStop::default();
+            self.settings.desk_midi_controls = crate::control_map::ControlList::default();
+            self.adopt_controls();
         }
         // And the window onto it: this document's, never the last one's.
         self.adopt_doc_viewport();
@@ -15327,9 +15399,11 @@ fn matches_stock(d: &crate::arrangement::DeskSnap, shipped: &[(usize, &str)]) ->
         self.fx_clipboard = None;
         self.picker_insert = None;
         self.open_insert_on_load = None;
+        self.arrivals.clear();
         self.bay_carry = None;
         self.arr_fx_menu = None;
-        self.preset_sample = None;
+        self.forget_presets_coming();
+        self.steps = step::Steps::default();
         self.sampler_load.clear();
         self.pending_inserts.clear();
         // A face or a key picker open on one of the last document's bays.
@@ -19325,6 +19399,7 @@ fn matches_stock(d: &crate::arrangement::DeskSnap, shipped: &[(usize, &str)]) ->
         // and no two rows wearing one id.
         let dangling = self.settings.model_view().check();
         assert!(dangling.is_empty(), "a gesture left the desk with dangling entries: {dangling:?}");
+        self.controls_sentinel();
     }
 
     /// **The commit at a click's release on a row that jumps to the
@@ -19372,6 +19447,7 @@ fn matches_stock(d: &crate::arrangement::DeskSnap, shipped: &[(usize, &str)]) ->
     fn undo_reset(&mut self) {
         // The load, New, a template: the desk was replaced.
         self.touch_desk_index();
+        self.forget_controls();
         // A fresh line of time is also a fresh baseline for "unsaved": every
         // road into a document — open, save-as, new, launch — ends here, so
         // this is the one place that cannot be forgotten. One moment serves
@@ -19395,6 +19471,10 @@ fn matches_stock(d: &crate::arrangement::DeskSnap, shipped: &[(usize, &str)]) ->
         };
         let from = self.hist_at;
         self.hist_at = at;
+        // A plugin still on its way in was the gesture this steps off: its
+        // load is a load of the past now, and binds nothing.
+        self.arrivals.clear();
+        self.drop_coming_presets();
         // The id counter before the moment lands: see below, where it is
         // kept from falling.
         let next_before = self.settings.next_track_id;
@@ -19468,11 +19548,13 @@ fn matches_stock(d: &crate::arrangement::DeskSnap, shipped: &[(usize, &str)]) ->
         // that moved them, minted them or put them back changed the desk's
         // shape, and the aims that named rows let go (see below).
         let rows_before = self.settings.desk_ids();
+        let fm_before = self.fm_voices();
         // The struct, not a re-parse: what comes back is bit for bit what
         // was committed, never the reader's sanitised opinion of it — see
         // `Moment`. The document carries the moment's desk afterwards, as
         // the parsed one used to, for the two roads that read it.
         self.apply_desk_snapshot(&moment.desk);
+        self.fm_follows_the_desk(&fm_before);
         if kits_moved {
             // A plain write: this IS the undo, so it must not commit a moment
             // of its own — that would push the state we just travelled
@@ -19598,6 +19680,12 @@ fn matches_stock(d: &crate::arrangement::DeskSnap, shipped: &[(usize, &str)]) ->
         if self.recorder.tempo_held() || self.recorder.arr_recording {
             return;
         }
+        // A preset stepped to a moment ago, and not on its bay yet, is what
+        // this takes back, and not the edit before it.
+        self.land_presets();
+        // A knob still in motion ends here: what it has done is the step this
+        // takes back.
+        self.end_movement();
         self.undo_commit();
         if self.hist_at == 0 {
             return;
@@ -19611,6 +19699,10 @@ fn matches_stock(d: &crate::arrangement::DeskSnap, shipped: &[(usize, &str)]) ->
         if self.recorder.tempo_held() || self.recorder.arr_recording {
             return;
         }
+        // One stepped to and not landed is an edit, with nothing after it.
+        self.land_presets();
+        // And here: a movement is new work, and there is no way forward from it.
+        self.end_movement();
         if self.hist_at + 1 >= self.history.len() {
             return;
         }
@@ -24614,6 +24706,8 @@ fn matches_stock(d: &crate::arrangement::DeskSnap, shipped: &[(usize, &str)]) ->
             if !held {
                 self.drumpad_window_input(&here, r);
             }
+            self.kit_arrows(ui, r, held);
+            self.light_the_pads(ui);
         });
         self.drumpad_window_answers(ctx, report);
     }
@@ -24863,6 +24957,9 @@ fn matches_stock(d: &crate::arrangement::DeskSnap, shipped: &[(usize, &str)]) ->
             // The chip only where a window is allowed this frame; lit while
             // the pads are, or are to be, in theirs.
             window: self.drumpad_window_allowed.then_some(self.settings.drumpad_window),
+            kit: self.kit_name(),
+            kits: self.kits_to_step(),
+            kit_hand: self.steps.hand(),
         }
     }
 
@@ -25211,6 +25308,7 @@ fn matches_stock(d: &crate::arrangement::DeskSnap, shipped: &[(usize, &str)]) ->
             self.desk_index_dirty();
             self.send_relabels(&set);
             self.relabels_since_moment = crate::desk_id::compose_relabels(&self.relabels_since_moment, &set);
+            self.controls_follow(&set);
         }
         self.save_settings();
         self.drumpad_edited();
@@ -25890,6 +25988,7 @@ fn matches_stock(d: &crate::arrangement::DeskSnap, shipped: &[(usize, &str)]) ->
             // choosing.
             Some(H::SaveKit) => self.save_kit_preset(),
             Some(H::LoadKit) => self.load_kit_preset(),
+            Some(H::StepKit(by)) => self.kit_step(by),
             // The selected pad's bays: the same door every bay opens —
             // picker when empty, the plugin's own window when loaded.
             Some(H::PadInsert(bay)) => {
@@ -27008,6 +27107,9 @@ fn matches_stock(d: &crate::arrangement::DeskSnap, shipped: &[(usize, &str)]) ->
             self.midi_edit_window_rect = r.is_positive().then_some(r);
             self.midi_editor_window_input(&here, r, held);
             self.draw_midi_editor_window_help(ui, held);
+            let l = crate::midi_editor::Layout::new(r);
+            let tools = [l.tool_snap, l.tool_grid, l.tool_swing, l.tool_triplet, l.tool_draw, l.tool_pedal, l.tool_nav];
+            crate::control_lights::under_its_strip(ui, l.strip, &tools, true, Vec::new());
         });
         self.midi_editor_window_answers(ctx, report);
     }
@@ -27746,7 +27848,7 @@ fn matches_stock(d: &crate::arrangement::DeskSnap, shipped: &[(usize, &str)]) ->
                     self.me_fit_clip();
                 }
             }
-            if ctx.input(|i| i.modifiers.command && i.key_pressed(egui::Key::A)) {
+            if ctx.input(|i| i.modifiers.command && !i.modifiers.shift && i.key_pressed(egui::Key::A)) {
                 self.me_select_all();
             }
             if ctx.input(|i| i.modifiers.command && i.key_pressed(egui::Key::D)) {
@@ -29731,7 +29833,10 @@ fn matches_stock(d: &crate::arrangement::DeskSnap, shipped: &[(usize, &str)]) ->
                     // coarser bars, down for finer fractions, the owner's
                     // gridbox.lua brought home. Ctrl+Alt+wheel is the same
                     // control from anywhere in the view, no aim required.
-                    let step = if scroll.y > 0.5 {
+                    // Not while assigning, when nothing that is dark works.
+                    let step = if self.assigning().is_some() {
+                        0
+                    } else if scroll.y > 0.5 {
                         1
                     } else if scroll.y < -0.5 {
                         -1
@@ -32195,7 +32300,11 @@ fn matches_stock(d: &crate::arrangement::DeskSnap, shipped: &[(usize, &str)]) ->
             // like a portable one. The user found out when somebody else
             // opened it and got empty pads, by which time the reason was a
             // week old.
-            Ok(_) => self.track.error = kit_shortfall(&report),
+            Ok(at) => {
+                self.track.error = kit_shortfall(&report);
+                self.kit_is_on(&at);
+                self.look_for_kits();
+            }
             Err(e) => self.track.error = format!("could not save the kit: {e}"),
         }
     }
@@ -32551,6 +32660,7 @@ fn matches_stock(d: &crate::arrangement::DeskSnap, shipped: &[(usize, &str)]) ->
         }
         self.drumpad_dirty = true;
         self.drumpad_edited();
+        self.kit_is_on(path);
         self.track.error = if missing == 0 {
             String::new()
         } else {
@@ -33117,9 +33227,24 @@ fn matches_stock(d: &crate::arrangement::DeskSnap, shipped: &[(usize, &str)]) ->
         param: crate::automation::AutoParam,
         v: f64,
     ) {
-        let armed = self.auto_row(lane, param).is_some_and(|row| self.arr_auto_armed.contains(&row));
-        if !self.recorder.playing || !armed {
-            return;
+        if self.auto_point_if_armed(lane, param, v) {
+            self.arr_save_edits();
+        }
+    }
+
+    /// Whether a move of this control is written down now: its row is armed
+    /// and the transport rolls. See [`Self::auto_write_if_armed`].
+    fn auto_writes_now(&self, lane: AutoLane, param: crate::automation::AutoParam) -> bool {
+        self.recorder.playing && self.auto_row(lane, param).is_some_and(|row| self.arr_auto_armed.contains(&row))
+    }
+
+    /// **The point alone**, without the moment, for a caller whose movement
+    /// is not over (`control_doors.rs`): a controller sends a hundred values,
+    /// and a moment for each would push the rest of the history out. Answers
+    /// whether one was written.
+    fn auto_point_if_armed(&mut self, lane: AutoLane, param: crate::automation::AutoParam, v: f64) -> bool {
+        if !self.auto_writes_now(lane, param) {
+            return false;
         }
         // NOT snapped: a written point records when the hand actually moved.
         // Snapping it to the grid would be a lie about the performance, and
@@ -33133,7 +33258,7 @@ fn matches_stock(d: &crate::arrangement::DeskSnap, shipped: &[(usize, &str)]) ->
         self.arrangement.automation.entry(lane, param).put(
             crate::automation::Point { at_s, value: v.clamp(0.0, 1.0), shape },
         );
-        self.arr_save_edits();
+        true
     }
 
     /// **What to call an automated parameter on this lane.**
@@ -33204,6 +33329,7 @@ fn matches_stock(d: &crate::arrangement::DeskSnap, shipped: &[(usize, &str)]) ->
             self.insert_gr.remove(&key);
             self.pending_inserts.retain(|k, _| k.0 != key);
         } else {
+            self.steps.shield_extra(key, &mut face.extra);
             // A pending edit shields its param from an older echo; the
             // echo that MATCHES retires the shield, and a shield left
             // standing (a refused edit) ages out so the truth returns.
@@ -33445,6 +33571,7 @@ fn matches_stock(d: &crate::arrangement::DeskSnap, shipped: &[(usize, &str)]) ->
     /// [`Self::sample_into_project`].
     fn queue_sampler_load(&mut self, sb: crate::desk_id::SeatBay, path: std::path::PathBuf) {
         self.sampler_load.push_back((sb, path));
+        self.steps.picked(sb);
         // The file may have landed in the folder the browser is standing in
         // — a copy into the project's `media/`, say — so the listing is
         // stale from here.
@@ -33461,6 +33588,9 @@ fn matches_stock(d: &crate::arrangement::DeskSnap, shipped: &[(usize, &str)]) ->
     /// snapping back. The request names the bay by identity.
     pub fn set_bay_param(&mut self, sb: crate::desk_id::SeatBay, id: u32, value: f32) {
         let value = if value.is_finite() { value.clamp(0.0, 1.0) } else { return };
+        // A hand on a knob ends a run of preset steps: what it turned would
+        // go with the run's one moment.
+        self.preset_run = None;
         if let Some(face) = self.builtin_faces.get_mut(&sb) {
             if let Some(p) = face.params.iter_mut().find(|p| p.id == id) {
                 p.value = value;
@@ -33480,6 +33610,7 @@ fn matches_stock(d: &crate::arrangement::DeskSnap, shipped: &[(usize, &str)]) ->
         if text.trim().is_empty() {
             return;
         }
+        self.preset_run = None;
         self.pending_inserts.remove(&(sb, id));
         self.request_recorder(recorder::RecorderRequest::TypeInsertParam { bay: sb, id, text });
     }
@@ -33807,6 +33938,10 @@ fn matches_stock(d: &crate::arrangement::DeskSnap, shipped: &[(usize, &str)]) ->
         if self.overlay_owns_pointer(ctx) || self.melody_owns(ctx.pointer_interact_pos()) {
             return true;
         }
+        // And the controllers' two windows, where they are drawn in here.
+        if self.assign_windows_own(ctx) {
+            return true;
+        }
         // **A question raised BY the stacked window is still a question.**
         //
         // The pedal window is an ordinary plugin window and leaves the desk
@@ -33970,6 +34105,11 @@ fn matches_stock(d: &crate::arrangement::DeskSnap, shipped: &[(usize, &str)]) ->
         if (self.drumpad_windowed || self.midi_edit_windowed || self.melody_windowed())
             && !ctx.input(|i| i.focused)
         {
+            return true;
+        }
+        // The list of assignments has fields to type in, and drawn in here it
+        // shares this window's keyboard, as a dialog does.
+        if self.the_list_has_the_keys(ctx) {
             return true;
         }
         // A question raised by the stacked window, for
@@ -34678,13 +34818,7 @@ fn matches_stock(d: &crate::arrangement::DeskSnap, shipped: &[(usize, &str)]) ->
     /// panel is made of: the menus, the dialogs, the help card, the hover
     /// card. One resolution, so they cannot drift apart again.
     pub fn panel_face(&self) -> egui::Color32 {
-        if !self.settings.dark_mode {
-            return self.settings.fx_strip_color.to_color32();
-        }
-        self.settings.dark_role("fx_strip").map_or_else(
-            || crate::mixer_panel::shade_face(self.settings.fx_strip_color.to_color32(), 0.88),
-            |c| c.to_color32(),
-        )
+        recorder_panel::panel_face(&self.settings)
     }
 
     /// Where the pointer is during a file drag, pushed in by the host.
@@ -34847,6 +34981,7 @@ fn matches_stock(d: &crate::arrangement::DeskSnap, shipped: &[(usize, &str)]) ->
             bad_checksum,
             on_default,
             voices,
+            blank,
             selected,
             staged_selected,
             filter,
@@ -34869,6 +35004,7 @@ fn matches_stock(d: &crate::arrangement::DeskSnap, shipped: &[(usize, &str)]) ->
         // is the honest report: there is nowhere left to go back to.
         *on_default = self.cartridge.on_default;
         voices.clone_from(&self.cartridge.voices);
+        blank.clone_from(&self.cartridge.blank);
         *selected = playing.filter(|p| *p < voices.len());
         // The strip plays out of its cartridge now, not out of the staged
         // bank: a staged row left lit would be a row that is not sounding.
@@ -34903,7 +35039,9 @@ fn matches_stock(d: &crate::arrangement::DeskSnap, shipped: &[(usize, &str)]) ->
     /// What the last Save bank did, in the picker's own words. Good or bad:
     /// "Saved 12 patches to default.syx." or why it could not.
     pub fn set_bank_note(&mut self, said: String) {
-        if let Some(Dialog::PatchPicker { note, .. }) = self.dialog.as_mut() {
+        // The editor too: a step in it puts the edit it was on away, and this
+        // is where to.
+        if let Some(Dialog::PatchPicker { note, .. } | Dialog::PatchEditor { note, .. }) = self.dialog.as_mut() {
             *note = said;
         }
     }
@@ -34930,8 +35068,9 @@ fn matches_stock(d: &crate::arrangement::DeskSnap, shipped: &[(usize, &str)]) ->
     // The app's half of the preset road. Same firewall as the cartridge
     // above: the host scans `Presets/<unit's folder>/` and pushes rows of
     // plain data; a panel reads them here, asks for save/load/delete through
-    // `RecorderRequest`, and a finished load lands back through
-    // `set_preset_loaded` for the panel to drain.
+    // `RecorderRequest`, and a finished load comes back through
+    // `set_preset_loaded` and lands on the bay that asked for it
+    // (`app_presets.rs`, where the steps are too).
 
     /// The host's scan of one unit's preset folder — names and paths, keyed
     /// by the unit's identity ("@tangent-eq", "keys:2"). Replaces whatever
@@ -34944,7 +35083,11 @@ fn matches_stock(d: &crate::arrangement::DeskSnap, shipped: &[(usize, &str)]) ->
     /// Where each of `unit`'s presets stands, and the one it opens on, pushed
     /// by the host with the rows.
     pub fn set_preset_sounds(&mut self, unit: String, sounds: crate::ports::PresetSounds) {
-        self.preset_sounds.insert(unit, sounds);
+        // A step may be waiting to hear what there is to step through.
+        self.presets_woken = true;
+        self.forget_one_samples();
+        self.preset_sounds.insert(unit.clone(), sounds);
+        self.find_kept_presets(&unit);
     }
 
     /// What the host last found for `unit`. Empty until it has pushed.
@@ -34952,62 +35095,11 @@ fn matches_stock(d: &crate::arrangement::DeskSnap, shipped: &[(usize, &str)]) ->
         self.preset_rows.get(unit).map(Vec::as_slice).unwrap_or(&[])
     }
 
-    /// A preset the host has read back, for whichever face asked to apply.
-    /// Latched, not applied here: which knobs a symbol moves is the face's
-    /// business, and this crate's only job is to carry the answer across.
+    /// A preset the host has read back, naming the bay that asked for it.
+    /// Kept, not applied here: it lands at the start of the next frame.
     pub fn set_preset_loaded(&mut self, loaded: crate::ports::PresetLoaded) {
-        self.preset_loaded = Some(loaded);
-    }
-
-    /// Drain the loaded preset, once. The panel that asked calls this on its
-    /// next frame; anything else finding `None` is the ordinary case.
-    pub fn take_preset_loaded(&mut self) -> Option<crate::ports::PresetLoaded> {
-        self.preset_loaded.take()
-    }
-
-    /// **A Keys sound's preset lands on the track and the sound that asked
-    /// for it, or nowhere.** Returns the preset when it is not a Keys
-    /// sound's, for the faces.
-    ///
-    /// The answer comes a frame after the ask, because the host reads the
-    /// file between frames, and a frame is long enough for the window to
-    /// have closed, to have been opened again on another track, or to be
-    /// showing another sound. A face has a bay to aim at; this window's knobs
-    /// are its strip's own settings, so the ask was remembered by the TRACK
-    /// and the sound (`keys_preset_ask`), and the knobs move only while the
-    /// open window, the strip's sound and the file's unit all still agree
-    /// with it. The host has already refused a file that names another
-    /// sound. Anything that does not agree is let go with no knob moved.
-    ///
-    /// Every knob of the sound is written down the road a knob's own drag
-    /// takes (`set_keys_param_of`; the engine reads the strip's knobs every
-    /// frame, so it hears them at once), those the file does not name at the
-    /// sound's defaults (`preset::keys_knobs`), and the whole load is ONE
-    /// moment: one gesture, one step back. The window shows them from this
-    /// frame, because `refresh_keys_window` copies the strip in after this
-    /// and before the window draws.
-    fn land_keys_preset(
-        &mut self,
-        loaded: crate::ports::PresetLoaded,
-    ) -> Option<crate::ports::PresetLoaded> {
-        let Some(sound) = crate::preset::keys_sound(&loaded.unit) else {
-            return Some(loaded);
-        };
-        let asked = self.keys_preset_ask.take();
-        let Some(Dialog::KeysPatch { slot, selected, .. }) = &self.dialog else {
-            return None;
-        };
-        let (slot, selected) = (*slot, *selected);
-        let here = asked == Some((self.track_id_at(slot), sound));
-        if !here || selected != sound || self.keys_patch_of(slot) != sound {
-            return None;
-        }
-        let knobs = crate::preset::keys_knobs(sound, &loaded.values);
-        for (knob, value) in knobs.into_iter().enumerate() {
-            self.set_keys_param_of(slot, knob, value);
-        }
-        self.undo_commit();
-        None
+        self.presets_woken = true;
+        self.preset_loaded.push_back(loaded);
     }
 
     /// **The Keys window, this frame: a picture of its strip.** The sound
@@ -35040,10 +35132,12 @@ fn matches_stock(d: &crate::arrangement::DeskSnap, shipped: &[(usize, &str)]) ->
         let knobs = self.keys_params_of(slot);
         let unit = crate::preset::keys_unit(sound);
         let rows = self.preset_rows(&unit).to_vec();
-        if let Some(Dialog::KeysPatch { selected, params, preset_rows, .. }) = &mut self.dialog {
+        let on = self.keys_bay_of(slot).and_then(|bay| self.standing_preset(bay)).unwrap_or_default();
+        if let Some(Dialog::KeysPatch { selected, params, preset_rows, preset_on, .. }) = &mut self.dialog {
             *selected = sound;
             *params = knobs;
             *preset_rows = rows;
+            *preset_on = on;
         }
         if sound != shown {
             self.request_recorder(recorder::RecorderRequest::ListPresets { unit });
@@ -35414,6 +35508,7 @@ fn matches_stock(d: &crate::arrangement::DeskSnap, shipped: &[(usize, &str)]) ->
 
     fn open_drumpad(&mut self) {
         self.drumpad_open = true;
+        self.look_for_kits();
         self.drumpad_focus(Self::HOME_KEY);
         // A remembered default folder is where a fresh open LANDS — and
         // without one, home. See `media_home`.
@@ -35955,7 +36050,9 @@ fn matches_stock(d: &crate::arrangement::DeskSnap, shipped: &[(usize, &str)]) ->
         }
         live.gr_db = self.bay_gr(sb);
         live.preset_rows = self.preset_rows(&live.face.path).to_vec();
-        live.preset_on = self.preset_standing(sb).unwrap_or_default();
+        // The name for the strip to say and the file for its menu to mark, out
+        // of the one walk over the presets there is.
+        (live.preset_on, live.preset_at) = self.standing_preset(sb).unwrap_or_default();
         live.preset_start = self.preset_start(&live.face.path).map(|p| p.name.clone()).unwrap_or_default();
         if live.face.path == "@tangent-ir" {
             // The face used to be handed the whole shelf and drew it
@@ -36163,6 +36260,7 @@ fn matches_stock(d: &crate::arrangement::DeskSnap, shipped: &[(usize, &str)]) ->
             params: self.keys_params_of(slot),
             preset_rows: self.preset_rows(&unit).to_vec(),
             preset_name: String::new(),
+            preset_on: Default::default(),
         });
         // **And its presets, asked for as it opens**, as a face's shelf
         // rides the tap it arms: what the window lists is what the folder
@@ -36767,6 +36865,35 @@ fn matches_stock(d: &crate::arrangement::DeskSnap, shipped: &[(usize, &str)]) ->
         (!n.is_empty()).then(|| n.to_owned())
     }
 
+    /// How many times the user has asked for the audio to be opened again;
+    /// see the field.
+    pub fn audio_open_asks(&self) -> u64 {
+        self.audio_open_asks
+    }
+
+    /// **The audio has been opened again**, and an open Setup lights what
+    /// came of it: its SYSTEM row lights the chip that was pressed, and a
+    /// system that would not open is not the one that plays. Called by the
+    /// host once per opening.
+    pub fn audio_path_opened(&mut self) {
+        let running = self.audio_setup.as_ref().and_then(|s| s.active_system());
+        if let (Some(Dialog::AudioSetup { system, .. }), Some(running)) = (self.dialog.as_mut(), running) {
+            *system = Some(running);
+        }
+    }
+
+    /// **The input chosen under another audio system is let go of**, because
+    /// its name means nothing to the one that is opening now: ASIO has no
+    /// "Microphone (USB Audio)" to open. Called by the host as it changes the
+    /// system, with its own half (`devices::forget_input`), so the next open
+    /// picks as if nothing had been chosen. "None - record MIDI only" names
+    /// no device and stands.
+    pub fn forget_audio_input(&mut self) {
+        if self.settings.record_audio_device.take().is_some() {
+            self.save_settings();
+        }
+    }
+
     /// How many times the user has asked the send to go; see the field.
     pub fn device_send_asks(&self) -> u64 {
         self.device_send_asks
@@ -36985,7 +37112,10 @@ fn matches_stock(d: &crate::arrangement::DeskSnap, shipped: &[(usize, &str)]) ->
     /// stop on a control nobody can see is a press on it with Enter, and Tab
     /// went round every one of them before it came to a note.
     fn canvas_is_read(&self) -> bool {
-        self.reader_mode() && !self.melody_on_canvas()
+        // While a controller is being assigned the lit controls are the stops
+        // (`app_assign.rs`), and these would be a second set under them whose
+        // keys move things.
+        self.reader_mode() && !self.melody_on_canvas() && self.assigning().is_none()
     }
 
     /// Lay this frame's nodes over a panel, and notice if one has focus.
@@ -37582,6 +37712,7 @@ fn matches_stock(d: &crate::arrangement::DeskSnap, shipped: &[(usize, &str)]) ->
         self.clips_dirty = true;
         self.desk_index_dirty();
         let mid_drag = self.met_drag
+            || self.controls.moves_tempo()
             || self
                 .grabbed
                 .is_some_and(|g| g.hit.is_same_control(recorder_panel::Hit::SetTempo(0.0)));
@@ -38521,7 +38652,7 @@ fn matches_stock(d: &crate::arrangement::DeskSnap, shipped: &[(usize, &str)]) ->
     }
 
     /// The plugin in [`Self::row_bay`], if any.
-    fn row_plugin(&self, n: usize, bay: usize) -> Option<&str> {
+    pub fn row_plugin(&self, n: usize, bay: usize) -> Option<&str> {
         self.plugin(self.row_bay(n, bay)?)
     }
 
@@ -38990,6 +39121,7 @@ fn matches_stock(d: &crate::arrangement::DeskSnap, shipped: &[(usize, &str)]) ->
             ];
             self.send_relabels(&set);
             self.relabels_since_moment = crate::desk_id::compose_relabels(&self.relabels_since_moment, &set);
+            self.controls_follow(&set);
         }
         if !carried.is_empty() {
             let mut all = self.arrangement.automation.curves().to_vec();
@@ -39027,7 +39159,18 @@ fn matches_stock(d: &crate::arrangement::DeskSnap, shipped: &[(usize, &str)]) ->
         self.arr_auto_nodes.clear();
         self.arr_auto_sel = None;
         self.arr_auto_hot = None;
+        // **Between two strips, each plugin has arrived on another track**,
+        // and does to it what one picked there would (`app_seat_rule.rs`).
+        // Within one strip it was that track's already.
+        let owed = if a.seat.node == b.seat.node {
+            [false; 2]
+        } else {
+            [self.plugin_arrived(a), self.plugin_arrived(b)]
+        };
         self.commit_undo_moment();
+        for (sb, _) in [a, b].into_iter().zip(owed).filter(|(_, owed)| *owed) {
+            self.ask_when_loaded(sb);
+        }
     }
 
     /// Whose board an amp seated in bay `sb` should seed, and with what -
@@ -40868,6 +41011,8 @@ fn matches_stock(d: &crate::arrangement::DeskSnap, shipped: &[(usize, &str)]) ->
                 self.menu_state = None;
                 self.save_settings();
             }
+            MenuAction::AssignMidi => self.toggle_assigning(),
+            MenuAction::MidiAssignments => self.open_assignments(),
             // **The background switch**, remembered at once: the owner's
             // ruling is that it ships on, and somebody who turns it off has
             // said how their window should rest for good. The next frame's
@@ -41026,6 +41171,7 @@ fn matches_stock(d: &crate::arrangement::DeskSnap, shipped: &[(usize, &str)]) ->
         // other write to the settings file.
         let undoable = self.caps.persist_global_settings && self.settings.write_backup();
         self.settings.reset(scope);
+        self.adopt_controls();
         gate_to_caps(&mut self.settings, &self.caps);
         // **And the explorer STANDING somewhere goes with the setting.**
         //
@@ -41193,6 +41339,7 @@ fn matches_stock(d: &crate::arrangement::DeskSnap, shipped: &[(usize, &str)]) ->
         let font = crate::fonts::FontChoice::from_key(&back.font_choice);
         let custom = back.custom_font_path.clone();
         self.settings = back;
+        self.adopt_controls();
         self.detector
             .set_note_preference(self.settings.prefer_flats);
         crate::fonts::install(ctx, font, custom.as_deref());
@@ -41469,6 +41616,7 @@ fn matches_stock(d: &crate::arrangement::DeskSnap, shipped: &[(usize, &str)]) ->
     pub fn apply_dialog_action(&mut self, action: DialogAction) {
         // Moves a fact the desk index reads; see `desk_index_dirty`.
         self.desk_index_dirty();
+        self.note_the_hand(&action);
         match action {
             DialogAction::SetInsertParam { bay, id, value } => {
                 if !self.face_param_automated(bay, id) {
@@ -41479,6 +41627,16 @@ fn matches_stock(d: &crate::arrangement::DeskSnap, shipped: &[(usize, &str)]) ->
                 self.type_bay_param(bay, id, text);
             }
             DialogAction::FaceStart { bay } => self.back_to_start(bay),
+            // The strip's arrows, on the one road every step takes, from here,
+            // the keyboard or a controller (`preset_step`). The Keys window
+            // names its strip, and its presets are the plugin's in the bay the
+            // track's Keys stands in, as a row of its menu picked is.
+            DialogAction::FaceStepPreset { bay, by } => self.preset_step(bay, by),
+            DialogAction::StepKeysPreset { slot, by } => {
+                if let Some(bay) = self.keys_bay_of(slot) {
+                    self.preset_step(bay, by);
+                }
+            }
             // Both, in the order they were asked for, through the one road a
             // single one takes — so a pair is exactly two of the same thing
             // and not a second way to set a parameter.
@@ -41504,7 +41662,13 @@ fn matches_stock(d: &crate::arrangement::DeskSnap, shipped: &[(usize, &str)]) ->
             // DEFAULT: never a curve's momentary value, which is all
             // `face_param_automated` keeps out. Filtered, Init put back
             // every control but the automated ones.
+            //
+            // **Init is one step back**, as the preset it stands in for is
+            // (`init_bay`).
             DialogAction::SetInsertParamsMany { bay, sets } => {
+                if self.init_bay(bay, &sets) {
+                    return;
+                }
                 for (id, value) in sets {
                     self.set_bay_param(bay, id, value);
                 }
@@ -41527,6 +41691,7 @@ fn matches_stock(d: &crate::arrangement::DeskSnap, shipped: &[(usize, &str)]) ->
                     if unit == crate::faces_amp::AMP_PATH {
                         extra.extend(self.board_state(bay));
                     }
+                    self.preset_saved_as(bay, &unit, &name);
                     self.request_recorder(recorder::RecorderRequest::SavePreset {
                         unit,
                         name,
@@ -41535,9 +41700,7 @@ fn matches_stock(d: &crate::arrangement::DeskSnap, shipped: &[(usize, &str)]) ->
                     });
                 }
             }
-            DialogAction::FaceLoadPreset { unit, path } => {
-                self.request_recorder(recorder::RecorderRequest::LoadPreset { unit, path });
-            }
+            DialogAction::FaceLoadPreset { bay, unit, path } => self.load_preset(bay, &unit, path),
             DialogAction::SetInsertBypass { bay, on } => {
                 // **Onto the mixer's own flag, by the bay itself.** The face
                 // is opened on a bay by identity and the flag is keyed by it,
@@ -41548,6 +41711,7 @@ fn matches_stock(d: &crate::arrangement::DeskSnap, shipped: &[(usize, &str)]) ->
             }
             DialogAction::SetInsertIr { bay, path } => {
                 // By the bay itself, as the face names it.
+                self.steps.picked(bay);
                 self.request_recorder(recorder::RecorderRequest::SetInsertIr { bay, path });
             }
             DialogAction::HwInsert { bay, ask } => {
@@ -42176,9 +42340,15 @@ fn matches_stock(d: &crate::arrangement::DeskSnap, shipped: &[(usize, &str)]) ->
                 // pressable - and pressing it to get back wiped the output
                 // chosen for it, so the reopen landed on the first driver
                 // instead of the interface.
-                let changed = name.trim() != self.settings.audio_system().unwrap_or("");
-                self.settings.audio_system = name;
-                if changed {
+                let running = self.audio_setup.as_ref().and_then(|s| s.active_system());
+                if system_press_is_again(&name, self.settings.audio_system(), running.as_deref()) {
+                    // **And the chosen one opens the audio again.** Nothing
+                    // the host watches has moved, so a driver another program
+                    // held when Tangent asked, and has let go of since, could
+                    // only be had back by a restart.
+                    self.audio_open_asks = self.audio_open_asks.wrapping_add(1);
+                } else {
+                    self.settings.audio_system = name;
                     // **The output belongs to the system that offered it.**
                     // Every name in that list came from the old backend, and
                     // an ASIO driver name means nothing to WASAPI - carrying
@@ -42473,35 +42643,28 @@ fn matches_stock(d: &crate::arrangement::DeskSnap, shipped: &[(usize, &str)]) ->
                 // third-party code and `Instance::create` can take seconds.
                 // The host notices the change by watching `insert()`.
                 if let Some(sb) = self.picker_insert.take() {
-                    // The row whose OWN rack the pick lands in, if it does:
+                    // **What a pick makes of the track it lands on is one
+                    // rule, for this road and every other** that seats a
+                    // plugin by hand: an instrument on a track with no input
+                    // binds it to MIDI, an effect leaves the track as it is.
+                    // The bay is handed back because an empty row the pick
+                    // made a track of has a new id. See `app_seat_rule.rs`.
+                    let sb = match path.as_deref() {
+                        Some(p) => match self.pick_plugin(sb, p) {
+                            Some(at) => at,
+                            // Refused at the cap: nothing was loaded.
+                            None => return,
+                        },
+                        None => {
+                            self.set_plugin(sb, None);
+                            sb
+                        }
+                    };
+                    // The row whose OWN rack the pick landed in, if it did:
                     // a track's first chain, wherever the track stands now.
                     let own_row = (sb.seat.rack == crate::desk_id::Rack::Chain(0))
                         .then(|| sb.seat.node.track().and_then(|id| self.row_of(id)))
                         .flatten();
-                    // **A plugin picked onto an empty row makes it a MIDI
-                    // track** (the bind below), so the creation gate is
-                    // asked before the bay is written: a refused pick loads
-                    // nothing rather than leaving a plugin on a row that is
-                    // not a track.
-                    let makes_track = path.is_some()
-                        && own_row.is_some_and(|r| self.channel_kind(r).is_none() && !self.row_counted(r));
-                    if makes_track && !self.admit_tracks(1) {
-                        return;
-                    }
-                    self.set_plugin(sb, path.as_deref());
-                    // **An instrument on a bare channel binds MIDI: ALL.**
-                    // The input is the kind now, and a synth nobody can
-                    // play is a bay wired to nothing. The input mints the
-                    // row a new id (a kind on an empty row is a new track),
-                    // and the bay goes with the row (`retarget_row`), so
-                    // the bay is asked for again below.
-                    let mut sb = sb;
-                    if let Some(row) = own_row.filter(|r| path.is_some() && self.channel_kind(*r).is_none()) {
-                        let _ = self.set_channel_input_spec(row, "midi:all");
-                        if let Some(now) = self.row_bay(row, usize::from(sb.bay)) {
-                            sb = now;
-                        }
-                    }
                     let strip = own_row.unwrap_or(usize::MAX);
                     // **And the face opens itself.** Load-then-hunt-for-the-
                     // click was the old shape: pick a plugin, then find the
@@ -42573,6 +42736,7 @@ fn matches_stock(d: &crate::arrangement::DeskSnap, shipped: &[(usize, &str)]) ->
                 self.request_recorder(recorder::RecorderRequest::ListPresets { unit });
             }
             DialogAction::SetKeysParam { slot, knob, value, done, double } => {
+                self.preset_run = None;
                 self.set_keys_param_of(slot, knob, value);
                 // **The knob's one moment, when the hand lets go.** It moves
                 // the sound on every frame of the drag, and the knobs are
@@ -42608,6 +42772,9 @@ fn matches_stock(d: &crate::arrangement::DeskSnap, shipped: &[(usize, &str)]) ->
             DialogAction::SaveKeysPreset { slot, name } => {
                 let unit = crate::preset::keys_unit(self.keys_patch_of(slot));
                 let values = crate::preset::keys_values(&self.keys_params_of(slot));
+                if let Some(bay) = self.keys_bay_of(slot) {
+                    self.preset_saved_as(bay, &unit, &name);
+                }
                 self.request_recorder(recorder::RecorderRequest::SavePreset {
                     unit,
                     name,
@@ -42616,15 +42783,13 @@ fn matches_stock(d: &crate::arrangement::DeskSnap, shipped: &[(usize, &str)]) ->
                 });
             }
             // Asked for by the sound's unit, so the host refuses a file of
-            // any other sound's, and remembered by the TRACK and the sound,
-            // so the answer can land nowhere else (`land_keys_preset`).
+            // any other sound's, and for the bay the track's Keys stands in,
+            // so the answer can land nowhere else (`land_presets`).
             DialogAction::LoadKeysPreset { slot, path } => {
-                let sound = self.keys_patch_of(slot);
-                self.keys_preset_ask = Some((self.track_id_at(slot), sound));
-                self.request_recorder(recorder::RecorderRequest::LoadPreset {
-                    unit: crate::preset::keys_unit(sound),
-                    path,
-                });
+                let unit = crate::preset::keys_unit(self.keys_patch_of(slot));
+                if let Some(bay) = self.keys_bay_of(slot) {
+                    self.load_preset(bay, &unit, path);
+                }
             }
             // The yes of the question the strip's Delete raised
             // (`dialogs::confirm_keys_preset_delete`). **And the list again
@@ -42680,10 +42845,13 @@ fn matches_stock(d: &crate::arrangement::DeskSnap, shipped: &[(usize, &str)]) ->
                     group: 0,
                     name: String::new(),
                     note: String::new(),
+                    staged: None,
+                    steps: false,
                 });
                 self.request_recorder(recorder::RecorderRequest::EditPatch { slot });
             }
             DialogAction::ShowPatches { slot } => self.open_patch_picker(slot),
+            DialogAction::StepPatch { slot, by } => self.patch_step(slot, by),
             DialogAction::SetPatchParam {
                 group,
                 index,
@@ -42775,6 +42943,8 @@ fn matches_stock(d: &crate::arrangement::DeskSnap, shipped: &[(usize, &str)]) ->
                     group: 0,
                     name: String::new(),
                     note: String::new(),
+                    staged: Some(index),
+                    steps: false,
                 });
                 self.request_recorder(recorder::RecorderRequest::EditStaged { slot, index });
             }
@@ -43934,6 +44104,9 @@ impl TangentApp {
         // stale, which is what stops an arrow key moving a fader that is no
         // longer on screen.
         self.a11y_on = None;
+        // What was pressed while assigning a controller, and what the windows
+        // are to show of it, before any of them is drawn.
+        self.tend_assigning(ctx);
         // **The transport stopping is what lets a Latch go.** Watched for
         // rather than told, because the host writes the recorder's state
         // straight into this app and there is no call to hang it on.
@@ -43950,7 +44123,11 @@ impl TangentApp {
             // A pass just ended, so what it wrote is worth writing DOWN —
             // and worth being one undo step rather than the eighty points it
             // laid down.
-            if !self.arrangement.automation.is_empty() {
+            if self.controls.moving() {
+                // Not in the middle of a controller's movement, which is one
+                // step whether or not the song stopped in it.
+                self.controls.owed.curves |= !self.arrangement.automation.is_empty();
+            } else if !self.arrangement.automation.is_empty() {
                 self.arr_save_edits();
             }
         }
@@ -43958,6 +44135,9 @@ impl TangentApp {
         crate::shell::viewport_ui(ctx, |ui| self.paint(ui));
         // ...and acted on after it, once every panel has had its turn.
         self.nudge_focused(ctx);
+        // A controller that has come to rest is one step back, and before the
+        // frame's own commit, which waits while it moves.
+        self.rest_controls(ctx);
         // **And the timeline's own grid and window, the editor's feel and
         // the view on show, if one of them moved.** AFTER the paint, because
         // that is where they are moved from. See `commit_view_change`.
@@ -44111,6 +44291,9 @@ impl TangentApp {
     /// one that carries `View` fields says so itself: an audio Apply in the
     /// quantize window marks its knobs committed (`apply_quantize_window`),
     /// and the host's warp moment takes them when it lands, frames later.
+    ///
+    /// And a controller in motion, which is a hand too
+    /// (`Controls::moving`).
     fn commit_view_change(&mut self) {
         self.settings.open_view = if self.arrangement_open {
             2
@@ -44122,15 +44305,7 @@ impl TangentApp {
         let shown = self.settings.open_view;
         let desk = Self::desk_view(&self.settings);
         let (now, feel) = (desk.view, desk.feel);
-        let carrying = self.arr_drag.is_some()
-            || self.arr_gesture_dirty
-            || self.grabbed.is_some()
-            || self.mixer_grab.is_some()
-            || self.met_drag
-            || self.fx_drag.is_some()
-            || self.drumpad_grab.is_some()
-            || self.midi_edit.as_ref().is_some_and(|m| m.drag.is_some());
-        if carrying {
+        if self.hand_carries() || self.controls.moving() {
             // Whatever it is now is not what it will be when the hand lets
             // go, so it is not remembered either - or the release would
             // find nothing changed and commit nothing.
@@ -44142,6 +44317,19 @@ impl TangentApp {
         }
         self.view_committed = now;
         self.undo_commit();
+    }
+
+    /// **Whether a hand is in the middle of something**: any drag that writes
+    /// the document as it goes, and commits at its release.
+    fn hand_carries(&self) -> bool {
+        self.arr_drag.is_some()
+            || self.arr_gesture_dirty
+            || self.grabbed.is_some()
+            || self.mixer_grab.is_some()
+            || self.met_drag
+            || self.fx_drag.is_some()
+            || self.drumpad_grab.is_some()
+            || self.midi_edit.as_ref().is_some_and(|m| m.drag.is_some())
     }
 
     /// Paint the display bands into `rect`, for the video compositor.
@@ -47286,6 +47474,22 @@ impl TangentApp {
             }) {
                 self.request_recorder(recorder::RecorderRequest::Toggle);
             }
+            // **Ctrl/Cmd+Shift+A: assign MIDI**, and again to stop. With
+            // shift, because the letter with Ctrl alone is taken on the
+            // timeline and in the MIDI editor. Its menu row opens from a
+            // right-click, which not everybody can make.
+            // The press alone: a key that is held repeats, and would go in and
+            // out for as long as it was.
+            if ctx.input(|i| {
+                i.events.iter().any(|e| {
+                    matches!(e, egui::Event::Key { key: egui::Key::A, pressed: true, repeat: false, modifiers, .. }
+                        if (modifiers.ctrl || modifiers.command) && modifiers.shift && !modifiers.alt)
+                })
+            }) {
+                // Done at the head of the next frame, like the same press in
+                // any other window.
+                crate::control_lights::the_chord_was_pressed(&ctx);
+            }
             // **Shift+1/2/3: theory, arrange, mixer** — the ctrl chords
             // retired because Windows' Ctrl+V is PASTE and a view key on
             // top of it was a fight nobody wins.
@@ -47315,6 +47519,10 @@ impl TangentApp {
         }
         if !input_menu_owns && !self.band_popup_owns() {
             self.drumpad_input(&ctx);
+            if let Some(r) = self.drumpad_rect {
+                let held = self.menu_state.is_some() || self.dialog_blocks_pointer(&ctx);
+                self.kit_arrows(ui, r, held);
+            }
             self.midi_editor_canvas_input(&ctx);
             self.arrangement_input(&ctx, met_chord);
         }
@@ -47396,6 +47604,9 @@ impl TangentApp {
                 // to; see the binding in `midi_editor_input`.
                 && self.humanize_menu.is_none(),
         );
+        // **What can be given to a controller, lit**, while somebody is
+        // giving: over everything the canvas has drawn but the card.
+        self.light_the_canvas(ui);
         if help > 0.0 {
             let face = self.panel_face();
             keys::draw_help(
@@ -47544,155 +47755,13 @@ impl TangentApp {
         // the pedal window belongs to.
         self.settle_parked_faces(&ctx);
         self.settle_pedal_stack();
+        // **Presets land here**, on the bay each was asked for, whatever window
+        // is open: the host's answers, and the rows the steps came to. Before
+        // the faces are refreshed, so the panel shows them from this frame.
+        self.land_presets();
         // **The suite faces are LIVE.** Refresh the open one's picture from
-        // the pushed data and the tap ring before it draws; land a loaded
-        // preset on it as a run of ordinary knob asks; and remember which
-        // bay it watched, so closing it can take the tap down.
-        //
-        // **A sampler preset's file, a frame behind its knobs** - see
-        // `preset_sample`. Into the project and onto the bay that asked, as a
-        // pick from the browser goes (`sample_into_project`).
-        if let Some((sb, file)) = self.preset_sample.take() {
-            match self.sample_into_project(&file) {
-                Some(stored) => self.queue_sampler_load(sb, stored),
-                None => {
-                    let name = file
-                        .file_name()
-                        .map(|n| n.to_string_lossy().into_owned())
-                        .unwrap_or_else(|| file.to_string_lossy().into_owned());
-                    self.notify(
-                        crate::notify::Kind::Error,
-                        format!(
-                            "{name}, the sample this preset plays, could not be \
-                             copied into the project, so the preset loaded without it."
-                        ),
-                    );
-                }
-            }
-        }
-        // **A Keys sound's preset is the Keys window's**, and lands there or
-        // nowhere (`land_keys_preset`); what is handed back is a face's.
-        if let Some(loaded) = self.take_preset_loaded().and_then(|l| self.land_keys_preset(l)) {
-            // **The preset lands on the face that ASKED**, which with two
-            // faces open is a question worth answering out loud. The file
-            // names the unit it belongs to, and the pedal's window is the
-            // one being worked in while it is up — so it gets first refusal
-            // and only a file that is not its unit falls through to the amp
-            // underneath. Without this, loading a preset into a pedal would
-            // have turned the amp's own knobs.
-            let asked = self
-                .pedal_stack
-                .as_ref()
-                .and_then(|st| match &st.dialog {
-                    Some(Dialog::InsertFace { bay, live }) if live.face.path == loaded.unit => Some(*bay),
-                    _ => None,
-                })
-                // The slot's face, unless the file is not its unit's and is
-                // that of one parked beside it, which the hand has left
-                // between asking and the answer.
-                .or_else(|| {
-                    let of = |d: Option<&Dialog>| match d {
-                        Some(Dialog::InsertFace { bay, live }) => Some((*bay, live.face.path == loaded.unit)),
-                        _ => None,
-                    };
-                    let slot = of(self.dialog.as_ref());
-                    slot.filter(|(_, its)| *its)
-                        .or_else(|| {
-                            self.parked_faces.iter().filter_map(|p| of(p.dialog.as_ref())).find(|(_, its)| *its)
-                        })
-                        .or(slot)
-                        .map(|(sb, _)| sb)
-                });
-            // **An amp's preset lands with its pedals**, as one moment.
-            let amp = asked.filter(|sb| self.bay_face(*sb).is_some_and(|f| f.path == crate::faces_amp::AMP_PATH));
-            if let Some(sb) = amp {
-                if loaded.unit == crate::faces_amp::AMP_PATH {
-                    self.land_amp_preset(sb, loaded);
-                }
-            } else if let Some(sb) = asked {
-                // **Every knob the face has, not only those the file names.**
-                // The host hands a built-in's preset over whole, the knobs an
-                // older file does not name at their defaults
-                // (`builtin_fx::preset_values` in the binary), so a 5.1 Tape
-                // preset puts the speed, the range and the wear back where a
-                // fresh machine has them instead of leaving them where this
-                // bay stood. A value the face does not know is a newer build's
-                // knob, and is skipped.
-                let asks: Vec<(u32, f32)> = self
-                    .bay_face(sb)
-                    .map(|f| {
-                        loaded
-                            .values
-                            .iter()
-                            .filter_map(|(sym, v)| {
-                                f.params
-                                    .iter()
-                                    .find(|p| &p.symbol == sym)
-                                    .map(|p| (p.id, *v as f32))
-                            })
-                            .collect()
-                    })
-                    .unwrap_or_default();
-                for (id, v) in asks {
-                    self.set_bay_param(sb, id, v);
-                }
-                // **And a sampler's file**, which the preset names absolutely
-                // and the bay will store as this project's own copy - held a
-                // frame behind the knobs it was saved with (`preset_sample`).
-                let sampler = self.bay_face(sb).is_some_and(|f| f.path == crate::faces_sampler::SAMPLER_PATH);
-                if sampler && !loaded.sample.is_empty() {
-                    let file = std::path::PathBuf::from(&loaded.sample);
-                    let name = file
-                        .file_name()
-                        .map(|n| n.to_string_lossy().into_owned())
-                        .unwrap_or_else(|| loaded.sample.clone());
-                    // **Audio only, as the browser's own road asks** (the
-                    // `PickSample` arm): a preset can come from anybody, and
-                    // what it names is copied into the project.
-                    if crate::drumpad_panel::is_audio_file(&name) {
-                        self.preset_sample = Some((sb, file));
-                        ctx.request_repaint();
-                    } else {
-                        self.notify(
-                            crate::notify::Kind::Error,
-                            format!(
-                                "{name} is not audio the sampler can play, so the \
-                                 preset loaded without it."
-                            ),
-                        );
-                    }
-                }
-                // **And a convolver's impulse**, on the road the IR face's own
-                // shelf takes. No frame behind, unlike the sampler's file: the
-                // knob asks above and this one travel the same request queue,
-                // so the host has turned the knobs by the time it binds the
-                // file and writes the bay's state. Only a file that is there:
-                // `SetInsertIr` decodes asks out of its path, and the host
-                // hands on nothing shaped like one (`preset_impulse`).
-                let convolver = self.bay_face(sb).is_some_and(|f| f.path == "@tangent-ir");
-                if convolver && !loaded.impulse.is_empty() {
-                    let file = std::path::Path::new(&loaded.impulse);
-                    if !loaded.impulse.starts_with('\u{1f}') && file.is_file() {
-                        self.request_recorder(recorder::RecorderRequest::SetInsertIr {
-                            bay: sb,
-                            path: loaded.impulse.clone(),
-                        });
-                    } else {
-                        let name = file
-                            .file_name()
-                            .map(|n| n.to_string_lossy().into_owned())
-                            .unwrap_or_else(|| loaded.impulse.clone());
-                        self.notify(
-                            crate::notify::Kind::Error,
-                            format!(
-                                "{name}, the impulse this preset plays, is not where \
-                                 the preset names it, so the preset loaded without it."
-                            ),
-                        );
-                    }
-                }
-            }
-        }
+        // the pushed data and the tap ring before it draws, and remember
+        // which bay it watched, so closing it can take the tap down.
         let face_watch = match self.dialog {
             Some(Dialog::InsertFace { bay, .. }) => Some(bay),
             _ => None,
@@ -47724,6 +47793,7 @@ impl TangentApp {
         // And the Keys window, its strip's sound, knobs and presets, the
         // same way.
         self.refresh_keys_window();
+        self.refresh_patch_arrows();
         if let Some(mut st) = self.pedal_stack.take() {
             st.dialog = self.refreshed_face(&ctx, st.dialog, true);
             self.pedal_stack = Some(st);
@@ -47879,6 +47949,7 @@ impl TangentApp {
             }
         }
         self.show_parked_faces(&ctx, placement, &mut key_forwarded);
+        self.show_assign_windows(&ctx, placement);
         // **After EVERY window has drawn, and after each has had its say.**
         //
         // The DX7 picker's press-and-hold audition is reconciled from the
@@ -48182,6 +48253,11 @@ impl TangentApp {
         let mut due: Option<Duration> = None;
         let mut sooner = |d: Duration| due = Some(due.map_or(d, |c: Duration| c.min(d)));
         let by = |t: Instant| t.saturating_duration_since(now);
+        // A preset stepped to lands with the next frame, and one the host is
+        // reading is there by then.
+        if self.presets_woken {
+            sooner(Duration::ZERO);
+        }
         for deadline in [
             self.settings_save_at.get(),
             self.geometry_save_at,
@@ -51390,15 +51466,26 @@ mod tests {
         app.settings.rows.iter().map(|r| r.keys.params.clone()).collect()
     }
 
-    /// A Keys preset answer as the host hands it over: knobs by index.
-    fn keys_answer(sound: usize, knobs: &[f32]) -> crate::ports::PresetLoaded {
+    /// The file every Keys preset here is loaded from.
+    const BELL_TREE: &str = "/Presets/Tangent Keys/Bell Tree.tangentpreset";
+
+    /// Keys in row `strip`'s first bay.
+    fn seat_keys(app: &mut TangentApp, strip: usize) -> crate::desk_id::SeatBay {
+        let bay = app.row_bay(strip, 0).expect("a first bay");
+        app.set_plugin(bay, Some(dialogs::KEYS_PATH));
+        bay
+    }
+
+    /// A Keys preset answer as the host hands it over, to the bay that asked
+    /// for [`BELL_TREE`]: knobs by index.
+    fn keys_answer(bay: crate::desk_id::SeatBay, sound: usize, knobs: &[f32]) -> crate::ports::PresetLoaded {
         crate::ports::PresetLoaded {
             unit: crate::preset::keys_unit(sound),
             name: "Bell Tree".to_owned(),
             values: crate::preset::keys_values(knobs),
-            sample: String::new(),
-            impulse: String::new(),
-            board: None,
+            bay: Some(bay),
+            path: BELL_TREE.to_owned(),
+            ..Default::default()
         }
     }
 
@@ -51453,6 +51540,7 @@ mod tests {
         let (ctx, mut app) = headless_with(Caps::DESKTOP, Settings::default());
         app.bootstrap_project(&root.join("Projects"));
         let (strip, sound) = (3, 1);
+        let bay = seat_keys(&mut app, strip);
         app.set_keys_patch_of(strip, sound);
         app.set_keys_param_of(strip, 0, 0.9);
         app.open_keys_picker(strip);
@@ -51463,16 +51551,16 @@ mod tests {
         let every_was = every_keys_knob(&app);
         let before = app.hist_at;
 
-        let path = "/Presets/Tangent Keys/Bell Tree.tangentpreset".to_owned();
+        let path = BELL_TREE.to_owned();
         app.apply_dialog_action(DialogAction::LoadKeysPreset { slot: strip, path: path.clone() });
         let asked = drain_requests(&mut app);
         assert_eq!(
             asked,
-            vec![recorder::RecorderRequest::LoadPreset { unit: "keys:1".to_owned(), path }],
+            vec![recorder::RecorderRequest::LoadPreset { bay, unit: "keys:1".to_owned(), path }],
             "the load did not ask for this sound's file by this sound's unit"
         );
         // Knob 5 is left out of the file: it lands at the sound's default.
-        let mut answer = keys_answer(sound, &[0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8]);
+        let mut answer = keys_answer(bay, sound, &[0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8]);
         answer.values.retain(|(s, _)| s != "knob5");
         app.set_preset_loaded(answer);
         let _ = run_frame(&ctx, &mut app);
@@ -51501,16 +51589,21 @@ mod tests {
     }
 
     /// **A Keys preset lands nowhere it was not asked for.** An answer for
-    /// another sound, for a window that has closed, for a window opened since
-    /// on another track, for a window that has moved on to another sound,
-    /// with no ask behind it, or for a face's unit: in every case no knob of
-    /// any row moves and no moment is made.
+    /// another sound, for a track that has been given another sound since,
+    /// for one whose Keys has gone, to another track's Keys, with no ask
+    /// behind it, or for a face's unit: in every case no knob of any row
+    /// moves and no moment is made.
+    ///
+    /// And one that was asked for lands on the track that asked, with the
+    /// window shut or open on another track by then: the window is not what
+    /// asked. It landed nowhere while the ask was the window's.
     #[test]
     fn a_keys_preset_never_lands_where_it_was_not_asked_for() {
         let root = project_scratch("keysnowhere");
         let (ctx, mut app) = headless_with(Caps::DESKTOP, Settings::default());
         app.bootstrap_project(&root.join("Projects"));
         let (strip, other, sound) = (3, 5, 1);
+        let [bay, beside] = [strip, other].map(|n| seat_keys(&mut app, n));
         app.set_keys_patch_of(strip, sound);
         app.set_keys_patch_of(other, sound);
         app.arr_save_edits();
@@ -51520,26 +51613,25 @@ mod tests {
             app.open_keys_picker(strip);
             app.apply_dialog_action(DialogAction::LoadKeysPreset {
                 slot: strip,
-                path: "/Presets/Tangent Keys/Bell Tree.tangentpreset".to_owned(),
+                path: BELL_TREE.to_owned(),
             });
         };
         let cases: Vec<(&str, fn(&mut TangentApp), crate::ports::PresetLoaded)> = vec![
-            ("another sound's answer", |_| {}, keys_answer(2, &knobs)),
-            ("a window that closed", |a| a.dialog = None, keys_answer(sound, &knobs)),
-            ("a window opened since on another track", |a| a.open_keys_picker(5), keys_answer(sound, &knobs)),
+            ("another sound's answer", |_| {}, keys_answer(bay, 2, &knobs)),
             (
-                "a window showing another sound now",
+                "a track playing another sound now",
                 |a| a.apply_dialog_action(DialogAction::ChooseKeysPatch { slot: 3, index: 2 }),
-                keys_answer(sound, &knobs),
+                keys_answer(bay, sound, &knobs),
             ),
-            ("an answer nobody asked for", |a| a.keys_preset_ask = None, keys_answer(sound, &knobs)),
+            ("another track's Keys", |_| {}, keys_answer(beside, sound, &knobs)),
+            ("an answer nobody asked for", |a| a.drop_coming_presets(), keys_answer(bay, sound, &knobs)),
             (
                 "a face's unit",
                 |_| {},
                 crate::ports::PresetLoaded {
                     unit: "@tangent-eq".to_owned(),
                     values: crate::preset::keys_values(&knobs),
-                    ..keys_answer(sound, &knobs)
+                    ..keys_answer(bay, sound, &knobs)
                 },
             ),
         ];
@@ -51557,6 +51649,27 @@ mod tests {
             // Back to the strip's own sound for the next case.
             app.set_keys_patch_of(strip, sound);
         }
+        let windows: [(&str, fn(&mut TangentApp)); 2] =
+            [("shut", |a| a.dialog = None), ("on another track", |a| a.open_keys_picker(5))];
+        for (what, meanwhile) in windows {
+            for knob in 0..dialogs::KEYS_PARAMS {
+                app.set_keys_param_of(strip, knob, 1.0);
+            }
+            let others = app.keys_params_of(other);
+            ask(&mut app);
+            meanwhile(&mut app);
+            app.set_preset_loaded(keys_answer(bay, sound, &knobs));
+            let _ = run_frame(&ctx, &mut app);
+            assert_eq!(app.keys_params_of(strip), knobs, "the window {what}, and the preset landed nowhere");
+            assert_eq!(app.keys_params_of(other), others, "the window {what}, and another track was turned");
+        }
+        // The Keys gone, and with it whoever was waiting.
+        ask(&mut app);
+        app.set_plugin(bay, None);
+        let every_was = every_keys_knob(&app);
+        app.set_preset_loaded(keys_answer(bay, sound, &[0.5; dialogs::KEYS_PARAMS]));
+        let _ = run_frame(&ctx, &mut app);
+        assert_eq!(every_keys_knob(&app), every_was, "a preset landed on a Keys that has gone");
         let _ = std::fs::remove_dir_all(&root);
     }
 
@@ -51657,6 +51770,7 @@ mod tests {
         app.set_preset_rows("keys:1".to_owned(), vec![row("Bell Tree")]);
         app.set_preset_rows("keys:3".to_owned(), vec![row("Throb")]);
         let strip = 3;
+        let bay = seat_keys(&mut app, strip);
         app.set_keys_patch_of(strip, 1);
         app.arr_save_edits();
         app.commit_view_change();
@@ -51702,11 +51816,10 @@ mod tests {
         app.apply_dialog_action(DialogAction::LoadKeysPreset { slot: strip, path: path.clone() });
         let asked = drain_requests(&mut app);
         assert!(
-            matches!(asked.as_slice(), [R::SavePreset { unit, .. }, R::LoadPreset { unit: load, path: p }]
+            matches!(asked.as_slice(), [R::SavePreset { unit, .. }, R::LoadPreset { unit: load, path: p, .. }]
                 if unit == "keys:1" && load == "keys:1" && *p == path),
             "Save and Load did not ask by the sound the window lists: {asked:?}"
         );
-        app.keys_preset_ask = None;
         app.redo();
         let asked = frame(&mut app);
         assert_eq!(shown(&app), played(&app), "after a redo the window shows what its strip does not play");
@@ -51719,7 +51832,7 @@ mod tests {
         let before = app.keys_params_of(strip);
         let preset = [0.11, 0.22, 0.33, 0.44, 0.55, 0.66, 0.77, 0.88];
         app.apply_dialog_action(DialogAction::LoadKeysPreset { slot: strip, path });
-        app.set_preset_loaded(keys_answer(1, &preset));
+        app.set_preset_loaded(keys_answer(bay, 1, &preset));
         let _ = frame(&mut app);
         assert_eq!(app.keys_params_of(strip), preset, "fixture: the preset did not land");
         assert_eq!(shown(&app), played(&app));
@@ -52155,6 +52268,68 @@ mod tests {
         app.settings.audio_output_device = Some("Komplete Audio 6 MK2".to_owned());
         app.apply_dialog_action(DialogAction::SetAudioSystem(Some("ASIO".to_owned())));
         assert_eq!(app.audio_output_device().as_deref(), Some("Komplete Audio 6 MK2"));
+    }
+
+    /// **A press on the system that is chosen already asks for the audio
+    /// again**, and changes nothing else: a driver another program held when
+    /// Tangent asked for it could only be had back by a restart. The chosen
+    /// one is the setting's, or the one running while the setting names none,
+    /// and never the stand-in that is lit during a fallback: a press on that
+    /// one is a real change. Fails with the count left alone in the press.
+    #[test]
+    fn a_press_on_the_chosen_system_asks_for_the_audio_again() {
+        let press = |chosen: &str, running: &str, pressed: &str| {
+            let (_ctx, mut app) = headless(Caps::DESKTOP);
+            app.settings.audio_system = chosen.to_owned();
+            app.settings.audio_output_device = Some("Komplete Audio 6 MK2".to_owned());
+            app.set_audio_setup(Some(Box::new(Switching::on(Some(running), true))));
+            app.apply_dialog_action(DialogAction::SetAudioSystem(Some(pressed.to_owned())));
+            (app.audio_open_asks(), app.settings.audio_system.clone(), app.audio_output_device().is_some())
+        };
+        assert_eq!(press("ASIO", "ASIO", "ASIO"), (1, "ASIO".to_owned(), true), "the driver is not asked for again");
+        // Taken over by the stand-in: the chosen one is not lit, and asks.
+        assert_eq!(press("ASIO", "WASAPI", "ASIO"), (1, "ASIO".to_owned(), true), "no way back from the stand-in");
+        assert_eq!(press("ASIO", "WASAPI", "WASAPI"), (0, "WASAPI".to_owned(), false), "the stand-in cannot be chosen");
+        // Nothing chosen yet: the lit one is the platform's own.
+        assert_eq!(press("", "WASAPI", "WASAPI"), (1, String::new(), true), "the running system does not answer");
+        assert_eq!(press("", "WASAPI", "ASIO"), (0, "ASIO".to_owned(), false));
+    }
+
+    /// **An open Setup lights the system that came of a press**, not the one
+    /// pressed: with the driver still held, the stand-in plays on, and the
+    /// row then names the one to press again. Fails with `audio_path_opened`
+    /// emptied: ASIO stays lit over a session playing through the other.
+    #[test]
+    fn a_press_the_driver_refused_leaves_the_stand_in_lit() {
+        let (_ctx, mut app) = headless(Caps::DESKTOP);
+        app.settings.audio_system = "ASIO".to_owned();
+        app.set_audio_setup(Some(Box::new(Switching::on(Some("WASAPI"), true))));
+        app.open_audio_setup();
+        // What the row does to the panel it is in, and the press itself.
+        if let Some(Dialog::AudioSetup { system, .. }) = app.dialog.as_mut() {
+            *system = Some("ASIO".to_owned());
+        }
+        app.apply_dialog_action(DialogAction::SetAudioSystem(Some("ASIO".to_owned())));
+        app.audio_path_opened();
+        assert!(
+            matches!(&app.dialog, Some(Dialog::AudioSetup { system: Some(s), .. }) if s == "WASAPI"),
+            "the row lights a system that is not playing"
+        );
+    }
+
+    /// **The old system's input is let go of in the settings too**, or the
+    /// next launch asks the new system for a name it has never had. "None -
+    /// record MIDI only" is a choice and not a name, and stands. Fails with
+    /// `forget_audio_input` emptied.
+    #[test]
+    fn a_system_switch_forgets_the_input_by_name_and_keeps_none() {
+        let (_ctx, mut app) = headless(Caps::DESKTOP);
+        app.settings.record_audio_device = Some("Microphone (Komplete Audio 6 MK2)".to_owned());
+        app.forget_audio_input();
+        assert_eq!(app.settings.record_audio_device, None);
+        app.settings.record_input_off = true;
+        app.forget_audio_input();
+        assert!(app.settings.record_input_off, "a chosen \"no input\" went with the system");
     }
 
     /// **A SYSTEM press in an open Setup lets go of the old list.** The
@@ -59876,22 +60051,18 @@ mod tests {
             app.preset_rows("@tangent-eq").is_empty(),
             "a rescan accumulated instead of replacing"
         );
+    }
 
-        let loaded = crate::ports::PresetLoaded {
-            unit: "keys:0".to_owned(),
-            name: "Glassy".to_owned(),
-            values: vec![("bell".to_owned(), 0.9)],
-            sample: String::new(),
-            impulse: String::new(),
-            board: None,
-        };
-        app.set_preset_loaded(loaded.clone());
-        assert_eq!(app.take_preset_loaded(), Some(loaded));
-        assert_eq!(app.take_preset_loaded(), None, "a load answers once");
+    /// A row of a face's menu picked, and what the host reads of it: `loaded`,
+    /// on its way to `bay`.
+    pub(super) fn preset_answered(app: &mut TangentApp, bay: crate::desk_id::SeatBay, loaded: crate::ports::PresetLoaded) {
+        let path = format!("/Presets/{}.tangentpreset", loaded.name);
+        app.apply_dialog_action(DialogAction::FaceLoadPreset { bay, unit: loaded.unit.clone(), path: path.clone() });
+        app.set_preset_loaded(crate::ports::PresetLoaded { bay: Some(bay), path, ..loaded });
     }
 
     /// **A sampler preset brings its sample into the project it is loaded
-    /// in, and binds the copy, a frame after its knobs.**
+    /// in, and binds the copy, after its knobs.**
     ///
     /// The preset names its file absolutely (the host's half is `desktop`'s
     /// `a_sampler_preset_names_its_sample_wherever_it_is_loaded`), and loading
@@ -59899,10 +60070,10 @@ mod tests {
     /// back with its envelope over whatever the bay happened to hold. The file
     /// now comes into this project's `media/` and the bay is bound to the
     /// copy, relative, as a pick from the browser is (`sample_into_project`).
-    /// One frame after the knobs, because the host binds a frame's samples
-    /// before that frame's knob asks reach the engine, and the bind rebuilds
-    /// the bay from the state it writes: bound in the same frame, the preset's
-    /// knobs would be lost to the rebuild.
+    /// The bind rebuilds the bay from the state it writes, so the knobs have
+    /// to be in the engine first. They go as settings (`take_bay_settings`),
+    /// which the host lands ahead of a frame's samples; a knob ask is taken
+    /// after them, and the preset's knobs would be lost to the rebuild.
     #[test]
     fn a_sampler_preset_brings_its_sample_into_the_project_it_is_loaded_in() {
         let root = std::env::temp_dir().join(format!(
@@ -59922,8 +60093,8 @@ mod tests {
         app.project_doc = crate::arrangement::doc_in(&song);
         let (strip, slot) = (2, 0);
         let sb = app.strip_slot_bay(recorder::StripRef::Row(strip), slot).expect("a shown bay");
-        let (seat, bay) = app.legacy_seat(sb).expect("a seat");
-        app.set_builtin_face_at(seat, bay, crate::ports::BuiltinFace {
+        app.set_plugin(sb, Some(crate::faces_sampler::SAMPLER_PATH));
+        app.set_bay_face(sb, crate::ports::BuiltinFace {
             path: crate::faces_sampler::SAMPLER_PATH.to_owned(),
             params: vec![crate::ports::BuiltinFaceParam {
                 id: 0,
@@ -59939,13 +60110,13 @@ mod tests {
             ..Default::default()
         });
         app.dialog = Some(Dialog::InsertFace { bay: sb, live: Box::default() });
-        app.set_preset_loaded(crate::ports::PresetLoaded {
+        while app.take_recorder_request().is_some() {}
+        preset_answered(&mut app, sb, crate::ports::PresetLoaded {
             unit: crate::faces_sampler::SAMPLER_PATH.to_owned(),
             name: "Room Kick".to_owned(),
             values: vec![("vol".to_owned(), 0.25)],
             sample: saved_in.to_string_lossy().into_owned(),
-            impulse: String::new(),
-            board: None,
+            ..Default::default()
         });
         let drain = |app: &mut TangentApp, first: Option<recorder::RecorderRequest>| {
             let mut asked: Vec<recorder::RecorderRequest> = first.into_iter().collect();
@@ -59954,20 +60125,14 @@ mod tests {
             }
             asked
         };
-        // The frame the preset lands on: its knobs, and not its file yet.
+        // The frame the preset lands on: its knobs as settings, and its file,
+        // copied into this project, bound relative.
         let first = run_frame(&ctx, &mut app);
-        let knobs = drain(&mut app, first);
-        let early = app.take_sampler_load();
-        // The next frame: its file, copied into this project, bound relative.
-        let second = run_frame(&ctx, &mut app);
-        let _ = drain(&mut app, second);
+        let asked = drain(&mut app, first);
+        let knobs = app.take_bay_settings();
         let bound = app.take_sampler_load();
         let copied = song.join("media").join("kick.wav").is_file();
         let _ = std::fs::remove_dir_all(&root);
-        assert_eq!(
-            early, None,
-            "the sample was bound in the frame its knobs went out, so the bay's rebuild would lose them"
-        );
         assert_eq!(
             bound,
             Some((sb, std::path::PathBuf::from("media/kick.wav"))),
@@ -59975,12 +60140,12 @@ mod tests {
         );
         assert!(copied, "the preset's sample was not copied into the project it was loaded in");
         assert!(
-            knobs.iter().any(|r| matches!(
-                r,
-                recorder::RecorderRequest::SetInsertParam { bay: b, value, .. }
-                    if *b == sb && (*value - 0.25).abs() < 1e-6
-            )),
+            knobs.iter().any(|s| s.bay == sb && s.values == [("vol".to_owned(), 0.25)]),
             "the preset's knobs did not go out: {knobs:?}"
+        );
+        assert!(
+            !asked.iter().any(|r| matches!(r, recorder::RecorderRequest::SetInsertParam { .. })),
+            "a knob went out as an ask, which the host takes after the sample: {asked:?}"
         );
     }
 
@@ -60008,19 +60173,17 @@ mod tests {
         app.project_doc = crate::arrangement::doc_in(&song);
         let (strip, slot) = (2, 0);
         let sb = app.strip_slot_bay(recorder::StripRef::Row(strip), slot).expect("a shown bay");
-        let (seat, bay) = app.legacy_seat(sb).expect("a seat");
-        app.set_builtin_face_at(seat, bay, crate::ports::BuiltinFace {
+        app.set_plugin(sb, Some(crate::faces_sampler::SAMPLER_PATH));
+        app.set_bay_face(sb, crate::ports::BuiltinFace {
             path: crate::faces_sampler::SAMPLER_PATH.to_owned(),
             ..Default::default()
         });
         app.dialog = Some(Dialog::InsertFace { bay: sb, live: Box::default() });
-        app.set_preset_loaded(crate::ports::PresetLoaded {
+        preset_answered(&mut app, sb, crate::ports::PresetLoaded {
             unit: crate::faces_sampler::SAMPLER_PATH.to_owned(),
             name: "Not A Patch".to_owned(),
-            values: Vec::new(),
             sample: secret.to_string_lossy().into_owned(),
-            impulse: String::new(),
-            board: None,
+            ..Default::default()
         });
         let _ = run_frame(&ctx, &mut app);
         let _ = run_frame(&ctx, &mut app);
@@ -60038,11 +60201,11 @@ mod tests {
     /// the road the IR face's own shelf takes (`SetInsertIr`).
     ///
     /// Loading one turned the knobs and left the bay playing whatever impulse
-    /// it held. No frame of waiting, unlike the sampler's file: the knob asks
-    /// and the impulse travel the same request queue, so the host has turned
-    /// the knobs by the time it binds the file and writes the bay's state
-    /// (`bind_insert_ir`). The order in that queue is what this pins. An
-    /// impulse that is not where the preset names it is said, not sent.
+    /// it held. The knobs go as settings, which the host lands before it takes
+    /// an ask, so they are turned by the time it binds the file and writes the
+    /// bay's state (`bind_insert_ir`): that they are settings and not asks
+    /// beside it is what this pins. An impulse that is not where the preset
+    /// names it is said, not sent.
     #[test]
     fn a_convolver_preset_binds_its_impulse_after_its_knobs() {
         let root = std::env::temp_dir().join(format!(
@@ -60059,7 +60222,6 @@ mod tests {
         let (ctx, mut app) = headless(Caps::DESKTOP);
         let (strip, slot) = (3, 1);
         let sb = app.strip_slot_bay(recorder::StripRef::Row(strip), slot).expect("a shown bay");
-        let (seat, bay) = app.legacy_seat(sb).expect("a seat");
         let knob = |id: u32, symbol: &str| crate::ports::BuiltinFaceParam {
             id,
             symbol: symbol.to_owned(),
@@ -60071,45 +60233,44 @@ mod tests {
             steps: 0,
             value: 0.5,
         };
-        app.set_builtin_face_at(seat, bay, crate::ports::BuiltinFace {
+        app.set_plugin(sb, Some("@tangent-ir"));
+        app.set_bay_face(sb, crate::ports::BuiltinFace {
             path: "@tangent-ir".to_owned(),
             params: vec![knob(0, "mix"), knob(1, "trim")],
             ..Default::default()
         });
         app.dialog = Some(Dialog::InsertFace { bay: sb, live: Box::default() });
         let land = |app: &mut TangentApp, impulse: &str| {
-            app.set_preset_loaded(crate::ports::PresetLoaded {
+            while app.take_recorder_request().is_some() {}
+            preset_answered(app, sb, crate::ports::PresetLoaded {
                 unit: "@tangent-ir".to_owned(),
                 name: "Plate".to_owned(),
                 values: vec![("mix".to_owned(), 0.3)],
-                sample: String::new(),
                 impulse: impulse.to_owned(),
-                board: None,
+                ..Default::default()
             });
             let mut asked: Vec<recorder::RecorderRequest> = run_frame(&ctx, app).into_iter().collect();
             while let Some(r) = app.take_recorder_request() {
                 asked.push(r);
             }
-            asked
+            (asked, app.take_bay_settings())
         };
-        let asked = land(&mut app, &plate);
-        let turned = asked.iter().position(|r| {
-            matches!(r, recorder::RecorderRequest::SetInsertParam { bay: b, id: 0, .. } if *b == sb)
-        });
-        let bound = asked.iter().position(|r| {
+        let (asked, turned) = land(&mut app, &plate);
+        let bound = asked.iter().any(|r| {
             matches!(r, recorder::RecorderRequest::SetInsertIr { bay: b, path } if *b == sb && *path == plate)
         });
-        let missing = land(&mut app, &gone);
+        let (missing, _) = land(&mut app, &gone);
         let sent_missing = missing
             .iter()
             .any(|r| matches!(r, recorder::RecorderRequest::SetInsertIr { .. }));
         let said: String = app.said().notes().iter().map(|n| n.text.clone()).collect();
         let _ = std::fs::remove_dir_all(&root);
-        assert!(bound.is_some(), "the preset's impulse was never bound: {asked:?}");
+        assert!(bound, "the preset's impulse was never bound: {asked:?}");
         assert!(
-            turned.is_some() && turned < bound,
-            "the impulse went out before the knobs, so the bay's state would be written without them: {asked:?}"
+            turned.iter().any(|s| s.bay == sb && s.values == [("mix".to_owned(), 0.3), ("trim".to_owned(), 0.5)]),
+            "the knobs did not go ahead of the impulse, so the bay's state would be written without them: {turned:?}"
         );
+        assert!(!asked.iter().any(|r| matches!(r, recorder::RecorderRequest::SetInsertParam { .. })), "{asked:?}");
         assert!(!sent_missing, "an impulse that is not there was sent to the bay");
         assert!(said.contains("Gone"), "a preset whose impulse is missing loaded without a word: {said}");
     }
@@ -63156,6 +63317,7 @@ mod tests {
             bad_checksum: true,
             voices: (0..32).map(|i| format!("PATCH {i}")).collect(),
             error: String::new(),
+            ..Default::default()
         });
         let Some(Dialog::PatchPicker {
             bank,
@@ -69058,6 +69220,7 @@ mod tests {
         let (ctx, mut app) = headless_with_band(Caps::NONE);
         app.set_export_progress(Some(crate::ports::ExportProgress {
             fraction: 0.4,
+            tail_s: None,
             label: "Rendering".to_owned(),
             peaks: vec![(0.5, -0.5); 64],
             rows: Vec::new(),
@@ -73102,6 +73265,7 @@ mod tests {
             params,
             ..Default::default()
         };
+        app.set_plugin(sb, Some("@tangent-eq"));
         app.set_bay_face(sb, face(vec![param(22, 0.2), param(23, 0.5)]));
         app.set_live_bay_face(sb, Some(face(vec![param(22, 0.8)])));
         // What Init sends: every pushed knob at its default.
@@ -74558,6 +74722,10 @@ mod tests {
     /// of full screen. The receipt's Undo now carries the scope it undoes,
     /// and only a scope whose reset resized the window (Layout and
     /// Everything) has its undo put the size back.
+    ///
+    /// And what a controller is assigned to is back in use, not only in the
+    /// settings. Bites: without `adopt_controls` in `undo_the_reset`, the
+    /// copy the knobs work from was still the reset's.
     #[test]
     fn undoing_a_reset_asks_the_window_for_a_size_only_if_the_reset_did() {
         use crate::settings::ResetScope as R;
@@ -74565,6 +74733,9 @@ mod tests {
         for (scope, sized) in [(R::Colours, false), (R::Layout, true), (R::Everything, true)] {
             let mut s = Settings::first_launch();
             s.theme_name = "Rhodes".into();
+            s.midi_controls = crate::control_map::ControlList::read(Some(&serde_json::json!([{
+                "device": "Knobs", "channel": 0, "source": "cc:20", "target": "band:tempo", "way": "pickup",
+            }])), crate::control_name::Home::App);
             let (ctx, mut app) = headless_with(Caps::DESKTOP, s);
             app.apply_dialog_action(DialogAction::ResetTo(scope));
             run_frame(&ctx, &mut app);
@@ -74578,6 +74749,8 @@ mod tests {
             app.pending_window_size = None;
             app.undo_the_reset(&ctx, undoes);
             assert_eq!(app.settings.theme_name, "Rhodes", "the {scope:?} undo did not run");
+            assert_eq!(app.settings.midi_controls.iter().count(), 1, "the {scope:?} undo lost an assignment");
+            app.controls_sentinel();
             assert_eq!(
                 app.pending_window_size.is_some(),
                 sized,
@@ -75617,10 +75790,10 @@ mod tests {
 
         // The three instruments lose the prefix in a slot too, and keep it
         // where the question is whose instrument this is.
-        assert_eq!(insert_chip_name(dialogs::BUILTIN_PATH), "DX7");
+        assert_eq!(insert_chip_name(dialogs::BUILTIN_PATH), "FM");
         assert_eq!(insert_chip_name(dialogs::DRUMPAD_PATH), "DRUMS");
         assert_eq!(insert_chip_name(dialogs::KEYS_PATH), "KEYS");
-        assert_eq!(plugin_display_name(dialogs::BUILTIN_PATH), "TANGENT DX7");
+        assert_eq!(plugin_display_name(dialogs::BUILTIN_PATH), "TANGENT FM");
 
         // And somebody else's plugin is untouched — still the file's own
         // name, still without its extension, still split on both separators.
@@ -77795,7 +77968,7 @@ mod tests {").expect("the tests module")];
         assert_eq!(board.len(), AMP_PEDALS);
         assert!(board.iter().all(|p| p.starts_with("@tangent-")));
         assert_eq!(board[0], "@tangent-comp", "dynamics lead the chain");
-        assert_eq!(board[AMP_PEDALS - 1], "@tangent-plate", "the room comes last");
+        assert_eq!(board[AMP_PEDALS - 1], "@tangent-verb", "the room comes last");
         // ONE non-empty cell anywhere on the board - the seeded board itself
         // included - blocks a second seeding, first and last cells both
         // checked because the walk has two loops to get wrong.
@@ -78294,6 +78467,62 @@ mod tests {").expect("the tests module")];
         }
         assert!(off, "the closed pedal window left the tap pointed at its bay");
         assert!(back, "the amp did not get the tap back when the pedal closed");
+    }
+
+    /// **A pedal's window lists the presets of the unit standing in it**, as
+    /// that unit's own window on a track does, for each of the seven a new amp
+    /// arrives with: opening it asks the host about the pedal's bay and not
+    /// the amp's, and what the host then holds for that unit is on the
+    /// pedal's strip while the amp's strip goes on with the amp's.
+    ///
+    /// The host answers the ask with the unit's folder, which it finds by the
+    /// path in the bay (`desktop::push_preset_rows`); which rows those are is
+    /// held in the binary (`units::unit_presets_b`).
+    ///
+    /// Undone (the stacked window left out of `refreshed_face`), the first
+    /// pedal's list is empty.
+    #[test]
+    fn a_pedals_window_lists_the_presets_of_its_own_unit() {
+        let (ctx, mut app) = a_desk_with_an_amp_face();
+        let row = |unit: &str| crate::ports::PresetRow {
+            name: format!("one of {unit}'s"),
+            path: format!("/presets/{unit}"),
+            ..Default::default()
+        };
+        let names = |d: Option<&Dialog>| -> Vec<String> {
+            match d {
+                Some(Dialog::InsertFace { live, .. }) => live.preset_rows.iter().map(|r| r.name.clone()).collect(),
+                _ => panic!("no face is open"),
+            }
+        };
+        let units = recorder::AMP_DEFAULT_BOARD.into_iter().chain([crate::faces_amp::AMP_PATH]);
+        units.for_each(|unit| app.set_preset_rows(unit.to_owned(), vec![row(unit)]));
+        let amp = app.legacy_bay(0, 0).expect("the amp");
+        for (n, unit) in recorder::AMP_DEFAULT_BOARD.into_iter().enumerate() {
+            let seat = crate::desk_legacy::amp_pedal_seat(0, n);
+            app.set_insert(seat, 0, Some(unit));
+            app.set_builtin_face_at(seat, 0, crate::ports::BuiltinFace {
+                path: unit.to_owned(),
+                params: Vec::new(),
+                curve_db: Vec::new(),
+                extra: Vec::new(),
+                notes: Vec::new(),
+            });
+            while app.take_recorder_request().is_some() {}
+            app.open_pedal_window(amp, amp.seat.node, n, false, false);
+            let asked: Vec<Option<String>> = std::iter::from_fn(|| app.take_recorder_request())
+                .collect::<Vec<_>>()
+                .into_iter()
+                .filter_map(|r| match r {
+                    recorder::RecorderRequest::SetInsertTap { bay, on: true } => Some(app.plugin(bay).map(str::to_owned)),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(asked, [Some(unit.to_owned())], "opening {unit} asked for another unit's presets");
+            let _ = frame_words(&ctx, &mut app, egui::Modifiers::NONE, Vec::new());
+            assert_eq!(names(app.stacked_dialog()), [row(unit).name], "{unit}'s window");
+            assert_eq!(names(app.dialog.as_ref()), [row(crate::faces_amp::AMP_PATH).name], "the amp under {unit}");
+        }
     }
 
     // ── several plugin faces at once ────────────────────────────────────
@@ -86351,7 +86580,7 @@ mod tests {").expect("the tests module")];
     }
 
     /// The editor open in its own window, born and revealed.
-    fn editor_in_its_window() -> (egui::Context, TangentApp, u64) {
+    pub(super) fn editor_in_its_window() -> (egui::Context, TangentApp, u64) {
         let (ctx, app, id) = editor_over_two_notes(true);
         assert!(app.midi_edit_windowed, "fixture: the editor is not in its window");
         assert!(crate::detached::up(&ctx, MIDI_EDITOR_WINDOW), "fixture: the window was not drawn");
@@ -87893,6 +88122,12 @@ mod folder_tests {
         s.open_view = 2;
         s.palette_auto = false;
         s.palette_choice = 6;
+        // A knob on this song's first track.
+        let knob = serde_json::json!([{
+            "device": "Knobs", "channel": 0, "source": "cc:21", "target": "t1:gain", "way": "pickup",
+        }]);
+        s.desk_midi_controls = crate::control_map::ControlList::read(Some(&knob), crate::control_name::Home::Project);
+        assert_eq!(s.desk_midi_controls.iter().count(), 1, "the fixture's knob is not one this build reads");
 
         // Written into the document exactly as a save writes one.
         let mut arr = crate::arrangement::Arrangement::default();
@@ -87942,12 +88177,18 @@ mod folder_tests {
         // flags to match, so "it was already there" cannot pass for
         // "the document put it back".
         s.open_view = 1;
+        s.desk_midi_controls = crate::control_map::ControlList::default();
         app.mixer_open = true;
         app.arrangement_open = false;
 
         app.open_project(&doc);
 
         let s = &app.settings;
+        assert_eq!(
+            s.desk_midi_controls,
+            crate::control_map::ControlList::read(Some(&knob), crate::control_name::Home::Project),
+            "what the song's controls are assigned to"
+        );
         let near = |got: f64, want: f64, what: &str| {
             assert!((got - want).abs() < 1e-9, "{what} came back as {got}, not {want}");
         };
@@ -95017,6 +95258,15 @@ impl TangentApp {
     pub fn open_midi_editor_for_test(&mut self, id: u64) {
         self.open_midi_editor(id);
     }
+
+    /// **A door for the host's tests onto the selected tracks**: a controller
+    /// moves the one it is on and not those beside it, and a host test has no
+    /// headers to click.
+    #[doc(hidden)]
+    pub fn select_tracks_for_test(&mut self, ids: &[crate::desk_id::TrackId]) {
+        self.selected_tracks = ids.to_vec();
+        self.selected_channel = ids.last().copied();
+    }
 }
 
 /// The windowed views from the app's side: the desk index's invalidation,
@@ -96754,7 +97004,8 @@ mod lane_refs_tests {
         ("sel_anchor", Identity),
         ("default_bank", Identity),
         ("cartridge_pick_strip", Identity),
-        ("keys_preset_ask", Identity),
+        ("preset_places", Identity),
+        ("preset_run", Identity),
         // ── (b) let go by `on_desk_shape_change` ─────────────────────────
         ("input_menu", Shape("self.input_menu = None;")),
         ("mixer_naming", Shape("self.mixer_naming = None;")),
@@ -96787,10 +97038,10 @@ mod lane_refs_tests {
         ("insert_gr", Identity),
         ("sampler_info", Identity),
         ("sampler_load", Identity),
-        ("preset_sample", Identity),
         ("fx_clipboard", Identity),
         ("open_insert_on_load", Identity),
         ("picker_insert", Identity),
+        ("arrivals", Identity),
         ("bay_carry", Identity),
         ("arr_fx_menu", Identity),
         ("patch_audition", Identity),
@@ -96799,6 +97050,7 @@ mod lane_refs_tests {
         ("bay_settings", Identity),
         ("settings_since_moment", Identity),
         ("settings_coming", Identity),
+        ("steps", Identity),
         // ── (c) not a lane, or not one that can outlive its moment ───────
         ("settings", Exempt("the desk model itself, rewritten in step by every structural edit")),
         (
@@ -96909,7 +97161,7 @@ mod lane_refs_tests {
         ("cartridge", Exempt("the loaded cartridge's names")),
         ("preset_rows", Exempt("preset files, by unit")),
         ("preset_sounds", Exempt("preset files, by unit")),
-        ("preset_loaded", Exempt("a preset's values, by unit")),
+        ("preset_loaded", Identity),
         ("ir_rows", Exempt("the IR shelf")),
         ("ir_scan_gen", Exempt("a generation")),
         ("sampler_scan_gen", Exempt("a generation")),
@@ -96924,6 +97176,8 @@ mod lane_refs_tests {
         ("messages", Exempt("notifications")),
         ("pressed_on", Exempt("where a press landed")),
         ("row_hand", Exempt("a transport button of the band, by what it does")),
+        ("controls", Exempt("assignments, whose targets are named by track and bay identity")),
+        ("hosted", Exempt("hosted parameters, by bay identity")),
         ("fx_open", Exempt("a band effect's panel")),
         ("fx_defaults", Exempt("effect defaults")),
         ("export_progress", Exempt("a render's progress")),
@@ -96931,6 +97185,8 @@ mod lane_refs_tests {
         ("device_outs", Exempt("an output count")),
         ("device_send_status", Exempt("the device send's status")),
         ("device_send_asks", Exempt("a count")),
+        ("audio_open_asks", Exempt("a count")),
+        ("plugin_says", Exempt("what each plugin is, by its path")),
         ("sounding", Exempt("pitches")),
         ("clicked", Exempt("pitches")),
         ("clicked_position", Exempt("a pitch, a string and a fret")),
@@ -96952,9 +97208,12 @@ mod lane_refs_tests {
     /// these in its type, or is a struct of this file whose body does. A
     /// `BayRelabel` is a pair of `SeatBay`s, kept in desk_id.rs; a
     /// `BaySettings` (ports.rs) says whose they are by `SeatBay`, and a
-    /// `SettingsMove` (app_board.rs) is two lists of them.
-    const IDENTITIES: [&str; 9] = [
+    /// `SettingsMove` (app_board.rs) is two lists of them; a `PresetLoaded`
+    /// (ports.rs) names the bay that asked for it. `Steps` (app_step.rs) names
+    /// tracks by `TrackId` and bays by `SeatBay`.
+    const IDENTITIES: [&str; 11] = [
         "TrackId", "Node", "SeatBay", "SeatKey", "AutoRow", "TrackKits", "BayRelabel", "BaySettings", "SettingsMove",
+        "PresetLoaded", "Steps",
     ];
 
     /// **Type names that cannot carry a lane or a seat**: plain values and
@@ -97170,6 +97429,36 @@ mod app_melody;
 #[path = "app_touch.rs"]
 mod app_touch;
 
+/// Where a MIDI controller comes into the app: the frame's messages arrive,
+/// and a movement ends.
+#[path = "app_controls.rs"]
+mod app_controls;
+
+/// Assigning one, as a person sees and does it: what is lit, the small window
+/// that says what to do, and the list.
+#[path = "app_assign.rs"]
+mod app_assign;
+pub(crate) use app_assign::light_the_window;
+
+/// The devices those controllers are on, opened beside the desk's own.
+#[path = "app_control_ports.rs"]
+mod app_control_ports;
+
+/// A hosted plugin's own parameters: read, set, and picked by a touch.
+#[path = "app_hosted.rs"]
+mod app_hosted;
+
+/// One control by its name: read, set, pressed and said from outside the
+/// hand.
+#[path = "control_doors.rs"]
+mod control_doors;
+
+/// Which control a place on the screen is, by its name: one table a panel,
+/// and every control a surface shows.
+#[path = "control_tables.rs"]
+mod control_tables;
+pub use control_tables::Shown;
+
 /// Two arrangement interactions through the app's own roads: a track routed
 /// into another by one road every gesture takes, and an audio clip allowed
 /// on any track that is not a bus
@@ -97189,8 +97478,34 @@ mod melody_gesture_tests;
 #[path = "app_board_tests.rs"]
 mod board_tests;
 
+/// **What a plugin's arrival does to the track it lands on**
+/// (`app_seat_rule.rs`).
+#[cfg(test)]
+#[path = "app_seat_rule_tests.rs"]
+mod seat_rule_tests;
+
+/// **Presets by the bay, one step on and one back** (`app_presets.rs`).
+#[cfg(test)]
+#[path = "app_presets_tests.rs"]
+mod preset_tests;
+
+/// **What a preset holds that is no knob** (`app_preset_files.rs`).
+#[cfg(test)]
+#[path = "app_preset_files_tests.rs"]
+mod preset_files_tests;
+
+/// **The arrows that step patches, kits and impulses** (`app_step.rs`).
+#[cfg(test)]
+#[path = "app_step_tests.rs"]
+mod step_tests;
+
 /// **What a window costs while the hand carries it** (`app_windrag_tests.rs`):
 /// every kind of window of ours driven as real child windows.
 #[cfg(test)]
 #[path = "app_windrag_tests.rs"]
 mod windrag_tests;
+
+/// **Tangent Verb, from the picker to its window**, wherever a bay can be.
+#[cfg(test)]
+#[path = "app_verb_tests.rs"]
+mod verb_tests;

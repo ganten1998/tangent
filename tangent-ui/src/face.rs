@@ -31,6 +31,7 @@
 
 use egui::{Align2, Color32, FontId, Painter, Rect, Stroke, StrokeKind, Vec2};
 
+use crate::control_report::{report, Drawn};
 use crate::fonts;
 use crate::recorder_panel::{contrast_ratio, distinct_surface, luminance, surface_of, Surface};
 
@@ -577,6 +578,11 @@ fn reading_field(
                 .sense(egui::Sense::click()),
             )
             .on_hover_text("click to type a value");
+        // Said as the dials say theirs ([`reading_at`]): the reading alone is
+        // a number of nothing.
+        label.widget_info(|| {
+            egui::WidgetInfo::labeled(egui::WidgetType::Button, true, format!("type {name}, {reading}"))
+        });
         if label.clicked() {
             start_typing(ui, key, edit_id, reading);
         }
@@ -598,9 +604,14 @@ fn reading_field(
 /// drag fine, the reading is typed into by clicking it, the hover says so,
 /// and the reading dims when the knob is at rest, all exactly as the
 /// keyboard panel does.
+///
+/// `id` is the parameter's own number, handed down so that the row can say
+/// where that parameter is on the screen (`control_report`); `None` for a row
+/// that is no parameter.
 pub fn slider_row(
     ui: &mut egui::Ui,
     st: &FaceStyle,
+    id: Option<u32>,
     name: &str,
     reading: &str,
     value: f32,
@@ -609,6 +620,7 @@ pub fn slider_row(
     slider_row_body(
         ui,
         st,
+        id,
         name,
         reading,
         value,
@@ -637,9 +649,11 @@ pub const DETENT: f32 = 1.0 / 60.0;
 /// with it. Shift's fine drag is never caught (see [`fine_slider`]); the
 /// double-click and the alt-click go home as on every row, and so does a
 /// typed reading that names it.
+#[allow(clippy::too_many_arguments)]
 pub fn centred_row(
     ui: &mut egui::Ui,
     st: &FaceStyle,
+    id: Option<u32>,
     name: &str,
     reading: &str,
     value: f32,
@@ -648,6 +662,7 @@ pub fn centred_row(
     slider_row_body(
         ui,
         st,
+        id,
         name,
         reading,
         value,
@@ -665,6 +680,7 @@ pub fn centred_row(
 fn slider_row_body(
     ui: &mut egui::Ui,
     st: &FaceStyle,
+    id: Option<u32>,
     name: &str,
     reading: &str,
     value: f32,
@@ -673,7 +689,7 @@ fn slider_row_body(
     hover: &str,
 ) -> Option<SliderAsk> {
     let mut out = None;
-    ui.horizontal(|ui| {
+    let row = ui.horizontal(|ui| {
         let w = ui.available_width();
         let bold = |size: f32| FontId::new(size, fonts::courier_bold());
         ui.add_sized(
@@ -687,6 +703,9 @@ fn slider_row_body(
         if let Some(v) = moved {
             out = Some(SliderAsk::Value(v));
         }
+        // The word beside it is a label of its own, which a reader does not
+        // join to the slider: said without this, it is "slider" and nothing.
+        hand.widget_info(|| egui::WidgetInfo::slider(true, f64::from(value), format!("{name}, {reading}")));
         hand.on_hover_text(hover);
         let at_rest = (value - default).abs() < 0.5 / 100.0;
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -695,7 +714,16 @@ fn slider_row_body(
             }
         });
     });
+    report_row(ui, id, row.response.rect);
     out
+}
+
+/// Say where a parameter's row is, name and reading included: a person who
+/// points at the word means the knob beside it.
+fn report_row(ui: &egui::Ui, id: Option<u32>, at: Rect) {
+    if let Some(id) = id {
+        report(ui, Drawn::Param(id), at);
+    }
 }
 
 /// What a gesture on a stepped row asked for. The row names the WISH and the
@@ -729,14 +757,17 @@ pub enum StepAsk {
 /// by accident. The sliders keep their double-click, since a slider has no
 /// repeat-click idiom to collide with, and they answer to alt as well, so
 /// "put it back" is still one thing to know for the whole panel.
+///
+/// `id` is the parameter's own number, as on [`slider_row`].
 pub fn stepped_row(
     ui: &mut egui::Ui,
     st: &FaceStyle,
+    id: Option<u32>,
     name: &str,
     choice: &str,
 ) -> Option<StepAsk> {
     let mut out = None;
-    ui.horizontal(|ui| {
+    let row = ui.horizontal(|ui| {
         let w = ui.available_width();
         let bold = |size: f32| FontId::new(size, fonts::courier_bold());
         ui.add_sized(
@@ -790,7 +821,13 @@ pub fn stepped_row(
                     .color(st.s.ink),
                 )
                 .fill(st.s.raised),
-            )
+            );
+        // After the button's own word, which is the choice and may be cut: a
+        // reader keeps the last it is given.
+        body.widget_info(|| {
+            egui::WidgetInfo::labeled(egui::WidgetType::Button, true, format!("{name}, {choice}"))
+        });
+        let body = body
             .on_hover_text(format!(
                 "{choice} - click to cycle; right-click steps back; \
                  alt-click resets"
@@ -815,12 +852,16 @@ pub fn stepped_row(
             )
             .fill(st.s.raised),
         );
+        back.widget_info(|| {
+            egui::WidgetInfo::labeled(egui::WidgetType::Button, true, format!("previous {name}"))
+        });
         if alt_home_gesture(&back) {
             out = Some(StepAsk::Home);
         } else if back.clicked() {
             out = Some(StepAsk::By(-1));
         }
     });
+    report_row(ui, id, row.response.rect);
     out
 }
 
@@ -1952,7 +1993,9 @@ pub fn eq_curve(
     if ui.input(|i| i.pointer.primary_released()) {
         *drag = None;
     }
-    if action.is_none() {
+    // Not in a window that is asleep: the wheel is no widget's, so nothing else
+    // stops it there.
+    if action.is_none() && ui.is_enabled() {
         if let Some(node) = hovered_node {
             let wheel = ui.input(|i| i.raw_scroll_delta.y);
             if wheel.abs() > 0.0 {
@@ -2394,12 +2437,21 @@ pub(crate) mod fit {
         ("@tangent-drive", 4, &[3], false, Vec2::new(400.0, 360.0), Vec2::new(640.0, 576.0)),
         ("@tangent-trem", 3, &[], false, Vec2::new(400.0, 360.0), Vec2::new(640.0, 576.0)),
         ("@tangent-chorus", 5, &[], false, Vec2::new(400.0, 360.0), Vec2::new(640.0, 576.0)),
+        ("@tangent-phaser", 6, &[3], false, Vec2::new(400.0, 400.0), Vec2::new(640.0, 640.0)),
         ("@tangent-echo", 4, &[], false, Vec2::new(400.0, 360.0), Vec2::new(640.0, 576.0)),
         ("@tangent-plate", 4, &[], false, Vec2::new(400.0, 360.0), Vec2::new(640.0, 576.0)),
         ("@tangent-wah", 4, &[], false, Vec2::new(400.0, 360.0), Vec2::new(640.0, 576.0)),
         ("@tangent-ir", 2, &[], false, Vec2::new(600.0, 400.0), Vec2::new(1160.0, 620.0)),
         ("@tangent-bitcrush", 7, &[5, 6], false, Vec2::new(400.0, 440.0), Vec2::new(640.0, 704.0)),
         ("@tangent-insert", 4, &[3], false, Vec2::new(440.0, 480.0), Vec2::new(704.0, 768.0)),
+        (
+            crate::faces_verb::VERB_PATH,
+            crate::faces_verb::ID_CEILING,
+            crate::faces_verb::STEPPED,
+            false,
+            Vec2::new(480.0, 440.0),
+            Vec2::new(768.0, 704.0),
+        ),
         // The analog's ids are sparse (0..85 with gaps between the blocks),
         // and this harness numbers its parameters densely, so the count is
         // the id ceiling: every dial the panel draws finds a pushed value,
@@ -2514,32 +2566,8 @@ pub(crate) mod fit {
     ) -> (usize, usize, Vec<u8>) {
         ctx.set_pixels_per_point(scale);
         let room = Vec2::new(window.x, window.y - crate::shell::CHROME_BAR_H);
-        let w = (room.x * scale).round() as usize;
-        let h = (room.y * scale).round() as usize;
         let screen = Rect::from_min_size(egui::pos2(0.0, 0.0), room);
-        let mut atlas: Option<(usize, usize, Vec<f32>)> = None;
-        let soak = |d: &egui::TexturesDelta, atlas: &mut Option<(usize, usize, Vec<f32>)>| {
-            for (id, img) in &d.set {
-                if *id != egui::TextureId::Managed(0) {
-                    continue;
-                }
-                let egui::ImageData::Color(c) = &img.image;
-                let cov: Vec<f32> = c.pixels.iter().map(|p| f32::from(p.a()) / 255.0).collect();
-                match (img.pos, atlas.as_mut()) {
-                    (Some([px, py]), Some((aw, _, ref mut a))) => {
-                        for row in 0..c.size[1] {
-                            for col in 0..c.size[0] {
-                                let dst = (py + row) * *aw + px + col;
-                                if dst < a.len() {
-                                    a[dst] = cov[row * c.size[0] + col];
-                                }
-                            }
-                        }
-                    }
-                    _ => *atlas = Some((c.size[0], c.size[1], cov)),
-                }
-            }
-        };
+        let mut atlas = Atlas::default();
         let run = |body: &mut dyn FnMut(&mut egui::Ui)| {
             ctx.run(
                 egui::RawInput {
@@ -2568,17 +2596,79 @@ pub(crate) mod fit {
             )
         };
         let first = run(body);
-        soak(&first.textures_delta, &mut atlas);
+        atlas.soak(&first.textures_delta);
         let out = run(body);
-        soak(&out.textures_delta, &mut atlas);
+        atlas.soak(&out.textures_delta);
 
+        develop(&atlas, ctx, scale, room, s.bg, out.shapes)
+    }
+
+    /// One frame's shapes as `(width, height, rgba)`, on a ground: a window of
+    /// `room` points, for a picture of something a hand has to open first.
+    pub fn develop(
+        atlas: &Atlas,
+        ctx: &egui::Context,
+        scale: f32,
+        room: Vec2,
+        ground: Color32,
+        shapes: Vec<egui::epaint::ClippedShape>,
+    ) -> (usize, usize, Vec<u8>) {
+        let (w, h) = ((room.x * scale).round() as usize, (room.y * scale).round() as usize);
+        (w, h, raster(ctx, scale, (w, h), ground, shapes, atlas))
+    }
+
+    /// The font's atlas, gathered over every pass that sent a part of it: EVERY
+    /// one from a context's first, since a later one sends only a patch.
+    #[derive(Default)]
+    pub struct Atlas(Option<(usize, usize, Vec<f32>)>);
+
+    impl Atlas {
+        pub fn soak(&mut self, d: &egui::TexturesDelta) {
+            for (id, img) in &d.set {
+                if *id != egui::TextureId::Managed(0) {
+                    continue;
+                }
+                let egui::ImageData::Color(c) = &img.image;
+                let cov: Vec<f32> = c.pixels.iter().map(|p| f32::from(p.a()) / 255.0).collect();
+                match (img.pos, self.0.as_mut()) {
+                    (Some([px, py]), Some((aw, _, ref mut a))) => {
+                        for row in 0..c.size[1] {
+                            for col in 0..c.size[0] {
+                                let dst = (py + row) * *aw + px + col;
+                                if dst < a.len() {
+                                    a[dst] = cov[row * c.size[0] + col];
+                                }
+                            }
+                        }
+                    }
+                    _ => self.0 = Some((c.size[0], c.size[1], cov)),
+                }
+            }
+        }
+    }
+
+    /// **What a pass drew, as the card would draw it**, on `ground`: any
+    /// window's, for whoever ran the pass itself.
+    pub fn raster(
+        ctx: &egui::Context,
+        scale: f32,
+        (w, h): (usize, usize),
+        ground: Color32,
+        shapes: Vec<egui::epaint::ClippedShape>,
+        atlas: &Atlas,
+    ) -> Vec<u8> {
         // The ground first, so a shot of a panel that paints nothing is the
         // panel's own colour rather than black.
-        let mut buf = vec![[s.bg.r(), s.bg.g(), s.bg.b()]; w * h];
-        for prim in &ctx.tessellate(out.shapes, scale) {
+        let mut buf = vec![[ground.r(), ground.g(), ground.b()]; w * h];
+        for prim in &ctx.tessellate(shapes, scale) {
             let egui::epaint::Primitive::Mesh(m) = &prim.primitive else {
                 continue;
             };
+            // A picture of the app's own is not in the font's atlas, and
+            // there is nothing here to sample it from.
+            if m.texture_id != egui::TextureId::Managed(0) {
+                continue;
+            }
             // What the card's scissor does: a painter narrowed to its own cell
             // is relied on not to reach the next one, and a picture that let it
             // showed faults the window does not have.
@@ -2651,7 +2741,7 @@ pub(crate) mod fit {
                         // and text samples a glyph.
                         let is_glyph = col(|p| p.uv.x) > 1e-4 || col(|p| p.uv.y) > 1e-4;
                         if let (true, Some((aw, ah, px_a))) =
-                            (is_glyph, atlas.as_ref().map(|a| (a.0, a.1, &a.2)))
+                            (is_glyph, atlas.0.as_ref().map(|a| (a.0, a.1, &a.2)))
                         {
                             // BILINEAR, because a glyph is a coverage map and
                             // point-sampling one turns letters into blocks.
@@ -2683,7 +2773,7 @@ pub(crate) mod fit {
         for p in &buf {
             rgba.extend_from_slice(&[p[0], p[1], p[2], 255]);
         }
-        (w, h, rgba)
+        rgba
     }
 
     /// **A shot blends the way the screen does.** A white disc on a white
@@ -3134,7 +3224,7 @@ mod tests {
                     egui::CentralPanel::default()
                         .frame(egui::Frame::NONE)
                         .show(ctx, |ui| {
-                            out = slider_row(ui, &st, "DRIVE", "80%", 0.80, HOME);
+                            out = slider_row(ui, &st, None, "DRIVE", "80%", 0.80, HOME);
                         });
                 },
             );
@@ -3185,7 +3275,7 @@ mod tests {
                     egui::CentralPanel::default()
                         .frame(egui::Frame::NONE)
                         .show(ctx, |ui| {
-                            out = slider_row(ui, &st, "DRIVE", "80%", 0.80, HOME);
+                            out = slider_row(ui, &st, None, "DRIVE", "80%", 0.80, HOME);
                         });
                 },
             );
@@ -3258,9 +3348,9 @@ mod tests {
                         .frame(egui::Frame::NONE)
                         .show(ctx, |ui| {
                             out = if centred {
-                                centred_row(ui, &st, "BIAS", "aligned", value, HOME)
+                                centred_row(ui, &st, None, "BIAS", "aligned", value, HOME)
                             } else {
-                                slider_row(ui, &st, "BIAS", "aligned", value, HOME)
+                                slider_row(ui, &st, None, "BIAS", "aligned", value, HOME)
                             };
                         });
                 },
@@ -3425,7 +3515,7 @@ mod tests {
                         .frame(egui::Frame::NONE)
                         .show(ctx, |ui| {
                             if let Some(SliderAsk::Value(v)) =
-                                slider_row(ui, &st, "DRIVE", "50%", *value, 0.25)
+                                slider_row(ui, &st, None, "DRIVE", "50%", *value, 0.25)
                             {
                                 *value = v;
                             }
@@ -3476,7 +3566,7 @@ mod tests {
                         .frame(egui::Frame::NONE)
                         .show(ctx, |ui| {
                             if let Some(SliderAsk::Value(v)) =
-                                slider_row(ui, &st, "DRIVE", "50%", *value, 0.25)
+                                slider_row(ui, &st, None, "DRIVE", "50%", *value, 0.25)
                             {
                                 *value = v;
                             }
@@ -3535,7 +3625,7 @@ mod tests {
                     egui::CentralPanel::default()
                         .frame(egui::Frame::NONE)
                         .show(ctx, |ui| {
-                            out = slider_row(ui, &st, "DRIVE", "80%", 0.80, 0.25);
+                            out = slider_row(ui, &st, None, "DRIVE", "80%", 0.80, 0.25);
                         });
                 },
             );
@@ -3599,7 +3689,7 @@ mod tests {
                     egui::CentralPanel::default()
                         .frame(egui::Frame::NONE)
                         .show(ctx, |ui| {
-                            out = stepped_row(ui, &st, "SHAPE", "bell");
+                            out = stepped_row(ui, &st, None, "SHAPE", "bell");
                         });
                 },
             );
@@ -4001,7 +4091,7 @@ mod tests {
                             .show(ctx, |ui| {
                                 let tall = pointer_row_height(ui);
                                 let went = pointer_row(ui, &st, "Start and stop: off", "set somewhere else", "go there");
-                                let asked = slider_row(ui, &st, "KNOB", "80%", 0.80, 0.25);
+                                let asked = slider_row(ui, &st, None, "KNOB", "80%", 0.80, 0.25);
                                 let paired = ui.input(|i| {
                                     i.pointer.button_double_clicked(primary) || i.pointer.button_triple_clicked(primary)
                                 });

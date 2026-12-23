@@ -40,8 +40,10 @@ pub mod faces_amp;
 pub mod faces_analog;
 pub mod faces_bitcrush;
 pub mod faces_hwinsert;
+pub mod faces_phaser;
 pub mod faces_sampler;
 pub mod faces_tape;
+pub mod faces_verb;
 /// The drumpad's document: the kit, saved beside the arrangement.
 pub mod drumpad;
 /// The drumpad: sixteen sample pads in a popup that floats over any view.
@@ -66,6 +68,9 @@ pub mod piano;
 pub mod peaks;
 pub mod ports;
 pub mod preset;
+/// The preset menu every strip wears, and the arrows either side of it.
+mod preset_menu;
+mod preset_way;
 pub mod quantize;
 pub mod recorder;
 pub mod analyzer;
@@ -106,6 +111,23 @@ pub mod varispeed;
 /// down, and how long each takes. The setting only; the engine is the motor.
 pub mod motor;
 pub mod confetti;
+/// The names a MIDI assignment is saved by: which control, which knob of the
+/// controller, and how the one moves the other.
+pub mod control_name;
+/// What a frame's messages from a controller mean: pickup, encoders, pairs
+/// and presses. Pure.
+pub mod control_brain;
+/// What is assigned: the app's list, the project's, and the table the MIDI
+/// callback and the audio thread read.
+pub mod control_map;
+/// What a plugin window drew, control by control: the widgets say it as they
+/// go, and only while somebody asks.
+mod control_report;
+/// What a person sees and presses while they assign a controller: the lit
+/// controls, and the press that picks one and reaches nothing else.
+mod control_lights;
+/// The two windows of the controllers: what to do now, and the list.
+mod assign_panel;
 pub mod splash;
 pub mod staff;
 pub mod shell;

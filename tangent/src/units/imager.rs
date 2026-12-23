@@ -266,7 +266,66 @@ fn flush(x: f32) -> f32 {
     }
 }
 
+/// How many frames the dials take to where they were put: ten milliseconds at
+/// 48 kHz, what a pedal's knob takes (`builtin_fx::Knobs`).
+const TRAVEL_FRAMES: u32 = 480;
+
+/// What the dials come to, as the loop reads them.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Dials {
+    /// The gain on the whole side.
+    side: f32,
+    /// The gain on the manufactured part of it, and the trim that pays.
+    wet: f32,
+    trim: f32,
+    /// The crossover's one coefficient, and how much of the band under it is
+    /// taken out: all of it or none, and between them only on the way.
+    corner: f32,
+    fold: f32,
+}
+
+impl Dials {
+    /// A wire. The corner is nobody's while nothing is folded.
+    const REST: Dials = Dials { side: 1.0, wet: 0.0, trim: 1.0, corner: 0.0, fold: 0.0 };
+
+    fn of(p: &ImagerParams, sample_rate: f32) -> Self {
+        let wet = if p.ensemble >= OFF { ensemble_law(p.ensemble) } else { 0.0 };
+        let mut to = Dials {
+            side: WIDTH_GAIN.0 + (WIDTH_GAIN.1 - WIDTH_GAIN.0) * p.width,
+            wet,
+            // What the manufactured side costs, taken back out. Exactly one when
+            // the ensemble is shut, so the shipped null is still bit for bit.
+            trim: ensemble_trim(wet),
+            ..Dials::REST
+        };
+        if p.mono_below >= OFF {
+            let hz = MONO_BELOW_HZ.0 * (MONO_BELOW_HZ.1 / MONO_BELOW_HZ.0).powf(p.mono_below);
+            let g = (PI * hz / sample_rate).tan();
+            (to.corner, to.fold) = (g / (1.0 + g), 1.0);
+        }
+        to
+    }
+
+    fn toward(&self, to: &Dials, w: f32) -> Dials {
+        let mix = |a: f32, b: f32| a + (b - a) * w;
+        Dials {
+            side: mix(self.side, to.side),
+            wet: mix(self.wet, to.wet),
+            trim: mix(self.trim, to.trim),
+            corner: mix(self.corner, to.corner),
+            fold: mix(self.fold, to.fold),
+        }
+    }
+}
+
 /// The stereo imager: width, mono floor and ensemble, on the side only.
+///
+/// # A dial that moves
+///
+/// Goes to where it was put in [`TRAVEL_FRAMES`], a frame at a time. Put there
+/// whole it was a step in the middle of a wave, and an arrow on the preset
+/// strip turns all three at once: Mono Check, which a hand goes to and back
+/// from, ticked both ways. At rest the unit is what it was, bit for bit.
 ///
 /// # The crossover
 ///
@@ -309,17 +368,21 @@ fn flush(x: f32) -> f32 {
 /// the unit, velvet included, not just of what entered it.
 pub struct Imager {
     sample_rate: f32,
-    /// The velvet's view of the recent MID. Written every sample, read only
-    /// while the ensemble is in circuit.
+    /// The velvet's view of the recent MID. Written every sample, at rest too,
+    /// so that an ensemble always arrives on what was just playing: neither on
+    /// silence, whose end would be a step at each of the taps, nor on
+    /// something from half an hour ago. Read only while it is in circuit.
     ring: Vec<f32>,
     at: usize,
     taps: [VelvetTap; VELVET_TAPS],
     /// The crossover's one state, TPT form.
     lp: f32,
-    /// One-time tail clear on the way to rest, as in `Effects::process`:
-    /// whatever the ring held must not be waiting to be heard when the
-    /// ensemble comes back half an hour later.
-    idle: bool,
+    /// What runs, where it goes, and how many frames there are left to it.
+    now: Dials,
+    to: Dials,
+    left: u32,
+    /// Nothing has been heard yet, so there is nowhere to come from.
+    fresh: bool,
 }
 
 impl Imager {
@@ -387,7 +450,10 @@ impl Imager {
             at: 0,
             taps,
             lp: 0.0,
-            idle: true,
+            now: Dials::REST,
+            to: Dials::REST,
+            left: 0,
+            fresh: true,
         }
     }
 
@@ -409,36 +475,34 @@ impl Imager {
         // Every knob at rest: a wire, bit for bit. Width's rest is the
         // MIDDLE of its travel — unity — unlike any dial in `effects.rs`.
         let at_rest = (p.width - 0.5).abs() < OFF && p.ensemble < OFF && p.mono_below < OFF;
-        if at_rest {
-            if !self.idle {
-                self.clear();
-                self.idle = true;
+        let mut to = if at_rest { Dials::REST } else { Dials::of(&p, self.sample_rate) };
+        if to.fold == 0.0 {
+            // On its way out the fold keeps the corner it had.
+            to.corner = self.to.corner;
+        }
+        if to != self.to {
+            (self.to, self.left) = (to, TRAVEL_FRAMES);
+            if self.now.fold == 0.0 {
+                // And on its way in it has the one it is going to.
+                self.now.corner = to.corner;
+            }
+        }
+        if std::mem::take(&mut self.fresh) {
+            self.settle();
+        }
+        if at_rest && self.left == 0 {
+            for f in buf.chunks_exact(channels).take(frames) {
+                self.hear(0.5 * (f[0] + f[1]));
             }
             return;
         }
-        self.idle = false;
-
-        let s_gain = WIDTH_GAIN.0 + (WIDTH_GAIN.1 - WIDTH_GAIN.0) * p.width;
-
-        let wet_on = p.ensemble >= OFF;
-        let wet_g = if wet_on { ensemble_law(p.ensemble) } else { 0.0 };
-        // What the manufactured side costs, taken back out. Exactly one when
-        // the ensemble is shut, so the shipped null is still bit for bit.
-        let out_g = ensemble_trim(wet_g);
-
-        // The corner steps from "off" straight to 60 Hz, and that is fine: a
-        // 60 Hz first-order fold is the smallest move this dial can make.
-        let fold_on = p.mono_below >= OFF;
-        let xover_g = if fold_on {
-            let hz = MONO_BELOW_HZ.0 * (MONO_BELOW_HZ.1 / MONO_BELOW_HZ.0).powf(p.mono_below);
-            let g = (PI * hz / self.sample_rate).tan();
-            g / (1.0 + g)
-        } else {
-            0.0
-        };
 
         let cap = self.ring.len();
         for f in buf.chunks_exact_mut(channels).take(frames) {
+            if self.left > 0 {
+                self.travel();
+            }
+            let now = self.now;
             let (l, r) = (f[0], f[1]);
             let m = 0.5 * (l + r);
             let s = 0.5 * (l - r);
@@ -448,16 +512,16 @@ impl Imager {
             // mono program this unit mostly meets there is none to convolve.
             // Fed even while the ensemble is out of circuit, so the dial
             // arrives on a warm kernel instead of a fade-in.
-            self.ring[self.at] = flush(m);
+            let heard = self.hear(m);
 
             let mut side = s;
-            if wet_on {
+            if now.wet > 0.0 {
                 let mut velvet = 0.0_f32;
                 for t in &self.taps {
-                    let i = if self.at >= t.offset {
-                        self.at - t.offset
+                    let i = if heard >= t.offset {
+                        heard - t.offset
                     } else {
-                        self.at + cap - t.offset
+                        heard + cap - t.offset
                     };
                     velvet += t.gain * self.ring[i];
                 }
@@ -466,28 +530,52 @@ impl Imager {
                 // that swaps it for a synthetic one is a different unit.
                 // Adding is also what costs the level the crossfade used to
                 // hold for free; [`ensemble_trim`] pays for it below.
-                side = s + wet_g * velvet;
+                side = s + now.wet * velvet;
             }
-            if fold_on {
+            if now.fold > 0.0 {
                 // TPT one-pole lowpass; the high band is the complement.
-                let v = xover_g * (side - self.lp);
+                let v = now.corner * (side - self.lp);
                 let low = v + self.lp;
                 self.lp = flush(low + v);
-                side -= low;
+                side -= now.fold * low;
             }
-            side *= s_gain;
+            side *= now.side;
 
             // The reconstruction that IS the guarantee: M appears in both
             // channels, alone, so the fold hands back the mid and nothing
             // else. Both channels take the same trim, which is why the fold
             // still cannot find anything in there that is not the mid.
-            f[0] = (m + side) * out_g;
-            f[1] = (m - side) * out_g;
+            f[0] = (m + side) * now.trim;
+            f[1] = (m - side) * now.trim;
+        }
+    }
 
-            self.at += 1;
-            if self.at == cap {
-                self.at = 0;
-            }
+    /// The mid of one frame, onto the ring. Answers where it stands there.
+    fn hear(&mut self, mid: f32) -> usize {
+        let at = self.at;
+        self.ring[at] = flush(mid);
+        self.at = if at + 1 == self.ring.len() { 0 } else { at + 1 };
+        at
+    }
+
+    /// One frame of the way, by the share of it that is left, as a pedal's
+    /// knob goes: a curve that moves a dial again every block is followed at
+    /// one pace, whatever the block's length.
+    fn travel(&mut self) {
+        let w = 1.0 / self.left as f32;
+        self.left -= 1;
+        if self.left == 0 {
+            self.settle();
+            return;
+        }
+        self.now = self.now.toward(&self.to, w);
+    }
+
+    /// Every dial where it was put. A fold that is out keeps nothing.
+    fn settle(&mut self) {
+        (self.now, self.left) = (self.to, 0);
+        if self.now.fold == 0.0 {
+            self.lp = 0.0;
         }
     }
 
@@ -495,6 +583,7 @@ impl Imager {
         self.ring.fill(0.0);
         self.at = 0;
         self.lp = 0.0;
+        self.settle();
     }
 }
 
@@ -656,6 +745,39 @@ mod tests {
         let before = buf.clone();
         im.process(&mut buf, 4_096, 2, &ImagerParams::default());
         assert_eq!(buf, before, "the default setting altered the signal");
+    }
+
+    /// **A dial goes to where it was put, and is there to the bit**: once the
+    /// travel is over the unit does what one does that stood there all along,
+    /// the ensemble included, which finds the last 25 ms on its ring however
+    /// long the unit has been a wire. And put back, it is that wire again.
+    ///
+    /// Undone (`settle` at once in `process`), it is there at once; with nothing
+    /// put on the ring at rest, it is not where it was put; with `lp` left alone
+    /// in `settle`, the crossover keeps what it had.
+    #[test]
+    fn a_dial_arrives_where_it_was_put_and_is_a_wire_again_after() {
+        const LONG: usize = 2_048;
+        let there = ImagerParams { width: 0.9, ensemble: 0.7, mono_below: 0.0 };
+        let floor = ImagerParams { width: 0.0, ensemble: 0.2, mono_below: 0.6 };
+        let program = noise(0x5EED, 6 * LONG);
+        let (mut moved, mut stood) = (Imager::new(SR), Imager::new(SR));
+        let run = |im: &mut Imager, n: usize, p: &ImagerParams| -> Vec<f32> {
+            let mut buf = program[n * 2 * LONG..(n + 1) * 2 * LONG].to_vec();
+            im.process(&mut buf, LONG, 2, p);
+            buf
+        };
+        let (wire, was) = (run(&mut moved, 0, &ImagerParams::default()), run(&mut stood, 0, &there));
+        assert!(wire == program[..2 * LONG] && was != wire);
+        let (goes, stands) = (run(&mut moved, 1, &there), run(&mut stood, 1, &there));
+        let after = 2 * TRAVEL_FRAMES as usize;
+        assert!(goes[..64] != stands[..64], "it was there at once");
+        assert_eq!(goes[after..], stands[after..], "it is not where it was put");
+        run(&mut moved, 2, &floor);
+        assert!(moved.lp != 0.0, "fixture: nothing was folded");
+        run(&mut moved, 3, &ImagerParams::default());
+        assert_eq!(moved.lp, 0.0, "the crossover kept what it had");
+        assert_eq!(run(&mut moved, 4, &ImagerParams::default()), program[8 * LONG..10 * LONG], "it is no wire");
     }
 
     /// **The flagship claim.** Whatever the three knobs do, the mono fold of

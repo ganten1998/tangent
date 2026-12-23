@@ -10,12 +10,17 @@
 //! pre-generated bindings and therefore needs no libclang, no SDK download and
 //! no C toolchain — so the existing `cargo xwin` cross-build survives.
 //!
-//! Four parts: [`scan`] finds modules and reads what they claim to be,
+//! Five parts: [`scan`] finds modules and reads what they claim to be,
 //! [`instance`] turns one of those claims into a running instrument,
 //! [`editor`] opens that instrument's own UI in a window so its sound can be
-//! changed, and [`state`] is how the change survives quitting the app.
+//! changed, [`Knobs`] changes it without the window, and [`state`] is how the
+//! change survives quitting the app.
 
 pub mod editor;
+/// A plugin made of plain Rust, for the tests of this crate and of the ones
+/// that seat plugins. In no build that ships.
+#[cfg(any(test, feature = "fakes"))]
+pub mod fake;
 pub mod instance;
 /// LV2 hosting, beside VST3. Only where an LV2 ecosystem exists — see the
 /// dependency note in `Cargo.toml`. A target gate, not a feature gate.
@@ -26,6 +31,8 @@ pub mod lv2;
 /// not both exist.
 #[cfg(any(target_os = "linux", target_os = "freebsd"))]
 pub mod lv2ui;
+/// A plugin's own parameters, moved from outside its window.
+mod params;
 pub mod ready;
 pub mod scan;
 pub mod state;
@@ -36,6 +43,7 @@ pub use editor::{Editor, EditorError, EditorHandle};
 pub use instance::{
     Bus, Control, Instance, LatencyHandle, Note, ParamPoint, Rendered, Setup,
 };
+pub use params::{By, Edits, Held, Knobs, Taken, Turned};
 pub use ready::{Policy, Readiness, State as ReadyState};
 pub use scan::{discover, discover_in, search_paths, vendor_of, ClassInfo, Module};
 pub use state::{ParamInfo, StateHandle, MAX_STATE_BYTES};

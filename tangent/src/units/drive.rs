@@ -203,6 +203,33 @@ pub(crate) struct Fir<const N: usize, const N2: usize> {
     pos: usize,
 }
 
+/// A multiply-add: fused where the machine fuses, a multiply and an add
+/// where it does not. Every tap of this pedal's oversampler and of the tape's
+/// record stage goes through it.
+///
+/// **`f32::mul_add` is an instruction on one target and a call on the
+/// rest.** It is the `llvm.fma` intrinsic: one `fmadd` on arm64, but on the
+/// x86-64 baseline the Windows, Linux and FreeBSD builds use (no FMA, so
+/// every processor can run them) LLVM cannot inline it, and each one becomes
+/// a CALL into compiler-builtins' `fmaf`, one per tap. The Analog measured
+/// what that costs a 4× pair and wrote this shim for it
+/// (`analog/filter.rs`), restated here because it is private there, and here
+/// rather than beside the tape because the Analog's bench compiles this file
+/// without the other units. A multiply and an add vectorise on SSE2 and
+/// round differently from the fused form in the last bit, so a render is the
+/// same bits on one machine, which is all the house ever promises of floats.
+#[inline(always)]
+pub(crate) fn fma(a: f32, b: f32, c: f32) -> f32 {
+    #[cfg(any(target_arch = "aarch64", target_feature = "fma"))]
+    {
+        a.mul_add(b, c)
+    }
+    #[cfg(not(any(target_arch = "aarch64", target_feature = "fma")))]
+    {
+        a * b + c
+    }
+}
+
 /// **The dot product, eight at a time.**
 ///
 /// Lifted from `analog/filter.rs`, which has had it since the Analog synth
@@ -213,7 +240,7 @@ pub(crate) struct Fir<const N: usize, const N2: usize> {
 /// Eight accumulators because a chain of `acc += t * v` is a dependency
 /// chain: each add waits for the one before, and the pipeline runs at the
 /// latency of an add rather than its throughput. Eight independent ones
-/// keep it fed, and `fma` folds each pair into one instruction. The final
+/// keep it fed, and [`fma`] folds each pair into one instruction. The final
 /// sum is written as a tree so the compiler does not rebuild the chain.
 #[inline]
 fn dot<const N: usize>(taps: &[f32; N], window: &[f32]) -> f32 {
@@ -222,13 +249,13 @@ fn dot<const N: usize>(taps: &[f32; N], window: &[f32]) -> f32 {
     let mut acc = [0.0_f32; 8];
     for (t, w) in tc.iter().zip(wc) {
         for k in 0..8 {
-            acc[k] = t[k].mul_add(w[k], acc[k]);
+            acc[k] = fma(t[k], w[k], acc[k]);
         }
     }
     let mut tail = 0.0_f32;
     let done = N - tr.len();
     for (k, t) in tr.iter().enumerate() {
-        tail = t.mul_add(window[done + k], tail);
+        tail = fma(*t, window[done + k], tail);
     }
     ((acc[0] + acc[1]) + (acc[2] + acc[3])) + ((acc[4] + acc[5]) + (acc[6] + acc[7])) + tail
 }
@@ -612,6 +639,43 @@ mod tests {
             (plain - wide).abs() < 1e-5,
             "wide {wide} against plain {plain}"
         );
+    }
+
+    /// **No tap of the pedal's filter is a function call on a PC**, and the
+    /// sound on this Mac is the one it was, to the bit. `f32::mul_add` is a
+    /// call wherever the processor is not promised to have the instruction,
+    /// and this dot product made one for every tap of every oversampled
+    /// sample. Fails with `mul_add` back in `dot`: two calls, where the one
+    /// allowed is the shim's own.
+    #[test]
+    fn no_tap_of_the_filter_is_a_function_call() {
+        let whole = include_str!("drive.rs");
+        let units = &whole[..whole.find("mod tests {").expect("this module")];
+        assert_eq!(units.matches(".mul_add(").count(), 1, "the drive multiplies and adds through a call again");
+
+        // What it was: each tap through the intrinsic, in the same order.
+        fn fused<const N: usize>(taps: &[f32; N], window: &[f32]) -> f32 {
+            let mut acc = [0.0_f32; 8];
+            let whole = N / 8 * 8;
+            for k in 0..whole {
+                acc[k % 8] = taps[k].mul_add(window[k], acc[k % 8]);
+            }
+            let mut tail = 0.0_f32;
+            for k in whole..N {
+                tail = taps[k].mul_add(window[k], tail);
+            }
+            ((acc[0] + acc[1]) + (acc[2] + acc[3])) + ((acc[4] + acc[5]) + (acc[6] + acc[7])) + tail
+        }
+        let taps: [f32; 43] = std::array::from_fn(|i| (i as f32 * 0.37).sin());
+        for at in 0..200 {
+            let window: Vec<f32> = (0..43).map(|i| ((at * 43 + i) as f32 * 0.61).sin() * 0.7).collect();
+            let (now, was) = (dot(&taps, &window), fused(&taps, &window));
+            if cfg!(any(target_arch = "aarch64", target_feature = "fma")) {
+                assert_eq!(now.to_bits(), was.to_bits(), "window {at}: {now} was {was}");
+            } else {
+                assert!((now - was).abs() < 1e-5, "window {at}: {now} was {was}");
+            }
+        }
     }
 
     const SR: f32 = 48_000.0;

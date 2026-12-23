@@ -1308,8 +1308,8 @@ pub fn bays_on(strip: Option<Strip>) -> usize {
 
 /// How many pedal seats each channel owns for the amp's pedalboard.
 ///
-/// Seven, the owner's board: comp, wah, drive, chorus, trem, echo, plate —
-/// enough for the classic order with nothing doubled. A constant rather
+/// Seven, the owner's board: comp, wah, drive, chorus, trem, echo and a
+/// reverb, enough for the classic order with nothing doubled. A constant rather
 /// than a growable count because the seat space is append-only: growing it
 /// later is a new block after whatever is last by then, never a renumber
 /// of these.
@@ -1319,6 +1319,11 @@ pub const AMP_PEDALS: usize = 7;
 /// filters and drive, modulation, time, and the room last - the order a
 /// player wires a real board, seeded so the amp arrives dressed rather
 /// than as seven pluses.
+///
+/// **The room is the Verb**, which is any of seven of them by its KIND, and
+/// was the Plate until it (the owner's ruling, 2026-12-22). What an amp in a
+/// song has at the end of its board is what it was saved with, and the Plate
+/// is on the list of plugins as it always was.
 ///
 /// **Dressed and switched OFF.** Every one of these lands BYPASSED - see
 /// the app's `seed_amp_board`, which is the other half of this table and
@@ -1330,7 +1335,7 @@ pub const AMP_DEFAULT_BOARD: [&str; AMP_PEDALS] = [
     "@tangent-chorus",
     "@tangent-trem",
     "@tangent-echo",
-    "@tangent-plate",
+    crate::faces_verb::VERB_PATH,
 ];
 
 // ── The drumpad ─────────────────────────────────────────────────────────────
@@ -2588,10 +2593,13 @@ pub enum RecorderRequest {
         extra: Vec<(String, String)>,
     },
     /// Read the preset at `path` and answer with
-    /// [`crate::ports::PresetLoaded`] via `TangentApp::set_preset_loaded`.
-    /// `unit` is who is asking, so a file that names a different unit is
-    /// refused rather than applied to the wrong knobs.
-    LoadPreset { unit: String, path: String },
+    /// [`crate::ports::PresetLoaded`] via `TangentApp::set_preset_loaded`,
+    /// or with `TangentApp::preset_refused` when it does not read. `bay` is
+    /// the bay that is asking, which the answer names: two amps on two tracks
+    /// are one unit, and a window may be shut by then. `unit` is what stands
+    /// in it, so a file that names a different unit is refused rather than
+    /// applied to the wrong knobs.
+    LoadPreset { bay: crate::desk_id::SeatBay, unit: String, path: String },
     /// Remove the preset at `path`. The host refuses paths that resolve
     /// outside the preset root — a delete is the one request here that
     /// must never follow user text anywhere it points.

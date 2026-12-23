@@ -15,8 +15,8 @@ current instrument.
 
 ## What it is
 
-A third built-in instrument beside Tangent DX7 and Tangent Drums, on the
-sentinel `@tangent-keys`. It contains **no samples**. Every note is computed
+A third built-in instrument beside Tangent FM (the DX7 of these pages) and
+Tangent Drums, on the sentinel `@tangent-keys`. It contains **no samples**. Every note is computed
 from a model of the mechanism, which is why it ships ten instruments and no
 data at all:
 
@@ -164,6 +164,56 @@ the knob leaves it alone. The bar's modes cost nothing up to the middle, and
 with the knob at 1 between 2 and 4 % of a voice while they ring and 1 to 2 %
 over a held note (instructions, 32 voices). The numbers and the reasons are at `BARE_PULL`
 and `METAL_DB` in `reed.rs`.
+
+**A strike on a reed that still rings comes in at its own gain**
+(`Landing` in `reed.rs`). The level law sets a gain per gap of swing, and in
+the treble a soft note's is far the higher: a C6 swings 27 dB further at v110
+than at v40 for 6.5 dB of level, so the two gains stand 20 dB apart. Until
+2026-12-22 the one gain went from the old to the new over the control block
+after the strike, 128 frames, while the hammer has the new swing in the reed
+within 30, and the loud strike was read at the soft note's gain: 16 dB over
+the same strike from silence at C6 on Reed 200, 18 at the worst from C4 to C8,
+and 13 on Reed Amp. Now the plate is read at the strike's own gain from its
+first frame, and for as long as the hammer is on the reed the ringing motion
+runs beside it on its own, at the gain it was heard at, and is taken over by
+the share of its pulse the hammer has given. Nothing steps when it lands and
+nothing is left when it leaves. The bar's own modes come in the same way. It
+runs only where the gain has to fall, and under C5 only where it falls by 3 dB
+or more (`LANDING_FALL_DB`): smaller falls down there were no spike, and
+mending them took up to 1.1 dB from strikes that were right. All the rest is
+what it was, to the bit: every strike from silence, every gain that rises,
+and, with the knobs as they ship, a key from C2 to B4 struck again while it is
+held (but for 3 of 4,800 random ones, very soft on soft). It costs one more
+read of the plate for the half to one and a half milliseconds of the contact.
+
+**So does a strike on an EP Mk.1 tine that still rings** (`Under` in
+`tine.rs`). The fault was the same one: the dry harp's gain per gap is 18 dB
+higher for a C5 at v40 than at v110, it went from the one to the other in 10
+ms, and the hammer has the new swing in the tine in one to three. The hard
+strike peaked up to 12.1 dB over the louder of the two. Now the strike's gain,
+the coil's memory and the rest position start part of the way down that glide,
+and what was ringing runs beside it on its own for as long as the hammer is on
+the tine: it is read as it was heard and as the new read hears it, and the
+difference is added back, less by the share of the pulse the hammer has given.
+How far down the glide starts is what the strike would stand over the louder of
+the two, on the coil's rms, less 2 dB (`TineBase::landing_over`), so a strike
+just over the line moves by next to nothing and there is no edge between keys
+or velocities. Of 1,848 strikes on all 88 keys (seven pairs of velocities, 30
+ms to 1.5 s apart) 554 peaked over 1.5 dB and 216 do now. 188 of those are what
+they were, and not the glide's doing: mended whole, 186 of them still stand
+there. Of the rest 22 are no more than 1.5 dB over the two sounds added up, and
+6, at D2 and from A#2 to F3, are neither (3.9 dB at the most, 4.0 before). It is
+a rule of thumb and not a measurement of the peak: 43 strikes whose peak was no
+spike lost more than 0.4 dB of it, 1.8 at the most, nearly all of them strikes
+whose first 10 ms stood more than 1 dB over the louder of the two. From one key
+to the next the mended strikes step no further than the old ones did: on the
+mean of 12 landings spread over a period, a harder strike stands 2.0 dB over the
+louder at the most at any of the 88 keys, 12.0 before. A rest position still on
+its way from a strike a few milliseconds earlier, BARK having been turned
+between them, stops where the new strike finds it. Every strike from silence is
+what it was, to the bit, and so is every strike on EP Suitcase, whose gain rises
+with velocity. A held note costs under 1 % more, and fast repeats about 1 %
+(instructions, one voice).
 
 ## Why a model and not a recording
 
@@ -596,14 +646,31 @@ the lane reports in the study folder have the tables.
     stay muted until the choked voices finish (up to 1.7 s on the electric
     grand), until a key is struck; and keys outside A0..C8 are silent on
     the two pianos and the electric grand.
-16. **A hard strike on a soft treble reed that still rings** spikes, on both
-    reed pianos as they ship and at every setting of Reed. The gain follows
-    the swing across a whole control block, and the hammer brings the swing
-    in a quarter of that. At v110 on a v40 note struck 0.3 s before, the peak
-    is 16 dB over the same strike from silence at C6 on Reed 200 (+0.8 dBFS,
-    one note) and 8 on Reed Amp; v100 on v60 reads 7 and 6. Under C5 it is
-    within 1 dB on both. Found on 2026-12-22 and left alone, because mending
-    it changes how both sounds ship.
+16. **Two strikes of a size on a tine can stand over one**, as they always
+    did; the jump of a hard strike on a soft note on EP Mk.1 went on
+    2026-12-22 (see "So does a strike on an EP Mk.1 tine"). The most is the
+    same strike twice, 30 ms apart: 5.4 dB at D2 on EP Mk.1 (v110) and 4.5 at
+    E4 on EP Suitcase. In the bass that is more than the two sounds added up
+    come to, and it is not the glide: a strike may throw a tine that still
+    swings up to a quarter past its own throw, which the coil alone, without
+    knock or bell, makes up to 3.4 dB of (2.5 at that D2), and the knock of the
+    second strike meets that swing at another place than it does from silence.
+    From 20 ms on such a pair is 2.4 dB louder than one at the most. Knobs
+    turned between two strikes on one key can leave more on EP Mk.1: 7 of 3,000
+    random ones stood over 6 dB, 89 before. On EP Suitcase a very soft strike
+    (v18 or less) on what the damper has left of a loud bass note can stand up
+    to 9 dB over it, at 45 to 60 dB under full scale. Measured and left alone,
+    as are the others. The guitar reads 1.9. The grands read
+    up to 4.3, the electric grand 4.6 and the clav 3.8, nearly all of it the
+    same strike repeated, or a soft one on a loud note, where two sounds of a
+    size add up. The wah reads 6.8, its filter opening on the second strike.
+17. **Two strikes of a size on a reed still add up**: with the knobs as they
+    ship the same strike twice peaks up to 2.5 dB over one (an A4 at v80, 30
+    ms apart), and a harder one on a softer up to 1.8, where the two meet in
+    step. At the ends of the knobs a few go further, 2.9 dB with Reed at 0
+    and 3.4 with Voicing at 1 on Reed 200: a strike from silence builds its
+    fundamental up under the hammer's knock, and one on a ringing reed has
+    both at once. It was so before the mend above, and is no gain's doing.
 
 ## The bench
 

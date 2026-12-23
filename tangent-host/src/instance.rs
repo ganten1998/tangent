@@ -136,7 +136,8 @@
 //! [`ComponentHandler`] and [`Instance::drain_editor_edits`] are that. What
 //! makes it easy to miss is that PRESET changes take a different path and
 //! arrive without help, so an unforwarding host looks like it works right up
-//! until someone touches a control.
+//! until someone touches a control. A controller that turns the same knob from
+//! outside the window owes BOTH halves: [`crate::Knobs`].
 //!
 //! **Seventh trap: everything the user just did is thrown away on quit unless
 //! the host asks for it.** A plugin's state does not persist itself and there
@@ -167,7 +168,7 @@
 
 use std::cell::{Cell, RefCell};
 use std::ffi::c_void;
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use vst3::Steinberg::Vst::IAttributeList_::AttrID;
 use vst3::Steinberg::Vst::{
@@ -188,6 +189,7 @@ use vst3::Steinberg::{
 };
 use vst3::{Class, ComPtr, ComWrapper, Interface};
 
+use crate::params::{Spoken, Taken};
 use crate::scan::{ClassInfo, Module};
 
 /// Audio format the instance is set up for.
@@ -608,36 +610,6 @@ impl IAttributeListTrait for HostAttributes {
     }
 }
 
-/// Parameters the editor has moved, allocated once and never grown.
-///
-/// Sixty-four distinct parameters touched in one session of knob-twiddling is
-/// already generous — a human moves one at a time — and the cost of being wrong
-/// is that the sixty-fifth control in a plugin's UI stops working, which is
-/// visible. The cost of growing this instead would be an allocation on whichever
-/// thread got there first.
-const MAX_EDIT_SLOTS: usize = 64;
-
-/// One parameter's latest value, as the editor last set it.
-///
-/// **Latest-wins and not a queue.** A knob dragged across a block produces
-/// dozens of `performEdit` calls and the processor only needs where the knob
-/// ended up: nobody is recording sample-accurate automation from a mouse. That
-/// turns a ring buffer with all its ordering into three atomics, and makes an
-/// edit that arrives while the audio thread is mid-block simply be the value
-/// delivered next block rather than a lost one.
-struct EditSlot {
-    /// `kNoParamId` until claimed. **Written once**, by the thread that owns the
-    /// editor, and never changed — which is what lets the audio thread read it
-    /// without any ordering beyond the `used` counter's release.
-    id: AtomicU32,
-    /// The normalised value, as its bit pattern. There is no `AtomicF64`.
-    value: AtomicU64,
-    /// Bumped by every edit. The audio thread remembers the last one it
-    /// delivered; equal means nothing new, which is the common case and costs
-    /// one relaxed load per slot per block.
-    seq: AtomicU64,
-}
-
 /// The `IComponentHandler` the edit controller is given.
 ///
 /// Two jobs, and the second one is why this file's editor is usable at all.
@@ -668,16 +640,12 @@ struct EditSlot {
 /// exactly why this was so easy to miss: change a preset, hear it change,
 /// conclude the editor is wired up, ship it.
 ///
-/// The table below is read from the audio thread inside
+/// The table the values wait in is [`crate::params::Edits`], in the half of
+/// this that is shared. It is read from the audio thread inside
 /// [`Instance::process_with_controls`], so it allocates nothing, locks nothing
-/// and cannot fail.
+/// and cannot fail, and [`crate::params::Knobs`] writes into the same one from
+/// outside the plugin's window.
 struct ComponentHandler {
-    /// Allocated once, in [`ComponentHandler::new`]. Never resized.
-    slots: Vec<EditSlot>,
-    /// How many of `slots` are claimed. Published with `Release` after the id
-    /// inside the slot is written, read with `Acquire`, so a slot the audio
-    /// thread can see is a slot whose id it can trust.
-    used: AtomicUsize,
     edits: AtomicU64,
     restarts: AtomicU64,
     /// The plugin has said its LATENCY changed and the host must ask again.
@@ -690,7 +658,8 @@ struct ComponentHandler {
     ///
     /// Behind an `Arc` so a [`LatencyHandle`] can outlive this handler: the
     /// instance goes to the audio thread and the main thread still has to be
-    /// able to hear that the figure has gone stale.
+    /// able to hear that the figure has gone stale. The parameters' own table
+    /// is in there too, for the same reason.
     shared: std::sync::Arc<HandlerShared>,
     /// Edits that arrived after every slot was claimed by a different
     /// parameter. Counted rather than dropped silently, because the symptom is
@@ -701,18 +670,11 @@ struct ComponentHandler {
 impl ComponentHandler {
     fn new() -> Self {
         Self {
-            slots: (0..MAX_EDIT_SLOTS)
-                .map(|_| EditSlot {
-                    id: AtomicU32::new(kNoParamId),
-                    value: AtomicU64::new(0),
-                    seq: AtomicU64::new(0),
-                })
-                .collect(),
-            used: AtomicUsize::new(0),
             edits: AtomicU64::new(0),
             restarts: AtomicU64::new(0),
             shared: std::sync::Arc::new(HandlerShared {
                 latency_dirty: AtomicBool::new(false),
+                spoken: Spoken::new(),
             }),
             overflow: AtomicU64::new(0),
         }
@@ -731,38 +693,22 @@ impl ComponentHandler {
 }
 
 impl IComponentHandlerTrait for ComponentHandler {
-    unsafe fn beginEdit(&self, _id: ParamID) -> tresult {
-        // The host's cue to open an automation region. Tangent records audio,
-        // not automation, so there is nothing to open — and the value still
-        // arrives, because `performEdit` does not depend on this.
+    unsafe fn beginEdit(&self, id: ParamID) -> tresult {
+        // A hand has taken this knob. There is no automation to open for it,
+        // since the value arrives with `performEdit` either way, but it is how
+        // a parameter is picked while a controller is being assigned.
+        self.shared.spoken.begin(id);
         kResultOk
     }
 
     unsafe fn performEdit(&self, id: ParamID, value: ParamValue) -> tresult {
         self.edits.fetch_add(1, Ordering::Relaxed);
-        let used = self.used.load(Ordering::Acquire);
-        // Already claimed? Then this is the common case — a knob being dragged
-        // — and it is two stores.
-        for slot in self.slots.iter().take(used) {
-            if slot.id.load(Ordering::Relaxed) == id {
-                slot.value.store(value.to_bits(), Ordering::Relaxed);
-                // Release, and after the value: the audio thread reads this
-                // first and everything written before it is then visible.
-                slot.seq.fetch_add(1, Ordering::Release);
-                return kResultOk;
-            }
-        }
-        let Some(slot) = self.slots.get(used) else {
+        if self.shared.spoken.perform(id, value) {
+            kResultOk
+        } else {
             self.overflow.fetch_add(1, Ordering::Relaxed);
-            return kResultFalse;
-        };
-        slot.id.store(id, Ordering::Relaxed);
-        slot.value.store(value.to_bits(), Ordering::Relaxed);
-        slot.seq.store(1, Ordering::Relaxed);
-        // Publishing the count LAST is what makes the three stores above safe
-        // to read without any further ordering.
-        self.used.store(used + 1, Ordering::Release);
-        kResultOk
+            kResultFalse
+        }
     }
 
     unsafe fn endEdit(&self, _id: ParamID) -> tresult {
@@ -770,6 +716,7 @@ impl IComponentHandlerTrait for ComponentHandler {
     }
 
     unsafe fn restartComponent(&self, flags: int32) -> tresult {
+        use vst3::Steinberg::Vst::RestartFlags_ as Restart;
         // `kResultOk` and not `kNotImplemented`: a plugin that is told its
         // restart request failed can and does take that as a fatal condition,
         // and every flag it could ask for here (parameter values changed,
@@ -785,8 +732,14 @@ impl IComponentHandlerTrait for ComponentHandler {
         // reading fresh values on the next block; a latency figure is asked
         // for once and then acted on for as long as the plugin is loaded, so
         // it is the one flag that has to be remembered.
-        if flags & vst3::Steinberg::Vst::RestartFlags_::kLatencyChanged as i32 != 0 {
+        if flags & Restart::kLatencyChanged as i32 != 0 {
             self.shared.latency_dirty.store(true, Ordering::Relaxed);
+        }
+        // **Nor its list of parameters**, which [`crate::params::Knobs`] reads
+        // once and looks every id up in.
+        let list = Restart::kParamTitlesChanged | Restart::kReloadComponent;
+        if flags & list as i32 != 0 {
+            self.shared.spoken.renamed.store(true, Ordering::Relaxed);
         }
         kResultOk
     }
@@ -825,6 +778,20 @@ impl LatencyHandle {
         // returns a plain `uint32`.
         unsafe { self.processor.getLatencySamples() }
     }
+
+    /// **How long the plugin rings after its input goes quiet**, in frames, as
+    /// it reports it now: 0 for none, `u32::MAX` for the format's "endless".
+    /// Asked, never assumed: a reverb's answer moves with its preset. Main
+    /// thread only.
+    ///
+    /// A figure to wait by and not one to cut by: a plugin may report less
+    /// than it rings, or nothing at all, so what ends a render is what the
+    /// plugin puts out.
+    pub fn tail_samples(&self) -> u32 {
+        // SAFETY: as `latency_samples`: main thread, the instance alive for as
+        // long as this handle is, a plain `uint32` answered and nothing taken.
+        unsafe { self.processor.getTailSamples() }
+    }
 }
 
 /// The part of the component handler both threads share.
@@ -833,6 +800,9 @@ impl LatencyHandle {
 /// itself is owned by the instance and goes with it.
 pub struct HandlerShared {
     latency_dirty: AtomicBool,
+    /// What the plugin says of its parameters, and the values on their way to
+    /// its processor. See [`crate::params`].
+    pub(crate) spoken: Spoken,
 }
 
 /// A live plugin instance.
@@ -894,11 +864,11 @@ pub struct Instance {
     /// costs real milliseconds that a load which nobody will ever open an editor
     /// for should not pay. Remembered because the answer cannot change.
     has_editor: Cell<Option<bool>>,
-    /// The `seq` this instance has already delivered for each of the handler's
-    /// edit slots. Sized once, in [`Instance::create`], so the drain in
+    /// What this instance has already delivered of the edits in the handler.
+    /// Sized once, in [`Instance::create`], so the drain in
     /// `process_with_controls` reads and writes an array that was allocated
     /// before the audio thread ever saw this object.
-    edit_seen: Vec<u64>,
+    edits_taken: Taken,
     /// **Where the song is for the next block**, as the engine last set it
     /// through [`Instance::set_transport`], or `None` for a caller that has
     /// never said (the tests, a probe). `None` sends a null context, which
@@ -1093,6 +1063,7 @@ impl Instance {
             }
         };
 
+        let edits_taken = handler.shared.spoken.edits.taken();
         let mut me = Self {
             editing,
             component,
@@ -1110,7 +1081,7 @@ impl Instance {
             changes_ptr,
             scratch,
             has_editor: Cell::new(None),
-            edit_seen: vec![0; MAX_EDIT_SLOTS],
+            edits_taken,
             transport: None,
             context: crate::transport::EMPTY_CONTEXT,
             continuous: 0,
@@ -1134,11 +1105,35 @@ impl Instance {
     /// the test double's road into the real `process` path.
     #[cfg(test)]
     fn from_component(component: ComPtr<IComponent>, setup: Setup) -> Result<Self, String> {
+        Self::from_halves(component, None, setup)
+    }
+
+    /// An instance over both halves the caller built ([`crate::fake`]), wired
+    /// as [`attach_controller`] wires a plugin's own.
+    #[cfg(any(test, feature = "fakes"))]
+    pub(crate) fn from_halves(
+        component: ComPtr<IComponent>,
+        controller: Option<ComPtr<IEditController>>,
+        setup: Setup,
+    ) -> Result<Self, String> {
         let host = ComWrapper::new(HostApp::new());
         let host_unknown = host
             .to_com_ptr::<IHostApplication>()
             .ok_or_else(|| "could not build the host context".to_string())?;
-        Self::assemble(component, host, host_unknown, "test double", setup, |_, _, _| None)
+        Self::assemble(component, host, host_unknown, "test double", setup, |_, h, handler| {
+            let controller = controller?;
+            // SAFETY: a live controller nobody has initialised, and a host
+            // context the `Instance` owns for longer than the controller.
+            if unsafe { controller.initialize(h.as_ptr().cast()) } != kResultOk {
+                return None;
+            }
+            if let Some(ptr) = handler.to_com_ptr::<IComponentHandler>() {
+                // SAFETY: as above; `Instance::drop` takes the handler off the
+                // controller again before it lets go of either.
+                unsafe { controller.setComponentHandler(ptr.as_ptr()) };
+            }
+            Some(Editing { controller, points: None, initialised: true })
+        })
     }
 
     fn setup_processing(&mut self) -> Result<(), String> {
@@ -1515,6 +1510,7 @@ impl Instance {
         crate::state::StateHandle::new(
             self.component.clone(),
             self.editing.as_ref().map(|e| e.controller.clone()),
+            std::sync::Arc::clone(&self.handler.shared),
         )
     }
 
@@ -1558,8 +1554,8 @@ impl Instance {
     /// Parameter moves that arrived with every edit slot claimed by some other
     /// parameter.
     ///
-    /// Non-zero means a plugin with more than [`MAX_EDIT_SLOTS`] distinct
-    /// controls has had one of them stop responding, which is a thing a user
+    /// Non-zero means a plugin with more distinct controls than its window has
+    /// places (see [`crate::params`]) has had one of them stop responding, which is a thing a user
     /// would report as "this knob does nothing".
     pub fn editor_overflow(&self) -> u64 {
         self.handler.overflow.load(Ordering::Relaxed)
@@ -1819,7 +1815,8 @@ impl Instance {
         })
     }
 
-    /// Move whatever the editor has changed into this block's parameter list.
+    /// Move whatever the editor has changed into this block's parameter list,
+    /// and whatever [`crate::params::Knobs`] has from outside it.
     ///
     /// **This is the line between an editor that works and one that lies.** See
     /// [`ComponentHandler`], sixth trap: without it the modelled piano's volume slider
@@ -1827,55 +1824,20 @@ impl Instance {
     ///
     /// Runs on the audio thread, called from `process_with_controls` between
     /// `changes.clear()` and the pedal loop, and does none of the three
-    /// forbidden things:
+    /// forbidden things: no allocation, no lock and no panic. See
+    /// [`crate::params::Edits::take`], which costs one load in the
+    /// overwhelmingly common block where nothing has moved.
     ///
-    /// * **No allocation.** `slots` and `edit_seen` were both sized in
-    ///   [`Instance::create`]; this only reads and writes into them.
-    /// * **No lock.** Three relaxed loads and one acquire per claimed slot, and
-    ///   the overwhelmingly common answer is "nothing changed", which costs the
-    ///   acquire alone.
-    /// * **No panic.** Every index goes through `get`, including `edit_seen`,
-    ///   even though `used` cannot exceed [`MAX_EDIT_SLOTS`] — a panic across
-    ///   this ABI is undefined behaviour rather than a backtrace, so the bound
-    ///   is checked rather than reasoned about.
-    ///
-    /// A slot whose value could not be placed (the queue pool is full because
-    /// the pedal got there first) is deliberately **not** marked as seen, so it
-    /// is retried on the next block instead of being lost. A knob that moved
-    /// stays where the user put it either way.
+    /// A value that could not be placed (the queue pool is full because the
+    /// pedal got there first) stays in the table and is offered to the next
+    /// block instead of being lost.
     fn drain_editor_edits(&mut self) {
-        let used = self.handler.used.load(Ordering::Acquire);
-        for i in 0..used {
-            let Some(slot) = self.handler.slots.get(i) else {
-                break;
-            };
-            // Acquire, and read first: everything the editor wrote before
-            // bumping this is visible once this load has seen the bump.
-            let seq = slot.seq.load(Ordering::Acquire);
-            let Some(seen) = self.edit_seen.get_mut(i) else {
-                break;
-            };
-            if seq == *seen {
-                continue;
-            }
-            let id = slot.id.load(Ordering::Relaxed);
-            if id == kNoParamId {
-                continue;
-            }
-            // Reading the value after the seq can pick up an even newer one
-            // than the seq promised, which is the correct outcome for a control
-            // whose only interesting property is where it ended up.
-            let value = f64::from_bits(slot.value.load(Ordering::Relaxed));
-            let Some(q) = self.changes.queue_for(id) else {
-                // Pool exhausted this block. Leave `seen` alone and try again
-                // next block rather than silently dropping the move.
-                continue;
-            };
+        let Self { handler, changes, edits_taken, .. } = self;
+        handler.shared.spoken.edits.take(edits_taken, |id, value| {
             // Offset 0: the value applies from the first frame of the block.
-            // A mouse has no opinion finer than that.
-            q.push(0, value);
-            *seen = seq;
-        }
+            // Neither a mouse nor a controller has an opinion finer than that.
+            changes.queue_for(id).is_some_and(|q| q.push(0, value))
+        });
     }
 }
 
@@ -3388,14 +3350,11 @@ mod tests {
                 assert_eq!(h.performEdit(0x6d63_6d40, f64::from(step) / 50.0), kResultOk);
             }
         }
-        assert_eq!(h.used.load(Ordering::Acquire), 1, "one parameter, one slot");
         assert_eq!(h.edits.load(Ordering::Relaxed), 50);
-        let slot = &h.slots[0];
-        assert_eq!(slot.id.load(Ordering::Relaxed), 0x6d63_6d40);
-        assert!((f64::from_bits(slot.value.load(Ordering::Relaxed)) - 1.0).abs() < 1e-12);
-        // The sequence moved, which is the only thing the audio thread looks
-        // at to decide whether there is anything to do.
-        assert_eq!(slot.seq.load(Ordering::Acquire), 50);
+        // One parameter, one slot, where it ended up. The sequence moved,
+        // which is what the audio thread looks at to decide whether there is
+        // anything to do.
+        assert_eq!(h.shared.spoken.edits.claimed(), [(0x6d63_6d40, 1.0, 50)]);
     }
 
     #[test]
@@ -3407,10 +3366,7 @@ mod tests {
             h.performEdit(20, 0.2);
             h.performEdit(10, 0.9);
         }
-        assert_eq!(h.used.load(Ordering::Acquire), 2);
-        assert_eq!(h.slots[0].id.load(Ordering::Relaxed), 10);
-        assert_eq!(h.slots[1].id.load(Ordering::Relaxed), 20);
-        assert!((f64::from_bits(h.slots[0].value.load(Ordering::Relaxed)) - 0.9).abs() < 1e-12);
+        assert_eq!(h.shared.spoken.edits.claimed(), [(10, 0.9, 2), (20, 0.2, 1)]);
         assert_eq!(h.editor_overflow_for_test(), 0);
     }
 
@@ -3422,7 +3378,7 @@ mod tests {
         let h = ComponentHandler::new();
         // SAFETY: trait methods on a live handler.
         unsafe {
-            for id in 0..MAX_EDIT_SLOTS as u32 {
+            for id in 0..crate::params::MAX_EDIT_SLOTS as u32 {
                 assert_eq!(h.performEdit(id, 0.5), kResultOk);
             }
             assert_ne!(h.performEdit(9_999, 0.5), kResultOk);
@@ -3430,7 +3386,7 @@ mod tests {
             assert_eq!(h.performEdit(0, 0.75), kResultOk);
         }
         assert_eq!(h.editor_overflow_for_test(), 1);
-        assert!((f64::from_bits(h.slots[0].value.load(Ordering::Relaxed)) - 0.75).abs() < 1e-12);
+        assert_eq!(h.shared.spoken.edits.claimed()[0], (0, 0.75, 2));
     }
 
     #[test]
@@ -3814,6 +3770,37 @@ mod tests {
         );
     }
 
+    /// **Taking the moved parameters costs the audio thread no allocation**,
+    /// in a block where nothing moved, one where they all did, and one whose
+    /// list is full.
+    ///
+    /// Bites: with a `Vec` made on each walk, 60 touches.
+    #[test]
+    fn taking_the_edits_of_a_block_does_not_touch_the_allocator() {
+        use crate::params::{By, Edits};
+        let edits = Edits::new(crate::params::MAX_EDIT_SLOTS, crate::params::HOST_SLOTS);
+        let mut taken = edits.taken();
+        let changes = ParamChanges::new();
+        let mut given = 0;
+        let (_, touches) = while_counting(|| {
+            for round in 0..100 {
+                if round % 10 == 0 {
+                    for id in 0..96 {
+                        assert!(edits.put(id, f64::from(round), By::Host));
+                    }
+                }
+                changes.clear();
+                edits.take(&mut taken, |id, v| {
+                    let took = changes.queue_for(id).is_some_and(|q| q.push(0, v));
+                    given += usize::from(took);
+                    took
+                });
+            }
+        });
+        assert_eq!(touches, 0, "a hundred blocks went to the allocator {touches} times");
+        assert_eq!(given, 96 * 10, "a value was lost or given twice");
+    }
+
     /// A component with three output buses whose MIDDLE one refuses
     /// `getBusInfo`. Out of spec — the index is in range — but this host loads
     /// arbitrary third-party binaries and the question is what the failure
@@ -3908,6 +3895,8 @@ mod tests {
     struct TimeProbe {
         seen: std::sync::Arc<std::sync::Mutex<Vec<Option<(u32, f64, i64, i64, f64, f64, f64, i32, i32)>>>>,
         heard: std::sync::Arc<std::sync::Mutex<Vec<(i32, u16)>>>,
+        /// The tail it reports, in samples.
+        tail: uint32,
     }
 
     /// What the probe answers `getProcessContextRequirements` with: tempo,
@@ -4052,7 +4041,7 @@ mod tests {
             kResultOk
         }
         unsafe fn getTailSamples(&self) -> uint32 {
-            0
+            self.tail
         }
     }
 
@@ -4076,7 +4065,7 @@ mod tests {
     #[test]
     fn a_blocks_events_reach_the_plugin_in_time_order() {
         let heard = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
-        let component = ComWrapper::new(TimeProbe { seen: Default::default(), heard: heard.clone() })
+        let component = ComWrapper::new(TimeProbe { seen: Default::default(), heard: heard.clone(), tail: 0 })
             .to_com_ptr::<IComponent>()
             .expect("the wrapper exposes IComponent");
         let setup = Setup { sample_rate: 48_000.0, max_block: 512 };
@@ -4099,6 +4088,21 @@ mod tests {
         );
     }
 
+    /// **A plugin is asked how long it rings, and its word comes back whole**,
+    /// the format's "endless" as much as a figure: an export waits by it. Red
+    /// with the handle answering 0, which is what never asking came to.
+    #[test]
+    fn a_plugins_tail_is_asked_of_the_plugin() {
+        for tail in [0, 96_000, uint32::MAX] {
+            let component = ComWrapper::new(TimeProbe { seen: Default::default(), heard: Default::default(), tail })
+                .to_com_ptr::<IComponent>()
+                .expect("the wrapper exposes IComponent");
+            let setup = Setup { sample_rate: 48_000.0, max_block: 512 };
+            let inst = Instance::from_component(component, setup).expect("the double assembles");
+            assert_eq!(inst.latency_handle().tail_samples(), tail);
+        }
+    }
+
     /// **The context reaches the plugin's own `process` call.** Every block
     /// before `set_transport` existed went out with a null pointer, and a
     /// builder that filled a struct nobody pointed at would pass every test
@@ -4107,7 +4111,7 @@ mod tests {
     #[test]
     fn the_plugin_reads_the_filled_context_inside_its_own_process() {
         let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
-        let component = ComWrapper::new(TimeProbe { seen: seen.clone(), heard: Default::default() })
+        let component = ComWrapper::new(TimeProbe { seen: seen.clone(), heard: Default::default(), tail: 0 })
             .to_com_ptr::<IComponent>()
             .expect("the wrapper exposes IComponent");
         let setup = Setup { sample_rate: 44_100.0, max_block: 128 };

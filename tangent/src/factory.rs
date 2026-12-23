@@ -3,9 +3,11 @@
 //!
 //! A unit's sounds are written in the source, beside the unit, in the words
 //! of its own panel (`keys::presets`, `analog::presets`,
-//! `units::amp_presets`). This is the one place that turns them into what a preset is everywhere else: an ordinary
-//! `.tangentpreset` file with every knob in it, a `factory` line so a reader
-//! can tell it from the user's own, and the `about` line the menu shows.
+//! `units::amp_presets`, `units::phaser_presets`, `units::verb_presets`, and
+//! `units::unit_presets_a` and `_b` for the effects with a handful each). This
+//! is the one place that turns them into what a preset is everywhere else: an
+//! ordinary `.tangentpreset` file with every knob in it, a `factory` line so a
+//! reader can tell it from the user's own, and the `about` line the menu shows.
 //! Once it has landed it is the user's, to rename, delete or save over.
 //!
 //! **Once each, by name.** The folder's ledger (`shipped::Ledger`) holds what
@@ -18,13 +20,25 @@
 
 use std::path::Path;
 
-use tangent_ui::preset::{board_key, keys_sound, keys_unit, keys_values, BoardSeat, Preset, PRESET_EXT, PRESET_VERSION};
+/// The one time a preset already in a folder is written again.
+mod renew;
+#[cfg(test)]
+pub(crate) use renew::as_it_was;
+
+use crate::units::unit_presets::CATEGORIES as BY_PLACE;
+use crate::units::{unit_presets_a as first_six, unit_presets_b as second_six};
+use tangent_ui::preset::{
+    board_key, keys_sound, keys_unit, keys_values, BoardSeat, Preset, CATEGORY_LINE, PRESET_EXT, PRESET_VERSION,
+};
 
 /// One preset as it ships.
 pub struct Sound {
     /// The unit identity the file carries, which is whose list it is on.
     pub unit: String,
     pub name: &'static str,
+    /// The group its menu shows it in, one of its table's
+    /// ([`Table::categories`]).
+    pub category: &'static str,
     /// The line that says what it is.
     pub about: &'static str,
     /// Every knob, by the symbol the unit's presets spell it with.
@@ -50,6 +64,7 @@ impl Sound {
         let mut extra = serde_json::Map::new();
         extra.insert("factory".to_owned(), true.into());
         extra.insert("about".to_owned(), self.about.into());
+        extra.insert(CATEGORY_LINE.to_owned(), self.category.into());
         if self.start {
             extra.insert(START_LINE.to_owned(), true.into());
         }
@@ -88,26 +103,75 @@ pub struct Table {
     /// whatever has become of the file. A test holds every start to its
     /// unit's defaults and to the first place in its table.
     start: Option<&'static str>,
+    /// **The categories its menu has, in the order it has them.** The order
+    /// is the unit's and not the alphabet's. One that only a file names comes
+    /// after these, by name (`desktop::presets_in`). A test holds every sound
+    /// to one of them.
+    categories: &'static [&'static str],
     sounds: fn() -> Vec<Sound>,
+}
+
+/// The table of an effect with a handful of presets: it shipped none before
+/// these, so a folder with no stamp in it is owed all of them, and a fresh one
+/// opens on its own defaults and on none of them.
+const fn small(owns: fn(&str) -> bool, sounds: fn() -> Vec<Sound>) -> Table {
+    Table { owns, before_the_stamp: &[], start: None, categories: &BY_PLACE, sounds }
 }
 
 pub const TABLES: &[Table] = &[
     // The ten Keys sounds keep one drawer, so any of them brings the whole
     // set: the drawer is filled once, not a sound at a time.
-    Table { owns: |unit| keys_sound(unit).is_some(), before_the_stamp: &[], start: None, sounds: keys_sounds },
+    Table {
+        owns: |unit| keys_sound(unit).is_some(),
+        before_the_stamp: &[],
+        start: None,
+        categories: &crate::keys::presets::CATEGORIES,
+        sounds: keys_sounds,
+    },
     Table {
         owns: |unit| unit == crate::builtin_fx::ANALOG_PATH,
         before_the_stamp: &crate::analog::presets::BEFORE_THE_STAMP,
         start: None,
+        categories: &crate::analog::presets::CATEGORIES,
         sounds: analog_sounds,
     },
+    // The effects with a handful each: a fresh EQ is flat and a fresh Echo
+    // stands where it always has, whatever presets lie beside it.
+    small(|unit| unit == first_six::EQ.path, || first_six::EQ.sounds()),
+    small(|unit| unit == first_six::IMAGER.path, || first_six::IMAGER.sounds()),
+    small(|unit| unit == first_six::TAPE.path, || first_six::TAPE.sounds()),
+    small(|unit| unit == first_six::COMP.path, || first_six::COMP.sounds()),
+    small(|unit| unit == first_six::DENOISE.path, || first_six::DENOISE.sounds()),
+    small(|unit| unit == first_six::DRIVE.path, || first_six::DRIVE.sounds()),
+    small(|unit| unit == second_six::TREM.path, || second_six::TREM.sounds()),
+    small(|unit| unit == second_six::CHORUS.path, || second_six::CHORUS.sounds()),
+    small(|unit| unit == second_six::ECHO.path, || second_six::ECHO.sounds()),
+    small(|unit| unit == second_six::PLATE.path, || second_six::PLATE.sounds()),
+    small(|unit| unit == second_six::WAH.path, || second_six::WAH.sounds()),
+    small(|unit| unit == second_six::BITCRUSH.path, || second_six::BITCRUSH.sounds()),
     // The amp shipped none before these, so a folder with no stamp in it is
     // the user's own saves and is owed all of them.
     Table {
         owns: |unit| unit == crate::builtin_fx::AMP_PATH,
         before_the_stamp: &[],
         start: Some(crate::units::amp_presets::START),
+        categories: &crate::units::amp_presets::CATEGORIES,
         sounds: amp_sounds,
+    },
+    Table {
+        owns: |unit| unit == crate::builtin_fx::PHASER_PATH,
+        before_the_stamp: &[],
+        start: Some(crate::units::phaser_presets::START),
+        categories: &crate::units::phaser_presets::CATEGORIES,
+        sounds: phaser_sounds,
+    },
+    // The panel's own seven keys, in their order.
+    Table {
+        owns: |unit| unit == crate::builtin_fx::VERB_PATH,
+        before_the_stamp: &[],
+        start: Some(crate::units::verb_presets::START),
+        categories: &crate::units::verb::KIND_LABELS,
+        sounds: verb_sounds,
     },
 ];
 
@@ -118,12 +182,69 @@ pub(crate) fn start(unit: &str) -> Option<Preset> {
     (table.sounds)().iter().find(|s| s.start).map(Sound::preset)
 }
 
+/// **The categories of one unit's menu, and which of them each preset is
+/// in**: read off the table once a scan, for every file of the folder.
+#[derive(Default)]
+pub(crate) struct Shelf {
+    order: &'static [&'static str],
+    /// `(name, category)` of what ships for the unit.
+    ships: Vec<(&'static str, &'static str)>,
+}
+
+impl Shelf {
+    pub(crate) fn of(unit: &str) -> Self {
+        let Some(table) = TABLES.iter().find(|t| (t.owns)(unit)) else {
+            return Self::default();
+        };
+        let ships = (table.sounds)().iter().filter(|s| s.unit == unit).map(|s| (s.name, s.category)).collect();
+        Self { order: table.categories, ships }
+    }
+
+    /// **The category of the preset at `path`**: what its file says, and the
+    /// table's for one of the build's own that says nothing.
+    ///
+    /// Everybody's folder holds such files. A preset is handed over once and
+    /// is never written again, so those that arrived before there were
+    /// categories have no such line and will not get one. Which one it is goes
+    /// by the name in the menu, or, for one that still says it is a factory
+    /// preset, by the file's when it was given another name. Empty when
+    /// neither knows, which is the user's own group.
+    pub(crate) fn category(&self, path: &Path, p: &Preset) -> String {
+        let said = p.category();
+        if !said.is_empty() {
+            // Written by hand in other letters, it is still the unit's own.
+            return self.order.iter().find(|c| c.eq_ignore_ascii_case(&said)).map_or(said, |c| (*c).to_owned());
+        }
+        let ours = |name: &str| self.ships.iter().find(|(n, _)| *n == name).map(|(_, c)| (*c).to_owned());
+        let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or_default();
+        let name = if p.name.trim().is_empty() { stem } else { p.name.trim() };
+        let factory = p.extra.get("factory") == Some(&true.into());
+        ours(name).or_else(|| ours(stem).filter(|_| factory)).unwrap_or_default()
+    }
+
+    /// Where `category` stands in the menu: the unit's own in the unit's
+    /// order, then any other by name, then none.
+    pub(crate) fn place(&self, category: &str) -> (usize, String) {
+        let none = category.is_empty();
+        let known = self.order.iter().position(|c| *c == category);
+        let at = known.unwrap_or(self.order.len() + usize::from(none));
+        (at, if known.is_some() { String::new() } else { category.to_lowercase() })
+    }
+}
+
+/// Everything that ships, for whichever unit.
+#[cfg(test)]
+pub(crate) fn everything() -> Vec<Sound> {
+    TABLES.iter().flat_map(|t| (t.sounds)()).collect()
+}
+
 fn keys_sounds() -> Vec<Sound> {
     crate::keys::presets::FACTORY
         .iter()
         .map(|f| Sound {
             unit: keys_unit(f.slot()),
             name: f.name,
+            category: f.category,
             about: f.about,
             values: keys_values(&f.knobs()),
             state: Vec::new(),
@@ -138,10 +259,31 @@ fn analog_sounds() -> Vec<Sound> {
         .map(|f| Sound {
             unit: crate::builtin_fx::ANALOG_PATH.to_owned(),
             name: f.name,
+            category: f.category,
             about: f.about,
             values: f.values().into_iter().map(|(s, v)| (s.to_owned(), f64::from(v))).collect(),
             state: Vec::new(),
             start: false,
+        })
+        .collect()
+}
+
+fn phaser_sounds() -> Vec<Sound> {
+    let spec = crate::builtin_fx::spec_for(crate::builtin_fx::PHASER_PATH).map_or(&[][..], |spec| spec.params);
+    crate::units::phaser_presets::FACTORY
+        .iter()
+        .map(|f| {
+            let d = &f.dials;
+            let dials = [d.rate, d.depth, d.feedback, d.stages, d.stereo, d.mix];
+            Sound {
+                unit: crate::builtin_fx::PHASER_PATH.to_owned(),
+                name: f.name,
+                category: f.category,
+                about: f.about,
+                values: spec.iter().zip(dials).map(|(p, v)| (p.symbol.to_owned(), f64::from(v))).collect(),
+                state: Vec::new(),
+                start: f.name == crate::units::phaser_presets::START,
+            }
         })
         .collect()
 }
@@ -167,6 +309,7 @@ pub(crate) fn amp_sounds() -> Vec<Sound> {
         .map(|f| Sound {
             unit: crate::builtin_fx::AMP_PATH.to_owned(),
             name: f.name,
+            category: f.category,
             about: f.about,
             values: whole(crate::builtin_fx::AMP_PATH, f.amp).into_iter().map(|(s, v)| (s, f64::from(v))).collect(),
             state: f
@@ -183,6 +326,25 @@ pub(crate) fn amp_sounds() -> Vec<Sound> {
         .collect()
 }
 
+/// The Verb's: sixteen dials each, all of them said, so that a preset is
+/// what it was the day it shipped whatever a later build adds.
+fn verb_sounds() -> Vec<Sound> {
+    use crate::units::verb_presets::{FACTORY, START};
+    let dials = crate::builtin_fx::spec_for(crate::builtin_fx::VERB_PATH).map_or(&[][..], |spec| spec.params);
+    FACTORY
+        .iter()
+        .map(|f| Sound {
+            unit: crate::builtin_fx::VERB_PATH.to_owned(),
+            name: f.name,
+            category: f.category(),
+            about: f.about,
+            values: dials.iter().zip(f.set).map(|(p, v)| (p.symbol.to_owned(), f64::from(v))).collect(),
+            state: Vec::new(),
+            start: f.name == START,
+        })
+        .collect()
+}
+
 /// **Hand `unit`'s folder `dir` the factory presets it has never had.**
 /// Answers how many were written: none for a unit that ships none, and none,
 /// quietly, for a folder that cannot be written, which the menu then shows
@@ -192,12 +354,16 @@ pub(crate) fn amp_sounds() -> Vec<Sound> {
 /// one counts as handed over, whether the name is the file's or the one
 /// inside a file called something else: the menu lists the name inside, and
 /// two rows of one name are a question nobody can answer.
+///
+/// What it handed over in an earlier build and nobody has touched since is
+/// brought up to date first ([`renew`]), and is not counted.
 pub fn seed(unit: &str, dir: &Path) -> usize {
     let Some(table) = TABLES.iter().find(|t| (t.owns)(unit)) else {
         return 0;
     };
     let mut ledger = crate::shipped::Ledger::of(dir, table.before_the_stamp.iter().map(|n| file_of(n)).collect());
     let mut due = (table.sounds)();
+    renew::go_through(&due, &mut ledger);
     due.retain(|s| ledger.owes(&s.file()));
     if due.is_empty() {
         return 0;
@@ -223,9 +389,18 @@ mod tests {
 
     const ANALOG: &str = crate::builtin_fx::ANALOG_PATH;
     const AMP: &str = crate::builtin_fx::AMP_PATH;
+    const PHASER: &str = crate::builtin_fx::PHASER_PATH;
+    const VERB: &str = crate::builtin_fx::VERB_PATH;
+
+    /// The amp's first seventeen, in the order their table had them.
+    pub(super) const FIRST: [&str; 17] = [
+        "Room Twelve", "Morning Downbeat", "Seventeenth Floor", "Ticket Gate", "Parking Level Two",
+        "Saturday Market", "Afternoon Shade", "Downstairs Bar", "Ceiling Fan", "Cabin Lights", "Outer Loop",
+        "Arcade Floor", "Dry Lake", "Gravel Turnout", "Hillside Drive", "Long Shadows", "Standing Room",
+    ];
 
     /// A folder of this test's own, not made yet.
-    fn scratch(tag: &str) -> PathBuf {
+    pub(super) fn scratch(tag: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!(
             "tangent-factory-{tag}-{}-{:?}",
             std::process::id(),
@@ -235,7 +410,11 @@ mod tests {
         dir
     }
 
-    fn preset_files(dir: &Path) -> Vec<PathBuf> {
+    pub(super) fn file_text(path: &Path) -> String {
+        std::fs::read_to_string(path).unwrap_or_else(|e| panic!("{}: {e}", path.display()))
+    }
+
+    pub(super) fn preset_files(dir: &Path) -> Vec<PathBuf> {
         let mut out: Vec<PathBuf> = std::fs::read_dir(dir)
             .expect("the folder")
             .filter_map(|e| e.ok().map(|e| e.path()))
@@ -245,8 +424,14 @@ mod tests {
         out
     }
 
-    fn all(unit: &str) -> Vec<Sound> {
+    pub(super) fn all(unit: &str) -> Vec<Sound> {
         (TABLES.iter().find(|t| (t.owns)(unit)).expect("a table").sounds)()
+    }
+
+    /// Every unit there is that ships presets, and every one that ships none:
+    /// read off the tables, so neither list is kept by hand.
+    fn by_whether_it_ships() -> (Vec<&'static str>, Vec<&'static str>) {
+        crate::builtin_fx::UNITS.iter().map(|u| u.path).partition(|unit| TABLES.iter().any(|t| (t.owns)(unit)))
     }
 
     /// The Analog's folder as a build before the stamp left it: the first
@@ -262,13 +447,19 @@ mod tests {
     }
 
     /// **A fresh folder gets the whole set, as presets a panel can load.**
-    /// Each unit's in one go, under the names they ship by, with every knob
-    /// of the unit spelled by its own symbol, tagged `factory` and carrying
-    /// its line, and an amp's with its whole board; a second asking writes
-    /// nothing; and a unit that ships none has no folder made for it.
+    /// Every unit that ships some, each unit's in one go, under the names they
+    /// ship by, with every knob of the unit spelled by its own symbol, tagged
+    /// `factory` and carrying its line, and an amp's with its whole board; a
+    /// second asking writes
+    /// nothing; and a unit that ships none has no folder made for it. The
+    /// Insert is one of those and stays one: its jacks are a studio's own.
+    ///
+    /// Seen to fail with a folder made before the table was looked for.
     #[test]
     fn a_fresh_folder_gets_every_preset_whole_and_once() {
-        for unit in [ANALOG, AMP, "keys:3"] {
+        let (some, none) = by_whether_it_ships();
+        assert!([ANALOG, AMP, PHASER, VERB].iter().all(|unit| some.contains(unit)), "{some:?}");
+        for unit in some.into_iter().chain(["keys:3"]) {
             let dir = scratch(&format!("fresh-{}", unit.trim_start_matches('@').replace(':', "-")));
             let ships = all(unit);
             assert_eq!(seed(unit, &dir), ships.len());
@@ -279,6 +470,7 @@ mod tests {
                 assert_eq!((p.unit.as_str(), p.name.as_str()), (s.unit.as_str(), s.name));
                 assert_eq!(p.extra.get("factory"), Some(&true.into()));
                 assert_eq!(p.extra.get("about"), Some(&s.about.into()), "{} lost its line", s.name);
+                assert_eq!(p.category(), s.category, "{} lost its category", s.name);
                 let mut symbols: Vec<String> = match keys_sound(&s.unit) {
                     Some(_) => (0..tangent_ui::dialogs::KEYS_PARAMS).map(tangent_ui::preset::keys_symbol).collect(),
                     None => {
@@ -297,9 +489,12 @@ mod tests {
             assert_eq!(seed(unit, &dir), 0, "a second asking wrote the set again");
             let _ = std::fs::remove_dir_all(&dir);
         }
-        let none = scratch("none");
-        assert_eq!(seed("@tangent-eq", &none), 0);
-        assert!(!none.exists(), "a unit that ships nothing had a folder made for it");
+        assert!(none.contains(&crate::builtin_fx::HWINSERT_PATH), "the Insert ships somebody's jacks");
+        for unit in none {
+            let dir = scratch("none");
+            assert_eq!(seed(unit, &dir), 0);
+            assert!(!dir.exists(), "{unit} ships nothing and had a folder made for it");
+        }
     }
 
     /// **A unit that opens on a preset is on it with nothing loaded**: the
@@ -307,15 +502,24 @@ mod tests {
     /// every one of the unit's defaults, and an amp's board is the seven
     /// pedals a new amp arrives with, each as it ships and none in circuit
     /// (`recorder::AMP_DEFAULT_BOARD`, `TangentApp::seed_amp_board`). Any
-    /// unit given a start is held to it here.
+    /// unit given a start is held to it here, and there are three, the amp, the
+    /// phaser and the Verb: every other opens on its own defaults, a flat EQ among them,
+    /// whether it ships presets or not, and none of their presets says in its
+    /// file that it is a start, which would put it over every category.
     ///
-    /// Undone (one default back where it was), it names the knob.
+    /// Undone (one default back where it was), it names the knob; with one of
+    /// the Comp's marked as a start and its table saying nothing of it, it
+    /// names the preset.
     #[test]
     fn a_fresh_unit_stands_on_the_preset_it_opens_on() {
         let mut held = 0;
-        for table in TABLES.iter().filter(|t| t.start.is_some()) {
+        for table in TABLES {
             let sounds = (table.sounds)();
             let starts: Vec<usize> = (0..sounds.len()).filter(|i| sounds[*i].start).collect();
+            if table.start.is_none() {
+                assert!(starts.is_empty(), "{}: nothing opens on it, and its file says so", sounds[starts[0]].name);
+                continue;
+            }
             assert_eq!(starts, [0], "the start is not the first of its table, or not alone");
             let s = &sounds[0];
             assert_eq!(Some(s.name), table.start);
@@ -339,17 +543,18 @@ mod tests {
             held += 1;
         }
         assert!(held > 0, "no unit opens on a preset");
-        assert_eq!(start(ANALOG), None);
-        assert_eq!(start("@tangent-eq"), None);
+        let opens_on_one: Vec<&str> = crate::builtin_fx::UNITS.iter().map(|u| u.path).filter(|u| start(u).is_some()).collect();
+        assert_eq!(opens_on_one, [AMP, PHASER, VERB]);
     }
 
     /// **A folder that has the seventeen gets the new one, once**, at the top
-    /// of its menu, with nothing already there touched; and whoever renames
-    /// it, inside the file or on the disk, or throws it away is not given it
-    /// again. Renamed, it is still the first on the menu.
+    /// of its menu, over every category, with nothing already there touched;
+    /// and whoever renames it, inside the file or on the disk, or throws it
+    /// away is not given it again. Renamed, it is still the first on the menu.
+    /// The user's own stands last, though its file is the first by name.
     ///
-    /// Undone (the start's line left out of its file), it is where its name
-    /// puts it and the user's "A Mine" heads the menu.
+    /// Undone (the start's line left out of its file), the first by file of
+    /// the first category heads the menu.
     #[test]
     fn a_folder_that_has_the_seventeen_gets_the_start_once() {
         let menu = |dir: &Path| -> Vec<String> {
@@ -372,6 +577,8 @@ mod tests {
         let read = |dir: &Path| -> Vec<(PathBuf, String)> {
             preset_files(dir).into_iter().map(|p| (p.clone(), std::fs::read_to_string(p).expect("a file"))).collect()
         };
+        let clean = crate::units::amp_presets::CATEGORIES[0];
+        let next = all(AMP).iter().filter(|s| s.category == clean && !s.start).map(|s| s.name).min().expect("a clean one");
         for (tag, theirs) in [("start-deleted", 0), ("start-renamed", 1), ("start-moved", 2)] {
             let dir = had(tag);
             let before = read(&dir);
@@ -379,7 +586,8 @@ mod tests {
             let file = dir.join(file_of("Front Door"));
             let after = read(&dir);
             assert!(before.iter().all(|f| after.contains(f)) && after.len() == before.len() + 1, "something else moved");
-            assert_eq!(menu(&dir)[..3], ["Front Door", "A Mine", "Afternoon Shade"]);
+            assert_eq!(menu(&dir)[..2], ["Front Door", next]);
+            assert_eq!(menu(&dir).last().map(String::as_str), Some("A Mine"));
             assert_eq!(seed(AMP, &dir), 0, "it arrived twice");
             match theirs {
                 0 => std::fs::remove_file(&file).expect("they delete it"),
@@ -391,7 +599,7 @@ mod tests {
                 _ => std::fs::rename(&file, dir.join(file_of("Zebra"))).expect("they rename the file"),
             }
             assert_eq!(seed(AMP, &dir), 0, "it came back");
-            let first = ["A Mine", "Zebra", "Front Door"][theirs];
+            let first = [next, "Zebra", "Front Door"][theirs];
             assert_eq!(menu(&dir)[0], first, "{tag}");
             assert_eq!(menu(&dir).iter().filter(|n| *n == "Front Door").count(), usize::from(theirs == 2), "{tag}");
             let _ = std::fs::remove_dir_all(&dir);
@@ -400,21 +608,199 @@ mod tests {
 
     /// **The amp's first seventeen are what they were the day they shipped**,
     /// every knob, line and pedal of them: the figure is their files read off
-    /// the build before a fresh amp had a preset of its own to open on.
+    /// the build before a fresh amp had a preset of its own to open on. By
+    /// name and in the order they had, so it goes on guarding their sound
+    /// wherever a later one is put among them, and with the category left
+    /// out, which is a line about the menu they did not have that day. Those
+    /// with no reverb pedal on had a Plate at the end of the board, switched
+    /// off, where the Verb is now, and are read in those words
+    /// (`renew::as_it_was`, which has a test of its own).
     ///
     /// Undone (`at_rest` left out of `amp_sounds`, so that a knob a preset
     /// does not name follows the amp's defaults to the new one), it fails.
     #[test]
     fn the_amps_first_seventeen_are_what_they_were() {
+        let ships = all(AMP);
         let mut print = 0xcbf2_9ce4_8422_2325_u64;
-        let mut count = 0;
-        for s in all(AMP).iter().filter(|s| s.name != "Front Door") {
-            count += 1;
-            for b in s.preset().to_json().bytes() {
+        for name in FIRST {
+            let s = ships.iter().find(|s| s.name == name).unwrap_or_else(|| panic!("{name} is gone"));
+            let mut p = s.preset();
+            assert!(p.extra.remove(CATEGORY_LINE).is_some(), "{name} has no category to leave out");
+            for b in as_it_was(s).into_iter().next().unwrap_or_else(|| p.to_json()).bytes() {
                 print = (print ^ u64::from(b)).wrapping_mul(0x0000_0100_0000_01b3);
             }
         }
-        assert_eq!((count, format!("{print:016x}").as_str()), (17, "076405dde9904ad9"));
+        assert_eq!(format!("{print:016x}"), "076405dde9904ad9");
+    }
+
+    /// **Every preset that ships is in one of its unit's categories**, spelled
+    /// as a file can say it back. A table added for another unit is held to it
+    /// here, and the Keys to the amp's words.
+    ///
+    /// Undone (one preset's category spelled another way), it names it.
+    #[test]
+    fn every_factory_preset_is_in_one_of_its_units_categories() {
+        for table in TABLES {
+            for s in (table.sounds)() {
+                assert!(table.categories.contains(&s.category), "{}: {:?} is no category of its unit", s.name, s.category);
+                assert_eq!(s.preset().category(), s.category, "{}: a file cannot say {:?}", s.name, s.category);
+            }
+        }
+        assert_eq!(crate::keys::presets::CATEGORIES, crate::units::amp_presets::CATEGORIES);
+    }
+
+    /// **The strip keeps room for the longest name that ships**, and that is the
+    /// name it says it is: a longer one would be cut in a window dragged small,
+    /// under a hand that is stepping through them.
+    ///
+    /// Undone (the strip asking for the room "One Microphone Wide" takes), it
+    /// names the amp's.
+    #[test]
+    fn the_strip_has_room_for_the_longest_name_that_ships() {
+        let longest = tangent_ui::faces::LONGEST_SHIPPED;
+        let names: Vec<_> = TABLES.iter().flat_map(|t| (t.sounds)()).map(|s| s.name).collect();
+        let over: Vec<_> = names.iter().filter(|n| n.chars().count() > longest.chars().count()).collect();
+        assert!(over.is_empty(), "longer than {longest:?}: {over:?}");
+        assert!(names.iter().any(|n| *n == longest), "{longest:?} does not ship");
+    }
+
+    /// **And fifteen letters is the most for a unit whose window goes down to
+    /// 400 points**, which is what its strip has room for in the widest of the
+    /// three fonts (`the_names_that_ship_are_whole_in_the_smallest_windows` in
+    /// `tangent-ui`). The Imager's is narrower and has two lines for it.
+    ///
+    /// Undone ("Between the Words" and "Twelve Bit Drums", as they were), it
+    /// names those two.
+    #[test]
+    fn a_name_is_whole_on_a_strip_of_400_points() {
+        let mut over = Vec::new();
+        let mut units = 0;
+        for unit in crate::builtin_fx::UNITS.iter().map(|u| u.path) {
+            let Some(table) = TABLES.iter().find(|t| (t.owns)(unit)) else { continue };
+            if tangent_ui::dialogs::face_window_size(unit, None).x != 400.0 {
+                continue;
+            }
+            units += 1;
+            over.extend((table.sounds)().iter().map(|s| s.name).filter(|n| n.chars().count() > 15));
+        }
+        assert!(units >= 8, "only {units} units have a window of 400 points");
+        assert!(over.is_empty(), "cut on a strip of 400 points: {over:?}");
+    }
+
+    /// **A menu's order is the unit's categories, then a stranger's, then the
+    /// user's own**, and a file from before there were categories stands where
+    /// its table has it without being written.
+    ///
+    /// The folder is one from that time: the start and the first seventeen,
+    /// none with a category. One of them is saved over, so that its name is
+    /// all it has left, one is renamed inside its file, and one is the user's
+    /// under a name of the build's in other letters. Two more arrive with
+    /// categories nobody knows, and one with a known one in capitals.
+    ///
+    /// Undone (the table not asked for a file that says nothing), all of the
+    /// build's own are in no category and stand by file name.
+    #[test]
+    fn a_menu_stands_in_the_units_order_with_old_files_where_the_table_has_them() {
+        let dir = scratch("shelf");
+        std::fs::create_dir_all(&dir).expect("the folder");
+        let put = |file: &str, p: &Preset| std::fs::write(dir.join(file_of(file)), p.to_json()).expect("a file");
+        for s in all(AMP).iter().filter(|s| s.start || FIRST.contains(&s.name)) {
+            let mut p = s.preset();
+            p.extra.remove(CATEGORY_LINE);
+            put(s.name, &p);
+        }
+        let own = |name: &str, category: &str| {
+            let mut p = Preset { unit: AMP.to_owned(), name: name.to_owned(), ..Default::default() };
+            if !category.is_empty() {
+                p.extra.insert(CATEGORY_LINE.to_owned(), category.into());
+            }
+            p
+        };
+        put("Dry Lake", &own("Dry Lake", ""));
+        let mut renamed = all(AMP).iter().find(|s| s.name == "Ceiling Fan").expect("it").preset();
+        renamed.extra.remove(CATEGORY_LINE);
+        renamed.name = "Slow Fan".to_owned();
+        put("Ceiling Fan", &renamed);
+        put("A Mine", &own("A Mine", ""));
+        put("room twelve mine", &own("room twelve", ""));
+        put("Z", &own("Z", "Fuzz"));
+        put("B", &own("B", "zither"));
+        put("Y", &own("Y", "DRIVEN"));
+
+        let before = preset_files(&dir).iter().map(|p| std::fs::read(p).expect("it")).collect::<Vec<_>>();
+        let rows = crate::desktop::preset_rows_in(&dir, AMP);
+        let said: Vec<(&str, &str)> = rows.iter().map(|r| (r.category.as_str(), r.name.as_str())).collect();
+        let warm = "Warm/Classic";
+        assert_eq!(
+            said,
+            [
+                ("Clean", "Front Door"),
+                ("Clean", "Morning Downbeat"),
+                ("Clean", "Parking Level Two"),
+                ("Clean", "Room Twelve"),
+                ("Clean", "Ticket Gate"),
+                ("Driven", "Gravel Turnout"),
+                ("Driven", "Hillside Drive"),
+                ("Driven", "Long Shadows"),
+                ("Driven", "Standing Room"),
+                ("Driven", "Y"),
+                (warm, "Afternoon Shade"),
+                (warm, "Downstairs Bar"),
+                (warm, "Saturday Market"),
+                ("Ambient", "Cabin Lights"),
+                ("Ambient", "Dry Lake"),
+                ("Ambient", "Outer Loop"),
+                ("Modulated", "Slow Fan"),
+                ("Modulated", "Seventeenth Floor"),
+                ("Experimental", "Arcade Floor"),
+                ("Fuzz", "Z"),
+                ("zither", "B"),
+                ("", "A Mine"),
+                ("", "room twelve"),
+            ]
+        );
+        // What a step loads is what the row it lands on says.
+        let sounds = crate::desktop::preset_sounds_in(&dir, AMP, &|_| false);
+        let names: Vec<&str> = sounds.saved.iter().map(|p| p.name.as_str()).collect();
+        assert_eq!(names, rows.iter().map(|r| r.name.as_str()).collect::<Vec<_>>());
+        let after = preset_files(&dir).iter().map(|p| std::fs::read(p).expect("it")).collect::<Vec<_>>();
+        assert_eq!(before, after, "a file was written by looking at it");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// **The phaser's menu and the Verb's are the ones their tables say**, as
+    /// a hand meets them the first time: the one a fresh unit opens on, over
+    /// everything, and then the unit's own categories in the unit's own order,
+    /// each with every preset of its own under it and each preset with its
+    /// line. The Verb's are its seven keys, so its thirty-three are cut into
+    /// seven lists; the phaser's eight are few enough to be one list until
+    /// somebody saves a ninth, and stand in their four groups in it.
+    ///
+    /// Undone (the Verb's table with its keys the other way about), what comes
+    /// under Sitting Room is Reverse.
+    #[test]
+    fn the_phasers_menu_and_the_verbs_stand_as_their_tables_have_them() {
+        use crate::units::{phaser_presets, verb};
+        for (unit, order, holds) in
+            [(VERB, &verb::KIND_LABELS[..], &[6, 5, 4, 5, 5, 4, 4][..]), (PHASER, &phaser_presets::CATEGORIES[..], &[2, 2, 2, 2][..])]
+        {
+            let dir = scratch(&format!("menu-{}", unit.trim_start_matches('@')));
+            seed(unit, &dir);
+            let rows = crate::desktop::preset_rows_in(&dir, unit);
+            let mut groups: Vec<(&str, usize)> = Vec::new();
+            for row in &rows {
+                let ships = all(unit).into_iter().find(|s| s.name == row.name).expect("one of its own");
+                assert_eq!((row.category.as_str(), row.about.as_str()), (ships.category, ships.about), "{}", row.name);
+                match groups.last_mut() {
+                    Some((category, n)) if *category == row.category => *n += 1,
+                    _ => groups.push((&row.category, 1)),
+                }
+            }
+            let want: Vec<(&str, usize)> = order.iter().copied().zip(holds.iter().copied()).collect();
+            assert_eq!(groups, want, "{unit}");
+            assert_eq!(Some(rows[0].name.clone()), start(unit).map(|p| p.name), "{unit}: what a fresh one opens on is not on top");
+            let _ = std::fs::remove_dir_all(&dir);
+        }
     }
 
     /// **One sound's window brings every sound its presets.** The ten share
@@ -524,6 +910,29 @@ mod tests {
         }
         std::fs::remove_file(&by_file).expect("they delete it");
         assert_eq!(seed("keys:4", &dir), 0, "a name accounted for was handed over again");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// **The same for a unit whose presets are new in this build**: whoever has
+    /// been saving compressor settings has a folder with no stamp in it, gets
+    /// the set beside their own, and keeps their "Vocal Level" to the byte,
+    /// the one row of that name there is.
+    ///
+    /// Seen to fail with the check for a name taken out of [`seed`] and the one
+    /// for a file out of `Ledger::hand`: it gets all six, over their one.
+    #[test]
+    fn a_new_set_leaves_a_preset_of_the_same_name_as_it_was() {
+        const COMP: &str = crate::builtin_fx::COMP_PATH;
+        let dir = scratch("their-comp");
+        std::fs::create_dir_all(&dir).expect("the folder");
+        let values = vec![("threshold".to_owned(), 0.25), ("ratio".to_owned(), 0.9)];
+        let mine = Preset { unit: COMP.to_owned(), name: "Vocal Level".to_owned(), values, ..Default::default() }.to_json();
+        let file = dir.join(file_of("Vocal Level"));
+        std::fs::write(&file, &mine).expect("their preset");
+        assert_eq!(seed(COMP, &dir), all(COMP).len() - 1, "all but the one they have a name for");
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), mine, "their Vocal Level was written over");
+        assert_eq!(presets_named_in(&dir).iter().filter(|(_, n)| n == "Vocal Level").count(), 1);
+        assert_eq!(seed(COMP, &dir), 0);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

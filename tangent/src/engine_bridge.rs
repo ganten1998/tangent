@@ -46,6 +46,7 @@ use crate::desktop::{
     arm_stem_tap, effect_params_from, export_clip_placement, furnish_mirror_bay, is_instrument_sentinel,
     keys_patch_of, leaf_of, mirror_sampler_samples,
 };
+use crate::thaw::Thaw;
 use crate::instrument::{
     Engine, LaneKind, LanePart, LaneSpec, PadBank, PadKit, Placed, PlacedMidi, RackAddr, RackOwner, SendCurve,
     SlotAutomation, SlotPlaced, SlotPlacedMidi, LEGACY_LANES,
@@ -136,12 +137,16 @@ pub struct Furnish<'a> {
     /// The bays that would not load, one `"<leaf> (<why>)"` each: a batch
     /// reports ONCE, so the caller says how many and names the first.
     pub refused: Vec<String>,
-    /// The clips and frozen files that could not be read, each a sentence.
+    /// The files that could not be read, each a sentence: clips, frozen
+    /// tracks, pads and samples.
     pub unread: Vec<String>,
     /// The clips' Tangent Melody edits, as the desk is playing them
     /// (`MelodyHost::songbook`). `None` works them out here, from the app and
     /// the files, so no road can build an engine that forgets them.
     pub melody: Option<crate::melody_host::Songbook>,
+    /// **Handed back: the frozen tracks this render plays live**, and the ones
+    /// it could not, each with why, for the receipt (`desktop::pass_word`).
+    pub thaw: Thaw,
 }
 
 /// **An offline engine and the bridge that furnished it.** The bridge is the
@@ -173,6 +178,10 @@ pub fn full_build(app: &TangentApp, rate: u32, timebase: Timebase, build: BuildF
 /// signal goes past it, so it renders anywhere). With
 /// `row`, only the ones a freeze of that row would render: the row's own
 /// racks, and a folder's children's, whose audio the folder's stem sums.
+///
+/// Without one, a frozen track's are not among them: its file plays, so its
+/// loop carries nothing and keeps no export from running at full speed. What
+/// the ones on a track an export plays live come to is [`Thaw`]'s to say.
 pub fn hw_inserts_in_circuit(app: &TangentApp, row: Option<usize>) -> Vec<SeatBay> {
     let nodes: Option<Vec<Node>> = row.map(|r| {
         std::iter::once(r)
@@ -187,7 +196,10 @@ pub fn hw_inserts_in_circuit(app: &TangentApp, row: Option<usize>) -> Vec<SeatBa
         .filter(|(_, p)| p.as_str() == crate::builtin_fx::HWINSERT_PATH)
         .map(|(sb, _)| *sb)
         .filter(|sb| !out.contains(sb))
-        .filter(|sb| nodes.as_ref().is_none_or(|n| n.contains(&sb.seat.node)))
+        .filter(|sb| match &nodes {
+            Some(n) => n.contains(&sb.seat.node),
+            None => !Thaw::default().rests(app, *sb),
+        })
         .collect()
 }
 
@@ -249,6 +261,32 @@ pub fn hw_refusal_for(app: &TangentApp, freeze: Option<usize>) -> Option<String>
     })
 }
 
+/// **The band's own numbers, to an engine**: the master's fader and the
+/// channel the effects come back on, the effects with their dials, and the
+/// tempo. One function for the live desk, which tells them every frame, and
+/// for a built engine, which is told once, so an export cannot be told
+/// something else than what was heard.
+pub(crate) fn push_band(app: &TangentApp, e: &Engine) {
+    let gains = app.gains();
+    e.set_master_gain(gains.master);
+    e.set_fx_return(gains.fx_return);
+    let [reverb, delay, chorus, phaser, hpf, lpf, gain, limiter] = app.effect_sends();
+    e.set_effects(crate::effects::Sends {
+        reverb,
+        delay,
+        chorus,
+        phaser,
+        hpf,
+        lpf,
+        gain,
+        limiter,
+    });
+    // It compares before it takes the lock, so the same numbers every frame
+    // cost one comparison.
+    e.set_effect_params(effect_params_from(app.effect_params()));
+    e.set_tempo(app.tempo_bpm());
+}
+
 pub fn full_build_with(
     app: &TangentApp,
     rate: u32,
@@ -273,6 +311,7 @@ pub fn full_build_with(
         BuildFor::Export(_) | BuildFor::Probe => None,
     };
     let mut e = Engine::offline(rate, timebase)?;
+    e.set_desk_rate(ctx.live.map(|(live, _)| live.output().sample_rate));
     // **Spread the lanes over the other cores.**
     //
     // A bounce and a freeze both come through here, and until now both
@@ -295,8 +334,18 @@ pub fn full_build_with(
     // engine's own road, with the offline differences as a `Shape`.
     let mut bridge = Bridge::new();
     // An export of selected tracks hears those alone, on this plan only.
+    // And a part of a song plays the frozen tracks live whose tails it would
+    // cut, for as long as nothing they need is missing below.
+    let mut thaw = Thaw::default();
     if let BuildFor::Export(spec) = &build {
         bridge.set_left_out(export_left_out(app, spec));
+        thaw = Thaw::at_full_speed(app, spec.span);
+        for id in thaw.live().clone() {
+            if let Some(why) = app.row_of(id).and_then(|row| crate::thaw::cartridge_word(app, row)) {
+                thaw.keep_on_file(id, why);
+            }
+        }
+        bridge.set_thaw(thaw.clone());
     }
     let shape = Shape::Offline {
         freeze,
@@ -315,30 +364,17 @@ pub fn full_build_with(
             e.set_grain_ms(ms);
         }
     }
-    let gains = app.gains();
-    e.set_master_gain(gains.master);
-    e.set_fx_return(gains.fx_return);
-    let [reverb, delay, chorus, phaser, hpf, lpf, gain, limiter] = app.effect_sends();
-    e.set_effects(crate::effects::Sends {
-        reverb,
-        delay,
-        chorus,
-        phaser,
-        hpf,
-        lpf,
-        gain,
-        limiter,
-    });
-    e.set_effect_params(effect_params_from(app.effect_params()));
+    push_band(app, &e);
     // **And the varispeed, with the same knobs and for the same reason.**
     // In an EXPORT this reaches the offline renderer exactly as it
     // reaches the live one — the owner's words were that it "applies to
     // exports when engaged", and it does so by being one more thing the
     // desk is pushed rather than a special case anywhere.
-    e.set_varispeed(app.varispeed_ratio());
+    // Not in a FREEZE: its clip is varied with the song it plays in, and
+    // rendered at the dial it would be varied twice.
+    e.set_varispeed(if freeze.is_some() { 1.0 } else { app.varispeed_ratio() });
     // **The click stays out of the file**, whatever the band says.
     e.set_metronome_enabled(false);
-    e.set_tempo(app.tempo_bpm());
     {
         let sig = app.time_signature();
         e.set_meter(u32::from(sig.beats), u32::from(sig.unit));
@@ -403,6 +439,7 @@ pub fn full_build_with(
     // before anybody dials it, the "processed" stem came out identical to
     // the dry one. Refusals are collected, not said: see `Furnish::refused`.
     if !(probe && ctx.probe.no_inserts) {
+        let out = app.out_of_circuit();
         for (sb, path) in desk_bays(app) {
             // Instrument sentinels only — effect sentinels load into the
             // offline engine's racks exactly as they do the live one's.
@@ -416,24 +453,35 @@ pub fn full_build_with(
             // two engines' lanes sit at different slots once anything has
             // moved. The shelf names the bay by identity.
             let live = ctx.live.and_then(|(le, lb)| lb.engine_bay(sb).map(|seat| (le, seat)));
-            if let Err(err) = furnish_mirror_bay(&mut e, live, at, Some(sb), &path) {
+            let made = furnish_mirror_bay(&mut e, live, at, Some(sb), &path);
+            // **A frozen track that lacks anything it is heard through plays its
+            // file, which has it all**, and nothing in a bay of a track that
+            // does is missing.
+            if thaw.rests(app, sb) {
+                continue;
+            }
+            if let Some(id) = sb.seat.node.track().filter(|id| thaw.is_live(*id)) {
+                let lacks = match &made {
+                    _ if out.contains(&sb) || crate::thaw::kept_for_later(app, sb) => None,
+                    Err(err) => Some(format!("a plugin on it would not load ({}: {err})", leaf_of(&path))),
+                    Ok(()) => e.bay_word(at).map(str::to_owned),
+                };
+                if let Some(why) = lacks {
+                    thaw.keep_on_file(id, why);
+                }
+                continue;
+            }
+            if let Err(err) = made {
                 ctx.refused.push(format!("{} ({err})", leaf_of(&path)));
+            } else if live.is_some_and(|(le, seat)| le.bay_word(seat).is_none()) {
+                // **What the desk has and this render has not is said**: a file
+                // that is quietly not the song is worse than one that failed.
+                ctx.unread.extend(e.bay_word(at).map(str::to_owned));
             }
         }
     }
-    // ── the clips, at the EXPORT rate - see `export_clip_placement` ──
-    if let Some(doc_path) = app.clip_doc() {
-        let book = ctx.melody.take().unwrap_or_else(|| {
-            crate::melody_host::MelodyHost::default().songbook(app, None, &std::collections::HashMap::new(), rate)
-        });
-        let (placed, midi_placed, unread) =
-            export_clip_placement(app.arrangement(), &app.frozen_lanes(), rate, &book, |rel| {
-                tangent_ui::arrangement::Arrangement::resolve(&doc_path, rel)
-            });
-        ctx.unread.extend(unread);
-        e.set_clips_slotted(bridge.slot_clips(placed));
-        e.set_midi_slotted(bridge.slot_midi(midi_placed));
-    }
+    // Every pad's and sampler's file nobody could read, and the row it is on.
+    let mut lost: Vec<(usize, String)> = Vec::new();
     // ── the pads, decoded at the export rate ──
     //
     // **Each drum lane's own kit**, attached to its lane by identity. The
@@ -443,8 +491,10 @@ pub fn full_build_with(
         let mut kit = PadKit::default();
         for (i, path) in app.drumpad_paths_of(row).iter().enumerate() {
             let Some(path) = path else { continue };
-            if let (Ok(c), Some(slot)) = (tangent_record::decode::decode(path, rate), kit.pads.get_mut(i)) {
-                *slot = Some(Arc::new(c));
+            match (tangent_record::decode::decode(path, rate), kit.pads.get_mut(i)) {
+                (Ok(c), Some(slot)) => *slot = Some(Arc::new(c)),
+                (Err(e), _) => lost.push((row, crate::desktop::unread_file("a pad's sample", path, &e))),
+                _ => {}
             }
         }
         // An offline engine's op ring is empty here, so the attach lands.
@@ -455,7 +505,51 @@ pub fn full_build_with(
     // Their bays were seated above, file names and all; their audio
     // lives outside the bay and has to be handed over, or a lane the
     // sampler plays renders silent. See `mirror_sampler_samples`.
-    mirror_sampler_samples(&mut e, rate, app.kit_doc().as_deref());
+    let unread = mirror_sampler_samples(&mut e, rate, app.kit_doc().as_deref());
+    lost.extend(unread.into_iter().filter_map(|(slot, said)| Some((bridge.row_of_slot(slot)?, said))));
+    hold_what_lacks_a_file(app, &mut thaw, &lost);
+    // ── the clips, at the EXPORT rate - see `export_clip_placement` ──
+    //
+    // Last of what is read off the disk, because a frozen track to be played
+    // live that lacks a pad, a sample or a clip is placed as its file.
+    if let Some(doc_path) = app.clip_doc() {
+        let book = ctx.melody.take().unwrap_or_else(|| {
+            let only = thaw.songbook(app);
+            crate::melody_host::MelodyHost::default().songbook(
+                app,
+                only.as_deref(),
+                &std::collections::HashMap::new(),
+                rate,
+            )
+        });
+        let (placed, midi_placed, unread) = loop {
+            let laid = export_clip_placement(app.arrangement(), &thaw.frozen_lanes(app), rate, &book, |rel| {
+                tangent_ui::arrangement::Arrangement::resolve(&doc_path, rel)
+            });
+            // A track that lost a clip is laid down again, as its file.
+            if !hold_what_lacks_a_file(app, &mut thaw, &laid.2) {
+                break laid;
+            }
+        };
+        // Each file once, however many tracks it is on.
+        for (_, said) in unread {
+            if !ctx.unread.contains(&said) {
+                ctx.unread.push(said);
+            }
+        }
+        e.set_clips_slotted(bridge.slot_clips(placed));
+        e.set_midi_slotted(bridge.slot_midi(midi_placed));
+    }
+    // What a track that plays its file has no use for is not missing.
+    let files = thaw.frozen_lanes(app);
+    ctx.unread.extend(lost.into_iter().filter(|(row, _)| !files.iter().any(|z| z.lane == *row)).map(|(_, said)| said));
+    // **One plan more for a render that found something missing**: the tracks
+    // that lack it are frozen in it again. Every other render has the one.
+    if *bridge.thaw() != thaw {
+        bridge.set_thaw(thaw.clone());
+        let _ = bridge.sync_shape(app, &mut e, shape, &mut |_, _, _| Forgotten::new());
+    }
+    ctx.thaw = thaw;
     // The chips' answer, through the one place either road turns a spec
     // into the engine's two atomics. See `arm_stem_tap`. A freeze taps
     // its lane wet; the probe taps nothing.
@@ -490,6 +584,12 @@ pub fn full_build_with(
     // no callback to wait for.
     e.settle_offline();
     Ok(Built { engine: e, bridge })
+}
+
+/// The frozen tracks to be played live that lost one of these files play their
+/// own. Answers whether any did.
+fn hold_what_lacks_a_file(app: &TangentApp, thaw: &mut Thaw, lost: &[(usize, String)]) -> bool {
+    lost.iter().filter(|(row, said)| app.track_at(*row).is_some_and(|id| thaw.keep_on_file(id, said.clone()))).count() > 0
 }
 
 /// **The stems an export writes, and what each file is called**, by ROW,
@@ -935,6 +1035,22 @@ pub struct Bridge {
     /// set. The desk itself, its mutes and solos and its undo, is never
     /// written.
     left_out: Option<LeftOut>,
+    /// **The frozen tracks a pass plays live** ([`crate::thaw`]), empty but for
+    /// the length of one: every other frozen lane of the plan plays its file.
+    /// The desk's rows are never written, so the song stays as it is.
+    thaw: Thaw,
+    /// The ones the engine's plan has live, and the ones the clips it was last
+    /// given were placed for.
+    woken: BTreeSet<TrackId>,
+    laid: BTreeSet<TrackId>,
+    /// The ones on their files again whose racks were not emptied yet: the
+    /// engine had no room for the word.
+    ringing: BTreeSet<TrackId>,
+    /// How many blocks an offline engine plays on either side of a plan, before
+    /// [`Self::sync`] tells it anything more, as a device's callback may: a
+    /// test's ask.
+    #[cfg(test)]
+    pub(crate) blocks_between: usize,
 }
 
 /// What a [`Bridge::sync`] did that the host has to follow.
@@ -993,11 +1109,44 @@ impl Bridge {
         self.left_out = out;
     }
 
+    /// **The frozen tracks the pass plays live**, from here until it is set
+    /// again: the next [`Self::sync`] wakes their lanes or lays them to rest.
+    pub fn set_thaw(&mut self, thaw: Thaw) {
+        self.thaw = thaw;
+    }
+
+    pub fn thaw(&self) -> &Thaw {
+        &self.thaw
+    }
+
+    /// The frozen lanes that play their file on this engine.
+    pub fn frozen_lanes(&self, app: &TangentApp) -> Vec<tangent_ui::arrangement::FrozenLane> {
+        self.thaw.frozen_lanes(app)
+    }
+
+    /// Whether the engine has been sent the plan its thaw asks for.
+    pub fn has_woken(&self) -> bool {
+        self.woken == *self.thaw.live()
+    }
+
+    /// **Whether the clips the engine has were placed for another set of live
+    /// tracks**: a pass has begun or ended since.
+    pub fn owes_clips(&self) -> bool {
+        self.laid != *self.thaw.live()
+    }
+
+    /// The clips are placed as [`Self::frozen_lanes`] has it now.
+    pub fn clips_laid(&mut self) {
+        self.laid.clone_from(self.thaw.live());
+    }
+
     /// A new engine is seated: everything it is told from here on is told
     /// from scratch, and its lanes are adopted afresh. Called wherever the
-    /// host replaces its engine.
+    /// host replaces its engine. No pass goes on across it, so every frozen
+    /// track is on its file.
     pub fn engine_replaced(&mut self) {
         self.epoch = self.epoch.wrapping_add(1);
+        self.thaw = Thaw::default();
     }
 
     /// **The live punch, by row**: while the arrangement records over a
@@ -1209,6 +1358,24 @@ impl Bridge {
         app.out_of_circuit().iter().filter_map(|sb| self.engine_bay(*sb)).collect()
     }
 
+    /// **A bay that comes into circuit for another unit waits for that
+    /// unit.** A preset puts a phaser where a chorus stood switched off and
+    /// switches the place in, all at once, and the host seats one bay a frame:
+    /// until its turn comes the chorus is still the one there, and it would be
+    /// heard for as long as that takes. So such a bay goes on being `bypass`ed
+    /// and is asked about again next frame.
+    fn keep_out_until_seated(&self, app: &TangentApp, e: &Engine, bypass: &mut Vec<EngineBay>) {
+        let coming = self.bypass.iter().flatten().filter(|at| !bypass.contains(at));
+        let waits: Vec<EngineBay> = coming
+            .filter(|at| {
+                let wanted = self.bay_at_engine(**at).and_then(|sb| app.plugin(sb));
+                e.insert_at(at.0, at.1).is_some_and(|there| there.bundle.to_str() != wanted)
+            })
+            .copied()
+            .collect();
+        bypass.extend(waits);
+    }
+
     /// **A node's lane**, for a route or a key's end: a track's through its
     /// lane; a special has none (no route or key reaches one before buses
     /// do).
@@ -1347,7 +1514,35 @@ impl Bridge {
         // ── the shape ──
         let outs = e.output().channels as usize;
         let inputs = self.plan_inputs(app, outs, shape, &due);
-        let published = self.publish(e, inputs);
+        // **A frozen lane a pass plays live wakes empty, and rests empty after
+        // it** (`Engine::hush_lane`): told to let go while it is frozen, ahead
+        // of the plan that wakes it and behind the one that freezes it again.
+        //
+        // **Its fresh instrument is sent ahead of that plan as well.** The
+        // callback may run between any two of these, and a lane it found awake
+        // with its old instrument still in it, the notes it was frozen on still
+        // held, played those into the racks that had just been emptied. An
+        // engine with no room for the word is sent no plan either: the lane
+        // would wake as it was left.
+        let waking: Vec<LaneAt> = self.thaw.live().difference(&self.woken).filter_map(|id| self.lane_of(*id)).collect();
+        let emptied = waking.iter().all(|at| e.hush_lane(at.slot, at.gen).is_ok());
+        if !waking.is_empty() {
+            self.sync_instruments(app, e, &mut synced);
+        }
+        #[cfg(test)]
+        self.callbacks_between(e);
+        let published = if emptied { self.publish(e, inputs) } else { Published::Failed };
+        #[cfg(test)]
+        self.callbacks_between(e);
+        if published != Published::Failed {
+            let live = self.thaw.live();
+            self.ringing.extend(self.woken.difference(live));
+            self.woken.clone_from(live);
+        }
+        let (lanes, woken) = (&self.lanes, &self.woken);
+        self.ringing.retain(|id| {
+            !woken.contains(id) && lanes.get(id).is_some_and(|h| e.hush_lane(h.at.slot, h.at.gen).is_err())
+        });
         if let Published::New(gen) = published {
             for l in self.leaving.iter_mut().filter(|l| !l.sent && l.retiring_in.is_none()) {
                 l.retiring_in = Some(gen);
@@ -1374,8 +1569,9 @@ impl Bridge {
         // moved: `set_insert_bypass_at` reads before it writes, but the
         // translation is a walk too, and the table changes when somebody
         // clicks.
-        let bypass = self.engine_bypass(app);
+        let mut bypass = self.engine_bypass(app);
         if self.bypass.as_ref() != Some(&bypass) {
+            self.keep_out_until_seated(app, e, &mut bypass);
             e.set_insert_bypass_at(&bypass);
             self.bypass = Some(bypass);
         }
@@ -1405,6 +1601,16 @@ impl Bridge {
                 );
             }
         }
+        self.sync_instruments(app, e, &mut synced);
+        if offline {
+            e.settle_offline();
+        }
+        synced
+    }
+
+    /// The DX7s and the keyboards every lane wants and has not got, sent
+    /// ([`Engine::sync_instruments`]), and the DX7s among them noted.
+    fn sync_instruments(&self, app: &TangentApp, e: &mut Engine, synced: &mut Synced) {
         let dx7: Vec<Slot> = self.instrument_lanes(app, tangent_ui::dialogs::BUILTIN_PATH);
         let keys: Vec<Slot> = self.instrument_lanes(app, tangent_ui::dialogs::KEYS_PATH);
         for slot in e.sync_instruments(&dx7, &keys) {
@@ -1412,10 +1618,13 @@ impl Bridge {
                 synced.made_dx7.push((row, slot));
             }
         }
-        if offline {
-            e.settle_offline();
+    }
+
+    #[cfg(test)]
+    fn callbacks_between(&self, e: &mut Engine) {
+        for _ in 0..self.blocks_between {
+            e.render_offline(&mut [0.0; 1024]);
         }
-        synced
     }
 
     /// **A new engine's lanes, adopted**: row r at `Slot(r)`, the legacy
@@ -1428,6 +1637,8 @@ impl Bridge {
         }
         self.lanes.clear();
         self.leaving.clear();
+        self.woken.clear();
+        self.ringing.clear();
         self.published = None;
         self.bypass = None;
         // A fresh engine holds no kit: every drum lane is a new one to it.
@@ -1618,7 +1829,7 @@ impl Bridge {
         // polarity and the curve suspend are each a row's own fact, read by
         // row. They were bits of words that stopped at row thirty-one.
         let armed: Vec<bool> = (0..n).map(|r| hears && app.is_armed(r)).collect();
-        let frozen: BTreeSet<usize> = app.frozen_lanes().iter().map(|z| z.lane).collect();
+        let frozen: BTreeSet<usize> = self.frozen_lanes(app).iter().map(|z| z.lane).collect();
         // **Armed, or alone in the editor** — the whole rule, in one place,
         // tested there. A frozen lane listens to nothing: its rack rests and
         // its file plays, so a note into it would sound through nothing
@@ -2326,7 +2537,13 @@ mod tests {
     use crate::builtin_fx::{CHORUS_PATH, COMP_PATH, EQ_PATH, PLATE_PATH, SAMPLER_PATH, TRIM_PATH};
     use crate::desktop::sanitize_file_stem;
 
+    /// Every plugin of ours stepped through its presets, with the engine.
+    mod preset_walk;
+
     const RATE: u32 = 48_000;
+
+    /// Where an export ends: whole passes against an endless render.
+    mod tail;
 
     /// Where the goldens live, beside the render goldens.
     fn fixture(name: &str) -> PathBuf {
@@ -2981,9 +3198,10 @@ mod tests {
         c.voices.get(patch).or_else(|| c.voices.first()).copied().unwrap_or_default()
     }
 
-    /// One export's files, rendered as `start_offline_render` names them and
-    /// `tick_offline_bounce` writes them, into `dir`: `(name, bytes,
-    /// whether any sample was non-zero)`.
+    /// One export's files, named as `start_offline_render` names them and
+    /// written by the hand that writes them there (`pass::PassFiles`, fed by
+    /// `PassPlan`), into `dir`: `(name, bytes, whether any sample was
+    /// non-zero)`.
     ///
     /// **The `bext` is pinned**: the writer stamps the wall clock and the
     /// build's version into every file, and neither is a fact about the
@@ -2996,17 +3214,104 @@ mod tests {
         freeze: Option<usize>,
         dir: &Path,
     ) -> Vec<(String, Vec<u8>, bool)> {
+        render_pass(built, app, spec, freeze, dir).0
+    }
+
+    /// [`render_files`], with how the pass came out and the frames to its END.
+    pub(crate) fn render_pass(
+        built: Built,
+        app: &TangentApp,
+        spec: &tangent_ui::ports::ProjectExportSpec,
+        freeze: Option<usize>,
+        dir: &Path,
+    ) -> (Vec<(String, Vec<u8>, bool)>, crate::tail::Over, u64) {
+        use crate::desktop::StemWriter;
+        use crate::pass::PassFiles;
+        use tangent_record::wav::{Bext, WavWriter, Wallclock};
+        // Each row's stem is cut from its track's lane in the mirror, bound
+        // here at the press as `start_offline_render` binds it.
+        let Built { engine: mut e, bridge } = built;
+        let lane = |row: usize| bridge.lane(row).map(|l| l.slot.0 as usize).expect("the row's lane");
+        let ratio = if freeze.is_some() { 1.0 } else { f64::from(app.varispeed_ratio()).clamp(0.5, 2.0) };
+        let plan = crate::tail_desk::PassPlan::read(app, &e, &bridge, spec.span, ratio);
+        plan.arm(&e);
+        e.set_transport(1, plan.first);
+        e.set_rolling(true);
+        let wav_spec = crate::desktop::export_wav_spec(spec, spec.rate);
+        let mut bext = Bext::new(Wallclock::from_unix(0, 0), wav_spec);
+        bext.originator = "Tangent golden".to_owned();
+        bext.coding_history = String::new();
+        let _ = std::fs::remove_dir_all(dir);
+        std::fs::create_dir_all(dir).expect("the export dir");
+        let create = |name: &str| {
+            let path = dir.join(name);
+            (path.clone(), WavWriter::create(&path, wav_spec, &bext).expect("a file of the pass"))
+        };
+        let (mut names, mut stems) = (Vec::new(), Vec::new());
+        let master = spec.master.then(|| {
+            names.push(format!("{}.wav", sanitize_file_stem(&spec.name)));
+            create(&names[0])
+        });
+        if let Some(row) = freeze {
+            names.push(format!("frozen-{:02}.wav", row + 1));
+            let (path, writer) = create(names.last().expect("named"));
+            stems.push(StemWriter { lane: lane(row), path, writer, loud: false });
+        } else if spec.stems {
+            std::fs::create_dir_all(dir.join(spec.stems_folder())).expect("stems dir");
+            for (row, file) in stem_files(app, spec) {
+                names.push(format!("{}/{file}", spec.stems_folder()));
+                let (path, writer) = create(names.last().expect("named"));
+                stems.push(StemWriter { lane: lane(row), path, writer, loud: false });
+            }
+        }
+        let watch = plan.watch(PassFiles::count(master.is_some(), stems.len()));
+        let end = watch.end();
+        let files = PassFiles::new(master, stems, spec.mono, watch);
+        let mut files = if freeze.is_some() { files.without_lead() } else { files };
+        while files.pull(&mut e) {}
+        assert_eq!(files.failed(), None, "the pass has a hole in it");
+        let over = files.over().expect("a pass that is not over");
+        let (master, stems) = files.into_files();
+        let closed = master
+            .into_iter()
+            .map(|(path, w)| (path, w, None))
+            .chain(stems.into_iter().map(|s| (s.path, s.writer, Some(s.loud))));
+        let files = names
+            .into_iter()
+            .zip(closed)
+            .map(|(name, (path, w, loud))| {
+                w.finish().expect("closed");
+                let bytes = std::fs::read(&path).expect("written");
+                let data = bytes.windows(4).position(|w| w == b"data").map_or(0, |at| at + 8);
+                let loud = loud.unwrap_or_else(|| bytes[data..].iter().any(|b| *b != 0));
+                (name, bytes, loud)
+            })
+            .collect();
+        (files, over, end)
+    }
+
+    /// **The render as it was before a pass had an END**: the span and two
+    /// seconds, a block at a time, the song rolling on and the lanes parked by
+    /// the live desk's rule, each file written here and not by the pass's own
+    /// hand (`pass::PassFiles`). What `golden.json` pins, so the engine under
+    /// every pass is held to the bit by hashes the rule for a tail never moved.
+    fn render_by_hand(
+        built: Built,
+        app: &TangentApp,
+        spec: &tangent_ui::ports::ProjectExportSpec,
+        freeze: Option<usize>,
+        dir: &Path,
+    ) -> Vec<(String, Vec<u8>, bool)> {
         use tangent_record::wav::{Bext, SampleFormat, WavSpec, WavWriter, Wallclock};
         // Each row's stem is cut from its track's lane in the mirror, bound
         // here at the press as `start_offline_render` binds it.
         let Built { engine: mut e, bridge } = built;
         let lane = |row: usize| bridge.lane(row).map(|l| l.slot.0 as usize).expect("the row's lane");
         let rate = spec.rate;
-        // The frames `start_offline_render` pulls, from the one function it
-        // asks: the TIME row's span (or the song) plus the tail, at the
-        // varispeed.
+        // The span and two seconds, at the varispeed.
         let ratio = f64::from(app.varispeed_ratio()).clamp(0.5, 2.0);
-        let (first, until) = crate::desktop::export_frames(spec.span, app.arr_span_s(), rate, ratio);
+        let (first, end) = crate::desktop::export_frames(spec.span, app.arr_span_s(), rate, ratio);
+        let until = end + u64::from(rate) * 2;
         e.set_transport(1, first);
         e.set_rolling(true);
         let wav_spec = WavSpec {
@@ -3135,12 +3440,30 @@ mod tests {
     /// stems, and each named freeze, keyed `desk/pass/file`. Rendered once
     /// per test binary and shared by the two tests that read it: a debug
     /// render of the corpus is most of a minute.
-    fn export_corpus() -> &'static BTreeMap<String, (String, bool)> {
-        static CORPUS: std::sync::OnceLock<BTreeMap<String, (String, bool)>> = std::sync::OnceLock::new();
-        CORPUS.get_or_init(render_corpus)
+    fn export_corpus() -> &'static BTreeMap<String, Hashed> {
+        static CORPUS: std::sync::OnceLock<BTreeMap<String, Hashed>> = std::sync::OnceLock::new();
+        CORPUS.get_or_init(|| render_corpus(render_by_hand))
     }
 
-    fn render_corpus() -> BTreeMap<String, (String, bool)> {
+    /// One file of the corpus.
+    struct Hashed {
+        /// Of its bytes, and of its sound up to the END of the song.
+        whole: String,
+        to_the_end: String,
+        loud: bool,
+    }
+
+    /// Every pass of the corpus written by `render`.
+    #[allow(clippy::type_complexity)]
+    fn render_corpus(
+        render: fn(
+            Built,
+            &TangentApp,
+            &tangent_ui::ports::ProjectExportSpec,
+            Option<usize>,
+            &Path,
+        ) -> Vec<(String, Vec<u8>, bool)>,
+    ) -> BTreeMap<String, Hashed> {
         let mut all = BTreeMap::new();
         for c in corpus() {
             let dir = scratch(c.name);
@@ -3188,8 +3511,12 @@ mod tests {
                     .expect("an offline engine");
                 assert!(ctx.refused.is_empty(), "{}: a bay refused: {:?}", c.name, ctx.refused);
                 assert!(ctx.unread.is_empty(), "{}: the corpus names a file it did not write: {:?}", c.name, ctx.unread);
-                for (name, bytes, loud) in render_files(built, &app, &spec, freeze, &dir.join("out").join(&pass)) {
-                    all.insert(format!("{}/{pass}/{name}", c.name), (fnv(&bytes), loud));
+                let frame = crate::desktop::export_wav_spec(&spec, RATE).bytes_per_frame();
+                let end = crate::desktop::export_frames(None, app.arr_span_s(), RATE, 1.0).1 * frame;
+                for (name, bytes, loud) in render(built, &app, &spec, freeze, &dir.join("out").join(&pass)) {
+                    let data = bytes.windows(4).position(|w| w == b"data").expect("its audio") + 8;
+                    let to_the_end = fnv(&bytes[data..data + end as usize]);
+                    all.insert(format!("{}/{pass}/{name}", c.name), Hashed { whole: fnv(&bytes), to_the_end, loud });
                 }
             }
             let _ = std::fs::remove_dir_all(&dir);
@@ -3209,21 +3536,46 @@ mod tests {
     )]
     fn every_corpus_export_is_the_file_it_was() {
         let got: BTreeMap<String, String> =
-            export_corpus().iter().map(|(k, (h, _))| (k.clone(), h.clone())).collect();
-        let path = fixture("golden.json");
+            export_corpus().iter().map(|(k, h)| (k.clone(), h.whole.clone())).collect();
+        is_golden("golden.json", got);
+    }
+
+    /// `got` against a golden, or written as it.
+    fn is_golden(file: &str, got: BTreeMap<String, String>) {
+        let path = fixture(file);
         if writing() {
             std::fs::write(&path, serde_json::to_string_pretty(&got).expect("json") + "\n")
                 .expect("the export golden");
             return;
         }
         let want: BTreeMap<String, String> = serde_json::from_str(
-            &std::fs::read_to_string(&path).expect("tests/fixtures/exports/golden.json"),
+            &std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("tests/fixtures/exports/{file}: {e}")),
         )
         .expect("the export golden parses");
         let names = |m: &BTreeMap<String, String>| m.keys().cloned().collect::<Vec<_>>();
         assert_eq!(names(&got), names(&want), "the export writes other files");
         let changed: Vec<&String> = want.iter().filter(|(k, v)| got.get(*k) != Some(*v)).map(|(k, _)| k).collect();
         assert!(changed.is_empty(), "these exports are not the files they were: {changed:?}");
+    }
+
+    /// **An export that rings out is the file it always was up to its END**,
+    /// bit for bit, every pass of every corpus desk: what a pass now tells the
+    /// engine, where the song stops and that no lane is parked, moves nothing
+    /// before the song has stopped. And what follows is pinned as the rest of
+    /// the file is, in a golden of its own: `golden.json` still holds the
+    /// render by hand, and not one of its hashes moved.
+    #[test]
+    #[cfg_attr(
+        not(all(target_arch = "aarch64", target_os = "macos")),
+        ignore = "the hashes are aarch64 macOS floats"
+    )]
+    fn every_corpus_export_rings_out_after_the_file_it_was() {
+        let got = render_corpus(render_files);
+        let was = export_corpus();
+        assert!(got.keys().eq(was.keys()), "the pass writes other files");
+        let moved: Vec<&String> = got.iter().filter(|(k, h)| h.to_the_end != was[*k].to_the_end).map(|(k, _)| k).collect();
+        assert!(moved.is_empty(), "these exports are not the files they were up to the END: {moved:?}");
+        is_golden("golden-ringing.json", got.into_iter().map(|(k, h)| (k, h.whole)).collect());
     }
 
     /// **An export is the same file with tape start and stop on.**
@@ -3378,11 +3730,11 @@ mod tests {
         assert!(all.len() > 30, "the corpus shrank to {} files", all.len());
         let silent: Vec<&String> = all
             .iter()
-            .filter(|(k, (_, loud))| !loud && (k.contains("/master/") || k.contains("/freeze-")))
+            .filter(|(k, h)| !h.loud && (k.contains("/master/") || k.contains("/freeze-")))
             .map(|(k, _)| k)
             .collect();
         assert!(silent.is_empty(), "silent masters or freezes: {silent:?}");
-        let stems_heard = all.iter().filter(|(k, (_, loud))| k.contains("/stems") && *loud).count();
+        let stems_heard = all.iter().filter(|(k, h)| k.contains("/stems") && h.loud).count();
         assert!(stems_heard >= 20, "only {stems_heard} stems carry sound");
     }
 
@@ -3931,7 +4283,7 @@ mod tests {
         let relabels = app.take_bay_relabels();
         let mut rebuild = land(carry_relabels(app, p, Some(e), displaced, &relabels, shelf), displaced);
         let settings = app.take_bay_settings();
-        rebuild.extend(crate::board::land_settings(app, p, Some(e), displaced, settings));
+        rebuild.extend(crate::board::land_settings(app, p, Some(e), displaced, |_| false, settings));
         reconcile(e, p, app, displaced, shelf, bays, &rebuild);
     }
 
@@ -4136,6 +4488,7 @@ mod tests {
     #[test]
     fn an_amp_presets_undo_puts_back_the_settings_of_the_amp_and_every_pedal() {
         use crate::builtin_fx::AMP_PATH;
+        use tangent_ui::dialogs::DialogAction;
         use tangent_ui::ports::{PresetLoaded, SeatLoaded};
         let shelf = scratch("board").join("state");
         let mut s = blank();
@@ -4187,7 +4540,9 @@ mod tests {
         let mut stops = vec![playing(&e)];
         let seats = [(0.4, CHORUS_PATH, ("rate", 0.9)), (0.6, COMP_PATH, ("ratio", 0.75))];
         for (volume, second, knob) in seats {
-            app.set_preset_loaded(preset(volume, second, knob));
+            let (unit, path) = (AMP_PATH.to_owned(), format!("/Presets/{second}.tangentpreset"));
+            app.apply_dialog_action(DialogAction::FaceLoadPreset { bay: amp, unit, path: path.clone() });
+            app.set_preset_loaded(PresetLoaded { bay: Some(amp), path, ..preset(volume, second, knob) });
             key(&mut app, egui::Key::F24, egui::Modifiers::NONE);
             host_frame(&mut app, &p, &mut e, &mut displaced, &shelf, &bays);
             assert_eq!(app.plugin(pedal(1)), Some(second), "fixture: the preset did not stand its pedal");
@@ -4211,6 +4566,162 @@ mod tests {
             key(&mut app, egui::Key::Z, egui::Modifiers::COMMAND | egui::Modifiers::SHIFT);
             host_frame(&mut app, &p, &mut e, &mut displaced, &shelf, &bays);
             assert_eq!(playing(&e), stops[on], "the redo did not come forward to stop {on}");
+        }
+        let _ = std::fs::remove_dir_all(shelf.parent().expect("the scratch"));
+    }
+
+    /// **A run of preset steps on an EQ with no window open turns the EQ that
+    /// is playing, and one Cmd+Z puts every knob of it back**, through the app,
+    /// the host's landing and the engine. The amp's and Keys' presets alone
+    /// were a moment; on every other unit the undo took back the edit before
+    /// the preset and left the preset playing.
+    ///
+    /// It is turned where it is and never built again, and neither is one
+    /// whose face carries a line its state does not keep, as a hardware
+    /// insert's does.
+    ///
+    /// Undone (`land_settings` comparing a face's lines whole), the last
+    /// landing asks for the EQ to be built again.
+    #[test]
+    fn a_run_of_steps_turns_the_eq_that_is_playing_and_one_undo_puts_it_back() {
+        use tangent_ui::ports::{BaySettings, PresetLoaded, PresetSounds};
+        let shelf = scratch("eq-steps").join("state");
+        let mut s = blank();
+        kind(&mut s, &[0], ChannelKind::Audio);
+        let track = row(&s, 0);
+        let mut app = app_with(s);
+        let mut e = Engine::offline(RATE, Timebase::new()).expect("an offline engine");
+        let mut p = Bridge::new();
+        p.sync(&app, &mut e);
+        let mut displaced = crate::shelf::DisplacedShelf::new();
+        let eq = SeatBay::new(track, Rack::Chain(0), 0);
+        app.set_plugin(eq, Some(EQ_PATH));
+        whole_frame(&mut app, &mut p, &mut e, &mut displaced, &shelf, track);
+        let at = p.engine_bay(eq).expect("the EQ");
+        let spec = crate::builtin_fx::spec_for(EQ_PATH).expect("the EQ");
+        for (id, v) in [(0, 0.21), (3, 0.77)] {
+            assert!(e.set_insert_param_at(at.0, at.1, id, v), "a knob");
+        }
+        whole_frame(&mut app, &mut p, &mut e, &mut displaced, &shelf, track);
+        let plays = |e: &Engine| e.builtin_insert_at(at.0, at.1).expect("a built-in").1.to_vec();
+        let was = plays(&e);
+        let saved = |n: usize| PresetLoaded {
+            unit: EQ_PATH.to_owned(),
+            name: format!("Curve {n}"),
+            values: crate::builtin_fx::preset_values(EQ_PATH, &[(spec.params[3].symbol.to_owned(), n as f64 / 8.0)])
+                .expect("a built-in"),
+            path: format!("/Presets/{n}.tangentpreset"),
+            ..Default::default()
+        };
+        app.set_preset_sounds(EQ_PATH.to_owned(), PresetSounds { start: None, saved: (0..5).map(saved).collect() });
+        key(&mut app, egui::Key::F24, egui::Modifiers::NONE);
+        key(&mut app, egui::Key::Escape, egui::Modifiers::NONE);
+        app.commit_undo_moment();
+        for n in 0..3 {
+            app.preset_step(eq, 1);
+            key(&mut app, egui::Key::F24, egui::Modifiers::NONE);
+            whole_frame(&mut app, &mut p, &mut e, &mut displaced, &shelf, track);
+            assert_eq!(plays(&e)[3], n as f32 / 8.0, "step {n} is not what plays");
+            assert_eq!(app.preset_standing(eq), Some(format!("Curve {n}")));
+        }
+        assert!(displaced.is_empty(), "an EQ that was playing was built again");
+        key(&mut app, egui::Key::Z, egui::Modifiers::COMMAND);
+        whole_frame(&mut app, &mut p, &mut e, &mut displaced, &shelf, track);
+        assert_eq!(app.plugin(eq), Some(EQ_PATH), "the undo took back the edit before the run");
+        assert_eq!(plays(&e), was, "one undo did not put every knob back");
+        key(&mut app, egui::Key::Z, egui::Modifiers::COMMAND | egui::Modifiers::SHIFT);
+        whole_frame(&mut app, &mut p, &mut e, &mut displaced, &shelf, track);
+        assert_eq!(plays(&e)[3], 0.25, "the redo is not where the run ended");
+
+        let values = spec.params.iter().map(|q| (q.symbol.to_owned(), 0.4)).collect();
+        let live = BaySettings { bay: eq, path: EQ_PATH.to_owned(), values, extra: vec![("level".to_owned(), "0.3".to_owned())] };
+        let later = BaySettings { values: spec.params.iter().map(|q| (q.symbol.to_owned(), 0.6)).collect(), ..live.clone() };
+        let again = crate::board::land_settings(&mut app, &p, Some(&mut e), &mut displaced, |_| false, vec![live]);
+        assert!(again.is_empty() && displaced.is_empty(), "a line the EQ does not keep had it built again");
+        assert!(plays(&e).iter().all(|v| *v == 0.4));
+        // On its way out: what is to replace it is told, and it is not.
+        let again = crate::board::land_settings(&mut app, &p, Some(&mut e), &mut displaced, |_| true, vec![later]);
+        assert!(again.is_empty() && plays(&e).iter().all(|v| *v == 0.4), "turned on what is about to go");
+        let kept = displaced.get(&(eq, EQ_PATH.to_owned())).expect("nothing is kept for the one that replaces it");
+        let line = format!("{}=0.6", spec.params[3].symbol);
+        assert!(String::from_utf8_lossy(&kept.blob).lines().any(|l| l == line), "{:?}", String::from_utf8_lossy(&kept.blob));
+        let _ = std::fs::remove_dir_all(shelf.parent().expect("the scratch"));
+    }
+
+    /// **The phaser's presets and the Verb's step, are named and go back as
+    /// every other unit's do**: their own shipped sets, read from the folder
+    /// they land in, on the unit that is playing, in a track's bay and as a
+    /// pedal of its amp. A fresh one is on the preset it opens on with nothing
+    /// loaded. Three on and one back, and at each step every knob the engine
+    /// plays is the preset's and the strip says its name, the Verb's across a
+    /// category; one Cmd+Z puts every knob back, and one step forward is where
+    /// the run ended.
+    ///
+    /// Undone (the phaser's table owning nothing), the phaser has no set.
+    #[test]
+    fn the_phaser_and_the_verb_step_through_their_own_sets_and_one_undo_takes_it_back() {
+        use crate::builtin_fx::{AMP_PATH, PHASER_PATH, VERB_PATH};
+        use tangent_ui::ports::PresetLoaded;
+        let shelf = scratch("two-sets").join("state");
+        for (unit, opens_on) in [(PHASER_PATH, "Tide Table"), (VERB_PATH, "Sitting Room")] {
+            let dir = shelf.with_file_name(unit.trim_start_matches('@'));
+            assert!(crate::factory::seed(unit, &dir) > 4, "{unit} has no set");
+            let set = crate::desktop::preset_sounds_in(&dir, unit, &|_| false);
+            let spec = crate::builtin_fx::spec_for(unit).expect("a unit");
+            // Where a hand has left it: the Verb two rows from its next key.
+            let from = if unit == VERB_PATH { 4 } else { 0 };
+            for rack in [Rack::Chain(0), Rack::Pedal(3)] {
+                let mut s = blank();
+                kind(&mut s, &[0], ChannelKind::Audio);
+                let track = row(&s, 0);
+                let mut app = app_with(s);
+                let mut e = Engine::offline(RATE, Timebase::new()).expect("an offline engine");
+                let mut p = Bridge::new();
+                p.sync(&app, &mut e);
+                let mut displaced = crate::shelf::DisplacedShelf::new();
+                let here = SeatBay::new(track, rack, 0);
+                if rack != Rack::Chain(0) {
+                    app.set_plugin(SeatBay::new(track, Rack::Chain(0), 0), Some(AMP_PATH));
+                }
+                app.set_plugin(here, Some(unit));
+                app.set_preset_sounds(unit.to_owned(), set.clone());
+                whole_frame(&mut app, &mut p, &mut e, &mut displaced, &shelf, track);
+                assert_eq!(app.preset_standing(here).as_deref(), Some(opens_on), "a fresh {unit} at {rack:?}");
+                let at = p.engine_bay(here).expect("a bay with a lane");
+                let plays = |e: &Engine| e.builtin_insert_at(at.0, at.1).expect("a built-in").1.to_vec();
+                let is_on = |app: &TangentApp, e: &Engine, on: &PresetLoaded| {
+                    for (knob, v) in spec.params.iter().zip(plays(e)) {
+                        let want = on.values.iter().find(|(s, _)| s == knob.symbol).expect("every knob is in the file").1;
+                        assert!((want as f32 - v).abs() < 1.0e-6, "{} at {rack:?}: {} plays at {v}, not {want}", on.name, knob.symbol);
+                    }
+                    assert_eq!(app.preset_standing(here).as_deref(), Some(on.name.as_str()), "{rack:?}");
+                };
+                key(&mut app, egui::Key::F24, egui::Modifiers::NONE);
+                key(&mut app, egui::Key::Escape, egui::Modifiers::NONE);
+                for (knob, (_, v)) in spec.params.iter().zip(&set.saved[from].values) {
+                    assert!(e.set_insert_param_at(at.0, at.1, knob.id, *v as f32), "a dial");
+                }
+                whole_frame(&mut app, &mut p, &mut e, &mut displaced, &shelf, track);
+                is_on(&app, &e, &set.saved[from]);
+                app.commit_undo_moment();
+                let was = plays(&e);
+                let mut row = from;
+                for by in [1i32, 1, 1, -1] {
+                    app.preset_step(here, by);
+                    key(&mut app, egui::Key::F24, egui::Modifiers::NONE);
+                    whole_frame(&mut app, &mut p, &mut e, &mut displaced, &shelf, track);
+                    row = row.checked_add_signed(by as isize).expect("a row");
+                    is_on(&app, &e, &set.saved[row]);
+                }
+                key(&mut app, egui::Key::Z, egui::Modifiers::COMMAND);
+                whole_frame(&mut app, &mut p, &mut e, &mut displaced, &shelf, track);
+                assert_eq!(app.plugin(here), Some(unit), "the undo took back the edit before the run");
+                assert_eq!(plays(&e), was, "{unit} at {rack:?}: one undo did not put every knob back");
+                key(&mut app, egui::Key::Z, egui::Modifiers::COMMAND | egui::Modifiers::SHIFT);
+                whole_frame(&mut app, &mut p, &mut e, &mut displaced, &shelf, track);
+                is_on(&app, &e, &set.saved[row]);
+                assert!(displaced.is_empty(), "{unit} was built again to be turned");
+            }
         }
         let _ = std::fs::remove_dir_all(shelf.parent().expect("the scratch"));
     }
@@ -6101,13 +6612,13 @@ mod tests {
         let whole = export_of(&app, &base, &dir.join("whole"));
         let whole = wav_samples(&whole["mix.wav"].0);
         let song = app.arr_span_s();
-        assert_eq!(whole.len() / 2, (((song + crate::desktop::EXPORT_TAIL_S) * f64::from(RATE)).ceil()) as usize);
+        assert_eq!(whole.len() / 2, (song * f64::from(RATE)).ceil() as usize);
         let at = first_sound(&whole);
         assert!(at.abs_diff(3 * RATE as usize / 2) <= 1, "the whole song's clip sounds at frame {at}");
         for (span, from) in [((1.0, 2.0), 1.0), ((1.25, 4.0), 1.25)] {
             let got = export_of(&app, &ExportSpec { span: Some(span), ..base.clone() }, &dir.join("span"));
             let got = wav_samples(&got["mix.wav"].0);
-            let want = (((span.1 - span.0 + crate::desktop::EXPORT_TAIL_S) * f64::from(RATE)).ceil()) as usize;
+            let want = ((span.1 - span.0) * f64::from(RATE)).ceil() as usize;
             assert_eq!(got.len() / 2, want, "{span:?} rendered {} frames", got.len() / 2);
             let lands = ((1.5 - from) * f64::from(RATE)) as usize;
             let at = first_sound(&got);
@@ -6734,4 +7245,13 @@ mod tests {
         let src = src.replace("self.picks.hold(", "");
         assert!(!src.contains("hold_note") && !src.contains(".hold("), "a builder holds a note");
     }
+
+    /// **Tangent Verb, whole**: the app, the host's roads and the engine
+    /// together (`engine_bridge/tests/verb_whole.rs`).
+    mod verb_whole;
+
+    /// An amp whose board was saved before the Verb was on it.
+    mod amp_board;
+    /// Each of the amp's presets, stepped to, saved and opened again.
+    mod amp_forty;
 }

@@ -12,6 +12,12 @@ edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
 
+[features]
+# A plugin made of plain Rust (`src/fake.rs`), for the tests of the crates that
+# seat plugins: a `cfg(test)` of this crate reaches nobody else. Asked for by
+# dev-dependencies alone, so no build that ships has it.
+fakes = []
+
 [dependencies]
 # MIT OR Apache-2.0. Ships a pre-generated `bindings.rs` (~670 KB) rather than
 # running bindgen, so there is NO build-time libclang, no SDK download and no C

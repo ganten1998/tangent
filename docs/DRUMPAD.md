@@ -182,3 +182,38 @@ goes through), `TangentApp::show_drumpad_window` and
 `settle_drumpad_surface` in `app.rs`, and the one drawing road both
 surfaces share, `draw_drumpad_on`. The design and its rulings are
 `docs/design/detached-windows.md`.
+
+## Stepping the kits (since 2026-12-22)
+
+The two arrows left of LOAD step the `.kit` files in `Presets/Tangent Drums/` by
+name and wrap at both ends; `tangent-ui/src/app_step.rs` has all of it. The
+drawer is read at the press. A kit that cannot be read is passed over and
+named. The panel stands on the kit whose samples are on its pads
+(`Steps::kits`, the last 200 loads, which an undo is found in too); after a
+reopen it is found by the text at the head of each kit file
+(`KitPreset::layout`), without reading the samples.
+
+A run of presses is one undo moment, from where it began to where it ended. It
+ends at two seconds of rest, at any other edit, and at another track.
+
+Loading a kit copies its samples into the project's `media/`. LOAD leaves them
+there for good. A run of steps takes away what it brought for the kits it has
+left, and a file has to pass four questions first:
+
+1. **This run made it.** `lay_sample` opens every sample as a NEW file
+   (`create_new`), so what it says it made, it made; a file that was there
+   already with the same bytes is used as it stands and is never on the list.
+2. **It is as the run left it**: the same length and the same time of writing.
+3. **It is in the `media/` of the project that is open now.**
+4. **Nothing names it** (`files_named`): no pad on any track, clip, frozen
+   lane, clipboard, bay, sampler on its way, click sample, no moment an undo or
+   a redo can go to, and not the `drumpad.json` on the disk. By the file's name
+   alone, in small letters, so a doubt keeps the file.
+
+So after a run the project holds the samples of the kit it ended on and of the
+kit it began from, which the undo needs. Steps more than two seconds apart are
+runs of their own, and each leaves its kit's samples behind for its own undo.
+
+A name that comes free this way can be another sample's a few steps later, and
+the host remembers decoded samples by their path. `take_media_rewritten` tells
+it which names were written again (`tangent/src/pad_files.rs`).

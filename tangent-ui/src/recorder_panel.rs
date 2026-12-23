@@ -365,6 +365,19 @@ pub fn contrast_ratio(a: Color32, b: Color32) -> f32 {
 /// **Shared with the mixer**, which faces the same question about its strip
 /// faces: what is printed on a surface has to answer to how light it is, and
 /// there must be one answer rather than two that can drift apart.
+/// **What every floating panel is made of**: the desk's own face for the mode
+/// the app is in, darker in dark mode. The menus, the dialogs, the plugin
+/// windows, the help card. One derivation, for the app and for a test that says
+/// how one of them looks: it is not the band's colour ([`palette`]'s `bg`),
+/// which is another of a theme's and the same in both modes.
+pub fn panel_face(settings: &Settings) -> Color32 {
+    let light = settings.fx_strip_color.to_color32();
+    if !settings.dark_mode {
+        return light;
+    }
+    settings.dark_role("fx_strip").map_or_else(|| crate::mixer_panel::shade_face(light, 0.88), |c| c.to_color32())
+}
+
 /// Everything a floating PANEL is made of, derived from one colour.
 ///
 /// **The same frozen pair kept turning up**: black-on-cream in light mode and
@@ -391,6 +404,10 @@ pub struct Surface {
     pub well: Color32,
     pub edge: Color32,
 }
+
+/// How far a lit button stands from one at rest, as a ratio, where the panel
+/// leaves the room for it.
+const STEP_BEYOND: f32 = 1.2;
 
 /// Build a [`Surface`] from a face colour.
 pub fn surface_of(face: Color32) -> Surface {
@@ -425,6 +442,19 @@ pub fn surface_of(face: Color32) -> Surface {
         }
         out
     };
+    let hover = hold(step(bg, up, 0.26));
+    // **Lit is a step beyond raised, on every panel.** On one in the middle
+    // of the scale the two were walked back to the same place, and nothing said
+    // that a button was under the pointer, had the focus, or was open. There
+    // the raised one gives way, until the two steps are a like size: the ink
+    // allows no more in all.
+    let held = hold(step(bg, up, 0.14));
+    let give = (0u8..50).find(|&k| {
+        let raised = step(held, bg, f32::from(k) * 0.02);
+        let beyond = contrast_ratio(hover, raised);
+        beyond >= STEP_BEYOND || contrast_ratio(raised, bg) <= beyond
+    });
+    let raised = step(held, bg, f32::from(give.unwrap_or(0)) * 0.02);
     Surface {
         bg,
         ink,
@@ -438,8 +468,8 @@ pub fn surface_of(face: Color32) -> Surface {
         // the app answers to. `arrangement_panel::quiet` had this right
         // already; it is here now so every surface gets it.
         faint: hold_ink(step(ink, bg, 0.34), ink, bg),
-        raised: hold(step(bg, up, 0.14)),
-        hover: hold(step(bg, up, 0.26)),
+        raised,
+        hover,
         well: step(bg, down, 0.30),
         edge: step(ink, bg, 0.45),
     }
@@ -3243,6 +3273,27 @@ pub fn a11y_nodes(rect: Rect, view: &RecorderView<'_>) -> Vec<crate::a11y::Node>
         out.push(node);
     }
     out
+}
+
+/// **Every control of the band that is there now**, where it is and what a
+/// press on it means, in the order a press is judged in. A control that is
+/// turned carries a value too, and that value means nothing here: this is
+/// which control it is, not where it stands.
+pub fn control_targets(rect: Rect, view: &RecorderView<'_>) -> Vec<(Rect, Hit)> {
+    Layout::new(rect, view)
+        .targets()
+        .into_iter()
+        .filter(|(r, _)| r.is_positive())
+        .map(|(r, k)| (r, k.control()))
+        .collect()
+}
+
+/// **Where the word over the pitch dial is**, which is wider than the cell a
+/// press takes: for whoever draws round the two (`app_assign.rs`).
+pub fn vari_word_shown(rect: Rect, view: &RecorderView<'_>) -> Option<Rect> {
+    let l = Layout::new(rect, view);
+    let strip = (knob_face(l.vari).map_or(0.0, |k| k.label_h) * 2.0).max(KNOB_LABEL.1);
+    vari_word_ink(l.vari, l.vari_label, strip)
 }
 
 /// The targets that are SURFACES rather than controls.
@@ -8957,6 +9008,9 @@ mod tests {
     /// arrangement's chips. Each was found by a screenshot rather than a
     /// test, one at a time, over three rounds of the same report. This is the
     /// test that stops an eighth.
+    ///
+    /// Undone (`surface_of` holding the raised and the lit colour to the ink
+    /// alone), a lit button is 1.00:1 from one at rest on Stillwater.
     #[test]
     fn every_theme_makes_a_readable_panel_out_of_its_own_face() {
         let mut bad: Vec<String> = Vec::new();
@@ -8965,14 +9019,8 @@ mod tests {
             for dark in [false, true] {
                 let mut set = Settings::default();
                 theme.apply(&mut set);
-                let face = set.dark_role("fx_strip").filter(|_| dark).map_or_else(
-                    || {
-                        let c = set.fx_strip_color.to_color32();
-                        if dark { crate::mixer_panel::shade_face(c, 0.88) } else { c }
-                    },
-                    |c| c.to_color32(),
-                );
-                let p = surface_of(face);
+                set.dark_mode = dark;
+                let p = surface_of(panel_face(&set));
                 grounds.insert((p.bg.r(), p.bg.g(), p.bg.b(), dark));
                 let mode = if dark { "dark" } else { "light" };
                 let mut check = |what: &str, fg: Color32, bg: Color32, floor: f32| {
@@ -8988,7 +9036,12 @@ mod tests {
                 check("ink in a field", p.ink, p.well, 4.5);
                 // And the parts have to be tellable from the panel.
                 check("button edge", p.edge, p.bg, 1.6);
-                check("button", p.raised, p.bg, 1.05);
+                check("button", p.raised, p.bg, 1.12);
+                // A lit one from one at rest, from the panel under a list's
+                // lit row, and from a pressed one.
+                check("lit button", p.hover, p.raised, 1.14);
+                check("lit row", p.hover, p.bg, 1.3);
+                check("pressed button", p.well, p.hover, 1.3);
                 check("field", p.well, p.bg, 1.05);
                 check("faint", p.faint, p.bg, 3.0);
             }
@@ -14099,7 +14152,7 @@ impl SetupLayout {
 // first row, that it steps through named divisions rather than sliding.
 
 /// Which effect a panel belongs to.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Fx {
     Reverb,
     Delay,
@@ -14872,6 +14925,40 @@ pub fn met_popup_rect(screen: Rect, anchor: Rect) -> Rect {
 /// keep answering from the geometry rather than from what is under the hand.
 pub fn met_tempo_track(screen: Rect, anchor: Rect) -> Rect {
     MetLayout::track(MetLayout::new(screen, anchor).rows[0])
+}
+
+/// The cross of the metronome's panel.
+pub fn met_close(screen: Rect, anchor: Rect) -> Rect {
+    MetLayout::new(screen, anchor).close
+}
+
+/// **Every control of the metronome's panel**, where it is and what a press
+/// in the middle of it means. The row of the tempo is its track: beside the
+/// track a press on that row is an end of it.
+pub fn met_targets(screen: Rect, anchor: Rect) -> Vec<(Rect, MetHit)> {
+    let l = MetLayout::new(screen, anchor);
+    let mut out = vec![
+        (l.close, MetHit::Close),
+        (MetLayout::track(l.rows[0]), MetHit::Tempo(0.5)),
+    ];
+    let mut row = |cells: Vec<Rect>, hits: &[Option<MetHit>]| {
+        out.extend(cells.into_iter().zip(hits).filter_map(|(r, hit)| hit.map(|h| (r, h))));
+    };
+    row(
+        MetLayout::cells(l.rows[1], 3),
+        &[Some(MetHit::Beats(-1)), Some(MetHit::Type(NumField::MetBeats)), Some(MetHit::Beats(1))],
+    );
+    row(
+        MetLayout::cells(l.rows[2], 3),
+        &[Some(MetHit::Unit(-1)), Some(MetHit::Type(NumField::MetUnit)), Some(MetHit::Unit(1))],
+    );
+    row(MetLayout::cells(l.rows[3], MET_DIVS.len()), &MET_DIVS.map(|(d, _)| Some(MetHit::Div(d))));
+    row(MetLayout::cells(l.rows[4], 2), &[Some(MetHit::SoundReset), Some(MetHit::SoundPick)]);
+    // The count between its two buttons is only read.
+    row(MetLayout::cells(l.rows[5], 3), &[Some(MetHit::CountIn(-1)), None, Some(MetHit::CountIn(1))]);
+    out.push((l.rows[6], MetHit::CountInInTake));
+    out.retain(|(r, _)| r.is_positive());
+    out
 }
 
 /// What is under `pos`. `None` is the panel's own chrome, which the caller

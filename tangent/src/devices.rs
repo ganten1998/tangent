@@ -1175,6 +1175,83 @@ pub fn wanted_device_width(shared: &Shared) -> u16 {
     device_width(&key).min(usize::from(u16::MAX)) as u16
 }
 
+/// **How many inputs the input menu offers**: the chosen device's own count,
+/// and where nothing here goes by its name, the count of the stream that is
+/// open.
+///
+/// A chosen device can be one this machine cannot see: unplugged, or named by
+/// an audio system that is not the one running. Its width read 0, and at 0
+/// the menu lists the interfaces themselves in place of IN 1 and IN 2, while
+/// another one was open and playing. With nothing open either it stays 0, and
+/// the interfaces are what there is to choose.
+pub fn menu_width(chosen: u16, open: Option<usize>) -> u16 {
+    match chosen {
+        0 => open.map_or(0, |n| u16::try_from(n).unwrap_or(u16::MAX)),
+        n => n,
+    }
+}
+
+/// **The input chosen under another audio system is let go of**: `wanted` as
+/// if nobody had chosen, so the next open takes the input side of the box
+/// the new system plays through (`audio_selection`). What Setup exposes of
+/// each device stays, for the day its system is back.
+///
+/// An explicit "None - record MIDI only" names no device, so it stands.
+pub fn forget_input(shared: &Shared) {
+    let mut sel = lock(shared);
+    if sel.wanted.take().is_some() {
+        sel.explicit = false;
+        sel.settled = false;
+    }
+}
+
+/// **The input last open under each audio system**, by the system's own name,
+/// for as long as the session runs.
+///
+/// A change of system lets go of the old one's input ([`forget_input`]), and
+/// the way back found nothing chosen: an interface picked by hand under
+/// WASAPI came back as the microphone of whatever Windows plays through, a
+/// laptop's own, with a live track listening to it. The name that means
+/// nothing to the other system is the right one again on the return.
+#[derive(Debug, Default)]
+pub struct InputsBySystem(std::collections::HashMap<String, String>);
+
+impl InputsBySystem {
+    /// Keep the input that is open under `system`, if it is the one wanted.
+    /// What stands in for one that is not there is nobody's choice, and nor
+    /// is a name from before that the driver now playing has nothing to do
+    /// with.
+    pub fn keep(&mut self, system: &str, shared: &Shared) {
+        let sel = lock(shared);
+        let (Some(uid), Some(open)) = (sel.wanted.as_deref(), sel.open_name.as_deref()) else {
+            return;
+        };
+        let key = split_channel(uid).0;
+        let named = match key.strip_prefix(PIPEWIRE_UID) {
+            Some(node) => node == open,
+            None => tangent_record::audio::DeviceKey::from_setting(key).name == open,
+        };
+        if named {
+            self.0.insert(system.to_owned(), uid.to_owned());
+        }
+    }
+
+    /// Want the input that was open under `system` when it last ran, after
+    /// [`forget_input`]. Nothing is wanted in place of "None - record MIDI
+    /// only", and nothing where there is none to go back to: the open then
+    /// picks as if nobody had chosen.
+    pub fn ask_again(&self, system: &str, shared: &Shared) {
+        let mut sel = lock(shared);
+        if sel.wanted.is_none() && !sel.explicit {
+            if let Some(uid) = self.0.get(system) {
+                sel.wanted = Some(uid.clone());
+                sel.explicit = true;
+                sel.settled = false;
+            }
+        }
+    }
+}
+
 /// **A multichannel interface arrives fully exposed.** The first time a
 /// device with more than two inputs is selected, every mono input and the
 /// natural stereo pairs are ticked for it, so the picker offers the whole
@@ -1211,6 +1288,94 @@ pub fn auto_expose(shared: &Shared, seeded: &[String]) -> Option<(String, Vec<St
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// **The input menu counts the stream that is open where the chosen
+    /// device cannot be counted.** Fails with the chosen device's width
+    /// handed over alone, as it was: 0, and the menu lists device names.
+    #[test]
+    fn the_input_menu_counts_the_open_stream_when_the_chosen_input_is_not_there() {
+        // A name left by the last system, and a two-input driver open.
+        assert_eq!(menu_width(0, Some(2)), 2);
+        // The chosen device's own count is the better answer: a stand-in
+        // may be open in its place for the moment.
+        assert_eq!(menu_width(18, Some(2)), 18);
+        // Nothing known and nothing open is the interfaces' own list.
+        assert_eq!(menu_width(0, None), 0);
+        assert_eq!(menu_width(0, Some(100_000)), u16::MAX);
+    }
+
+    /// **A system switch lets go of the old system's input**, and of nothing
+    /// else: what Setup exposes stays, and a chosen "no input" is no name of
+    /// any system's. Fails with `forget_input` emptied: the endpoint's name
+    /// is still what the next open is asked for.
+    #[test]
+    fn a_system_switch_does_not_leave_the_old_systems_input_wanted() {
+        let shared: Shared = Shared::default();
+        let old = "Microphone (Komplete Audio 6 MK2)";
+        let shown = vec![channel_uid(old, ChannelPick::Mono(1))];
+        restore(&shared, Some(old), false, &shown, &[]);
+        settle(&shared, Some(old.to_owned()), Some(old.to_owned()), None);
+        forget_input(&shared);
+        let sel = selection(&shared);
+        assert_eq!(sel.wanted, None, "the old system's name is still what will be opened");
+        assert!(!sel.explicit, "letting go of a name reads as having chosen no input, and nothing opens");
+        assert!(sel.is_stale(), "nothing asks for the new system's input");
+        assert_eq!(lock(&shared).exposed, shown, "the old interface's setup went with its name");
+
+        restore(&shared, None, true, &[], &[]);
+        forget_input(&shared);
+        assert!(selection(&shared).explicit, "\"None - record MIDI only\" did not survive a system switch");
+    }
+
+    /// **There and back is where it was.** An interface chosen by hand under
+    /// one system is wanted again on the return to it, by the name that
+    /// system has for it. Fails with `ask_again` emptied: nothing is wanted,
+    /// and the open takes the input side of whatever the machine plays
+    /// through.
+    #[test]
+    fn a_system_gone_back_to_wants_the_input_it_had() {
+        let shared: Shared = Shared::default();
+        let mut kept = InputsBySystem::default();
+        let wanted = |shared: &Shared| selection(shared).wanted;
+        let open = |shared: &Shared, uid: &str, name: &str| {
+            lock(shared).wanted = Some(uid.to_owned());
+            settle(shared, Some(uid.to_owned()), Some(name.to_owned()), None);
+        };
+        // An endpoint, one input of it picked, its name escaped as saved.
+        let endpoint = "Microphone #2 (Interface 6)";
+        let uid = channel_uid(&endpoint.replace('#', "##"), ChannelPick::Mono(1));
+        open(&shared, &uid, endpoint);
+        kept.keep("WASAPI", &shared);
+
+        forget_input(&shared);
+        kept.ask_again("ASIO", &shared);
+        assert_eq!(wanted(&shared), None, "a system asked for the first time is asked for another one's input");
+        open(&shared, "Interface 6 ASIO Driver", "Interface 6 ASIO Driver");
+        kept.keep("ASIO", &shared);
+
+        forget_input(&shared);
+        kept.ask_again("WASAPI", &shared);
+        assert_eq!(wanted(&shared).as_deref(), Some(uid.as_str()), "the interface chosen by hand is lost on the way back");
+        assert!(selection(&shared).is_stale(), "nothing opens it");
+
+        // Another box standing in for it is not what was chosen, and nor is
+        // a name another system left behind while a driver plays.
+        settle(&shared, Some(uid.clone()), Some("Microphone (Laptop Audio)".to_owned()), None);
+        kept.keep("WASAPI", &shared);
+        open(&shared, &uid, "Interface 6 ASIO Driver");
+        kept.keep("ASIO", &shared);
+        forget_input(&shared);
+        kept.ask_again("ASIO", &shared);
+        assert_eq!(wanted(&shared).as_deref(), Some("Interface 6 ASIO Driver"));
+        forget_input(&shared);
+        kept.ask_again("WASAPI", &shared);
+        assert_eq!(wanted(&shared).as_deref(), Some(uid.as_str()));
+
+        // And "no input" is a choice on every system.
+        restore(&shared, None, true, &[], &[]);
+        kept.ask_again("WASAPI", &shared);
+        assert_eq!(wanted(&shared), None, "a system switch opened an input for somebody who said none");
+    }
 
     /// **The band names the interface, not its PipeWire node.** The owner's
     /// AUDIO SETUP row showed nothing (the node name was too long to draw) and

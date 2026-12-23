@@ -43,8 +43,9 @@ const ROUND_S: f64 = 0.3;
 /// of one is played another way than the whole. Moves can hang together over
 /// the length of a take, and further than this nobody hears the difference.
 const REACH_S: f64 = 3.0;
-/// What the time stage hears of the take on either side of a move, seconds.
-const BESIDE_S: f64 = 0.1;
+/// What the time stage hears of the take on either side of a move, seconds:
+/// it asks how loud the 200 ms beside one are, and a hop.
+const BESIDE_S: f64 = 0.22;
 /// A press waits this long for the note as the song plays it before the take
 /// as it was recorded stands in for it.
 const PATIENCE: Duration = Duration::from_millis(60);
@@ -672,10 +673,10 @@ impl Piece {
         let beside = (BESIDE_S * f64::from(rate)) as usize;
         // Four hops are a whole number of frames at every rate there is.
         let step = analysis.hop_frames().max(1.0e-9);
-        let first = if lo < a { a.min(lo.saturating_sub(beside)) } else { a };
+        let first = if map.is_some() { a.min(lo.saturating_sub(beside)) } else { a };
         let hop = (first as f64 / step / 4.0).floor() as usize * 4;
         let from = ((hop as f64 * step).round() as usize).min(start);
-        let to = if hi > b { (hi + beside).min(frames) } else { b };
+        let to = if map.is_some() { (hi + beside).min(frames) } else { b };
         let samples = o.source.samples[from * STEREO..to * STEREO].to_vec();
         let audio = Arc::new(Clip { samples, rate, source: o.source.source.clone() });
         let Some(map) = map else {
@@ -698,7 +699,7 @@ impl Piece {
         }
         // The stretch gets as much as it always had: it costs by the second.
         let at = |f: usize| (lands(&map, f) - zero).max(0) as usize;
-        let keep = if lo < a { at(a) } else { 0 }..if hi > b { at(b) } else { usize::MAX };
+        let keep = if first < a { at(a) } else { 0 }..if to > b { at(b) } else { usize::MAX };
         let stands = moves.is_empty() && way.stretch() == 1.0;
         let zero = (zero + keep.start as i64) as f64;
         Self { from, hop, audio, zero, stretch: way.stretch(), way, moves, warp: Vec::new(), keep, stands }
@@ -781,8 +782,14 @@ impl Piece {
     fn analysis(&self, whole: &Analysis, to: u64) -> Analysis {
         let (from, frames) = (self.from as u64, self.audio.frames() as u64);
         let hops = self.hop.min(whole.hops())..(self.hop + analysis::hop_count(frames, whole.rate, whole.hop_s)).min(whole.hops());
-        let own = |d: &&Detected| d.start >= from && d.end <= to;
-        let notes = whole.notes.iter().filter(own).map(|d| Detected { start: d.start - from, vowel: d.vowel - from, end: d.end - from, ..*d });
+        // One that begins in the piece and goes on behind it is one of them,
+        // as far as it goes: the time stage plays nothing of a note before the
+        // place it begins, and has to be told where that is.
+        let own = |d: &&Detected| d.start >= from && d.start < to;
+        let notes = whole.notes.iter().filter(own).map(|d| {
+            let end = d.end.min(to);
+            Detected { start: d.start - from, vowel: d.vowel.min(end) - from, end: end - from, ..*d }
+        });
         Analysis {
             frames,
             f0_cents: Arc::from(&whole.f0_cents[hops.clone()]),

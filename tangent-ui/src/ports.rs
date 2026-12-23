@@ -70,8 +70,14 @@ use std::sync::mpsc;
 /// timeline - so the picture grows the way REAPER's does.
 #[derive(Debug, Clone, Default)]
 pub struct ExportProgress {
-    /// 0..=1.
+    /// 0..=1, and 1 from the END on: how long what rings on after it is
+    /// nobody knows until it is over.
     pub fraction: f32,
+    /// **Seconds of tail so far**, once the render is past its END: the
+    /// reverbs and echoes ringing out to digital silence. The line says these
+    /// in place of a percentage that would stand at a hundred while the wave
+    /// is still being drawn.
+    pub tail_s: Option<f64>,
     /// What is happening, in words: rendering, encoding, writing.
     pub label: String,
     pub peaks: Vec<(f32, f32)>,
@@ -809,6 +815,29 @@ pub struct FxParam {
     pub step_count: i32,
 }
 
+/// **Where one parameter of a hosted plugin stands**, from the host, for the
+/// parameters somebody watches (`app_hosted.rs`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct HostedReading {
+    /// 0 to 1: the setting, not what a curve is making of it.
+    pub value: f32,
+    pub hold: HostedHold,
+}
+
+/// What keeps a hosted plugin's parameter from being turned from outside its
+/// own window.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HostedHold {
+    /// Nothing does.
+    Free,
+    /// A drawn curve plays it.
+    Curve,
+    /// So many different parameters of this one plugin have been moved since
+    /// it was loaded that it has no place left for another. Loading it again
+    /// makes room.
+    Full,
+}
+
 /// What one insert bay offers an automation lane.
 ///
 /// Kept per BAY rather than as one flat list, because the menu is read that
@@ -870,6 +899,9 @@ pub struct PatchEdit {
     /// Where a Save would write, for the editor to say so. Empty until the
     /// host knows.
     pub bank_path: String,
+    /// It has been changed, it came from no staged slot, and the staged bank
+    /// is full: going to another patch would have nowhere to put it.
+    pub stuck: bool,
 }
 
 /// What the host found in a DX7 cartridge, for the picker to show.
@@ -901,6 +933,12 @@ pub struct CartridgeInfo {
     /// of the firewall. It was called `factory` until the shelf existed; the
     /// old name became a lie the moment a user's own file could be the answer.
     pub on_default: bool,
+    /// **The places that hold nobody's patch**, in cartridge order: the sound
+    /// an instrument starts from, under whatever name, or no sound at all.
+    /// The arrows pass over them. By the voice and not by its name, which
+    /// only the host can say: a patch somebody made and never named is still
+    /// a patch. Appended at the END, append-only.
+    pub blank: Vec<usize>,
 }
 
 /// Why a file is being asked for.
@@ -1195,6 +1233,14 @@ pub struct PresetRow {
     /// hover. Every factory preset has one; the user's own have none unless
     /// they write it into the file.
     pub about: String,
+    /// **The category it stands under**, from its file or, for a preset the
+    /// build ships, from the build. Empty for one that has none, which is
+    /// the group [`crate::preset::YOURS`]. The rows arrive in the order the
+    /// menu shows and a step walks: the one a fresh unit opens on, then the
+    /// unit's own categories in the unit's order, then any a file brought
+    /// with it, by name, then the ones with none. So the rows of a category
+    /// always stand together. Appended at the END, append-only.
+    pub category: String,
 }
 
 /// A preset the host has read back, for the app to apply to `unit`.
@@ -1206,7 +1252,7 @@ pub struct PresetRow {
 /// every knob of the unit, those its file does not name at their defaults
 /// (`builtin_fx::preset_values`), so a preset from an older build lands
 /// those at their defaults rather than leaving them where the bay had them;
-/// a Keys sound's are filled by its window (`preset::keys_knobs`).
+/// a Keys sound's are filled where it lands (`preset::keys_knobs`).
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct PresetLoaded {
     /// The unit the FILE says it belongs to — "@tangent-eq", "keys:2". The
@@ -1233,6 +1279,25 @@ pub struct PresetLoaded {
     /// every one of its knobs, and a place whose pedal this machine does not
     /// have is empty, which the host has said.
     pub board: Option<Vec<SeatLoaded>>,
+    /// The bay that asked for it (`RecorderRequest::LoadPreset`), the only one
+    /// it lands on; `None` for one of a list, which nobody has asked for.
+    /// Appended at the END, this struct's law.
+    pub bay: Option<crate::desk_id::SeatBay>,
+    /// The file it was read from, which is its row on the menu; empty for the
+    /// one a fresh unit opens on, which is the build's own. Appended at the
+    /// END, this struct's law.
+    pub path: String,
+    /// The line to say as it lands about the pedals it asks for that are not
+    /// on this machine, or nothing. Only one of a list carries it: of a
+    /// preset the host was asked to read, the host has said it. Appended at
+    /// the END, this struct's law.
+    pub missing: String,
+    /// **What the unit keeps that is no knob, sample or impulse**: a
+    /// denoiser's learned levels, by their own symbols, as they are to be
+    /// heard. Empty for every other unit, and for a preset saved before
+    /// anything was learned, which leaves the bay's own alone. Appended at the
+    /// END, this struct's law.
+    pub extra: Vec<(String, String)>,
 }
 
 /// **Where every one of a unit's presets stands**, pushed with its rows, for
@@ -1261,7 +1326,7 @@ pub struct SeatLoaded {
 }
 
 /// **Where one built-in's settings stand, or are to stand**, by the bay it is
-/// in: what an amp preset lands, and what its undo puts back. The app names
+/// in: what a preset lands, and what its undo puts back. The app names
 /// them and the host lands them on what is playing, or hands them to the
 /// plugin on its way in (`TangentApp::take_bay_settings`).
 #[derive(Debug, Clone, PartialEq)]
@@ -1373,10 +1438,12 @@ pub struct BuiltinFaceParam {
 /// an empty `path` clears the entry: the bay unloaded or holds a plugin.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct BuiltinFace {
-    /// The EQ's magnitude response over the face kit's own log grid
-    /// (`face::CURVE_POINTS` from `CURVE_LO_HZ` to `CURVE_HI_HZ`), in dB —
-    /// computed with the audio path's math on the host side. Empty for
-    /// units without a curve.
+    /// The unit's own picture, computed with the audio path's math on the
+    /// host side. The EQ's is its magnitude response over the face kit's own
+    /// log grid (`face::CURVE_POINTS` from `CURVE_LO_HZ` to `CURVE_HI_HZ`), in
+    /// dB. The Verb's is its tail, in the shape `faces_verb::Picture` reads.
+    /// The phaser, which draws its own from its dials, is sent one number
+    /// here: the rate the engine runs at. Empty for units without one.
     pub curve_db: Vec<f32>,
     /// The bay's extra state lines (the denoise's learned profile, the
     /// IR's file path) - pushed so a face can SHOW what is loaded without

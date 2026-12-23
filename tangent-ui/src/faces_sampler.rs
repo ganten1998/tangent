@@ -55,6 +55,7 @@
 //! folded with [`face::keep`] — and `every_drawn_control_answers_a_press`
 //! drives a real gesture at each one through egui's own input to prove it.
 
+use crate::control_report::{report, Drawn};
 use crate::face::{self, FaceStyle, LcdTier};
 use crate::faces::{FaceAction, FaceLive};
 use crate::fonts;
@@ -381,6 +382,18 @@ fn v_of(live: &FaceLive, id: u32) -> f32 {
     value(live, id).map_or(0.0, |(v, _, _)| v)
 }
 
+/// **One of the controls this panel draws by hand**, told to whoever asks
+/// where the controls are and said to a screen reader: the word a person
+/// would use and what it reads. Nothing for a parameter the host did not
+/// push, which has no number behind it.
+fn stands(ui: &egui::Ui, live: &FaceLive, id: u32, resp: &egui::Response, said: impl Fn(&str) -> String) {
+    let Some((v, _, reading)) = value(live, id) else {
+        return;
+    };
+    report(ui, Drawn::Param(id), resp.rect);
+    resp.widget_info(|| egui::WidgetInfo::slider(true, f64::from(v), said(reading)));
+}
+
 /// **The Hz a detune of `cents` moves concert A**, as words.
 ///
 /// The owner asked for the resulting Hz beside the cents, and this is the
@@ -630,6 +643,8 @@ fn draw_stage(
             Pos2::new(x + GRIP_HIT * 0.5, wave.bottom()),
         );
         let resp = ui.interact(hit, ui.id().with(("samp-grip", id)), Sense::click_and_drag());
+        let which = if id == P_START { "start" } else { "end" };
+        stands(ui, live, id, &resp, |_| format!("crop {which} on the wave, {}", crop_text(f)));
         let lit = resp.hovered() || resp.dragged();
         painter.line_segment(
             [Pos2::new(x, wave.top() + 1.0), Pos2::new(x, wave.bottom() - 1.0)],
@@ -679,6 +694,12 @@ fn draw_stage(
         let at = env.at(node);
         let hit = Rect::from_center_size(at, Vec2::splat(NODE_HIT));
         let resp = ui.interact(hit, ui.id().with(("samp-node", id)), Sense::click_and_drag());
+        stands(ui, live, id, &resp, |reading| match node {
+            Node::Attack => format!("attack, {reading}"),
+            Node::Decay => format!("decay, {reading}"),
+            Node::Sustain => format!("sustain, {reading}"),
+            Node::Release => format!("release, {reading}"),
+        });
         let lit = resp.hovered() || resp.dragged();
         painter.circle_filled(at, if lit { NODE_R + 1.5 } else { NODE_R }, line);
         painter.circle_stroke(
@@ -767,6 +788,8 @@ fn crop_field(
     }
     let (v, default, _) = value(live, id)?;
     let resp = ui.interact(cell, ui.id().with(("samp-crop", id)), Sense::click_and_drag());
+    let which = if id == P_START { "start" } else { "end" };
+    stands(ui, live, id, &resp, |_| format!("crop {which}, {}", crop_text(v)));
     let lit = resp.hovered() || resp.dragged();
     painter.rect_filled(cell, 3.0, if lit { st.s.hover } else { st.s.well });
     painter.rect_stroke(cell, 3.0, Stroke::new(1.0_f32, st.s.edge), StrokeKind::Inside);
@@ -854,7 +877,7 @@ fn one_row(ui: &mut egui::Ui, st: &FaceStyle, live: &FaceLive, id: u32) -> Optio
         let n = p.choices.len().max(2) as i32;
         let at = ((p.value.clamp(0.0, 1.0) * (n - 1) as f32).round() as i32).clamp(0, n - 1);
         let shown = p.choices.get(at as usize).map_or(p.reading.as_str(), |s| s.as_str());
-        return face::stepped_row(ui, st, &p.name, shown).map(|ask| match ask {
+        return face::stepped_row(ui, st, Some(id), &p.name, shown).map(|ask| match ask {
             face::StepAsk::Home => FaceAction::Set { id, value: p.default },
             face::StepAsk::By(d) => FaceAction::Set {
                 id,
@@ -867,7 +890,7 @@ fn one_row(ui: &mut egui::Ui, st: &FaceStyle, live: &FaceLive, id: u32) -> Optio
     } else {
         p.reading.clone()
     };
-    face::slider_row(ui, st, &p.name, &reading, p.value, p.default)
+    face::slider_row(ui, st, Some(id), &p.name, &reading, p.value, p.default)
         .map(|ask| crate::faces::ask_to_action(id, ask))
 }
 

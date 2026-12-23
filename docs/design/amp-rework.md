@@ -197,9 +197,9 @@ wheel manner to keep, because no dial in the kit answers the wheel.
 
 ## Presets, and the board in them (lane amp-presets)
 
-The amp ships eighteen presets and its presets carry the seven pedals: what
+The amp ships forty presets and its presets carry the seven pedals: what
 stands in each place, its switch and its knobs. The format, what a load does
-to the board and to undo, and the eighteen with their measurements are in
+to the board and to undo, and the presets with their measurements are in
 [presets-1979.md](presets-1979.md).
 
 Three things a load asked of the pedals hold for a hand on them too. A
@@ -212,7 +212,8 @@ is where it was left when it comes back on.
 ## What a fresh amp opens on
 
 **Front Door**, the first of them: clean, a little warm, a breath of the
-spring, the seven pedals there and off. It is the panel's defaults
+spring, the seven pedals there and off, comp, wah, drive, chorus, tremolo,
+echo and the Verb. It is the panel's defaults
 (`builtin_fx::AMP_FACE_PARAMS`) and not something loaded, so an amp is on it
 from the picker, a drag or a new track, on a pad, a folder, a bus or the
 master, and there is nothing for undo to know about. How a unit is given one

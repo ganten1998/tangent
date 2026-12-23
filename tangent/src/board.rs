@@ -11,9 +11,11 @@ use tangent_ui::desk_id::SeatBay;
 use tangent_ui::ports::{BaySettings, SeatLoaded};
 use tangent_ui::recorder::AMP_PEDALS;
 
-use crate::builtin_fx::{is_extra_symbol, preset_values, spec_for, state_text, DENOISE_PATH, IR_PATH};
+use crate::builtin_fx::{
+    extra_from_state, is_extra_symbol, preset_values, spec_for, state_text, values_from_state, UnitSpec, DENOISE_PATH, IR_PATH,
+};
 use crate::desktop::{is_instrument_sentinel, preset_impulse};
-use crate::engine_bridge::Bridge;
+use crate::engine_bridge::{Bridge, EngineBay};
 use crate::instrument::Engine;
 use crate::shelf::{shelve_displaced, DisplacedShelf};
 
@@ -52,12 +54,7 @@ pub(crate) fn preset_board(
             .filter_map(|(symbol, v)| Some((symbol.clone(), v.parse::<f64>().ok().filter(|v| v.is_finite())?)))
             .collect();
         let extra = match seat.path.as_str() {
-            DENOISE_PATH => seat
-                .lines
-                .iter()
-                .filter(|(symbol, v)| is_extra_symbol(DENOISE_PATH, symbol) && v.parse::<f32>().is_ok_and(f32::is_finite))
-                .cloned()
-                .collect(),
+            DENOISE_PATH => learned_levels(DENOISE_PATH, &seat.lines),
             IR_PATH => Some(preset_impulse(IR_PATH, &seat.lines))
                 .filter(|path| !path.is_empty())
                 .map(|path| ("ir_path".to_owned(), path))
@@ -69,6 +66,16 @@ pub(crate) fn preset_board(
         seats.push(SeatLoaded { path: seat.path, on: seat.on, values, extra });
     }
     Some((seats, missing))
+}
+
+/// **The levels a denoiser's preset was saved with**, out of a preset's own
+/// lines or out of a place on an amp's board: what it had learned, line by
+/// line, those that read as a number. Nothing for any other unit.
+pub(crate) fn learned_levels(unit: &str, lines: &[(String, String)]) -> Vec<(String, String)> {
+    let level = |(symbol, v): &&(String, String)| {
+        is_extra_symbol(DENOISE_PATH, symbol) && v.parse::<f32>().is_ok_and(f32::is_finite)
+    };
+    if unit == DENOISE_PATH { lines.iter().filter(level).cloned().collect() } else { Vec::new() }
 }
 
 /// What a pedal is called when it is not here to be asked: a bundle by its
@@ -91,7 +98,7 @@ pub(crate) fn missing_line(preset: &str, missing: &[String]) -> Option<String> {
 }
 
 /// **Settings landed on their bays**, before the reconcile loads anything:
-/// an amp preset's, its undo's, its redo's.
+/// a preset's, its undo's, its redo's.
 ///
 /// A bay whose plugin is playing already is turned knob by knob, so what is
 /// ringing rings on through the units' own ramps. A plugin on its way in is
@@ -102,24 +109,35 @@ pub(crate) fn missing_line(preset: &str, missing: &[String]) -> Option<String> {
 /// back to and the shelf holds only the last.
 ///
 /// Answers the bays that hold the right plugin and have to be built again
-/// for it: what is not a knob (an impulse) is read when a unit is built.
+/// for it: what is not a knob (an impulse) is read when a unit is built. Only
+/// what the unit keeps counts (`is_extra_symbol`). A face carries more than
+/// that, such as the levels at a hardware insert's jacks, and a unit rebuilt
+/// because a level had moved would click at every preset and every undo.
+///
+/// `due` says a bay is waiting to be built again already, for a file bound
+/// since the last frame. What plays there is on its way out and what replaces
+/// it is read from the state written as the file was bound, so a knob turned
+/// on it now would be lost with it: these go in through the shelf as well.
 pub(crate) fn land_settings(
     app: &mut TangentApp,
     bridge: &Bridge,
     mut engine: Option<&mut Engine>,
     displaced: &mut DisplacedShelf,
+    due: impl Fn(EngineBay) -> bool,
     settings: Vec<BaySettings>,
 ) -> Vec<SeatBay> {
     let mut rebuild = Vec::new();
     for s in settings {
         let Some(spec) = spec_for(&s.path) else { continue };
+        let keeps: Vec<(String, String)> = s.extra.iter().filter(|(k, _)| is_extra_symbol(&s.path, k)).cloned().collect();
         let named = |symbol: &str| s.values.iter().find(|(k, v)| k == symbol && v.is_finite()).map(|(_, v)| *v);
         let playing = engine.as_deref_mut().zip(bridge.engine_bay(s.bay)).filter(|(e, at)| {
-            app.plugin(s.bay) == Some(s.path.as_str())
+            !due(*at)
+                && app.plugin(s.bay) == Some(s.path.as_str())
                 && e.insert_at(at.0, at.1).and_then(|l| l.bundle.to_str()) == Some(s.path.as_str())
         });
         if let Some((e, at)) = playing {
-            if e.builtin_extra_at(at.0, at.1) == s.extra.as_slice() {
+            if e.builtin_extra_at(at.0, at.1) == keeps.as_slice() {
                 let stands = e.builtin_insert_at(at.0, at.1).map(|(_, v)| v.to_vec()).unwrap_or_default();
                 for (p, stands) in spec.params.iter().zip(stands) {
                     if let Some(v) = named(p.symbol).filter(|v| *v != stands) {
@@ -132,9 +150,36 @@ pub(crate) fn land_settings(
             rebuild.push(s.bay);
         }
         let values: Vec<f32> = spec.params.iter().map(|p| named(p.symbol).unwrap_or(p.default)).collect();
-        shelve_displaced(displaced, (s.bay, s.path), state_text(spec, &values, &s.extra).into_bytes());
+        shelve_displaced(displaced, (s.bay, s.path), state_text(spec, &values, &keeps).into_bytes());
     }
     rebuild
+}
+
+/// **A file bound to a bay whose settings may still be on their way in.**
+/// What the bay holds from here on that is no knob, with `lines` in place of
+/// what those say now, and the state to write for the unit that will play it.
+///
+/// `plays` is what the engine has there: its knobs and its lines. The shelf
+/// outranks that, because a preset landed on a bay that is about to be built
+/// again left its knobs there and not on the unit (`land_settings`). It
+/// outranks the state file as well (`shelf::incoming_state`), so what waited
+/// there is taken off it and written with the file. Left standing, two sampler
+/// presets a frame apart ended on the second one's knobs over the first one's
+/// sample.
+pub(crate) fn bind_lines(
+    displaced: &mut DisplacedShelf,
+    bay: SeatBay,
+    spec: &UnitSpec,
+    plays: (&[f32], &[(String, String)]),
+    lines: &[(&str, String)],
+) -> (Vec<(String, String)>, Vec<u8>) {
+    let waits = displaced.remove(&(bay, spec.path.to_owned()));
+    let waits = waits.and_then(|s| Some((values_from_state(spec, &s.blob).ok()?, extra_from_state(spec, &s.blob))));
+    let (values, mut extra) = waits.unwrap_or_else(|| (plays.0.to_vec(), plays.1.to_vec()));
+    extra.retain(|(k, _)| !lines.iter().any(|(line, _)| line == k));
+    extra.extend(lines.iter().map(|(k, v)| ((*k).to_owned(), v.clone())));
+    let blob = state_text(spec, &values, &extra).into_bytes();
+    (extra, blob)
 }
 
 #[cfg(test)]
@@ -206,5 +251,22 @@ mod tests {
         assert_eq!(extra(DENOISE_PATH, "t3=-61.5"), [("t3".to_owned(), "-61.5".to_owned())]);
         assert!(extra(DENOISE_PATH, "t3=loud").is_empty());
         assert!(extra(crate::builtin_fx::HWINSERT_PATH, "send=1,2").is_empty());
+    }
+
+    /// **What a denoiser learned comes out of its preset whole**, both halves
+    /// of it and nothing else; and no other unit's preset hands a line on.
+    ///
+    /// Undone (`learned_levels` answering nothing), the levels a save wrote
+    /// are lost at the load, as they were.
+    #[test]
+    fn a_denoisers_levels_come_out_of_its_preset() {
+        let line = |k: &str, v: &str| (k.to_owned(), v.to_owned());
+        let state = [line("t0", "-61.5"), line("k0", "0.5"), line("t31", "NaN"), line("t32", "1"), line("ir_path", "/x.wav")];
+        assert_eq!(learned_levels(DENOISE_PATH, &state), [line("t0", "-61.5"), line("k0", "0.5")]);
+        assert!(learned_levels(IR_PATH, &state).is_empty());
+        // And the load is where they go: a save writes them, so a load that
+        // does not read them loses them.
+        let host = include_str!("desktop.rs");
+        assert!(host.contains("extra: crate::board::learned_levels(unit, &p.state),"));
     }
 }

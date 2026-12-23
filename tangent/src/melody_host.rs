@@ -1773,6 +1773,12 @@ impl MelodyHost {
         self.owes
     }
 
+    /// Whether one of these clips is, on a frozen lane as on any other: a
+    /// realtime export that plays the lane live waits for it like the rest.
+    pub fn owes_any(&self, clips: &[u64]) -> bool {
+        clips.iter().any(|id| self.owing.contains(id))
+    }
+
     /// **Whether measuring these clips is as good as done**: each one a Melody
     /// acts on has been placed with what the document asks for. Otherwise the
     /// measure listens and renders first, which is seconds of a long take and

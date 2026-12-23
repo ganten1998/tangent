@@ -1,0 +1,25 @@
+# The standalone bench for the amp's factory presets.
+#
+# It compiles the REAL amp, the REAL seven pedals, the phrases and the rules
+# out of the repo by `#[path]`, as keysrig and analogrig do, so there is one
+# copy of the DSP and what is measured here is what the app plays.
+#
+# What it is for is voicing: it reads candidate presets from a JSON file when
+# it runs, so trying one costs a render and not a build. The shipped presets
+# come out of `units/amp_presets.rs` themselves.
+#
+# DELIBERATELY OUTSIDE the main workspace (the empty [workspace] table below),
+# as the other benches are: it must never touch the app's lock file. That is
+# also why it may have a dependency of its own, the JSON reader.
+[workspace]
+
+[package]
+name = "amprig"
+version = "0.0.0"
+edition = "2021"
+
+[dependencies]
+serde_json = "1"
+
+[profile.release]
+opt-level = 3

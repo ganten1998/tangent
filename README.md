@@ -119,7 +119,8 @@ FreeBSD 15 on amd64.
   a nylon guitar), an FM synth that reads DX7 patch banks,
   Tangent Analog (an analog-style synth with an arpeggiator), Tangent Sampler,
   and Tangent Drums.
-- **Effects:** EQ, Comp, Tape, Imager, Plate, Echo, Chorus, Trem, Wah,
+- **Effects:** EQ, Comp, Tape, Imager, Verb (rooms, halls, domes, plates,
+  springs, gated and reverse), Plate, Echo, Chorus, Phaser, Trem, Wah,
   Drive, Amp (a tube amp with a spring, a cabinet, a microphone and seven
   pedal slots), IR (convolution, with a
   wizard that captures impulse responses from your own gear), Denoise (a

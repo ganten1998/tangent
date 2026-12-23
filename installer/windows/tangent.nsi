@@ -78,7 +78,10 @@ VIAddVersionKey "LegalCopyright" "MIT"
 !define MUI_UNICON "${ICON}"
 
 !define MUI_ABORTWARNING
-!define MUI_FINISHPAGE_RUN "$INSTDIR\tangent.exe"
+; **Named by a function and not by a path**: the page runs a path itself, with
+; the installer's own rights, and those are an administrator's.
+!define MUI_FINISHPAGE_RUN
+!define MUI_FINISHPAGE_RUN_FUNCTION StartAsThePerson
 !define MUI_FINISHPAGE_RUN_TEXT "Open Tangent now"
 !define MUI_FINISHPAGE_TEXT "Hold H in Tangent to see every keyboard shortcut."
 
@@ -100,8 +103,41 @@ VIAddVersionKey "LegalCopyright" "MIT"
 
 !insertmacro MUI_LANGUAGE "English"
 
+; **A program that is open cannot be replaced or removed**: Windows keeps its
+; file locked. The copy used to run into that halfway and offer Abort, Retry
+; or Ignore over a file name, with some of the new files already in place. So
+; it is asked first, before anything is changed, and in words: opening the
+; program for writing fails for exactly as long as it runs. Cancel, and a
+; silent run, stop here with the installed copy as it was.
+!macro ASK_TO_CLOSE_TANGENT TO_DO
+  ${If} ${FileExists} "$INSTDIR\tangent.exe"
+    ${Do}
+      ClearErrors
+      FileOpen $0 "$INSTDIR\tangent.exe" a
+      ${IfNot} ${Errors}
+        FileClose $0
+        ${ExitDo}
+      ${EndIf}
+      ${If} ${Cmd} `MessageBox MB_RETRYCANCEL|MB_ICONEXCLAMATION "Tangent is open. Close it, then press Retry to ${TO_DO}." /SD IDCANCEL IDCANCEL`
+        Abort "Tangent is open, so nothing was changed. Close it and start again."
+      ${EndIf}
+    ${Loop}
+  ${EndIf}
+!macroend
+
+; **Started by the desktop, and so as the person who is sitting there.** This
+; installer runs as an administrator, and whatever it starts itself does too:
+; Windows then keeps files dragged from Explorer away from Tangent, and the
+; projects of that first run belong to the administrator. Explorer, asked to
+; open a program, hands it to the desktop that is already running, which has
+; the person's own rights. No plug-in: see .onInit.
+Function StartAsThePerson
+  Exec '"$WINDIR\explorer.exe" "$INSTDIR\tangent.exe"'
+FunctionEnd
+
 Section "Tangent application" SEC_APP
   SectionIn 1
+  !insertmacro ASK_TO_CLOSE_TANGENT "install this version"
   SetOutPath "$INSTDIR"
   File /r "${SRCDIR}/app/*.*"
 
@@ -155,6 +191,7 @@ FunctionEnd
 
 Section "un.Tangent" SEC_UN_APP
   SectionIn RO
+  !insertmacro ASK_TO_CLOSE_TANGENT "remove it"
   RMDir /r "$COMMONFILES64\VST3\Tangent.vst3"
   Delete "$SMPROGRAMS\Tangent\Tangent.lnk"
   Delete "$SMPROGRAMS\Tangent\Uninstall Tangent.lnk"

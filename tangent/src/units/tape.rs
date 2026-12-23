@@ -88,6 +88,8 @@
 //! runs in f64, audio in f32, and every voicing frequency is written in hertz
 //! so the unit is the same machine at every sample rate.
 
+use super::drive::fma;
+
 // ── what a person can change ────────────────────────────────────────────────
 
 /// The controls, in id order: the six 5.0 shipped, then the ones appended
@@ -1430,32 +1432,6 @@ fn windowed_sinc<const N: usize>(beta: f64, fc: f64) -> [f32; N] {
         *t = (ideal * win) as f32;
     }
     taps
-}
-
-/// A multiply-add: fused where the machine fuses, a multiply and an add
-/// where it does not. Every tap of the record stage's pair goes through it.
-///
-/// **`f32::mul_add` is an instruction on one target and a call on the
-/// rest.** It is the `llvm.fma` intrinsic: one `fmadd` on arm64, but on the
-/// x86-64 baseline the Windows, Linux and FreeBSD builds use (no FMA, so
-/// every processor can run them) LLVM cannot inline it, and each one becomes
-/// a CALL into compiler-builtins' `fmaf`, one per tap. The drive's dot
-/// product calls the intrinsic, which is why this pair does not borrow it;
-/// the Analog measured what that costs a 4× pair and keeps this shim for it
-/// (`analog/filter.rs`), restated here because it is private there. A
-/// multiply and an add vectorise on SSE2 and round differently from the
-/// fused form in the last bit, so a render is the same bits on one machine,
-/// which is all the house ever promises of floats.
-#[inline(always)]
-fn fma(a: f32, b: f32, c: f32) -> f32 {
-    #[cfg(any(target_arch = "aarch64", target_feature = "fma"))]
-    {
-        a.mul_add(b, c)
-    }
-    #[cfg(not(any(target_arch = "aarch64", target_feature = "fma")))]
-    {
-        a * b + c
-    }
 }
 
 /// A dot product the compiler will vectorise: eight accumulators, tap `t`
