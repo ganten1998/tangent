@@ -57,7 +57,7 @@ use tangent_ui::settings::Settings;
 use crate::builtin_fx::{COMP_PATH, EQ_PATH, SAMPLER_PATH, TRIM_PATH};
 use crate::composite::tiers;
 use crate::desk_plan::{SendFrom, SendTo, Slot};
-use crate::desktop::{BayRoad, Decoded, DesktopApp, InsertLedger};
+use crate::desktop::{BayRoad, Decoded, DesktopApp, InsertLedger, MissingPlugins};
 use crate::engine_bridge::{full_build_with, lane_bay, BuildFor, Bridge, Built, Furnish};
 use crate::instrument::Engine;
 use crate::shelf::DisplacedShelf;
@@ -211,6 +211,7 @@ pub(crate) struct Host {
     pub(crate) ledger: InsertLedger,
     displaced: DisplacedShelf,
     error: Option<String>,
+    missing: MissingPlugins,
     sampler_have: BTreeMap<usize, Option<(PathBuf, u8)>>,
     sampler_cache: HashMap<PathBuf, Decoded>,
     pad_cache: HashMap<PathBuf, Decoded>,
@@ -288,6 +289,7 @@ impl Host {
                 shelf: &self.shelf,
                 restoring: false,
                 error: &mut self.error,
+                missing: &mut self.missing,
             };
             DesktopApp::load_bay(road, at, wanted.get(&at).cloned());
             e.settle_offline();
@@ -1826,3 +1828,8 @@ fn every_instrument_on_a_track_plays_its_notes_past_slot_31_as_on_row_1_live_and
     assert!(err < 1e-4, "the freeze of row 40 is not its export (off by {err})");
     cleanup(&dir, &[TAG]);
 }
+
+/// **A plugin this computer does not have**: its bay, its settings and what is
+/// said of it, over this suite's host (`missing_plugin_tests.rs`).
+#[path = "missing_plugin_tests.rs"]
+mod missing_plugin_tests;
