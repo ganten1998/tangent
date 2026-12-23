@@ -169,6 +169,21 @@ Versions 1.x are the original Python/Qt app; 2.x is the Rust rewrite.
   tremolos: that effect only takes level away. The same presets are in the
   menu of a pedal you open from the amp. They arrive once, in a preset folder
   you already have too, and a fresh effect still opens on its own settings.
+- **Tangent Verb: rooms, halls, domes, plates, springs, gated and reverse.**
+  One reverb with seven keys along the top, and each is a space of its own:
+  a room answers from its walls, a dome sends the sound round and back to
+  you, a spring splashes, a gated one stops as if a door had shut, and a
+  reverse one swells up behind the note and breaks. The dials stay where
+  they are when you press another key, and read in that place's own
+  seconds, metres and hertz, so what you have set can be tried somewhere
+  else in one press. Its window draws the tail you will hear. It opens on
+  Sitting Room, one plain room heard a little, and comes with thirty-two
+  more, filed under the same seven keys, each with a line that says what it
+  is for. Up to the middle of MIX your sound is left whole and the reverb is
+  added to it; on a return, turn MIX all the way up. Every dial can be
+  automated, the key too. It is made to be put on many tracks at once, and
+  one with nothing left to ring costs next to nothing. The Plate is still
+  there and sounds as it did.
 
 - **Several plugins open at once.** Tangent's own plugins each open in a
   window of their own, and opening a second no longer closes the first, so

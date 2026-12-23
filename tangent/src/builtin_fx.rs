@@ -95,6 +95,12 @@ pub const BITCRUSH_PATH: &str = "@tangent-bitcrush";
 /// out more cheaply: `crate::units::phaser`.
 pub const PHASER_PATH: &str = "@tangent-phaser";
 
+/// **Tangent Verb**: seven kinds of space in one unit, rooms, halls, domes,
+/// plates, springs, gated and reverse, with its kernel in
+/// [`crate::units::verb`]. The Plate above is a unit of its own and stays
+/// what it was: old projects play on.
+pub const VERB_PATH: &str = "@tangent-verb";
+
 /// **Tangent Insert**: the bay whose effect is outboard gear, reached
 /// through the interface Tangent is playing on. Its knobs are the two trims,
 /// the mix and the polarity; its jacks and its measured loop are extra state
@@ -486,6 +492,30 @@ const PHASER_FACE_PARAMS: &[ParamSpec] = &[
     ParamSpec { id: 5, symbol: "mix", name: "Mix", units: "%", default: 1.0, steps: 0 },
 ];
 
+/// One knob per `units::verb::VerbParams` field. Defaults are
+/// `VerbParams::default()` verbatim, and with them the preset "Sitting Room",
+/// which a fresh bay opens on (`factory` holds the three together). Every
+/// dial is always there: a category that has no use for one leaves it off
+/// the panel, not out of the table.
+const VERB_FACE_PARAMS: &[ParamSpec] = &[
+    ParamSpec { id: 0, symbol: "kind", name: "Category", units: "", default: 0.0, steps: 7 },
+    ParamSpec { id: 1, symbol: "time", name: "Time", units: "s", default: 0.50, steps: 0 },
+    ParamSpec { id: 2, symbol: "size", name: "Size", units: "m", default: 0.50, steps: 0 },
+    ParamSpec { id: 3, symbol: "predelay", name: "Pre-Delay", units: "ms", default: 0.20, steps: 0 },
+    ParamSpec { id: 4, symbol: "tone", name: "Tone", units: "Hz", default: 0.50, steps: 0 },
+    ParamSpec { id: 5, symbol: "bass", name: "Bass", units: "x", default: 0.50, steps: 0 },
+    ParamSpec { id: 6, symbol: "low_cut", name: "Low Cut", units: "Hz", default: 0.40, steps: 0 },
+    ParamSpec { id: 7, symbol: "distance", name: "Distance", units: "%", default: 0.40, steps: 0 },
+    ParamSpec { id: 8, symbol: "echo", name: "Echo", units: "%", default: 0.35, steps: 0 },
+    ParamSpec { id: 9, symbol: "chirp", name: "Chirp", units: "%", default: 0.50, steps: 0 },
+    ParamSpec { id: 10, symbol: "shape", name: "Shape", units: "dB", default: 0.50, steps: 0 },
+    ParamSpec { id: 11, symbol: "edge", name: "Edge", units: "ms", default: 0.40, steps: 0 },
+    ParamSpec { id: 12, symbol: "drive", name: "Drive", units: "%", default: 0.0, steps: 0 },
+    ParamSpec { id: 13, symbol: "motion", name: "Motion", units: "%", default: 0.0, steps: 0 },
+    ParamSpec { id: 14, symbol: "width", name: "Width", units: "%", default: 0.80, steps: 0 },
+    ParamSpec { id: 15, symbol: "mix", name: "Mix", units: "%", default: 0.25, steps: 0 },
+];
+
 /// The insert's four knobs. Both trims centre on unity over the kernel's
 /// `GAIN_DB`; the mix opens fully wet, because an insert you patched a box
 /// into is one you want to hear the box through.
@@ -562,6 +592,10 @@ fn build_phaser(sample_rate: f32) -> BuiltinUnit {
 
 fn build_bitcrush(sample_rate: f32) -> BuiltinUnit {
     BuiltinUnit::Bitcrush(BitcrushUnit::new(sample_rate))
+}
+
+fn build_verb(sample_rate: f32) -> BuiltinUnit {
+    BuiltinUnit::Verb(VerbUnit::new(sample_rate))
 }
 
 fn build_hwinsert(sample_rate: f32) -> BuiltinUnit {
@@ -800,6 +834,13 @@ pub const UNITS: &[UnitSpec] = &[
         class: "Tangent Phaser",
         params: PHASER_FACE_PARAMS,
         build: build_phaser,
+        voice: false,
+    },
+    UnitSpec {
+        path: VERB_PATH,
+        class: "Tangent Verb",
+        params: VERB_FACE_PARAMS,
+        build: build_verb,
         voice: false,
     },
     // The hardware loop. An effect like the rest of the shelf: the bay's
@@ -1054,6 +1095,10 @@ pub fn describe(path: &str, id: u32, value: f32, siblings: &[f32]) -> String {
         (PHASER_PATH, 0) => format!("{:.2} Hz", crate::units::phaser::rate_hz(v)),
         (PHASER_PATH, 1) => fmt_hz(crate::units::phaser::top_hz(v)),
         (PHASER_PATH, 3) => crate::units::phaser::stages_at(v).key().to_owned(),
+        // By the kernel's own maps, and by the category, which is the first
+        // of the bay's values: one place on TIME is 700 ms in a Room and five
+        // seconds under a Dome. A bay that has said nothing yet is a Room.
+        (VERB_PATH, id) => verb_reading(id, v, siblings.first().copied().unwrap_or(0.0)),
         (HWINSERT_PATH, 0 | 1) => fmt_db(lerp(crate::units::hwinsert::GAIN_DB)),
         (HWINSERT_PATH, 3) => (if v >= 0.5 { "inverted" } else { "normal" }).to_owned(),
         // **The tape dials that have an honest number.** Their `ParamSpec`s
@@ -1104,6 +1149,35 @@ pub fn describe(path: &str, id: u32, value: f32, siblings: &[f32]) -> String {
         // widths, mixes, the wah's damping — is percent for the same reason.
         (ANALOG_PATH, id) => analog_reading(id, v),
         (SAMPLER_PATH, id) => sampler_reading(id, v),
+        _ => fmt_pct(v),
+    }
+}
+
+/// **What each of the Verb's dials reads**, in seconds, metres and hertz:
+/// `category` is where the bay's CATEGORY stands, and the one dial that is
+/// CATEGORY reads its own word.
+fn verb_reading(id: u32, v: f32, category: f32) -> String {
+    use crate::units::verb::*;
+    use tangent_ui::face::{fmt_db, fmt_hz, fmt_ms, fmt_pct};
+    let kind = kind_of(category);
+    match id {
+        0 => KIND_LABELS[kind_of(v)].to_owned(),
+        1 => fmt_ms(time_s(kind, v) * 1_000.0),
+        // One trip of a spring's wire, or metres; a tenth of one only while
+        // it says something.
+        2 => match size_at(kind, v) {
+            ms if kind == SPRING => fmt_ms(ms),
+            m if m < 9.95 => format!("{m:.1} m"),
+            m => format!("{m:.0} m"),
+        },
+        3 => fmt_ms(predelay_s(v) * 1_000.0),
+        4 => fmt_hz(tone_hz(kind, v)),
+        5 if kind >= GATED => fmt_db(bass_db(v)),
+        5 => format!("{:.2}x", bass_at(v)),
+        6 => low_cut_hz(v).map_or_else(|| "off".to_owned(), fmt_hz),
+        10 => fmt_db(shape_db(kind, v)),
+        11 => fmt_ms(edge_s(v) * 1_000.0),
+        15 => fmt_pct(mix_share(v)),
         _ => fmt_pct(v),
     }
 }
@@ -1266,6 +1340,7 @@ pub fn choices(path: &str, id: u32) -> Vec<String> {
         // the harmonics, in the clipper's own terms.
         (DRIVE_PATH, 3) => vec!["matched".to_owned(), "uneven".to_owned()],
         (PHASER_PATH, 3) => crate::effects::Stages::ALL.iter().map(|s| s.key().to_owned()).collect(),
+        (VERB_PATH, 0) => crate::units::verb::KIND_LABELS.map(str::to_owned).to_vec(),
         (HWINSERT_PATH, 3) => vec!["normal".to_owned(), "inverted".to_owned()],
         (TAPE_PATH, 6) => crate::units::tape::TapeSpeed::ALL
             .iter()
@@ -1699,6 +1774,8 @@ pub enum BuiltinUnit {
     Melody,
     /// The phaser. Appended, the enum's law.
     Phaser(PhaserUnit),
+    /// Seven kinds of space. Appended, the enum's law.
+    Verb(VerbUnit),
 }
 
 impl BuiltinUnit {
@@ -1783,6 +1860,9 @@ impl BuiltinUnit {
             BuiltinUnit::Melody => 0,
             // All-passes, each reading the sample it writes.
             BuiltinUnit::Phaser(_) => 0,
+            // The dry half leaves on time. The wet is a chunk late, 32
+            // frames of its own, which is a reverb's and not a debt.
+            BuiltinUnit::Verb(_) => 0,
         }
     }
 
@@ -1815,6 +1895,7 @@ impl BuiltinUnit {
             BuiltinUnit::HwInsert(u) => u.set_param(id, value),
             BuiltinUnit::Melody => {}
             BuiltinUnit::Phaser(u) => u.set_param(id, value),
+            BuiltinUnit::Verb(u) => u.set_param(id, value),
         }
     }
 
@@ -1933,6 +2014,7 @@ impl BuiltinUnit {
             BuiltinUnit::Echo(u) => u.knobs.settle(),
             BuiltinUnit::Plate(u) => u.knobs.settle(),
             BuiltinUnit::Wah(u) => u.knobs.settle(),
+            BuiltinUnit::Verb(u) => u.land(),
             // The phaser is asleep out of circuit, and asleep its dials are
             // where they were put when the next sound comes.
             _ => {}
@@ -1963,6 +2045,7 @@ impl BuiltinUnit {
             BuiltinUnit::HwInsert(u) => u.process(input, frames, out),
             BuiltinUnit::Melody => wire(input, frames, out),
             BuiltinUnit::Phaser(u) => u.process(input, frames, out),
+            BuiltinUnit::Verb(u) => u.process(input, frames, out),
             // A voice asked to work as an effect has no input to transform
             // and no notes to play: it answers silence rather than passing
             // the input through as if it had done something. `run_rack`
@@ -2170,6 +2253,8 @@ impl BuiltinUnit {
             BuiltinUnit::HwInsert(u) => u.clear(),
             BuiltinUnit::Melody => {}
             BuiltinUnit::Phaser(u) => u.kernel.clear(),
+            // The tail goes and every dial is where it was asked to be.
+            BuiltinUnit::Verb(u) => u.clear(),
         }
     }
 }
@@ -3189,6 +3274,89 @@ impl PhaserUnit {
         let n = input.len().min(out.len());
         wire(input, frames, out);
         self.kernel.process_planar(&mut out[..n], frames, &self.params);
+    }
+}
+
+// ── Tangent Verb, seated ────────────────────────────────────────────────────
+
+/// The reverb behind its panel table. It works planar, in `out`, as the
+/// bitcrusher does and for the same reason: a bay of one channel has a
+/// reverb too. The kernel glides or fades every dial by itself, so what was
+/// turned is handed over as it is, all sixteen together and once a block.
+pub struct VerbUnit {
+    kernel: crate::units::verb::Verb,
+    params: crate::units::verb::VerbParams,
+    /// A dial has moved since the kernel was last told.
+    moved: bool,
+}
+
+impl VerbUnit {
+    fn new(sample_rate: f32) -> Self {
+        Self {
+            kernel: crate::units::verb::Verb::new(sample_rate),
+            params: crate::units::verb::VerbParams::default(),
+            moved: false,
+        }
+    }
+
+    fn set_param(&mut self, id: u32, value: f32) {
+        let (Some(spec), Some(dial)) = (VERB_FACE_PARAMS.get(id as usize), self.params.dial_mut(id)) else {
+            return;
+        };
+        let v = washed(spec, value);
+        if *dial != v {
+            *dial = v;
+            self.moved = true;
+        }
+    }
+
+    fn tell(&mut self) {
+        if std::mem::take(&mut self.moved) {
+            self.kernel.set(&self.params);
+        }
+    }
+
+    /// Turned while nobody hears it: there at once, and nothing of a tail
+    /// from before it was taken out.
+    fn land(&mut self) {
+        self.tell();
+        self.kernel.land();
+    }
+
+    /// Told first, so that a unit just built is worked out where it is
+    /// loaded and not in the first block it plays.
+    fn clear(&mut self) {
+        self.tell();
+        self.kernel.clear();
+    }
+
+    /// Two ears out: each its own side of the input, or both the one there
+    /// is. One out: the middle of what comes in, given to both ears, and half
+    /// their sum. A channel past the second is passed through.
+    fn process(&mut self, input: &[Vec<f32>], frames: usize, out: &mut [Vec<f32>]) {
+        self.tell();
+        let Some(first) = input.first() else { return };
+        wire(input, frames, out);
+        match out {
+            [] => {}
+            [one] => {
+                if let Some(second) = input.get(1) {
+                    for (o, r) in one.iter_mut().zip(second).take(frames) {
+                        *o = 0.5 * (*o + r);
+                    }
+                }
+                let n = frames.min(one.len());
+                self.kernel.process_mono(&mut one[..n]);
+            }
+            [left, right, ..] => {
+                if input.len() == 1 {
+                    let n = frames.min(first.len()).min(right.len());
+                    right[..n].copy_from_slice(&first[..n]);
+                }
+                let n = frames.min(left.len()).min(right.len());
+                self.kernel.process(&mut left[..n], &mut right[..n]);
+            }
+        }
     }
 }
 
@@ -4303,6 +4471,15 @@ mod tests {
             PHASER_FACE_PARAMS.iter().zip([ph.rate, ph.depth, ph.feedback, ph.stages, ph.stereo, ph.mix])
         {
             assert_eq!(spec.default, want, "{} drifted from PhaserParams::default", spec.symbol);
+        }
+        let v = crate::units::verb::VerbParams::default();
+        let fields = [
+            v.kind, v.time, v.size, v.predelay, v.tone, v.bass, v.low_cut, v.distance, v.echo, v.chirp, v.shape,
+            v.edge, v.drive, v.motion, v.width, v.mix,
+        ];
+        assert_eq!(VERB_FACE_PARAMS.len(), fields.len());
+        for (spec, want) in VERB_FACE_PARAMS.iter().zip(fields) {
+            assert_eq!(spec.default, want, "{} drifted from VerbParams::default", spec.symbol);
         }
     }
 
@@ -6742,5 +6919,210 @@ mod tests {
         // MIX automated to zero is the dry signal, once the glide lands.
         let tail = 48_000 - 64;
         assert_eq!(out[0][tail..], long[0][tail..], "a MIX lane at zero did not reach the dry");
+    }
+
+    /// **Law 1: the Verb's table is frozen.** Ids go into automation curves
+    /// and symbols into saved bays, so both are for ever, and a default moved
+    /// would be another sound in every bay that opens on it. Spelled out a
+    /// second time here, which is the whole of what holds it.
+    ///
+    /// Undone (`echo` and `chirp` changing ids), it names the row.
+    #[test]
+    fn the_verbs_table_is_frozen() {
+        let spec = spec_for(VERB_PATH).expect("the Verb is registered");
+        assert_eq!((spec.path, spec.class, spec.voice), ("@tangent-verb", "Tangent Verb", false));
+        let frozen: [(u32, &str, i32, f32); 16] = [
+            (0, "kind", 7, 0.0),
+            (1, "time", 0, 0.5),
+            (2, "size", 0, 0.5),
+            (3, "predelay", 0, 0.2),
+            (4, "tone", 0, 0.5),
+            (5, "bass", 0, 0.5),
+            (6, "low_cut", 0, 0.4),
+            (7, "distance", 0, 0.4),
+            (8, "echo", 0, 0.35),
+            (9, "chirp", 0, 0.5),
+            (10, "shape", 0, 0.5),
+            (11, "edge", 0, 0.4),
+            (12, "drive", 0, 0.0),
+            (13, "motion", 0, 0.0),
+            (14, "width", 0, 0.8),
+            (15, "mix", 0, 0.25),
+        ];
+        assert_eq!(spec.params.len(), frozen.len());
+        for (p, want) in spec.params.iter().zip(frozen) {
+            assert_eq!((p.id, p.symbol, p.steps, p.default), want);
+        }
+    }
+
+    /// **The Verb reads in the place's own seconds, metres and hertz**: the
+    /// contract's table (`docs/design/verb.md`), a noon and an end of every
+    /// dial that means something else in another category, and the words.
+    ///
+    /// Undone (the category left out of the reading), every place but the
+    /// Room reads as the Room.
+    #[test]
+    fn the_verb_reads_in_the_places_own_units() {
+        let read = |kind: usize, id: u32, v: f32| {
+            let mut bay = spec_for(VERB_PATH).expect("the Verb").defaults();
+            bay[0] = kind as f32 / 6.0;
+            describe(VERB_PATH, id, v, &bay)
+        };
+        // TIME, SIZE and TONE at nought, noon and one, key by key.
+        let table = [
+            ("Room", ["175 ms", "700 ms", "2.80 s"], ["2.5 m", "7.0 m", "20 m"], ["1.8 kHz", "7.0 kHz", "20.0 kHz"]),
+            ("Hall", ["500 ms", "2.00 s", "8.00 s"], ["14 m", "40 m", "113 m"], ["1.5 kHz", "6.0 kHz", "20.0 kHz"]),
+            ("Dome", ["1.25 s", "5.00 s", "20.00 s"], ["8.8 m", "25 m", "71 m"], ["875 Hz", "3.5 kHz", "14.0 kHz"]),
+            ("Plate", ["500 ms", "2.00 s", "8.00 s"], ["0.7 m", "2.0 m", "5.7 m"], ["2.0 kHz", "8.0 kHz", "20.0 kHz"]),
+            ("Spring", ["500 ms", "2.00 s", "8.00 s"], ["12 ms", "35 ms", "99 ms"], ["650 Hz", "2.6 kHz", "10.4 kHz"]),
+            ("Gated", ["62 ms", "250 ms", "1.00 s"], ["3.5 m", "10 m", "28 m"], ["1.6 kHz", "6.5 kHz", "20.0 kHz"]),
+            ("Reverse", ["125 ms", "500 ms", "2.00 s"], ["5.3 m", "15 m", "42 m"], ["1.2 kHz", "5.0 kHz", "20.0 kHz"]),
+        ];
+        let words: Vec<&str> = table.iter().map(|t| t.0).collect();
+        assert_eq!(choices(VERB_PATH, 0), words);
+        for (kind, (word, time, size, tone)) in table.into_iter().enumerate() {
+            assert_eq!(read(3, 0, kind as f32 / 6.0), word, "the key reads another place's word");
+            for (id, want) in [(1, time), (2, size), (4, tone)] {
+                let said = [0.0, 0.5, 1.0].map(|v| read(kind, id, v));
+                assert_eq!(said, want, "{word}, dial {id}");
+            }
+            let finite = kind >= 5;
+            let bass = if finite { ["-6.0 dB", "+0.0 dB", "+6.0 dB"] } else { ["0.50x", "1.00x", "2.00x"] };
+            assert_eq!([0.0, 0.5, 1.0].map(|v| read(kind, 5, v)), bass, "{word}'s BASS");
+            let shape = if word == "Gated" { ["-24.0 dB", "+0.0 dB", "+24.0 dB"] } else { ["+6.0 dB", "+30.0 dB", "+54.0 dB"] };
+            assert_eq!([0.0, 0.5, 1.0].map(|v| read(kind, 10, v)), shape, "{word}'s SHAPE");
+        }
+        // And what means one thing everywhere.
+        let rest = [
+            (3, 0.2, "8.0 ms"),
+            (3, 1.0, "200 ms"),
+            (6, 0.0, "off"),
+            (6, 0.4, "87 Hz"),
+            (6, 1.0, "800 Hz"),
+            (7, 0.4, "40%"),
+            (11, 0.0, "2.0 ms"),
+            (11, 1.0, "500 ms"),
+            (14, 0.8, "80%"),
+            (15, 0.25, "20%"),
+            (15, 0.5, "50%"),
+            (15, 1.0, "100%"),
+        ];
+        for (id, v, want) in rest {
+            assert_eq!(read(0, id, v), want, "dial {id} at {v}");
+        }
+        // A bay that has said nothing yet is a Room, and only the key has
+        // steps.
+        assert_eq!(describe(VERB_PATH, 1, 0.5, &[]), "700 ms");
+        assert!((1..16).all(|id| choices(VERB_PATH, id).is_empty()), "a dial grew steps");
+        // Typed, a reading lands on the place that says it, in the key that
+        // is down.
+        let typed = |kind: usize, id: u32, said: &str| {
+            let mut bay = spec_for(VERB_PATH).expect("the Verb").defaults();
+            bay[0] = kind as f32 / 6.0;
+            let v = value_for_reading(VERB_PATH, id, said, &bay).unwrap_or_else(|| panic!("{said:?} said nothing"));
+            describe(VERB_PATH, id, v, &bay)
+        };
+        for (kind, id, said, lands) in [
+            (0, 1, "1.4 s", "1.40 s"),
+            (2, 1, "12 s", "12.00 s"),
+            (1, 2, "60 m", "60 m"),
+            (4, 2, "50", "50 ms"),
+            (3, 4, "9k", "9.0 kHz"),
+            (0, 6, "off", "off"),
+            (0, 6, "120", "120 Hz"),
+            (5, 10, "-12 dB", "-12.0 dB"),
+            (0, 5, "1.5x", "1.50x"),
+            (0, 15, "35", "35%"),
+            (0, 0, "reverse", "Reverse"),
+        ] {
+            assert_eq!(typed(kind, id, said), lands, "{said:?} on dial {id}");
+        }
+    }
+
+    /// **Seated, the Verb is one reverb on any bay and a wire where it should
+    /// be.** Two ears, one ear, one into two and two into one all have a
+    /// tail; at MIX 0 with nothing left ringing the input comes back to the
+    /// bit; a blob has every dial; and a dial turned while the bay is
+    /// bypassed is there at once when it comes back, with nothing of the old
+    /// tail behind it.
+    ///
+    /// Undone (`land` a thing that does nothing), the bay comes back with the
+    /// Room's tail still gliding to where it was turned; (the one channel not
+    /// given to the right), that ear starts on nothing.
+    #[test]
+    fn the_seated_verb_rings_on_any_bay_and_lets_go_of_what_nobody_hears() {
+        let spec = spec_for(VERB_PATH).expect("the Verb");
+        let frames = 4_096;
+        let burst = |channels: usize| -> Vec<Vec<f32>> {
+            let hit = |c: usize| move |i: usize| if i < 600 { ((i * (c + 3)) as f32 * 0.07).sin() * 0.5 } else { 0.0 };
+            (0..channels).map(|c| (0..frames).map(hit(c)).collect()).collect()
+        };
+        let energy = |x: &[f32]| x.iter().map(|v| v * v).sum::<f32>();
+        for (into, from) in [(2, 2), (1, 1), (1, 2), (2, 1), (3, 3)] {
+            let mut unit = spec.create(48_000.0, &spec.defaults());
+            assert_eq!(unit.latency(), 0);
+            let input = burst(into);
+            let mut out = vec![vec![0.0f32; frames]; from];
+            unit.process(&input, frames, &mut out);
+            // The first chunk is the dry alone: each ear its own side, or
+            // the one there is, or the middle of two.
+            let side = |c: usize, i: usize| match (into, from) {
+                (1, _) => input[0][i],
+                (2, 1) => 0.5 * (input[0][i] + input[1][i]),
+                _ => input[c][i],
+            };
+            for (c, ear) in out.iter().enumerate().take(2) {
+                assert!((0..32).all(|i| ear[i] == side(c, i)), "{into} into {from}: ear {c} starts on another side");
+                assert!(energy(&ear[700..]) > 1.0e-3, "{into} into {from}: ear {c} has no tail");
+            }
+            if from == 3 {
+                assert_eq!(out[2], input[2], "a channel past the second was touched");
+            }
+        }
+
+        // The dry as it came: MIX 0, straight from the load. By value, since
+        // a nought may come back without its minus.
+        let mut dry = spec.defaults();
+        dry[15] = 0.0;
+        let input = tricky_planar(frames);
+        let out = run(&mut spec.create(48_000.0, &dry), &input, frames);
+        assert_eq!(out, input, "MIX 0 is not the dry");
+
+        // Every dial off its rest, through the blob and back; a stale id
+        // moves nothing.
+        let moved: Vec<f32> = (0..16).map(|i| if i == 0 { 0.5 } else { 0.03 + 0.06 * i as f32 }).collect();
+        let text = state_text(spec, &moved, &[]);
+        assert_eq!(values_from_state(spec, text.as_bytes()).expect("its own blob"), moved);
+        let point = |id, value| tangent_host::ParamPoint { id, offset: 0, value };
+        let mut unit = spec.create(48_000.0, &moved);
+        let fresh = run(&mut spec.create(48_000.0, &moved), &burst(2), frames);
+        unit.apply(&[point(16, 0.9), point(99, 0.0)]);
+        assert_eq!(run(&mut unit, &burst(2), frames), fresh, "an id past the table moved something");
+
+        // Turned out of circuit: what comes back is what a bay loaded there
+        // plays, and the tail from before is gone.
+        let mut unit = spec.create(48_000.0, &spec.defaults());
+        run(&mut unit, &burst(2), frames);
+        let points: Vec<tangent_host::ParamPoint> =
+            moved.iter().enumerate().map(|(id, v)| point(id as u32, f64::from(*v))).collect();
+        unit.apply_unheard(&points);
+        assert_eq!(run(&mut unit, &burst(2), frames), fresh, "it came back on its way to the dials, or still ringing");
+    }
+
+    /// **Law 20, the seat's half: the face draws this unit and these dials.**
+    /// Its crate cannot see this one, so it restates the path, how many dials
+    /// there are, which of them have steps and the words on the keys. The
+    /// kernel's half, every map and noon, is `units/verb_face.rs`.
+    ///
+    /// Undone (the face's path spelled otherwise), no unit answers to it.
+    #[test]
+    fn the_verbs_face_is_of_this_unit_and_its_dials() {
+        use tangent_ui::faces_verb as face;
+        let spec = spec_for(face::VERB_PATH).expect("the face's path is a unit's");
+        assert_eq!(spec.path, VERB_PATH);
+        assert_eq!(face::ID_CEILING, spec.params.len());
+        let stepped: Vec<u32> = spec.params.iter().filter(|p| p.steps > 0).map(|p| p.id).collect();
+        assert_eq!(face::STEPPED, stepped);
+        assert_eq!(choices(VERB_PATH, 0), face::KIND_LABELS);
     }
 }

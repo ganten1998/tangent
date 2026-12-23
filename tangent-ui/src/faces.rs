@@ -26,7 +26,7 @@ use crate::ports::{BuiltinFace, BuiltinFaceParam, PresetRow};
 /// panel, and the line under it. The engine's `builtin_fx::UNITS` is the
 /// same list; the PATH is the contract between them, exactly as
 /// `KEYS_PATCH_NAMES` documents for the keyboard.
-pub const SUITE_UNITS: [(&str, &str, &str); 17] = [
+pub const SUITE_UNITS: [(&str, &str, &str); 18] = [
     ("@tangent-eq", "Tangent EQ", "5 bands - no more, no less"),
     (
         "@tangent-imager",
@@ -85,6 +85,14 @@ pub const SUITE_UNITS: [(&str, &str, &str); 17] = [
         "@tangent-plate",
         "Tangent Plate",
         "legendary plate, after the EMT-140",
+    ),
+    // The staple reverb, beside the one it does not replace: old projects go
+    // on playing the plate they were made with. Its face is its own
+    // (`faces_verb`): seven keys, the tail on a glass, and the dials.
+    (
+        crate::faces_verb::VERB_PATH,
+        "Tangent Verb",
+        "rooms, halls, domes, plates and springs, and two that bend time",
     ),
     (
         "@tangent-wah",
@@ -1140,6 +1148,7 @@ pub fn draw(ui: &mut egui::Ui, st: &FaceStyle, live: &mut FaceLive) -> Option<Fa
         crate::faces_hwinsert::HWINSERT_PATH => crate::faces_hwinsert::draw_hwinsert(ui, st, live),
         crate::faces_phaser::PHASER_PATH => crate::faces_phaser::draw_phaser(ui, st, live),
         crate::faces_tape::TAPE_PATH => crate::faces_tape::draw_tape(ui, st, live),
+        crate::faces_verb::VERB_PATH => crate::faces_verb::draw_verb(ui, st, live),
         // Every unit without a panel of its own, and anything the suite
         // grows before its face does: every parameter as a row, in id
         // order, sliders for the continuous ones and the cycling button for
@@ -3279,6 +3288,7 @@ mod tests {
             (face::fit::GENERIC_ROWS, 8),
             ("@tangent-bitcrush", 6),
             ("@tangent-phaser", 6),
+            (crate::faces_verb::VERB_PATH, crate::faces_verb::ID_CEILING),
         ] {
             for w in [200.0f32, 296.0, 316.0, 376.0, 446.0, 516.0, 900.0, 1400.0] {
                 let mut live = a_full_face(path, n);
