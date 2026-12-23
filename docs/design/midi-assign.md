@@ -126,6 +126,8 @@ idle.
 | `control_map.rs` | The two lists, the app's and the project's, and the shared table of what is assigned. |
 | `control_brain.rs` | What a frame's messages mean: pickup, encoders, pairs, presses. Pure. |
 | `control_doors.rs` | Reading, setting, pressing and naming one control. |
+| `control_tables.rs` | Which control a place on a panel is, and every control a surface shows. |
+| `control_report.rs` | What a plugin's window drew, control by control, while somebody asks. |
 | `app_controls.rs` | Where a frame's messages arrive and where a movement ends. |
 
 **The road.** The port's callback asks the shared table whether a message is
@@ -161,6 +163,25 @@ for ever, and a release of a note that is not down does nothing.
 - A frozen track refuses in silence.
 - `control_set` never saves at once and never commits. The caller owns the
   moment.
+
+**What lights up and what a press picks**, in `control_tables.rs`:
+
+    fn controls_on_screen(&self, ctx: &egui::Context, on: Shown) -> Vec<(Rect, ControlName)>
+
+- One table a panel, with every `Hit` written out: a control added to a panel
+  does not compile until it has a name or a reason to have none.
+- The canvases answer from their own `targets()` when they are asked. A
+  plugin's window is laid out as it is drawn, so its widgets say where they
+  are as they go, and only between `watch_controls(ctx, true)` and `false`:
+  the first answer is there a frame later.
+- The rects are in the points of the window the surface is in.
+- **Not named**: a route out by the interface's outputs, the grid, the
+  count-in, an automation row's switches, the handles on the equaliser's curve
+  (each is two numbers, and both have a row), and of two sends to one bus the
+  one before the fader.
+- **Named and shown nowhere**: a route's level. The desk has the ROUTING
+  button and no rows of its own for it, and the routing window is not one of
+  these surfaces.
 
 ## What the rest has to do
 

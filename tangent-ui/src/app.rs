@@ -97150,6 +97150,12 @@ mod app_controls;
 #[path = "control_doors.rs"]
 mod control_doors;
 
+/// Which control a place on the screen is, by its name: one table a panel,
+/// and every control a surface shows.
+#[path = "control_tables.rs"]
+mod control_tables;
+pub use control_tables::Shown;
+
 /// Two arrangement interactions through the app's own roads: a track routed
 /// into another by one road every gesture takes, and an audio clip allowed
 /// on any track that is not a bus
