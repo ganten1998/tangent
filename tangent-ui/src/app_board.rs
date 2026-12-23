@@ -10,7 +10,7 @@
 
 use super::{pedal_bay, pedal_board_of, TangentApp};
 use crate::desk_id::SeatBay;
-use crate::ports::{BaySettings, PresetLoaded};
+use crate::ports::{BaySettings, PresetLoaded, SeatLoaded};
 use crate::preset::{board_key, BoardSeat};
 use crate::recorder::AMP_PEDALS;
 
@@ -146,6 +146,92 @@ impl TangentApp {
             self.settings_since_moment = Some(SettingsMove { was, now });
         }
         self.commit_undo_moment();
+    }
+
+    /// The preset a fresh `unit` opens on, for a unit that has one.
+    pub fn preset_start(&self, unit: &str) -> Option<&PresetLoaded> {
+        self.preset_sounds.get(unit)?.start.as_ref()
+    }
+
+    /// **The preset the unit in `bay` is on, by name**: the one that loading
+    /// again would change nothing of, and nothing when there is none.
+    ///
+    /// Read off where the panel stands each time it is asked, and never
+    /// remembered. A name kept from the load would have to be let go of by
+    /// everything that moves a knob and brought back by every undo, reorder,
+    /// copy and reopening that puts it back; and a fresh unit is on its
+    /// preset with nothing loaded at all.
+    ///
+    /// The one a fresh unit opens on is said first where two agree. It is
+    /// said without a file too, unless the user has a preset of that name
+    /// that is something else; and a file they gave a name of their own is
+    /// said by that name.
+    pub fn preset_standing(&self, bay: SeatBay) -> Option<String> {
+        let unit = self.plugin(bay)?;
+        let sounds = self.preset_sounds.get(unit)?;
+        let stands = self.settings_now(bay)?;
+        let start = sounds.start.as_ref().filter(|p| self.stands_on(&stands, p));
+        let mut on = sounds.saved.iter().filter(|p| self.stands_on(&stands, p)).peekable();
+        let first = on.peek().map(|p| p.name.clone());
+        match start {
+            Some(s) if on.any(|p| p.name == s.name) => Some(s.name.clone()),
+            Some(s) if first.is_none() && sounds.saved.iter().all(|p| p.name != s.name) => Some(s.name.clone()),
+            _ => first,
+        }
+    }
+
+    /// Whether landing `p` on the unit standing at `stands` would change
+    /// nothing: its knobs, the impulse it names, and an amp's pedals, those
+    /// that are out of circuit too, because a load puts them back as well. A
+    /// sampler's preset brings a file into the project each time it lands and
+    /// is never one the panel is on.
+    fn stands_on(&self, stands: &BaySettings, p: &PresetLoaded) -> bool {
+        // Below what any knob's reading shows, above what a number loses on
+        // its way through a file.
+        const AS_ONE: f32 = 1.0e-5;
+        let knobs = |stands: &BaySettings, wants: &[(String, f64)]| {
+            stands.values.iter().all(|(symbol, v)| {
+                let want = wants.iter().find(|(s, _)| s == symbol).map(|(_, w)| (*w as f32).clamp(0.0, 1.0));
+                want.is_none_or(|w| (w - v).abs() < AS_ONE)
+            })
+        };
+        let seat = |cell: SeatBay, seat: &SeatLoaded| {
+            if seat.path.is_empty() {
+                return self.plugin(cell).is_none();
+            }
+            let there = self.plugin(cell) == Some(seat.path.as_str()) && self.bay_bypassed(cell) != seat.on;
+            // A hosted plugin's knobs are its own and no preset holds them.
+            let turned = || self.settings_now(cell).is_some_and(|s| knobs(&s, &seat.values) && s.extra == seat.extra);
+            there && (seat.values.is_empty() || turned())
+        };
+        let board = match (&p.board, pedal_board_of(stands.bay)) {
+            (Some(board), Some(owner)) => {
+                board.iter().enumerate().all(|(n, s)| pedal_bay(owner, n).is_none_or(|cell| seat(cell, s)))
+            }
+            _ => true,
+        };
+        let impulse = || p.impulse.is_empty() || stands.extra.iter().any(|(k, v)| k == "ir_path" && *v == p.impulse);
+        p.sample.is_empty() && knobs(stands, &p.values) && impulse() && board
+    }
+
+    /// **Init on a unit that opens on a preset**: that preset landed as a
+    /// load of it lands, so an amp's pedals go back with it and one step of
+    /// undo takes all of it away again.
+    pub(super) fn back_to_start(&mut self, bay: SeatBay) {
+        let Some(start) = self.plugin(bay).and_then(|unit| self.preset_start(unit)).cloned() else {
+            return;
+        };
+        if start.unit == crate::faces_amp::AMP_PATH {
+            self.land_amp_preset(bay, start);
+            return;
+        }
+        let asks: Vec<(u32, f32)> = self.bay_face(bay).map_or_else(Vec::new, |f| {
+            let at = |symbol: &str| start.values.iter().find(|(s, _)| s == symbol).map(|(_, v)| *v as f32);
+            f.params.iter().filter_map(|p| Some((p.id, at(&p.symbol)?))).collect()
+        });
+        for (id, v) in asks {
+            self.set_bay_param(bay, id, v);
+        }
     }
 
     /// **The settings a moment holds, crossed**: back to where they were, or

@@ -65,12 +65,45 @@ not name stands at its default, so files go both ways between builds
   sampler's file and an insert's jacks belong to a session and are not read
   back from a preset.
 
-## The amp's (built: seventeen)
+## The one a fresh unit opens on (built, lane ampstart)
+
+A unit can open on one of its presets, by name, at the top of its menu. The
+amp does (Front Door), and nothing in this is the amp's own:
+
+- **The preset is the unit's defaults**, and the table says which one it is
+  (`factory::Table::start`). A bay opens on its defaults however it came to be
+  there, so the unit is on the preset with nothing loaded, nothing for undo to
+  hold and nothing to do at any of the places a unit can be put down. A test
+  over every table holds a start to its unit's defaults, knob for knob, and to
+  the first place in the table.
+- **Moving a default is a promise to keep** to everything already saved: what
+  a file leaves out goes on reading as it did (`builtin_fx::absent_reads_as`;
+  the amp's is `amp_presets::AT_REST`, which its presets are written from too,
+  so none of them follows the defaults). An automation row reads a default as
+  well: its first node is written where the knob stands, off the panel
+  (`TangentApp::auto_knob`), and not where the unit ships, or opening a row in
+  an older song would move the knob.
+- **The strip says which preset the panel is on**, on every unit's window,
+  where the closed menu said "load...". It is worked out from where the panel
+  stands (`TangentApp::preset_standing`): the preset that loading again would
+  change nothing of. Turn a knob and the name goes; put it back, or undo, and
+  it returns. Nothing is stored, so a copy, a reorder and an old project have
+  it right. The sampler never says one, since its presets bring a file into
+  the project each time, and the Keys window does not yet.
+- **Init goes back to it**, as a load of it does: pedals and all, one step of
+  undo. It is the build's own copy, so Init works when the file has been
+  changed or deleted.
+- Its file carries a `start` line, and that, not its name, puts it first in
+  the menu. It arrives once in a folder that has the others, and not again if
+  it is renamed or deleted.
+
+## The amp's (built: eighteen)
 
 Clean first, because the amp is. `tangent/src/units/amp_presets.rs`:
 
 | Preset | The board | What it is for |
 |---|---|---|
+| Front Door | nothing on | what a fresh amp is: even, a little warm, a breath of spring |
 | Room Twelve | nothing on | the plain amp, a touch of spring |
 | Morning Downbeat | comp | direct session clean, close and dry, one twelve |
 | Seventeenth Floor | comp, chorus, plate | wide arpeggios |
@@ -103,8 +136,9 @@ gave up some bass, the pushed ones some treble and squeeze, and Arcade Floor
 was voiced again. Held by the tests in the same file:
 
 - on their own parts, on the verse and on the low guitar they lie within
-  2.8 dB of each other, and no two are nearer than 3.2 dB in tone, ring and
-  motion (Morning Downbeat and Ticket Gate);
+  2.9 dB of each other, and no two are nearer than 2.6 dB in tone, ring and
+  motion (Front Door and Saturday Market; of the others, Morning Downbeat and
+  Ticket Gate at 3.2);
 - the highest true peak is -5.3 dBFS, and -1.4 on the low guitar, which is
   hotter than a part should be;
 - a hard chord comes back with 0.4 to 2.4 % of other notes in it from the
@@ -123,8 +157,8 @@ was voiced again. Held by the tests in the same file:
 
 Output is what levels them; Volume is tone. The echoes are in seconds, not
 beats: Outer Loop's dotted eighth is one at 112 beats a minute, and its Time
-is there to be turned. On the real guitar the seventeen now lie 2.7 dB apart
-and stay under -1.5 dBFS.
+is there to be turned. On the real guitar the first seventeen lay 2.7 dB apart
+and under -1.5 dBFS; Front Door has not been played on it.
 
 What still differs is the pickup. The same verse from the one by the bridge
 lies 9.5 dB apart and a solo high on the neck 15, with Afternoon Shade

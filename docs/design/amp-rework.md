@@ -17,13 +17,18 @@ nine slider rows and seven chips.
 
 Ids 0 to 8 stay exactly as they are. Appended, in this order:
 
-| id | symbol | name | steps | a fresh amp | a bay saved before it |
-|----|--------|------|-------|-------------|-----------------------|
-| 9  | `reverb`   | Reverb   | 0 | 0.22 | 0.0 |
-| 10 | `cab`      | Cabinet  | 3 | 1.0 (2x12) | 0.0 (off) |
-| 11 | `mic_pos`  | Mic      | 0 | 0.35 | 0.35 |
-| 12 | `mic_dist` | Distance | 0 | 0.15 | 0.15 |
-| 13 | `output`   | Output   | 0 | 0.5 (0 dB) | 0.5 |
+| id | symbol | name | steps | the panel at rest | a fresh amp | a bay saved before it |
+|----|--------|------|-------|-------------------|-------------|-----------------------|
+| 9  | `reverb`   | Reverb   | 0 | 0.22 | 0.10 | 0.0 |
+| 10 | `cab`      | Cabinet  | 3 | 1.0 (2x12) | 0.5 (1x12) | 0.0 (off) |
+| 11 | `mic_pos`  | Mic      | 0 | 0.35 | 0.85 | 0.35 |
+| 12 | `mic_dist` | Distance | 0 | 0.15 | 0.60 | 0.15 |
+| 13 | `output`   | Output   | 0 | 0.5 (0 dB) | 0.625 (+3 dB) | 0.5 |
+
+A fresh amp opened on the panel at rest until it was given a preset to open on
+(below). That panel is still what this page measures as "the defaults", what
+the kernel's own `AmpParams::default()` is, and what a knob nobody wrote down
+reads as, in a bay or in a preset (`amp_presets::AT_REST`).
 
 `cab` reads "off", "1x12", "2x12". `mic_pos` is 0 at the centre of the cone
 and 1 at its edge. `mic_dist` is 0 at the cloth and 1 at 30 cm. `output` is
@@ -188,9 +193,9 @@ wheel manner to keep, because no dial in the kit answers the wheel.
 
 ## Presets, and the board in them (lane amp-presets)
 
-The amp ships seventeen presets and its presets carry the seven pedals: what
+The amp ships eighteen presets and its presets carry the seven pedals: what
 stands in each place, its switch and its knobs. The format, what a load does
-to the board and to undo, and the seventeen with their measurements are in
+to the board and to undo, and the eighteen with their measurements are in
 [presets-1979.md](presets-1979.md).
 
 Three things a load asked of the pedals hold for a hand on them too. A
@@ -199,3 +204,36 @@ there at the next block. Its footswitch fades over 960 instead of cutting, and
 once it is out the pedal is emptied, so it comes back without what was ringing
 in it. And a knob turned on a pedal that is off, or on an amp that is bypassed,
 is where it was left when it comes back on.
+
+## What a fresh amp opens on
+
+**Front Door**, the first of them: clean, a little warm, a breath of the
+spring, the seven pedals there and off. It is the panel's defaults
+(`builtin_fx::AMP_FACE_PARAMS`) and not something loaded, so an amp is on it
+from the picker, a drag or a new track, on a pad, a folder, a bus or the
+master, and there is nothing for undo to know about. How a unit is given one
+is in [presets-1979.md](presets-1979.md), and the next unit that wants one
+does the same.
+
+Voiced on the bench's guitar, against the guitar itself, on a picked line, on
+chords strummed hard and on the verse:
+
+| | a fresh amp before | Room Twelve | Front Door |
+|---|---|---|---|
+| Louder than the guitar, dB | -4.8, -5.5, -3.3 | -5.6, -6.5, -4.5 | -4.2, -4.8, -3.6 |
+| Octaves 125 Hz to 4 kHz on the hard chords, dB | +3, -12, -19, -9, -1, +2 | +2, -13, -20, -10, -2, +1 | +2, -6, -7, -5, -2, -3 |
+| Middle of the spectrum on the hard chords (guitar 1266 Hz) | 1874 Hz | 1882 Hz | 1293 Hz |
+| 220 Hz sine at -18, -12 and -6 dBFS, harmonics | 0.25, 0.6, 2.0 % | 0.33, 1.0, 2.8 % | 0.15, 0.7, 2.3 % |
+| A hard chord come back as other notes, and one 6 dB harder | 0.9, 4.2 % | 1.2, 7.3 % | 0.9, 2.8 % |
+| The spring under the rest, dB | 8, 10, 14 | 6, 8, 12 | 18, 18, 21 |
+
+Room Twelve is the plain amp already there and it is not this one: it keeps
+the panel's own voice, which hands the middle of a guitar on 20 dB under its
+top, with more spring than the panel at rest and the volume further up. That
+is a good sound and not a neutral one. Front Door gets as even as this tone
+stack goes, middle nearly up and the other two nearly down, one twelve with
+the microphone to the side and back.
+
+It is about 4 dB quieter than the guitar and could not be made louder where it
+is: on the low guitar, where a clean amp is loudest, it is half a dB under it,
+and the presets are held within 3 dB of each other there.

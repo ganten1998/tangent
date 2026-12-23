@@ -55,7 +55,8 @@ fn idle_colors(s: &Settings) -> (Color32, Color32) {
         // The naturals ARE the page's ground by design, so the SHARPS are
         // what make a keyboard visible. On a dark-designed theme they are
         // near-black on near-black; see [`keys_apart`].
-        return keys_the_right_way_up(white, keys_apart(white, black), false);
+        let (naturals, sharps) = light_keys(white, black);
+        return (at_rest(naturals), sharps);
     }
     // **What the theme SAYS, before what dark mode would derive.**
     //
@@ -92,6 +93,73 @@ fn idle_colors(s: &Settings) -> (Color32, Color32) {
     // table, and the fallbacks below — the sharps' colour for the naturals,
     // the naturals' for the sharps — are what every theme in the set uses.
     keys_the_right_way_up(naturals, keys_apart(naturals, sharps), true)
+}
+
+/// The light keyboard two colours come to, before [`at_rest`] has the naturals.
+fn light_keys(white: Color32, black: Color32) -> (Color32, Color32) {
+    keys_the_right_way_up(white, keys_apart(white, black), false)
+}
+
+/// **How light a light page may be**, as CIE lightness: a page over
+/// `PAGE_REST` keeps `PAGE_GIVE` of what it is over it by.
+///
+/// The owner, on the theory band in light mode: "simply blinding" on most
+/// themes, and to be dimmer "as they already are on certain themes". Measured,
+/// those are Silverface at 82 and Sandstone just under 84, which stay as they
+/// are, and the other twenty-eight pale ones ran from 86 to Centennial's 95. A
+/// part and not a ceiling, so the palest page is still the palest and no two
+/// themes come to the same grey.
+const PAGE_REST: f32 = 83.7;
+const PAGE_GIVE: f32 = 0.20;
+
+/// **A light page of ours, at rest.** Only a page that ships, the retired ones
+/// among them: a colour somebody picked for the keys is painted as they picked
+/// it, however bright.
+///
+/// Here and not in the theme table, because in dark mode the same role is the
+/// pale SHARPS, which nobody asked to have dimmer, and because settings, songs
+/// and theme files hold the role as it was and must go on meaning that theme.
+fn at_rest(page: Color32) -> Color32 {
+    static OURS: std::sync::OnceLock<Vec<(Color32, Color32)>> = std::sync::OnceLock::new();
+    let ours = OURS.get_or_init(|| {
+        crate::theme::factory()
+            .into_iter()
+            .chain(crate::theme::retired())
+            .filter_map(|t| Some((t.white_key?.to_color32(), t.black_key?.to_color32())))
+            .map(|(white, black)| light_keys(white, black).0)
+            .filter(|&c| lightness(c) > PAGE_REST)
+            .map(|c| (c, with_lightness(c, PAGE_REST + (lightness(c) - PAGE_REST) * PAGE_GIVE)))
+            .collect()
+    });
+    ours.iter().find(|(as_named, _)| *as_named == page).map_or(page, |&(_, rested)| rested)
+}
+
+/// CIE lightness, 0 to 100: equal steps of it look equal, which equal steps of
+/// luminance do not.
+pub(crate) fn lightness(c: Color32) -> f32 {
+    let y = crate::recorder_panel::luminance(c);
+    if y > 0.008_856 { 116.0 * y.cbrt() - 16.0 } else { 903.3 * y }
+}
+
+/// `c` at another lightness and in its own hue: its light turned down, or up
+/// until its strongest channel is full and toward white from there.
+pub(crate) fn with_lightness(c: Color32, l: f32) -> Color32 {
+    let y = if l > 8.0 { ((l + 16.0) / 116.0).powi(3) } else { l / 903.3 };
+    let lin = [c.r(), c.g(), c.b()].map(|v| {
+        let v = f32::from(v) / 255.0;
+        if v <= 0.040_45 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) }
+    });
+    let most = lin.iter().copied().fold(0.0_f32, f32::max).max(1e-6);
+    let was = crate::recorder_panel::luminance(c).max(1e-6);
+    let by = (y / was).min(1.0 / most);
+    // What the hue alone could not reach, as a part of the way to white.
+    let white = ((y - was * by) / (1.0 - was * by).max(1e-6)).clamp(0.0, 1.0);
+    let [r, g, b] = lin.map(|v| {
+        let v = v * by + (1.0 - v * by) * white;
+        let v = if v <= 0.003_130_8 { v * 12.92 } else { 1.055 * v.powf(1.0 / 2.4) - 0.055 };
+        (v * 255.0).round().clamp(0.0, 255.0) as u8
+    });
+    Color32::from_rgb(r, g, b)
 }
 
 /// **The naturals are the PALE key in light mode and the dark one in dark
@@ -868,6 +936,51 @@ mod tests {
             "the keyboard is not made of the page it sits on:\n  {}",
             adrift.join("\n  ")
         );
+    }
+
+    /// **No light page of ours glares, and nothing else moved.** Every theme in
+    /// the menu and every retired one is at 86.5 or under in light mode, in its
+    /// own order of paleness; the ones that were already dim are where they were
+    /// to the byte; dark mode has the colours the theme names; and a key
+    /// colour somebody picked is painted as picked, white included.
+    ///
+    /// Proof it bites: hand the naturals back without `at_rest` and 37 of the
+    /// 48 are named; ease every colour rather than ours and the white is grey.
+    #[test]
+    fn a_light_page_of_ours_is_at_rest_and_a_picked_one_is_as_picked() {
+        let mut bright = Vec::new();
+        let mut was_and_is = Vec::new();
+        for theme in crate::theme::factory().into_iter().chain(crate::theme::retired()) {
+            let mut s = Settings::default();
+            theme.apply(&mut s);
+            let (white, black) = (s.white_key_idle_color.to_color32(), s.black_key_idle_color.to_color32());
+            let was = light_keys(white, black).0;
+            let is = themed_bg(&s);
+            println!("{:>12} {:5.1} -> {:4.1}  {is:?}", theme.name, lightness(was), lightness(is));
+            if lightness(is) > 86.5 {
+                bright.push(theme.name.clone());
+            }
+            if ["Silverface", "Sandstone"].contains(&theme.name.as_str()) || lightness(was) < 83.0 {
+                assert_eq!(is, was, "{} was dim and was dimmed", theme.name);
+            }
+            was_and_is.push((lightness(was), lightness(is), theme.name.clone()));
+            s.dark_mode = true;
+            assert_eq!(
+                idle_colors(&s),
+                keys_the_right_way_up(black, keys_apart(black, white), true),
+                "{}'s dark keyboard moved", theme.name
+            );
+        }
+        assert!(bright.is_empty(), "{} light pages glare: {bright:?}", bright.len());
+        was_and_is.sort_by(|a, b| a.0.total_cmp(&b.0));
+        for w in was_and_is.windows(2) {
+            assert!(w[1].1 >= w[0].1 - 0.4, "{} and {} changed places", w[0].2, w[1].2);
+        }
+        for picked in [Color32::WHITE, Color32::from_rgb(0xF2, 0xF1, 0xEF), Color32::from_rgb(0xAB, 0xCD, 0xEF)] {
+            let mut s = Settings::default();
+            s.white_key_idle_color = crate::settings::Rgb::new(picked.r(), picked.g(), picked.b());
+            assert_eq!(themed_bg(&s), picked, "a picked key colour was changed");
+        }
     }
 
     #[test]

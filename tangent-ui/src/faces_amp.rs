@@ -1312,7 +1312,7 @@ pub(crate) mod tests_support {
     }
 
     /// The first `n` rows of the whole table, as the contract gives them,
-    /// reading what a fresh amp reads.
+    /// reading what the panel reads at rest.
     pub fn an_amp(n: usize) -> FaceLive {
         let table: [(&str, &str, &str, f32); ID_CEILING] = [
             ("bright", "Bright", "off", 0.0),

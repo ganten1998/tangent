@@ -128,6 +128,8 @@ pub enum MenuAction {
     ToggleTheoryFollowsMidi,
     /// Whether each element of the theory band stands in a frame of its own.
     ToggleTheoryFrames,
+    /// How bright the theory band's page is in light mode, in per cent.
+    SetTheoryBrightness(u8),
     /// §5: show and hide the Recorder band.
     ///
     /// This row is the ONLY way the feature is reachable. `show_recorder`
@@ -216,6 +218,8 @@ pub struct MenuView {
     pub theory_follows_midi: bool,
     /// Whether the theory band's elements are framed.
     pub theory_frames: bool,
+    /// How bright the theory band's page is in light mode, in per cent.
+    pub theory_brightness: u8,
     /// §5: the Recorder band is showing.
     ///
     /// Named to match `fretboard_on` rather than the `show_recorder` setting it
@@ -1189,29 +1193,38 @@ fn build_entries(view: MenuView) -> Vec<Entry> {
     // band chasing the piano, and a diagram that will not hold still is the
     // whole reason somebody goes looking for this. The second is the way to the
     // open view, and the way back.
+    //
+    // Under them, how bright the band's page is. **In light mode only**, which
+    // is the page it turns down: a dark page has nothing to turn, and a row
+    // that changes nothing you can see is worse than no row. In this hover and
+    // not one of its own, because the top level is a short list of subjects and
+    // this is a thing about the band that is set once.
     if theory_showing {
-        push_category(
-            &mut theory,
-            "Theory",
-            vec![
-                row(
-                    if view.theory_follows_midi {
-                        "Stop Following MIDI"
-                    } else {
-                        "Follow MIDI"
-                    },
-                    MenuAction::ToggleTheoryFollowsMidi,
-                ),
-                row(
-                    if view.theory_frames {
-                        "Hide Theory Frames"
-                    } else {
-                        "Show Theory Frames"
-                    },
-                    MenuAction::ToggleTheoryFrames,
-                ),
-            ],
-        );
+        let mut rows = vec![
+            row(
+                if view.theory_follows_midi {
+                    "Stop Following MIDI"
+                } else {
+                    "Follow MIDI"
+                },
+                MenuAction::ToggleTheoryFollowsMidi,
+            ),
+            row(
+                if view.theory_frames {
+                    "Hide Theory Frames"
+                } else {
+                    "Show Theory Frames"
+                },
+                MenuAction::ToggleTheoryFrames,
+            ),
+        ];
+        if !view.dark_mode {
+            rows.extend(crate::theory_panel::BRIGHTNESS.into_iter().map(|pct| {
+                let here = if pct == view.theory_brightness { "  \u{2022}" } else { "" };
+                row(&format!("Brightness {pct}%{here}"), MenuAction::SetTheoryBrightness(pct))
+            }));
+        }
+        push_category(&mut theory, "Theory", rows);
     }
 
     // ── The guitar's own ───────────────────────────────────────────────────
@@ -2818,6 +2831,7 @@ mod tests {
             theory: crate::theory_panel::Views::default(),
             theory_follows_midi: false,
             theory_frames: true,
+            theory_brightness: 100,
             // Off, like the setting it mirrors: the band is 200 points tall and
             // a window that grows on its own is the geometry surprise this app
             // has already been bitten by twice.
@@ -3870,6 +3884,20 @@ mod tests {
             find(MenuView { theory_frames: false, ..v.clone() }, MenuAction::ToggleTheoryFrames).map(|(l, _)| l),
             Some("Show Theory Frames".to_owned())
         );
+        // Its brightness, the one it is at marked, in the mode it is for.
+        let dimmed = MenuView { theory_brightness: 80, ..v.clone() };
+        assert_eq!(sub(dimmed.clone(), "Theory").2.len(), 2 + crate::theory_panel::BRIGHTNESS.len());
+        for (pct, label) in [(100, "Brightness 100%"), (80, "Brightness 80%  \u{2022}")] {
+            assert_eq!(
+                find(dimmed.clone(), MenuAction::SetTheoryBrightness(pct)).map(|(l, _)| l),
+                Some(label.to_owned())
+            );
+        }
+        assert_eq!(
+            find(MenuView { dark_mode: true, ..dimmed }, MenuAction::SetTheoryBrightness(80)),
+            None,
+            "offered in dark mode, where it does nothing"
+        );
 
         // **The key belongs to the BAND, not to the staff.** It sets what the
         // harmonic triangles are drawn around as well as how the notation is
@@ -3897,6 +3925,7 @@ mod tests {
             MenuAction::SetStaffKey(2),
             MenuAction::ToggleTheoryFollowsMidi,
             MenuAction::ToggleTheoryFrames,
+            MenuAction::SetTheoryBrightness(90),
             MenuAction::SetStaffSet("grand"),
         ] {
             assert_eq!(

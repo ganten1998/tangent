@@ -1,5 +1,11 @@
-//! **The amp's factory presets**: seventeen tones, each one the amp and the
+//! **The amp's factory presets**: eighteen tones, each one the amp and the
 //! seven pedals in front of it, written in the words on their panels.
+//!
+//! **The first is the one a fresh amp opens on** ([`START`]): the amp clean
+//! and a little warm, a breath of its own spring, every pedal there and off.
+//! It is the panel's own defaults (`builtin_fx::AMP_FACE_PARAMS`), so an amp
+//! is on it however it arrives and nothing has to be loaded to put it there.
+//! `factory::TABLES` names it, and a test there holds the two together.
 //!
 //! What a session guitarist carried in the 1970s and 80s, from three places:
 //! the slick band records of Japan, the samba and bossa ballads of Brazil,
@@ -30,12 +36,47 @@ pub struct Seat {
     pub set: &'static [(&'static str, f32)],
 }
 
+/// The preset a fresh amp is on.
+pub const START: &str = "Front Door";
+
+/// **The panel these are written from**, and what an amp that says nothing
+/// about a knob has at it: where every knob stood on a fresh amp until it
+/// began to open on [`START`].
+///
+/// Not the knobs' defaults, which are where a fresh amp stands today. A bay
+/// or a preset from before a knob had a line of its own was heard with the
+/// knob here, and goes on being (`builtin_fx::absent_reads_as`, which alone
+/// knows about the two an old amp did not have at all); and each preset below
+/// names only the knobs it moves from here, so a fresh amp can be voiced
+/// again without one of them changing.
+pub const AT_REST: [(&str, f32); 14] = [
+    ("bright", 0.0),
+    ("volume", 0.7),
+    ("treble", 0.5),
+    ("middle", 0.5),
+    ("bass", 0.5),
+    ("vib_on", 0.0),
+    ("vib_speed", 0.35),
+    ("vib_depth", 0.0),
+    ("vib_stereo", 0.0),
+    ("reverb", 0.22),
+    ("cab", 1.0),
+    ("mic_pos", 0.35),
+    ("mic_dist", 0.15),
+    ("output", 0.5),
+];
+
+/// Where `symbol` stands on that panel.
+pub fn at_rest(symbol: &str) -> Option<f32> {
+    AT_REST.iter().find(|(s, _)| *s == symbol).map(|(_, v)| *v)
+}
+
 /// One shipped tone.
 pub struct Factory {
     pub name: &'static str,
     pub about: &'static str,
-    /// `(symbol, value)` for every one of the amp's dials that is not at its
-    /// default.
+    /// `(symbol, value)` for every one of the amp's dials that is not where
+    /// [`AT_REST`] has it.
     pub amp: &'static [(&'static str, f32)],
     pub board: [Seat; 7],
 }
@@ -56,11 +97,22 @@ const TREM: &str = "@tangent-trem";
 const ECHO: &str = "@tangent-echo";
 const PLATE: &str = "@tangent-plate";
 
-/// The cabinet knob's middle position; the amp ships on its last, two
-/// twelves.
+/// The cabinet knob's middle position; its last is two twelves.
 const ONE_TWELVE: f32 = 0.5;
 
-pub const FACTORY: [Factory; 17] = [
+pub const FACTORY: [Factory; 18] = [
+    // Three decisions, all against the panel at noon, which hands the middle
+    // of a guitar on about 20 dB under its top. The middle nearly up and the
+    // other two nearly down is where this tone stack passes the most even
+    // copy; the microphone off to the side and back from one speaker takes
+    // off the edge that leaves; and the spring stands a good way behind the
+    // note, there when the hand stops.
+    Factory {
+        name: START,
+        about: "the amp as it comes, clean and a little warm, a breath of spring: turn it from here",
+        amp: &[("volume", 0.75), ("treble", 0.15), ("middle", 0.9), ("bass", 0.08), ("reverb", 0.1), ("cab", ONE_TWELVE), ("mic_pos", 0.85), ("mic_dist", 0.6), ("output", 0.625)],
+        board: [off(COMP), off(WAH), off(DRIVE), off(CHORUS), off(TREM), off(ECHO), off(PLATE)],
+    },
     Factory {
         name: "Room Twelve",
         about: "the amp and nothing else, a little spring behind it: for any part that wants to be plain",
@@ -234,11 +286,12 @@ mod tests {
     fn the_factory_turns_real_knobs_and_wears_nobodys_name() {
         let knobs = |name: &str, path: &str, set: &[(&str, f32)]| {
             let spec = spec_for(path).unwrap_or_else(|| panic!("{name}: no unit {path}"));
+            let rests = |p: &crate::builtin_fx::ParamSpec| if path == AMP_PATH { at_rest(p.symbol).expect(p.symbol) } else { p.default };
             for (i, (knob, v)) in set.iter().enumerate() {
                 let at = spec.params.iter().find(|p| p.symbol == *knob);
                 let at = at.unwrap_or_else(|| panic!("{name}: {path} has no knob called {knob}"));
                 assert!((0.0..=1.0).contains(v), "{name}: {path} {knob} = {v} is off the dial");
-                assert!((v - at.default).abs() > 0.004, "{name}: {path} {knob} is named and not moved");
+                assert!((v - rests(at)).abs() > 0.004, "{name}: {path} {knob} is named and not moved");
                 assert!(set[..i].iter().all(|(k, _)| k != knob), "{name}: {path} sets {knob} twice");
             }
         };
@@ -272,10 +325,10 @@ mod tests {
     /// other on the verse in tone, ring and motion (`audition::apart_db`; an
     /// ear tells one).
     ///
-    /// Measured: 2.8 dB on their own parts, 2.7 on the verse, 2.8 on the low
+    /// Measured: 2.8 dB on their own parts, 2.7 on the verse, 2.9 on the low
     /// guitar; the highest peaks are Arcade Floor's at -5.3 dBFS and, on the
-    /// hot guitar, Ceiling Fan's at -1.4; the nearest pair is Morning Downbeat
-    /// and Ticket Gate, 3.2 dB apart. Seen to fail with the presets as they
+    /// hot guitar, Ceiling Fan's at -1.4; the nearest pair is Front Door and
+    /// Saturday Market, 2.6 dB apart. Seen to fail with the presets as they
     /// were voiced on the first two alone: "on the low guitar: 7.5 dB from
     /// Arcade Floor to Downstairs Bar".
     #[test]
@@ -327,6 +380,112 @@ mod tests {
         }
         println!("nearest: {} and {}, {:.1} dB", near.1, near.2, near.0);
         assert!(bad.is_empty(), "the presets:\n  {}", bad.join("\n  "));
+    }
+
+    /// The level of each octave from 63 Hz to 8 kHz, in dB: a band of its own
+    /// width about the octave's middle, run twice.
+    fn octaves(stereo: &[f32]) -> [f32; 8] {
+        let x = crate::audition::mono(stereo);
+        std::array::from_fn(|k| {
+            let w = std::f64::consts::TAU * 62.5 * f64::from(1 << k) / f64::from(RATE);
+            let alpha = w.sin() / (2.0 * std::f64::consts::SQRT_2);
+            let mut y: Vec<f64> = x.iter().map(|v| f64::from(*v)).collect();
+            for _ in 0..2 {
+                let mut z = [0.0f64; 4];
+                for v in &mut y {
+                    let out = (alpha * (*v - z[1]) + 2.0 * w.cos() * z[2] - (1.0 - alpha) * z[3]) / (1.0 + alpha);
+                    z = [*v, z[0], out, z[2]];
+                    *v = out;
+                }
+            }
+            (10.0 * (y.iter().map(|v| v * v).sum::<f64>() / y.len() as f64).log10()) as f32
+        })
+    }
+
+    /// What the first of these is, in figures: see the test under it.
+    #[derive(Debug)]
+    struct Figures {
+        /// Louder than the guitar that went in, in dB: a picked line, a part
+        /// strummed hard, the verse.
+        louder: [f32; 3],
+        /// Each octave from 125 Hz to 4 kHz against the same octave of the
+        /// guitar, in dB, on the part strummed hard.
+        tone: [f32; 6],
+        /// How much of a chord held hard comes back as other notes, and of
+        /// one played 6 dB harder, per cent.
+        stray: [f32; 2],
+        /// The spring against everything else, in dB, on the same three.
+        spring: [f32; 3],
+        /// The middle of the spectrum in Hz, over the guitar's, on the verse.
+        bright: f32,
+    }
+
+    fn figures(s: &Sound) -> Figures {
+        let parts = [(Phrase::Solo, Pickup::Neck), (Phrase::Stand, Pickup::Bridge), (Phrase::Verse, Pickup::Neck)]
+            .map(|(phrase, pickup)| guitar(phrase, pickup));
+        let wet = parts.each_ref().map(|dry| play(s, dry));
+        let mut plain = Sound { unit: s.unit.clone(), values: s.values.clone(), state: s.state.clone(), ..*s };
+        plain.values.iter_mut().find(|(k, _)| k == "reverb").expect("the spring").1 = 0.0;
+        let rms = |x: &[f32]| 10.0 * (x.iter().map(|v| v * v).sum::<f32>() / x.len() as f32).log10();
+        let hard = (octaves(&parts[1]), octaves(&wet[1]));
+        let chord = still_chord();
+        let harder: Vec<f32> = chord.iter().map(|v| v * 2.0).collect();
+        Figures {
+            louder: std::array::from_fn(|i| loudness(&wet[i]) - loudness(&parts[i])),
+            tone: std::array::from_fn(|i| hard.1[i + 1] - hard.0[i + 1]),
+            stray: [&chord, &harder].map(|x| 100.0 * stray(&through(rig(s, true), x))),
+            spring: std::array::from_fn(|i| {
+                let dry = play(&plain, &parts[i]);
+                let only: Vec<f32> = wet[i].iter().zip(&dry).map(|(w, d)| w - d).collect();
+                rms(&only) - rms(&dry)
+            }),
+            bright: crate::audition::centroid(&crate::audition::mono(&wet[2]))
+                / crate::audition::centroid(&crate::audition::mono(&parts[2])),
+        }
+    }
+
+    /// **What a fresh amp opens on is the sound of the amp and nothing
+    /// louder than that**: within 5 dB of the guitar that went in, no octave
+    /// of it more than 10 dB from where the others are, the top under
+    /// the bottom and not far under, clean on a hard chord and on one played
+    /// twice as hard, and the spring a good way behind the note.
+    ///
+    /// Printed beside the panel at rest, which is what a fresh amp was, and
+    /// Room Twelve, the plain preset there already was. Neither will do for
+    /// it: both hand the middle of the guitar on 20 dB and more under its
+    /// top, which is a voice of its own and not a neutral one, and their
+    /// spring stands 8 to 10 dB behind a hard chord. Both are held to failing
+    /// here, so what this asks is more than an amp being an amp.
+    #[test]
+    fn a_fresh_amp_is_clean_and_even_and_near_the_guitars_level() {
+        let sounds = amp_sounds();
+        let start = &sounds[0];
+        assert_eq!(start.name, START);
+        let mut rest = amp_sounds().swap_remove(0);
+        rest.name = "at rest";
+        for (symbol, v) in &mut rest.values {
+            *v = f64::from(at_rest(symbol).expect("a knob"));
+        }
+        let twelve = sounds.iter().find(|s| s.name == "Room Twelve").expect("the preset");
+        let spread = |f: &Figures| {
+            let (low, high) = f.tone.iter().fold((f32::MAX, f32::MIN), |(l, h), v| (l.min(*v), h.max(*v)));
+            high - low
+        };
+        let behind = |f: &Figures| f.spring.iter().all(|s| (-24.0..-15.0).contains(s));
+        for s in [&rest, twelve] {
+            let f = figures(s);
+            println!("{:<12} {f:.1?}", s.name);
+            assert!(spread(&f) > 15.0 && !behind(&f), "{} would have done", s.name);
+        }
+        let f = figures(start);
+        println!("{:<12} {f:.1?}", start.name);
+        assert!(f.louder.iter().all(|l| (-5.0..=1.0).contains(l)), "how loud: {:.1?} dB", f.louder);
+        assert!(spread(&f) < 10.0, "it has a voice of its own: {:.1?} dB", f.tone);
+        let top = f.tone[5] - f.tone[0];
+        assert!((-6.0..=0.0).contains(&top), "the top stands {top:.1} dB over the bottom");
+        assert!((0.9..1.15).contains(&f.bright), "the middle of it is {:.2} of the guitar's", f.bright);
+        assert!(f.stray[0] < 1.5 && f.stray[1] < 5.0, "a chord breaks up: {:.1?} %", f.stray);
+        assert!(behind(&f), "the spring: {:.1?} dB", f.spring);
     }
 
     /// The value of a pedal's knob in a shipped file.
@@ -479,7 +638,8 @@ mod tests {
             let read = crate::builtin_fx::preset_values(&s.unit, &s.values).expect("the amp");
             let at = |symbol: &str| read.iter().find(|(k, _)| k == symbol).map(|(_, v)| *v as f32).expect("a knob");
             for p in spec_for(AMP_PATH).expect("the amp").params {
-                let meant = f.amp.iter().find(|(k, _)| *k == p.symbol).map_or(p.default, |(_, v)| *v);
+                let rest = at_rest(p.symbol).expect("every knob has a rest");
+                let meant = f.amp.iter().find(|(k, _)| *k == p.symbol).map_or(rest, |(_, v)| *v);
                 assert!((at(p.symbol) - meant).abs() < 1.0e-6, "{}: {} came as {}", f.name, p.symbol, at(p.symbol));
             }
             for (seat, was) in crate::board::preset_board(&s.state, |_| false).expect("a board").0.iter().zip(&f.board) {
