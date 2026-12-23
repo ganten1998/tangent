@@ -6293,6 +6293,17 @@ const FACE_SIZES: &[(&str, Vec2, Vec2, Vec2)] = &[
         Vec2::new(440.0, 480.0),
         Vec2::new(704.0, 768.0),
     ),
+    // **The Verb is seven keys, a glass and two rows of dials** (`faces_verb`):
+    // about 640 by 580 on a 14-inch laptop, where the keys have their drawings
+    // and the small row its captions. The floor is the narrowest its seven
+    // small dials read at in one row, on all three fonts; the glass is what a
+    // shorter window takes back.
+    (
+        crate::faces_verb::VERB_PATH,
+        Vec2::new(0.423, 0.59),
+        Vec2::new(480.0, 440.0),
+        Vec2::new(768.0, 704.0),
+    ),
 ];
 
 /// Every other face: the shape the knob rows were laid out in.
@@ -19916,6 +19927,7 @@ at: None,
                         "Tangent Chorus",
                         "Tangent Echo",
                         "Tangent Plate",
+                        "Tangent Verb",
                         "Tangent Wah",
                         "Tangent IR (Experimental)",
                         "Tangent Bitcrush",
@@ -19937,12 +19949,12 @@ at: None,
                     .iter()
                     .filter(|p| !is_builtin(&p.path))
                     .all(|p| p.vendor.is_empty()));
-                // Twenty-two, not one: the house shelf took the first
-                // twenty-one rows (the five instruments and the sixteen-unit
+                // Twenty-three, not one: the house shelf took the first
+                // twenty-two rows (the five instruments and the seventeen-unit
                 // suite) and the number is derived from those two lists so
                 // the next instrument moves it rather than breaking it.
                 let shelf = INSTRUMENT_ROWS.len() + crate::faces::SUITE_UNITS.len();
-                assert_eq!(shelf, 21);
+                assert_eq!(shelf, 22);
                 assert_eq!(*selected, Some(shelf + 1), "it did not open on what is loaded");
                 assert_eq!(current.as_deref(), Some(loaded.as_str()));
                 assert!(filter.is_empty() && *focus);
@@ -21247,6 +21259,7 @@ at: None,
             ("@tangent-comp", Vec2::new(400.0, 430.0)),
             ("@tangent-tape", Vec2::new(400.0, 520.0)),
             ("@tangent-bitcrush", Vec2::new(400.0, 440.0)),
+            ("@tangent-verb", Vec2::new(480.0, 440.0)),
         ];
         for (unit, floor) in was {
             // No monitor is no guess: the floor, which is today's size.
@@ -22962,6 +22975,7 @@ at: None,
             "@tangent-tape",
             "@tangent-ir",
             "@tangent-bitcrush",
+            "@tangent-verb",
         ] {
             for (was, word) in [(false, "BYPASS"), (true, "BYPASSED")] {
                 let mut slot = Slot::new(a_unit_face(path, was));
