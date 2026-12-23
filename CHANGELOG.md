@@ -532,6 +532,10 @@ Versions 1.x are the original Python/Qt app; 2.x is the Rust rewrite.
   that had to be converted (an MP3, a mono file, one at another sample rate)
   could be handed the same temporary file. One of the clips then stayed
   silent, or played the other file's audio.
+- **Importing a damaged audio file is safer on Windows and Linux.** The
+  bundled encoder, which also reads the audio you import there, is FFmpeg
+  8.1.4 (it was 8.1.3), which mends faults in how FLAC, MP4, AAC, Opus and
+  MP3 files are read.
 - **An import that fails because the disk is full says so.** Bringing in a
   compressed file on a full disk ended in "ExtAudioFileWrite failed (-40)",
   and the file stayed refused after you had made room, until the project was

@@ -92,7 +92,8 @@ source releases below. THIRD-PARTY-LICENSES has a LAME section
 The Linux tarballs and the Windows artifact ship a **GPL** ffmpeg as
 `tangent-ffmpeg(.exe)`, put in place by `scripts/fetch-ffmpeg.sh`:
 
-* Linux x86_64 and arm64: ffmpeg **8.1.3 built by us**, by
+* Linux x86_64 and arm64: ffmpeg **8.1.4 built by us** (8.1.3 in releases
+  5.0.0 to 5.3.0), by
   `scripts/build-ffmpeg-linux.sh`, from pinned sources: the FFmpeg release
   tarball (signature checked), x264 at commit `b35605ace3dd` (its stable
   branch), LAME 3.100, and NASM 3.02 as the x86_64 assembler. Configured
@@ -103,8 +104,10 @@ The Linux tarballs and the Windows artifact ship a **GPL** ffmpeg as
   artifact built before this change bundled johnvansickle.com's static
   **7.0.2** instead (see the source list below for why it was
   replaced).
-* Windows: BtbN autobuild ffmpeg **n8.1.3** (`ffmpeg-n8.1.3-win64-gpl-8.1.zip`),
-  from the dated tag `autobuild-2026-09-22-13-18` of `BtbN/FFmpeg-Builds`.
+* Windows: BtbN autobuild ffmpeg **n8.1.4-43-gfc652537fd**
+  (`ffmpeg-n8.1.4-43-gfc652537fd-win64-gpl-8.1.zip`), from the dated tag
+  `autobuild-2026-12-22-12-44` of `BtbN/FFmpeg-Builds`. Releases 5.0.0 to
+  5.3.0 bundled **n8.1.3** from `autobuild-2026-09-22-13-18`.
   BtbN prunes dated tags after a few weeks, so the pin says which build, not
   where it can still be fetched. Every Windows build made from 78d17aa up
   to 6b340e1 (2026-08-18 to 2026-09-22), that is releases 4.4.1 through
@@ -167,7 +170,18 @@ repository the binaries are served from, created by
 `SHA256SUMS.txt`). Each is a pre-release with `--latest=false`, so it can
 never become the Latest release the download links resolve against.
 
-* `third-party-src-ffmpeg-n8.1.3-btbn-2026-09-22`, for the Windows pin.
+* `third-party-src-ffmpeg-n8.1.4-43-btbn-2026-12-22`, for the Windows pin
+  since the 5.4 betas: the FFmpeg 8.1.4 release tarball (signature verified)
+  and the git tree at `fc652537fd46`, 43 commits after it on release/8.1,
+  which is what the build is made from; `BtbN/FFmpeg-Builds` at commit
+  `ffcad35d070b`, the commit the tag `autobuild-2026-12-22-12-44` pointed to;
+  and the source of every library pin in that commit's `scripts.d/`, gathered
+  as described for the next entry.
+* `third-party-src-ffmpeg-8.1.4-tangent-linux`, for the Linux builds since the
+  5.4 betas, complete by construction like the 8.1.3 one below, and made with
+  the same zig 0.16.0.
+* `third-party-src-ffmpeg-n8.1.3-btbn-2026-09-22`, for the Windows downloads of
+  5.0.0 to 5.3.0.
   Staged and complete as far as the build's own scripts define it: the
   FFmpeg 8.1.3 release tarball (signature verified) and the git tree at
   `n8.1.3`; `BtbN/FFmpeg-Builds` at commit `3e6685eda92f`, the commit the
@@ -182,7 +196,7 @@ never become the Latest release the download links resolve against.
   runtime pieces they link (libgcc, libstdc++, libatomic) are under the GCC
   Runtime Library Exception.
 * `third-party-src-ffmpeg-8.1.3-tangent-linux`, for the Linux builds
-  (x86_64 and aarch64). **Complete by construction**: it is staged by
+  (x86_64 and aarch64) of 5.0.0 to 5.3.0. **Complete by construction**: it is staged by
   `scripts/build-ffmpeg-linux.sh` on every run, from the very files that run
   built from, and holds the FFmpeg 8.1.3 release tarball and its signature,
   the x264, LAME and NASM source tarballs, and a copy of the build script
@@ -226,8 +240,9 @@ or never-created source release fails the same gate, and each artifact's
 the hosted release for its pin, the "clear directions next to the object
 code" GPLv3 section 6(d) asks for.
 
-**Both releases have been public since 2026-10-12**, so the Linux and Windows
-artifacts are in compliance on this point. A new ffmpeg pin owes a new one
+**The two 8.1.3 releases have been public since 2026-10-12**, so the Linux and
+Windows artifacts of 5.0.0 to 5.3.0 are in compliance on this point. The two
+8.1.4 ones must be public before a 5.4 beta is. A new ffmpeg pin owes a new one
 before its binary ships, and the upload is an owner action: it needs release
 credentials and the repository public (the script refuses a private one). A
 Linux artifact that still carries the

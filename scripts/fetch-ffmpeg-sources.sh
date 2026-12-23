@@ -2,8 +2,8 @@
 # Stage the SOURCE for the GPL ffmpeg builds Tangent bundles, one folder per
 # GitHub source release (LICENSING.md, "The source it is owed").
 #
-#   scripts/fetch-ffmpeg-sources.sh tangent-linux Linux (our own build, 8.1.3)
-#   scripts/fetch-ffmpeg-sources.sh btbn-n8.1.3   Windows pin (BtbN n8.1.3)
+#   scripts/fetch-ffmpeg-sources.sh tangent-linux Linux (our own build, 8.1.4)
+#   scripts/fetch-ffmpeg-sources.sh btbn-n8.1.4   Windows pin (BtbN n8.1.4)
 #   scripts/fetch-ffmpeg-sources.sh all           both of the above
 #   scripts/fetch-ffmpeg-sources.sh jvs-7.0.2     the RETIRED Linux pin
 #                                                 (johnvansickle 7.0.2), whose
@@ -42,15 +42,18 @@ JOBS="${JOBS:-6}"
 JVS_RELEASE="third-party-src-ffmpeg-7.0.2"
 JVS_FFMPEG="ffmpeg-7.0.2.tar.xz"
 
-# Windows pin: fetch-ffmpeg.sh WIN_FILE, tag autobuild-2026-09-22-13-18.
-# The tag is gone upstream (pruned by 2026-10-12). The commit is the head_sha
-# of the scheduled "Build FFmpeg" run 35726071479 whose "Publish release" job
-# ran 13:16:45 to 13:38:16 UTC on 2026-09-22, the minute the tag names.
-BTBN_RELEASE="third-party-src-ffmpeg-n8.1.3-btbn-2026-09-22"
+# Windows pin: fetch-ffmpeg.sh WIN_FILE, tag autobuild-2026-12-22-12-44.
+# The commit is the one that tag pointed to on 2026-12-23, and the head_sha of
+# the scheduled "Build FFmpeg" run 51053458427 whose "Publish release" job
+# began at 12:44:27 UTC on 2026-12-22, the minute the tag names. BtbN prunes
+# the tag within weeks. The FFmpeg commit is the one the build is named for
+# (n8.1.4-43-gfc652537fd), on release/8.1.
+BTBN_RELEASE="third-party-src-ffmpeg-n8.1.4-43-btbn-2026-12-22"
 BTBN_REPO="https://github.com/BtbN/FFmpeg-Builds.git"
-BTBN_COMMIT="3e6685eda92f9288c15ac320139622dcedca09a4"
-BTBN_FFMPEG_TAG="n8.1.3"
-BTBN_FFMPEG="ffmpeg-8.1.3.tar.xz"
+BTBN_COMMIT="ffcad35d070bd4931eca7d11357d5bf17a106f5a"
+BTBN_FFMPEG_NAME="n8.1.4-43-gfc652537fd"
+BTBN_FFMPEG_COMMIT="fc652537fd46691a7f29c9dcd2de4aaca45cec6f"
+BTBN_FFMPEG="ffmpeg-8.1.4.tar.xz"
 
 # The FFmpeg release signing key (ffmpeg.org/download.html, "FFmpeg release
 # signing key"), used only to check the tarballs' detached signatures.
@@ -93,7 +96,7 @@ jvs() {
     say "$dir"
 }
 
-# ------------------------------------------------------------- btbn n8.1.3
+# ------------------------------------------------------------- btbn n8.1.4
 # git_pin <dest.tar.xz> <repo> <commit-or-tag> [submodules...]
 git_pin() {
     local dest="$1" repo="$2" rev="$3"; shift 3
@@ -142,7 +145,7 @@ btbn() {
     local dir="$OUT_ROOT/$BTBN_RELEASE" scripts list
     mkdir -p "$dir/deps"
     ffmpeg_tarball "$dir" "$BTBN_FFMPEG"
-    git_pin "$dir/ffmpeg-$BTBN_FFMPEG_TAG-git.tar.xz" https://git.ffmpeg.org/ffmpeg.git "$BTBN_FFMPEG_TAG"
+    git_pin "$dir/ffmpeg-$BTBN_FFMPEG_NAME-git.tar.xz" https://git.ffmpeg.org/ffmpeg.git "$BTBN_FFMPEG_COMMIT"
     git_pin "$dir/FFmpeg-Builds-$BTBN_COMMIT.tar.xz" "$BTBN_REPO" "$BTBN_COMMIT"
 
     # The build scripts, unpacked as plain text to read the pins from.
@@ -175,6 +178,7 @@ btbn() {
         case "$1" in
             25-openssl|50-libplacebo|50-zimg|50-librist_40-mbedtls|50-librsvg_10-glib) echo all ;;
             50-libjxl_50-libjxl) echo third_party/highway ;;
+            50-libcurl_40-nghttp3) echo lib/sfparse ;;
         esac
     }
     export -f git_pin svn_pin
@@ -279,7 +283,7 @@ manifest() {
 case "${1:-}" in
     tangent-linux) THIRD_PARTY_SRC="$OUT_ROOT" "$ROOT/scripts/build-ffmpeg-linux.sh" source ;;
     jvs-7.0.2) jvs ;;
-    btbn-n8.1.3) btbn ;;
+    btbn-n8.1.4) btbn ;;
     all) THIRD_PARTY_SRC="$OUT_ROOT" "$ROOT/scripts/build-ffmpeg-linux.sh" source; btbn ;;
-    *) echo "usage: scripts/fetch-ffmpeg-sources.sh <tangent-linux|btbn-n8.1.3|all|jvs-7.0.2>" >&2; exit 2 ;;
+    *) echo "usage: scripts/fetch-ffmpeg-sources.sh <tangent-linux|btbn-n8.1.4|all|jvs-7.0.2>" >&2; exit 2 ;;
 esac

@@ -214,7 +214,11 @@ builds is published as releases of this repository:
 [`third-party-src-ffmpeg-n8.1.3-btbn-2026-09-22`](https://github.com/ganten1998/tangent/releases/tag/third-party-src-ffmpeg-n8.1.3-btbn-2026-09-22)
 for Windows and
 [`third-party-src-ffmpeg-8.1.3-tangent-linux`](https://github.com/ganten1998/tangent/releases/tag/third-party-src-ffmpeg-8.1.3-tangent-linux)
-for Linux. The macOS and FreeBSD builds link LAME (LGPL) for MP3 export; its
+for Linux, for 5.0 to 5.3;
+[`third-party-src-ffmpeg-n8.1.4-43-btbn-2026-12-22`](https://github.com/ganten1998/tangent/releases/tag/third-party-src-ffmpeg-n8.1.4-43-btbn-2026-12-22)
+and
+[`third-party-src-ffmpeg-8.1.4-tangent-linux`](https://github.com/ganten1998/tangent/releases/tag/third-party-src-ffmpeg-8.1.4-tangent-linux)
+from the 5.4 betas on. The macOS and FreeBSD builds link LAME (LGPL) for MP3 export; its
 licence texts ship beside the app in `lame-licenses/`. `LICENSING.md` records
 the reasoning.
 

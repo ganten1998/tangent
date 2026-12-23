@@ -35,7 +35,7 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
 
-# Linux: OUR build, scripts/build-ffmpeg-linux.sh, FFmpeg 8.1.3 with libx264
+# Linux: OUR build, scripts/build-ffmpeg-linux.sh, FFmpeg 8.1.4 with libx264
 # and LAME and nothing else, both architectures, glibc 2.30 like the app.
 # It replaced johnvansickle.com's static 7.0.2 builds (every release before this change), whose
 # library sources and build scripts are published nowhere, which made the
@@ -63,9 +63,12 @@ cd "$ROOT"
 # VA-API here has to be tested against an OLD libva on a real machine, not
 # read.
 
-# ffmpeg 8.1.3, win64, BtbN's autobuilds — a dated tag, never the rolling
-# `latest` release, whose assets are rebuilt in place. The clean n8.1.3 tag
-# rather than a git-describe build between releases.
+# ffmpeg 8.1.4 plus 43 fixes of its release branch, win64, BtbN's autobuilds:
+# a dated tag, never the rolling `latest` release, whose assets are rebuilt in
+# place. The build of the clean n8.1.4 tag was already pruned when this pin
+# was made (2026-12-23). 8.1.3 gave way because this program reads the audio
+# files people import, and 8.1.4 mends its FLAC, MP4, AAC, Opus and MP3
+# readers.
 #
 # **Dated is not permanent.** BtbN prunes its dated releases after a few
 # weeks: the 8.1.2 pin this replaced (autobuild-2026-08-17-13-05) 404ed on
@@ -79,9 +82,9 @@ cd "$ROOT"
 # archive (`vendor/ffmpeg/` in this Dropbox-synced folder, or `dist/vendor/`)
 # is the only thing that builds Windows, and a fresh clone without one needs a
 # new pin, i.e. a different encoder build.
-WIN_FILE="ffmpeg-n8.1.3-win64-gpl-8.1.zip"
-WIN_URLS="https://github.com/BtbN/FFmpeg-Builds/releases/download/autobuild-2026-09-22-13-18/$WIN_FILE"
-WIN_SHA="ed885833e406f0f7a1ea0304dd170779117799b2fba8096abc3e2e4dd679cc20"
+WIN_FILE="ffmpeg-n8.1.4-43-gfc652537fd-win64-gpl-8.1.zip"
+WIN_URLS="https://github.com/BtbN/FFmpeg-Builds/releases/download/autobuild-2026-12-22-12-44/$WIN_FILE"
+WIN_SHA="e0611ff845b475241e7a56532984a27f2ef43052e8c09dfae3fe18fe6b11e2c9"
 
 PLATFORM="${1:-}"
 case "$PLATFORM" in
@@ -183,8 +186,8 @@ keep() {
 SRC_BASE="https://github.com/ganten1998/tangent/releases/tag"
 # The release build-ffmpeg-linux.sh stages ($RELEASE there); the two change
 # together.
-LINUX_SRC="third-party-src-ffmpeg-8.1.3-tangent-linux"
-WIN_SRC="third-party-src-ffmpeg-n8.1.3-btbn-2026-09-22"
+LINUX_SRC="third-party-src-ffmpeg-8.1.4-tangent-linux"
+WIN_SRC="third-party-src-ffmpeg-n8.1.4-43-btbn-2026-12-22"
 provenance() {
     local how="This ffmpeg build is bundled unmodified."
     local from="The archive it came from, so the build can be identified after the link is
@@ -198,7 +201,7 @@ Tangent build (every Windows release is one) it carries Tangent's Authenticode
 signature, which appends a certificate table and updates the PE checksum and
 certificate-table entry. The program code is BtbN's, byte for byte."
     else
-        how="This is FFmpeg 8.1.3's ffmpeg program, built for Tangent by Tangent's own
+        how="This is FFmpeg 8.1.4's ffmpeg program, built for Tangent by Tangent's own
 script (scripts/build-ffmpeg-linux.sh) from pinned sources: FFmpeg, with
 x264 and LAME linked in, and nothing else."
         from="That release holds every source file this program was built from and the

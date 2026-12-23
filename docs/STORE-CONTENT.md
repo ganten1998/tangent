@@ -156,8 +156,11 @@ One more gate, same spirit: the post-purchase block below tells buyers the
 source for the bundled tangent-ffmpeg is published as two releases,
 `third-party-src-ffmpeg-n8.1.3-btbn-2026-09-22` and
 `third-party-src-ffmpeg-8.1.3-tangent-linux`. Both have been public since
-2026-10-12, so the sentence is true. When a pin moves it stops being true
-until `scripts/publish-third-party-src.sh` has made the new one (LICENSING.md,
+2026-10-12, so the sentence is true of 5.0 to 5.3. The 5.4 betas carry a newer
+encoder, whose two are `third-party-src-ffmpeg-n8.1.4-43-btbn-2026-12-22` and
+`third-party-src-ffmpeg-8.1.4-tangent-linux`: when 5.4.0 becomes the stable
+download, the block names those instead. When a pin moves the sentence stops
+being true until `scripts/publish-third-party-src.sh` has made the new one (LICENSING.md,
 "The source it is owed") and `scripts/check-store-links.sh` finds it: do not
 paste the block to Gumroad in between.
 

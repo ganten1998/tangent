@@ -9,10 +9,11 @@
 #
 # Reads the folders staged under $THIRD_PARTY_SRC (default
 # ~/Library/Caches/tangent-dist/third-party-src), one per release:
-# third-party-src-ffmpeg-8.1.3-tangent-linux (the Linux builds, staged by
+# third-party-src-ffmpeg-8.1.4-tangent-linux (the Linux builds, staged by
 # scripts/build-ffmpeg-linux.sh every time it builds) and
-# third-party-src-ffmpeg-n8.1.3-btbn-2026-09-22 (the Windows pin, staged by
-# scripts/fetch-ffmpeg-sources.sh). The retired johnvansickle.com 7.0.2 pin's
+# third-party-src-ffmpeg-n8.1.4-43-btbn-2026-12-22 (the Windows pin, staged
+# by scripts/fetch-ffmpeg-sources.sh). The 8.1.3 pair, which 5.0.0 to 5.3.0
+# ship, is published and stays; name one to upload it again. The retired johnvansickle.com 7.0.2 pin's
 # folder, third-party-src-ffmpeg-7.0.2, is not in the default list: it can
 # never be complete (LICENSING.md); name it to publish it anyway.
 #
@@ -38,7 +39,7 @@ cd "$ROOT"
 REPO="${REPO:-ganten1998/tangent}"
 SRC="${THIRD_PARTY_SRC:-$HOME/Library/Caches/tangent-dist/third-party-src}"
 DRY="${DRY_RUN:-0}"
-RELEASES=(third-party-src-ffmpeg-8.1.3-tangent-linux third-party-src-ffmpeg-n8.1.3-btbn-2026-09-22)
+RELEASES=(third-party-src-ffmpeg-8.1.4-tangent-linux third-party-src-ffmpeg-n8.1.4-43-btbn-2026-12-22)
 [ "$#" -gt 0 ] && RELEASES=("$@")
 
 run() {
