@@ -691,6 +691,36 @@ fn t6_the_same_bits_from_any_order() {
     }
 }
 
+/// **T6, a note is its own**: under a quantize, which has an anchor on every
+/// attack and leaves nothing at its own length, another landing for one note
+/// changes the stretch before it and the one after it, and not a sample
+/// behind the next attack that comes out of a rest. Nor does a take that
+/// begins later. Undone (the moves of a quantize left in one chain),
+/// the notes behind it are played another way.
+#[test]
+fn t6_a_note_does_not_hang_on_the_ones_before_it() {
+    for rate in RATES {
+        let (x, t) = sing(&phrase(rate, 0.0));
+        let a = t.to_analysis(rate);
+        let ms = i64::from(rate) / 1000;
+        let quantize = |first: i64| -> Vec<TimeAnchor> {
+            let on = |i: usize| if i == 1 { first } else if i % 2 == 0 { 22 } else { -17 };
+            let attacks = a.notes.iter().enumerate().skip(1).map(|(i, n)| TimeAnchor { src: n.start, dst: (n.start as i64 + on(i) * ms) as u64 });
+            std::iter::once(TimeAnchor { src: 0, dst: 0 }).chain(attacks).collect()
+        };
+        let (one, other) = (quantize(-17), quantize(9));
+        let (y, z) = (render(&x, 1, &a, &[], &one).unwrap(), render(&x, 1, &a, &[], &other).unwrap());
+        let (first, next) = (one[1].dst.min(other[1].dst) as usize, one[2].dst as usize);
+        assert!(bits(&y[first..next]) != bits(&z[first..next]), "{rate} Hz: the note that lands elsewhere is as it was");
+        assert!(bits(&y[next..]) == bits(&z[next..]), "{rate} Hz: the notes behind it are played another way");
+        // Two of the attacks are sung into, and stay inside their move.
+        let layout = Layout::new(&one, x.len(), &a);
+        let ends: Vec<usize> = layout.moves.iter().map(|m| m.src().end).collect();
+        assert_eq!(ends.len(), one.len() - 1 - 2, "{rate} Hz: {ends:?}");
+        assert_eq!(clicks::added(&x, &y, rate, &|n| along(&one, n as f64, true)), [], "{rate} Hz");
+    }
+}
+
 // ── T7: stereo ─────────────────────────────────────────────────────────────
 
 /// **T7. The image stands still**: every channel is read at the same places. A

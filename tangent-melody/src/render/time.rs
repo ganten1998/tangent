@@ -250,10 +250,32 @@ impl Layout {
                 }
             }
         }
+        let least = (SHORTEST_S * f64::from(rate)).ceil() as usize;
         let mut layout = Self { frames: knots[knots.len() - 1].1, blocks, moves };
+        layout.part(analysis, least);
         layout.give_rests(analysis);
-        layout.give_room((SHORTEST_S * f64::from(rate)).ceil() as usize);
+        layout.give_room(least);
         layout
+    }
+
+    /// **Moves that follow one another are parted where a note sets in**. An
+    /// ordinary quantize leaves no stretch of a take at its own length, so all
+    /// of it was one move, and how a note was played hung on every note before
+    /// it: held by itself it was not the song's, and moving one made them all
+    /// again. Out of a rest both sides of that frame are the take's own, as
+    /// they are beside a block.
+    fn part(&mut self, analysis: &Analysis, least: usize) {
+        for m in std::mem::take(&mut self.moves) {
+            let end = m.knots[m.knots.len() - 1].1;
+            let mut from = 0;
+            for (i, k) in m.knots.iter().enumerate().skip(1) {
+                if k.1 - m.knots[from].1 >= least && end - k.1 >= least && sets_in(analysis, k.0) {
+                    self.moves.push(Move { knots: m.knots[from..=i].to_vec() });
+                    from = i;
+                }
+            }
+            self.moves.push(Move { knots: m.knots[from..].to_vec() });
+        }
     }
 
     /// A move that ends where a note does takes the first of the rest behind
@@ -335,6 +357,15 @@ impl Move {
 
 fn margin(rate: u32) -> usize {
     (MARGIN_S * f64::from(rate)).ceil() as usize
+}
+
+/// Whether a note begins at this frame of the take, within one, out of a rest.
+/// Where the voice runs on into it, it has no beginning to be heard.
+fn sets_in(analysis: &Analysis, at: usize) -> bool {
+    let next = analysis.notes.partition_point(|n| n.start + 1 < at as u64);
+    let begins = analysis.notes.get(next).is_some_and(|n| n.start <= at as u64 + 1);
+    let hop = at as f64 / analysis.hop_frames();
+    begins && !(0..3).all(|h| sung(analysis, (hop - f64::from(h)).round().max(0.0) as usize).is_some())
 }
 
 /// The pitch regions a move can hear.
@@ -634,12 +665,7 @@ impl Move {
         let ms = (rate / 1000.0).round().max(1.0) as usize;
         let regions: Vec<&PitchRegion> = near(pitch, src.clone(), margin(analysis.rate)).collect();
         // Nothing of the note behind a rest is played before that note begins.
-        // Where the voice runs on into it, it has no beginning to be heard.
-        let hop = analysis.hop_frames();
-        let next = analysis.notes.partition_point(|n| n.start + 1 < src.end as u64);
-        let begins = analysis.notes.get(next).is_some_and(|n| n.start <= src.end as u64 + 1);
-        let runs_on = || (0..3).all(|h| sung(analysis, (src.end as f64 / hop - f64::from(h)).round().max(0.0) as usize).is_some());
-        let end = if begins && !runs_on() { src.end } else { usize::MAX };
+        let end = if sets_in(analysis, src.end) { src.end } else { usize::MAX };
         let ear = Ear::new(interleaved, channels, src.clone(), end, margin(analysis.rate), ms, &|at| period(analysis, &regions, at));
         let mut levels: Vec<f64> = (src.start..src.end).step_by(5 * ms).map(|at| ear.level(at as i64, 3 * ms)).collect();
         levels.sort_by(f64::total_cmp);
