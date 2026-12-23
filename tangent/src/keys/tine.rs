@@ -61,7 +61,9 @@
 //! fundamental's rate, its C4's 2.3-4); the suitcase is plain everywhere (its
 //! reference's bass harmonics fade at 5-7 dB/s against a fundamental at 1.7).
 //! Both factors are geometric — one multiply each per sample — and a landing
-//! strike glides them back, so the memory never steps.
+//! strike glides them back, so the memory never steps, or, where the glide
+//! would read it far too loud, comes in at its own with what was ringing
+//! heard out beside it ([`Under`]).
 
 use super::beam::{self, BeamRatios};
 use super::pickup::{Curve, Transducer, OFFSET_FLOOR};
@@ -137,7 +139,22 @@ const T60_MAX: f32 = 120.0;
 /// physics — turning the tine-height screw under a ringing tine induces a
 /// voltage — and spread over 10 ms on a smoothstep it is a fraction of the
 /// note's own slope rather than a step.
+///
+/// The hammer is quicker than that: it has the new swing in the tine within
+/// one to three milliseconds. A strike the old gain would make too loud
+/// therefore starts the glide most of the way down it ([`Under`]).
 const GLIDE_SECS: f32 = 0.010;
+
+/// How far the gain in effect has to stand over the one a landing strike is
+/// going to for the strike to come in beside what is ringing ([`Under`]),
+/// dB: under half a decibel there is nothing to take away, and two equal
+/// strikes on one key stay on the glide.
+const LANDING_FALL_DB: f32 = 0.5;
+
+/// How many ringing motions may wait under landing hammers at once
+/// ([`Under`]): two, a note doubled on a note doubled. A strike past that,
+/// inside the same few milliseconds, takes the glide, which steps nothing.
+const UNDERS: usize = 2;
 
 /// The BELL knob above its centre, in dB at the top: the reference's own
 /// tine-noise control spans +25 dB, and a bell 25 dB over the reference is
@@ -308,6 +325,10 @@ pub struct TineBase {
     pub release_t60: f32,
     pub felt_bell: f32,
     pub grit: Option<Grit>,
+    /// How far over the louder of the two a strike landing on a ringing note
+    /// may stand as the hammer brings it in, dB, before it comes in at its
+    /// own gain ([`Under`]); `None` leaves every landing to the glide.
+    pub landing_over: Option<f32>,
 }
 
 /// How far a strike throws the tine, per register, fitted on the curve this
@@ -616,6 +637,12 @@ impl TineBase {
         release_t60: 0.30,
         felt_bell: -43.0,
         grit: None,
+        // Read on the coil's rms before the glide has moved, which is more
+        // than comes of it. Of 1848 strikes over the whole keyboard 216 peak
+        // over 1.5 dB with it here, and 43 that were no spike lose over 0.4
+        // dB; at 1 dB it is 211 and 80, at 3 dB 290 and 16, and 209 and 119
+        // with every fall mended whole. (554 did on the glide alone.)
+        landing_over: Some(2.0),
     };
 
     /// The suitcase: the same mechanism with harder hammers, a wider dynamic
@@ -708,6 +735,11 @@ impl TineBase {
             level: [-31.0, -31.0, -31.0, -31.0, -30.0, -29.0, -27.0, -25.0, -24.0],
             t60: &[(36.0, 2.5), (60.0, 1.56), (84.0, 0.5)],
         }),
+        // Its level spans 27 dB over a throw of 20, so its gain RISES with
+        // velocity and a harder strike is held back by the glide, not blown
+        // up: 9 of the same 1848 strikes peak over 3 dB, all of them one
+        // strike made twice. It keeps the glide, to the bit.
+        landing_over: None,
     };
 }
 
@@ -1328,6 +1360,119 @@ impl Allpass {
     }
 }
 
+/// How the coil reads the tine, and how loud: its regulation, its memory and
+/// the note's gain, and how each of them is moving.
+#[derive(Clone, Copy)]
+struct Read {
+    /// The magnet and coil, read raw: this voice owns its level (see
+    /// `gain`). Regulated at the strike; cleared only when the voice is
+    /// silent — read `pickup::Transducer::clear` before touching that rule.
+    pickup: Transducer,
+    /// Where the tine rests now and where the last strike asked it to rest:
+    /// a BARK move between two strikes of one ringing note GLIDES, the
+    /// difference handed to the transducer as displacement shrinking to
+    /// nothing over the same [`GLIDE_SECS`] the gain glides over — in step,
+    /// so the level law's gain for the new regulation never meets the old
+    /// one — and the flux the coil differentiates stays continuous.
+    x0_now: f32,
+    x0_to: f32,
+    x0_from: f32,
+    x0_left: u32,
+    x0_n: u32,
+    /// **The coil's memory** (the module's header, and the base's `memory`).
+    /// The transducer reads `disp · mem` and its output is
+    /// multiplied by `gain`, which carries `1 / mem` with the level law: with
+    /// `mem` growing at the rate the pair decays the coil sees the strike's
+    /// own swing for the whole note and its harmonics decay with the
+    /// fundamental; with `mem` at one it is a plain coil. Both are geometric
+    /// sequences — one multiply each per sample — and a strike landing on a
+    /// ringing note glides them to the new strike's values over
+    /// [`GLIDE_SECS`], so neither ever steps.
+    mem: f32,
+    mem_step: f32,
+    gain: f32,
+    gain_step: f32,
+    mem_rho: f32,
+    glide_left: u32,
+    frozen: bool,
+}
+
+impl Read {
+    /// On by one sample: the memory, the gain and the rest.
+    #[inline(always)]
+    fn advance(&mut self) {
+        self.mem *= self.mem_step;
+        self.gain *= self.gain_step;
+        if self.glide_left > 0 {
+            self.glide_left -= 1;
+            if self.glide_left == 0 {
+                let r = if self.frozen { 1.0 } else { self.mem_rho };
+                self.mem_step = r;
+                self.gain_step = 1.0 / r;
+            }
+        }
+        if self.x0_left > 0 {
+            self.x0_left -= 1;
+            let t = 1.0 - self.x0_left as f32 / self.x0_n as f32;
+            self.x0_now = self.x0_from + (self.x0_to - self.x0_from) * t * t * (3.0 - 2.0 * t);
+        }
+    }
+
+    /// What the transducer is handed for a tine `disp` gaps from its rest.
+    #[inline(always)]
+    fn at(&self, disp: f64) -> f32 {
+        disp as f32 * self.mem + (self.x0_now - self.x0_to)
+    }
+
+    /// **The coil.** The tine's displacement, in gaps, through the flux curve
+    /// at the regulated rest position, differentiated, referred to the note's
+    /// own frequency; every harmonic this instrument has is made here, from
+    /// how far the tine is swinging.
+    #[inline(always)]
+    fn hear(&mut self, disp: f64, omega0: f32) -> f32 {
+        self.pickup.tick_unnormalised(self.at(disp), omega0) * self.gain
+    }
+
+    /// The flux this read has with the tine there. (`x0_to` is the
+    /// transducer's own rest: `EpVoice::rest_offset` holds the same floor.)
+    fn flux(&self, disp: f64) -> f32 {
+        self.pickup.flux(self.x0_to + self.at(disp))
+    }
+}
+
+/// **A strike on a ringing note comes in at its own gain**: the note that was
+/// ringing, while the hammer that landed on it is on the tine.
+///
+/// The level law's gain is far higher for a soft strike than for a hard one
+/// (18 dB between v40 and v110 at C5 on the dry harp, which throws the tine
+/// 25 dB further for 7 of level), and the glide takes ten milliseconds from
+/// the one to the other ([`GLIDE_SECS`]) while the hammer has the new swing
+/// in the tine in one to three. So the hard strike was read at the soft
+/// note's gain and peaked up to 12 dB over the louder of the two. Now the
+/// coil reads the tine near the new strike's own gain, memory and rest from
+/// its first sample, and what was ringing is run on beside it, alone, and
+/// read twice: as it was heard, and as the new read hears it. The difference
+/// is what the ringing note lost by the change, and it is added back, less
+/// by the share of its pulse the hammer has given. Nothing steps when the
+/// hammer lands, for then the two reads are of one motion and the sum is what
+/// was heard, and nothing is left over when it leaves.
+///
+/// Only a strike that would come in too loud goes this way
+/// (`EpVoice::come_in`); every other keeps the glide, to the bit.
+#[derive(Clone, Copy)]
+struct Under {
+    /// The motion as the hammer met it, let run on alone: the pair and the
+    /// grit.
+    motion: [Mode64; 3],
+    /// How it was heard.
+    read: Read,
+    /// The flux of it that the read above, the one taking it over, saw last.
+    flux: f32,
+    /// What later hammers have left of it: each landed when the one before
+    /// had given only a part of its pulse.
+    weight: f32,
+}
+
 /// One key of the electric piano. `Clone` so that a test can branch one
 /// ringing note into two futures and compare them sample for sample.
 #[derive(Clone)]
@@ -1359,40 +1504,16 @@ pub struct EpVoice {
     pair_left: u32,
     pair_on: bool,
     res_on: bool,
-    /// The magnet and coil, read raw: this voice owns its level (see
-    /// `gain`). Regulated at the strike; cleared only when the voice is
-    /// silent — read `pickup::Transducer::clear` before touching that rule.
-    pickup: Transducer,
+    /// How the coil reads the tine, and how loud.
+    read: Read,
     /// The note's angular frequency per sample, which the coil's derivative
     /// is referred to; see `pickup::Transducer::tick`.
     omega0: f32,
-    /// Where the tine rests now and where the last strike asked it to rest:
-    /// a BARK move between two strikes of one ringing note GLIDES, the
-    /// difference handed to the transducer as displacement shrinking to
-    /// nothing over the same [`GLIDE_SECS`] the gain glides over — in step,
-    /// so the level law's gain for the new regulation never meets the old
-    /// one — and the flux the coil differentiates stays continuous.
-    x0_now: f32,
-    x0_to: f32,
-    x0_from: f32,
-    x0_left: u32,
-    x0_n: u32,
-    /// **The coil's memory** (the module's header, and the base's `memory`).
-    /// The transducer reads `disp · mem` and its output is
-    /// multiplied by `gain`, which carries `1 / mem` with the level law: with
-    /// `mem` growing at the rate the pair decays the coil sees the strike's
-    /// own swing for the whole note and its harmonics decay with the
-    /// fundamental; with `mem` at one it is a plain coil. Both are geometric
-    /// sequences — one multiply each per sample — and a strike landing on a
-    /// ringing note glides them to the new strike's values over
-    /// [`GLIDE_SECS`], so neither ever steps.
-    mem: f32,
-    mem_step: f32,
-    gain: f32,
-    gain_step: f32,
-    mem_rho: f32,
-    glide_left: u32,
-    frozen: bool,
+    /// What was ringing under the hammers now on the tine: how many, and how
+    /// much of its pulse the last of those hammers has given, 0..1.
+    under: [Under; UNDERS],
+    unders: usize,
+    given: f32,
     /// The damper: its time constant from RELEASE, whether the felt is on
     /// the metal, the samples left before it gets there, and what this
     /// strike's base says about the pad and the release noise.
@@ -1525,6 +1646,21 @@ impl Landing {
 impl EpVoice {
     pub fn new(sample_rate: f32) -> Self {
         let rate = sample_rate.max(8_000.0);
+        let read = Read {
+            pickup: Transducer::new(Curve::Magnetic { gap: GAP, arc: ARC }),
+            x0_now: 0.25,
+            x0_to: 0.25,
+            x0_from: 0.25,
+            x0_left: 0,
+            x0_n: 1,
+            mem: 1.0,
+            mem_step: 1.0,
+            gain: 0.0,
+            gain_step: 1.0,
+            mem_rho: 1.0,
+            glide_left: 0,
+            frozen: false,
+        };
         EpVoice {
             rate: sample_rate,
             disp: [Mode64::default(); DISP],
@@ -1542,20 +1678,16 @@ impl EpVoice {
             pair_left: 0,
             pair_on: false,
             res_on: false,
-            pickup: Transducer::new(Curve::Magnetic { gap: GAP, arc: ARC }),
+            read,
             omega0: 0.0,
-            x0_now: 0.25,
-            x0_to: 0.25,
-            x0_from: 0.25,
-            x0_left: 0,
-            x0_n: 1,
-            mem: 1.0,
-            mem_step: 1.0,
-            gain: 0.0,
-            gain_step: 1.0,
-            mem_rho: 1.0,
-            glide_left: 0,
-            frozen: false,
+            under: [Under {
+                motion: [Mode64::default(); 3],
+                read,
+                flux: 0.0,
+                weight: 0.0,
+            }; UNDERS],
+            unders: 0,
+            given: 1.0,
             damp_secs: TineBase::MK1.pad_secs,
             damped: false,
             latency_left: 0,
@@ -1780,8 +1912,8 @@ impl EpVoice {
         // is the level law's (`g_new`).
         let (ring_rms_then, floor) = if landing {
             let f = Mode::LANDING_FLOOR;
-            let (_, now) = self.pickup.coil_spectrum_at(x0, (ring * mem_t).max(1.0e-6));
-            let (_, low) = self.pickup.coil_spectrum_at(x0, (f * ring * mem_t).max(1.0e-6));
+            let (_, now) = self.read.pickup.coil_spectrum_at(x0, (ring * mem_t).max(1.0e-6));
+            let (_, low) = self.read.pickup.coil_spectrum_at(x0, (f * ring * mem_t).max(1.0e-6));
             let p = (now.max(1.0e-30) / low.max(1.0e-30)).ln() / (1.0 / f).ln();
             (now, f.powf(1.0 / p.max(1.0)))
         } else {
@@ -1853,24 +1985,17 @@ impl EpVoice {
         // How the coil hears what is ringing NOW, at the rest it is at now
         // (mid-glide, if a BARK move is still gliding): the other half of a
         // landing's level law, read before the strike regulates the pickup.
-        let ring_rms_now = if landing { self.pickup.coil_spectrum_at(self.x0_now, (ring * self.mem).max(1.0e-6)).1 } else { 0.0 };
+        let ring_rms_now = if landing { self.read.pickup.coil_spectrum_at(self.read.x0_now, (ring * self.read.mem).max(1.0e-6)).1 } else { 0.0 };
 
         // **The pickup, regulated.** A strike from silence regulates
         // outright; a landing glides, see `x0_now`. (This voice reads the
         // coil raw and owns its level, so the transducer's own normalisation
         // is never heard; it is kept calibrated for the largest swing the
         // note can reach, which is all `calibrate` asks.)
-        self.pickup.calibrate((throw.max(ring) * 1.25 + grit_amp).max(1.0e-4));
-        self.pickup.set_offset(x0);
-        self.x0_to = x0;
-        if landing && x0 != self.x0_now {
-            self.x0_from = self.x0_now;
-            self.x0_n = ((GLIDE_SECS * rate) as u32).max(1);
-            self.x0_left = self.x0_n;
-        } else if !landing {
-            self.x0_now = x0;
-            self.x0_left = 0;
-        }
+        let was = self.read;
+        self.read.pickup.calibrate((throw.max(ring) * 1.25 + grit_amp).max(1.0e-4));
+        self.read.pickup.set_offset(x0);
+        self.read.x0_to = x0;
         self.omega0 = std::f32::consts::TAU * f0 / rate;
 
         // **The level law.** The coil's raw output for this regulation and
@@ -1879,7 +2004,7 @@ impl EpVoice {
         // change what the note is made of; they cannot change how loud the
         // law says it is.
         let reg = lin(base.register, k);
-        let (h1_t, rms_t) = self.pickup.coil_spectrum(throw.max(1.0e-6));
+        let (h1_t, rms_t) = self.read.pickup.coil_spectrum(throw.max(1.0e-6));
         let rest_rms = LEVEL_RMS * db_lin(level_at(&base.level, vm) + reg);
         let g_rest = rest_rms / rms_t.max(1.0e-12);
         // This strike's own fundamental at the output, which the bell
@@ -1914,12 +2039,24 @@ impl EpVoice {
         // strike's own throw) still took half the soft strike's 5.5 dB lower
         // gain on top of the 3 dB the swing may lose: −4.7 dB.
         let g_new = if landing {
-            let g_ring = self.gain * mem_t * ring_rms_now / ring_rms_then.max(1.0e-12);
+            let g_ring = self.read.gain * mem_t * ring_rms_now / ring_rms_then.max(1.0e-12);
             let w = ((after * after - ring * ring) / (after * after).max(1.0e-30)).clamp(0.0, 1.0);
             (g_ring.max(1.0e-30).ln() * (1.0 - w) + g_rest.max(1.0e-30).ln() * w).exp()
         } else {
             g_rest
         };
+        if landing {
+            self.come_in(&was, after, g_new, rest_rms.max(was.gain * ring_rms_now), base.landing_over);
+        }
+        self.given = 0.0;
+        if landing && x0 != self.read.x0_now {
+            self.read.x0_from = self.read.x0_now;
+            self.read.x0_n = ((GLIDE_SECS * rate) as u32).max(1);
+            self.read.x0_left = self.read.x0_n;
+        } else if !landing {
+            self.read.x0_now = x0;
+            self.read.x0_left = 0;
+        }
 
         match grit {
             Some((fg, ag, tg)) => {
@@ -2036,21 +2173,21 @@ impl EpVoice {
 
         // The memory and the gain: a strike from silence starts them; a
         // landing glides them to where the new strike's would be `glide`
-        // samples in.
-        self.mem_rho = rho;
-        self.frozen = false;
+        // samples in, from where `come_in` left them.
+        self.read.mem_rho = rho;
+        self.read.frozen = false;
         if !landing {
-            self.mem = 1.0;
-            self.gain = g_new;
-            self.mem_step = rho;
-            self.gain_step = 1.0 / rho;
-            self.glide_left = 0;
+            self.read.mem = 1.0;
+            self.read.gain = g_new;
+            self.read.mem_step = rho;
+            self.read.gain_step = 1.0 / rho;
+            self.read.glide_left = 0;
         } else {
             let nf = glide as f32;
             let gain_t = g_new / mem_t;
-            self.mem_step = (mem_t / self.mem.max(1.0e-30)).powf(1.0 / nf);
-            self.gain_step = (gain_t / self.gain.max(1.0e-30)).powf(1.0 / nf);
-            self.glide_left = glide;
+            self.read.mem_step = (mem_t / self.read.mem.max(1.0e-30)).powf(1.0 / nf);
+            self.read.gain_step = (gain_t / self.read.gain.max(1.0e-30)).powf(1.0 / nf);
+            self.read.glide_left = glide;
         }
 
         // **The pad comes off the metal**, and what this strike's harp says
@@ -2083,6 +2220,61 @@ impl EpVoice {
         self.done = false;
     }
 
+    /// Where a landing strike's glide starts from ([`Under`]). `was` is how
+    /// the note was read until now, `after` the swing the strike leaves,
+    /// `gain` where the glide is going and `louder` the louder of the two
+    /// sounds, the strike's own from silence and the one ringing, rms at the
+    /// output. The voice's own read has its new rest already, and nothing
+    /// else of the strike's.
+    ///
+    /// **As far down the glide as it takes, and no further.** Read as the
+    /// ringing note is, the strike would stand so far over the louder of the
+    /// two; what that is more than `spare` is taken off by starting that much
+    /// of the way to where the glide ends, in the logarithm of the gain and
+    /// of the memory and along the way of the rest. So a strike at `spare`
+    /// comes in as the glide had it and one a little over it a little lower:
+    /// there is no edge from one velocity or key to the next. What two sounds
+    /// make by swinging in step is no gain's doing, and stays.
+    fn come_in(&mut self, was: &Read, after: f32, gain: f32, louder: f32, spare: Option<f32>) {
+        // What a hammer that had not finished leaves of the notes under it
+        // is what this one starts from.
+        let left = (1.0 - self.given).max(0.0);
+        for u in &mut self.under[..self.unders] {
+            u.weight *= left;
+        }
+        let Some(spare) = spare else { return };
+        if self.unders == UNDERS {
+            return;
+        }
+        let x0 = self.read.x0_to;
+        let rms = |x0: f32, swing: f32| self.read.pickup.coil_spectrum_at(x0, swing.max(1.0e-6)).1;
+        let db = |a: f32, b: f32| 20.0 * (a / b.max(1.0e-12)).max(1.0e-12).log10();
+        let glided = was.gain * rms(was.x0_now, after * was.mem);
+        let over = db(glided, louder);
+        if over <= spare {
+            return;
+        }
+        let fall = db(glided, gain * rms(x0, after));
+        if fall <= LANDING_FALL_DB {
+            return;
+        }
+        let keep = (1.0 - (over - spare) / fall).max(0.0);
+        self.read.mem = was.mem.powf(keep);
+        self.read.gain = was.gain.powf(keep) * gain.powf(1.0 - keep);
+        self.read.x0_now = x0 + keep * (was.x0_now - x0);
+        let motion = [self.disp[TINE], self.disp[BAR], self.disp[GRIT]];
+        let now = motion.iter().map(|m| m.y1).sum();
+        let flux = self.read.flux(now);
+        self.read.pickup.settle(self.read.at(now));
+        self.under[self.unders] = Under {
+            motion,
+            read: *was,
+            flux,
+            weight: 1.0,
+        };
+        self.unders += 1;
+    }
+
     /// Silence now: every state cleared, `finished` true. What the frame
     /// wants from a voice it has moved out of the pool and faded, so that
     /// the next strike on it is a first strike from silence exactly.
@@ -2100,7 +2292,9 @@ impl EpVoice {
         for m in &mut self.noise {
             m.clear();
         }
-        self.pickup.clear();
+        self.read.pickup.clear();
+        self.unders = 0;
+        self.given = 1.0;
         self.lp = 0.0;
         self.ap_l.clear();
         self.ap_r.clear();
@@ -2115,10 +2309,10 @@ impl EpVoice {
         self.pair_left = 0;
         self.pair_on = false;
         self.res_on = false;
-        self.glide_left = 0;
-        self.mem = 1.0;
-        self.mem_step = 1.0;
-        self.gain_step = 1.0;
+        self.read.glide_left = 0;
+        self.read.mem = 1.0;
+        self.read.mem_step = 1.0;
+        self.read.gain_step = 1.0;
         self.latency_left = 0;
         self.damped = false;
         self.env = 0.0;
@@ -2166,9 +2360,9 @@ impl EpVoice {
     /// The note's RMS at the output now, from the pair's amplitude through
     /// the coil as it is regulated: what the release noise is scaled by.
     fn level_now(&self) -> f32 {
-        let e = (self.disp[TINE].amplitude() + self.disp[BAR].amplitude()) * self.mem;
-        let (_, rms) = self.pickup.coil_spectrum(e);
-        rms * self.gain
+        let e = (self.disp[TINE].amplitude() + self.disp[BAR].amplitude()) * self.read.mem;
+        let (_, rms) = self.read.pickup.coil_spectrum(e);
+        rms * self.read.gain
     }
 
     /// The felt reaches the tine: a loss installed under every mode, rising
@@ -2199,9 +2393,9 @@ impl EpVoice {
             // fundamental (small, so read on the curve's own slope) stands
             // `res_db` under the note's.
             let want = db_lin(self.res_db);
-            let swing = ((self.disp[TINE].amplitude() + self.disp[BAR].amplitude()) * self.mem).max(1.0e-6);
-            let (h1_note, _) = self.pickup.coil_spectrum_at(self.x0_now, swing);
-            let (h1_lin, _) = self.pickup.coil_spectrum_at(self.x0_now, 1.0e-3);
+            let swing = ((self.disp[TINE].amplitude() + self.disp[BAR].amplitude()) * self.read.mem).max(1.0e-6);
+            let (h1_note, _) = self.read.pickup.coil_spectrum_at(self.read.x0_now, swing);
+            let (h1_lin, _) = self.read.pickup.coil_spectrum_at(self.read.x0_now, 1.0e-3);
             let rho = (want * h1_note / (h1_lin * 1.0e3 * swing).max(1.0e-12)).clamp(0.0, 0.5);
             for (src, dst) in [(TINE, RES_TINE), (BAR, RES_BAR)] {
                 let m = self.disp[src];
@@ -2248,10 +2442,10 @@ impl EpVoice {
             t_bell = t_bell.max(t);
         }
         self.bell_left = self.bell_left.min(to_silence(t_bell));
-        self.frozen = true;
-        if self.glide_left == 0 {
-            self.mem_step = 1.0;
-            self.gain_step = 1.0;
+        self.read.frozen = true;
+        if self.read.glide_left == 0 {
+            self.read.mem_step = 1.0;
+            self.read.gain_step = 1.0;
         }
     }
 
@@ -2261,6 +2455,32 @@ impl EpVoice {
 
     pub fn level(&self) -> f32 {
         self.env
+    }
+
+    /// What the notes under the hammers have lost by the reads that are
+    /// taking them over ([`Under`]), one sample of it, after `Read::advance`.
+    /// The last hammer's note is taken over by the voice's own read, each one
+    /// before it by the read of the one after. (Out of line: it runs for a
+    /// millisecond or two of a note, and the sample loop is every one's.)
+    #[cold]
+    #[inline(never)]
+    fn under_the_hammer(&mut self) -> f32 {
+        let left = (1.0 - self.given).max(0.0);
+        let mut out = 0.0;
+        let mut above = self.read;
+        for u in self.under[..self.unders].iter_mut().rev() {
+            let disp: f64 = u.motion.iter_mut().map(Mode64::tick).sum();
+            let flux = above.flux(disp);
+            let taken = (flux - u.flux) / self.omega0 * above.gain;
+            u.flux = flux;
+            u.read.advance();
+            out += u.weight * (u.read.hear(disp, self.omega0) - taken);
+            above = u.read;
+        }
+        if self.pulse_left == 0 {
+            self.unders = 0;
+        }
+        out * left
     }
 
     /// One sample of the mono voice, before its stereo image.
@@ -2285,6 +2505,7 @@ impl EpVoice {
                 m.nudge_both(p * c, p2 * c);
             }
             self.pulse_left -= 1;
+            self.given = if self.pulse_left > 0 { self.given + c } else { 1.0 };
         }
         let mut disp = 0.0_f64;
         if self.pair_on {
@@ -2309,28 +2530,11 @@ impl EpVoice {
         if self.res_on {
             disp += self.disp[RES_TINE].tick() + self.disp[RES_BAR].tick();
         }
-        self.mem *= self.mem_step;
-        self.gain *= self.gain_step;
-        if self.glide_left > 0 {
-            self.glide_left -= 1;
-            if self.glide_left == 0 {
-                let r = if self.frozen { 1.0 } else { self.mem_rho };
-                self.mem_step = r;
-                self.gain_step = 1.0 / r;
-            }
+        self.read.advance();
+        let mut y = self.read.hear(disp, self.omega0);
+        if self.unders > 0 {
+            y += self.under_the_hammer();
         }
-
-        // **The coil.** The tine's displacement, in gaps, through the flux
-        // curve at the regulated rest position, differentiated, referred to
-        // the note's own frequency; every harmonic this instrument has is
-        // made here, from how far the tine is swinging.
-        if self.x0_left > 0 {
-            self.x0_left -= 1;
-            let t = 1.0 - self.x0_left as f32 / self.x0_n as f32;
-            self.x0_now = self.x0_from + (self.x0_to - self.x0_from) * t * t * (3.0 - 2.0 * t);
-        }
-        let x = disp as f32 * self.mem + (self.x0_now - self.x0_to);
-        let mut y = self.pickup.tick_unnormalised(x, self.omega0) * self.gain;
 
         if self.bell_left > 0 {
             self.bell_left -= 1;
@@ -3894,5 +4098,428 @@ mod tests {
         println!("strike: {best:.1} us");
         #[cfg(not(debug_assertions))]
         assert!(best < 100.0, "a strike costs {best:.0} us");
+    }
+
+    // ── A strike on a note that still rings ([`Under`]) ──
+
+    /// The panel's knobs by their places, 0..1, the rest at their defaults.
+    fn panel(set: &[(usize, f32)]) -> EpKnobs {
+        let mut p = super::super::Patch::EpMk1.defaults();
+        for (i, v) in set {
+            p[*i] = *v;
+        }
+        EpKnobs::from_params(&p)
+    }
+
+    /// `n` more frames of a voice, the middle of its image, in calls of `call`.
+    fn frames(v: &mut EpVoice, mut n: usize, call: usize) -> Vec<f32> {
+        let mut out = Vec::with_capacity(n);
+        while n > 0 {
+            let m = n.min(call).min(512);
+            let (mut l, mut r, mut d) = ([0.0_f32; 512], [0.0_f32; 512], [0.0_f32; 512]);
+            v.render(&mut l[..m], &mut r[..m], &mut d[..m]);
+            out.extend((0..m).map(|i| 0.5 * (l[i] + r[i])));
+            n -= m;
+        }
+        out
+    }
+
+    /// The voice's next frame with the hammer taken off the tine.
+    fn unstruck(v: &EpVoice) -> f32 {
+        let mut v = v.clone();
+        (v.pend_d, v.pend_o, v.pend_o2) = ([0.0; DISP], [0.0; OUTS], [0.0; OUTS]);
+        frames(&mut v, 1, 1)[0]
+    }
+
+    fn fnv(h: &mut u64, x: &[f32]) {
+        for b in x.iter().flat_map(|x| x.to_bits().to_le_bytes()) {
+            *h = (*h ^ u64::from(b)).wrapping_mul(0x0000_0100_0000_01b3);
+        }
+    }
+
+    /// One strike on a note that still rings, beside the note let ring on and
+    /// the strike from silence: 60 ms of each from the strike, and what rang
+    /// before it, 20 ms or a period and a bit.
+    struct Restrike {
+        rate: f32,
+        before: Vec<f32>,
+        ring: Vec<f32>,
+        alone: Vec<f32>,
+        both: Vec<f32>,
+        /// How far the first frame would be from the ringing note's with the
+        /// hammer taken away again: what is ringing may not move because of
+        /// how it is read.
+        still: f32,
+    }
+
+    impl Restrike {
+        /// Every strike of `v2s` at every gap of `gaps`, s, on `key` struck
+        /// at `v1`.
+        fn each(rate: f32, base: &TineBase, k: &EpKnobs, key: u8, v1: u8, v2s: &[u8], gaps: &[f32]) -> Vec<(u8, f32, Restrike)> {
+            let after = (0.06 * rate) as usize;
+            let alone: Vec<Vec<f32>> = v2s
+                .iter()
+                .map(|v2| {
+                    let mut v = EpVoice::new(rate);
+                    v.strike_based(key, f32::from(*v2) / 127.0, k, base);
+                    frames(&mut v, after, 128)
+                })
+                .collect();
+            let mut v = EpVoice::new(rate);
+            v.strike_based(key, f32::from(v1) / 127.0, k, base);
+            let (mut rung, mut out) = (Vec::new(), Vec::new());
+            for &gap in gaps {
+                let i = (gap * rate) as usize;
+                rung.extend(frames(&mut v, i - rung.len(), 128));
+                let before = rung[i.saturating_sub(((1.1 / fq(key)).max(0.02) * rate) as usize)..].to_vec();
+                let ring = frames(&mut v.clone(), after, 128);
+                for (v2, alone) in v2s.iter().zip(&alone) {
+                    let mut w = v.clone();
+                    w.strike_based(key, f32::from(*v2) / 127.0, k, base);
+                    let still = (unstruck(&w) - ring[0]).abs();
+                    let both = frames(&mut w, after, 128);
+                    out.push((*v2, gap, Restrike { rate, before: before.clone(), ring: ring.clone(), alone: alone.clone(), both, still }));
+                }
+            }
+            out
+        }
+
+        fn top(x: &[f32]) -> f32 {
+            x.iter().fold(0.0_f32, |m, v| m.max(v.abs()))
+        }
+
+        fn louder(&self) -> f32 {
+            Self::top(&self.before).max(Self::top(&self.alone))
+        }
+
+        /// The strike's peak over the louder of the two, dB.
+        fn over(&self) -> f64 {
+            db(f64::from(Self::top(&self.both) / self.louder()))
+        }
+
+        /// The same over the peak of the two sounds added up, which is where
+        /// two that meet in step stand with nothing wrong at all.
+        fn over_the_sum(&self) -> f64 {
+            let sum: Vec<f32> = self.ring.iter().zip(&self.alone).map(|(a, b)| a + b).collect();
+            db(f64::from(Self::top(&self.both) / self.louder().max(Self::top(&sum))))
+        }
+
+        /// The largest move from one sample to the next in the 4 ms from the
+        /// strike, the one into its first sample with it, over the largest
+        /// either of the two makes alone, dB.
+        fn step(&self) -> f64 {
+            let largest = |from: f32, x: &[f32]| x.iter().fold((from, 0.0_f32), |(p, m), &v| (v, m.max((v - p).abs()))).1;
+            let last = self.before[self.before.len() - 1];
+            let both = largest(last, &self.both[..(0.004 * self.rate) as usize]);
+            db(f64::from(both / largest(0.0, &self.alone).max(largest(self.before[0], &self.before))))
+        }
+
+        /// The first 3 ms of the strike against the same from silence, rms, dB.
+        fn attack(&self) -> f64 {
+            let n = (0.003 * self.rate) as usize;
+            db(rms(&self.both[..n]) / rms(&self.alone[..n]))
+        }
+    }
+
+    /// Soft notes struck harder.
+    const HARDER: [(u8, u8); 3] = [(20, 127), (40, 110), (60, 100)];
+    /// The same again, and loud ones struck softly.
+    const NO_HARDER: [(u8, u8); 4] = [(80, 80), (110, 110), (110, 40), (127, 20)];
+    const GAPS: [f32; 4] = [0.03, 0.12, 0.4, 1.5];
+
+    /// The worst of a sweep, and what broke its bound.
+    #[derive(Default)]
+    struct Worst {
+        most: Option<(f64, String)>,
+        bad: Vec<String>,
+    }
+
+    impl Worst {
+        fn see(&mut self, v: f64, bound: f64, what: impl Fn() -> String) {
+            if self.most.as_ref().is_none_or(|(m, _)| v > *m) {
+                self.most = Some((v, what()));
+            }
+            if v.is_nan() || v > bound {
+                self.bad.push(format!("{}: {v:+.2}", what()));
+            }
+        }
+
+        fn end(&self, name: &str) {
+            let (v, what) = self.most.clone().unwrap_or_default();
+            println!("  {name}: at the most {v:+.2}, {what}");
+            assert!(self.bad.is_empty(), "{name}: {} over the bound:\n{}", self.bad.len(), self.bad[..self.bad.len().min(12)].join("\n"));
+        }
+    }
+
+    /// Soft notes struck harder on every third key from F#2 up. The glide
+    /// alone read up to 12.0 dB (C5, v110 on v40) and 167 of the 276 over
+    /// 1.5 dB; now 11 are, the most 2.5 dB (C4, v100 on v60), where the two
+    /// swings meet in step.
+    /// Seen to fail with `landing_over` at `None`: 12.0 dB.
+    #[test]
+    fn a_strike_on_a_ringing_note_is_no_louder_than_the_louder_of_the_two() {
+        let (mut over, mut added) = (Worst::default(), Worst::default());
+        for key in (42_u8..=108).step_by(3) {
+            for (v1, v2) in HARDER {
+                for (_, gap, r) in Restrike::each(RATE, &TineBase::MK1, &EpKnobs::default(), key, v1, &[v2], &GAPS) {
+                    let what = || format!("{key}, v{v2} on v{v1} after {gap} s");
+                    over.see(r.over(), 2.6, what);
+                    added.see(r.over_the_sum(), 2.2, what);
+                }
+            }
+        }
+        over.end("dB over the louder of the two");
+        added.end("dB over the two added up");
+    }
+
+    /// The same at both ends of every knob and in all six presets, at three
+    /// rates. The most is C3, v100 on v60, at 2.9 dB; the glide alone read
+    /// 13.5 dB (C5, BARK up).
+    /// Seen to fail with `landing_over` at `None`: 13.5 dB.
+    #[test]
+    fn a_strike_on_a_ringing_note_does_not_spike_at_any_setting_or_rate() {
+        let mut sets: Vec<(String, EpKnobs)> = Vec::new();
+        for i in 0..8 {
+            for v in [0.0_f32, 1.0] {
+                sets.push((format!("knob {i} at {v}"), panel(&[(i, v)])));
+            }
+        }
+        for f in super::super::presets::FACTORY.iter().filter(|f| f.patch == super::super::Patch::EpMk1) {
+            sets.push((f.name.to_string(), EpKnobs::from_params(&f.knobs())));
+        }
+        assert_eq!(sets.len(), 22);
+        let (mut over, mut added) = (Worst::default(), Worst::default());
+        for rate in [44_100.0_f32, 48_000.0, 96_000.0] {
+            for (name, k) in &sets {
+                for key in [48_u8, 57, 65, 72, 79, 90, 102] {
+                    for (v1, v2) in HARDER {
+                        for (_, gap, r) in Restrike::each(rate, &TineBase::MK1, k, key, v1, &[v2], &[0.03, 0.3]) {
+                            let what = || format!("{name} at {rate}, {key}, v{v2} on v{v1} after {gap} s");
+                            over.see(r.over(), 3.0, what);
+                            added.see(r.over_the_sum(), 3.0, what);
+                        }
+                    }
+                }
+            }
+        }
+        over.end("dB over the louder of the two");
+        added.end("dB over the two added up");
+    }
+
+    /// The same through the whole instrument, as a hand plays it: as it
+    /// ships and on the preset Quick Hands, whose gain falls furthest.
+    /// Seen to fail with `landing_over` at `None`: 12.5 dB (C5, Quick Hands).
+    #[test]
+    fn a_soft_note_struck_hard_does_not_jump_on_the_ep_mk1() {
+        use super::super::{presets::FACTORY, Keys, Patch};
+        let quick = FACTORY.iter().find(|f| f.name == "Quick Hands").expect("the preset").knobs();
+        let mut over = Worst::default();
+        for (name, knobs) in [("as it ships", Patch::EpMk1.defaults()), ("Quick Hands", quick)] {
+            // Two strikes on one key, a rest where the touch is 0.
+            let take = |key: u8, touches: [u8; 2], t: f32| {
+                let mut keys = Keys::new(RATE);
+                keys.set_patch(Patch::EpMk1);
+                for (i, v) in knobs.iter().enumerate() {
+                    keys.set_param(i, *v);
+                }
+                let mut out = Vec::new();
+                for (v, secs) in touches.into_iter().zip([t, 0.06]) {
+                    if v > 0 {
+                        keys.note_on(key, f32::from(v) / 127.0);
+                    }
+                    let mut x = vec![0.0_f32; 2 * (secs * RATE) as usize];
+                    for block in x.chunks_mut(256) {
+                        keys.render(block, block.len() / 2, 2);
+                    }
+                    out.push(x.chunks_exact(2).map(|f| 0.5 * (f[0] + f[1])).collect::<Vec<f32>>());
+                }
+                out
+            };
+            for key in [57_u8, 60, 67, 69, 72, 74, 76, 84] {
+                for (v1, v2) in HARDER {
+                    for t in [0.03, 0.3] {
+                        let (both, alone) = (take(key, [v1, v2], t), take(key, [0, v2], t));
+                        let before = &both[0][both[0].len() - 960..];
+                        let v = db(f64::from(Restrike::top(&both[1]) / Restrike::top(before).max(Restrike::top(&alone[1]))));
+                        over.see(v, 2.6, || format!("{name}: {key}, v{v2} on v{v1} after {t} s"));
+                    }
+                }
+            }
+        }
+        over.end("dB over the louder of the two");
+    }
+
+    /// No tick, no dip, no wait: the largest step between two samples, the
+    /// ringing note's own next frame, and the first 3 ms of the attack.
+    /// Seen to fail with `landing_over` at `None` (a step 12.8 dB over the
+    /// two alone), and with `come_in` not settling the coil on its new read
+    /// (the ringing note jumps in the strike's first frame).
+    #[test]
+    fn a_strike_on_a_ringing_note_does_not_tick_and_speaks_at_once() {
+        let (mut step, mut wait, mut join) = (Worst::default(), Worst::default(), Worst::default());
+        for key in (42_u8..=108).step_by(3) {
+            for (v1, v2) in HARDER {
+                for (_, gap, r) in Restrike::each(RATE, &TineBase::MK1, &EpKnobs::default(), key, v1, &[v2], &GAPS) {
+                    let what = || format!("{key}, v{v2} on v{v1} after {gap} s");
+                    step.see(r.step(), 3.0, what);
+                    wait.see(-r.attack(), 2.0, what);
+                    // (The top keys have died away by the last gap.)
+                    join.see(f64::from(r.still / Restrike::top(&r.before).max(1.0e-9)), 0.05, what);
+                }
+            }
+        }
+        step.end("the largest step, dB over the two alone");
+        wait.end("the first 3 ms, dB under the strike from silence");
+        join.end("the ringing note's own next frame, off by a share of its peak");
+    }
+
+    /// A third strike under the second's hammer: what sounded until then,
+    /// the note still handed over among it, does not move because of it.
+    /// Seen to fail with `come_in` dropping the notes under the last hammer.
+    /// (The voice before [`Under`] passes: it handed nothing over.)
+    #[test]
+    fn a_strike_under_a_landing_hammer_does_not_step() {
+        let mut worst = Worst::default();
+        for touches in [[27_u8, 85, 120], [40, 110, 60], [20, 100, 100], [35, 90, 110]] {
+            for key in 48_u8..=96 {
+                for apart in [1_usize, 5, 13, 27, 60] {
+                    let mut v = EpVoice::new(RATE);
+                    v.strike_based(key, f32::from(touches[0]) / 127.0, &EpKnobs::default(), &TineBase::MK1);
+                    frames(&mut v, 11_000 + 7 * usize::from(key), 128);
+                    v.strike_based(key, f32::from(touches[1]) / 127.0, &EpKnobs::default(), &TineBase::MK1);
+                    let x = frames(&mut v, apart, 128);
+                    let mut w = v.clone();
+                    w.strike_based(key, f32::from(touches[2]) / 127.0, &EpKnobs::default(), &TineBase::MK1);
+                    let step = (unstruck(&w) - unstruck(&v)).abs() / Restrike::top(&x).max(Restrike::top(&frames(&mut v, 192, 128)));
+                    worst.see(f64::from(step), 0.05, || format!("{key}, {touches:?}, the third {apart} frames after the second"));
+                }
+            }
+        }
+        worst.end("what sounded, off in its next frame by a share of the peak round it");
+    }
+
+    /// Strikes doubled within a few frames, as two clips on one key make
+    /// them: no louder than the same from silence, or one on the ringing
+    /// note, by more than two in step may be.
+    /// Seen to fail with `landing_over` at `None`: 4.8 dB.
+    #[test]
+    fn a_doubled_strike_on_a_ringing_note_is_no_louder_than_one() {
+        let mut worst = Worst::default();
+        let k = EpKnobs::default();
+        for key in (48_u8..=96).step_by(3) {
+            for (v1, v2) in HARDER {
+                let mut v = EpVoice::new(RATE);
+                v.strike_based(key, f32::from(v1) / 127.0, &k, &TineBase::MK1);
+                frames(&mut v, 14_400, 128);
+                let take = |on: &EpVoice, strikes: &[usize]| {
+                    let mut w = on.clone();
+                    let mut out = Vec::new();
+                    for &after in strikes {
+                        w.strike_based(key, f32::from(v2) / 127.0, &k, &TineBase::MK1);
+                        out.extend(frames(&mut w, after, 128));
+                    }
+                    Restrike::top(&out)
+                };
+                for doubled in [&[0_usize, 2_880][..], &[0, 0, 2_880], &[0, 0, 0, 0, 2_880], &[20, 2_880], &[5, 9, 11, 2_880]] {
+                    let alone = take(&EpVoice::new(RATE), doubled).max(take(&v, &[2_880]));
+                    worst.see(db(f64::from(take(&v, doubled) / alone)), 3.0, || format!("{key}, v{v2} on v{v1}, {doubled:?}"));
+                }
+            }
+        }
+        worst.end("dB over the same strikes from silence, or one on the ringing note");
+    }
+
+    /// From silence nothing has changed on either electric piano: the hashes
+    /// are of the voice as it was before [`Under`], at three rates, over the
+    /// keys, the touches and the knobs, held and then damped.
+    /// Seen to fail with a first strike's rest set off its place.
+    #[test]
+    #[cfg_attr(
+        not(all(target_arch = "aarch64", target_os = "macos")),
+        ignore = "the hashes are aarch64 macOS floats"
+    )]
+    fn a_strike_from_silence_is_the_voice_it_was() {
+        let sets: [&[(usize, f32)]; 6] = [
+            &[],
+            &[(0, 0.0), (4, 1.0), (7, 0.0)],
+            &[(0, 1.0), (2, 0.2), (3, 1.0)],
+            &[(3, 0.0), (2, 0.8), (5, 0.0)],
+            &[(4, 0.0), (7, 1.0), (1, 1.0)],
+            &[(3, 0.8), (4, 0.1), (5, 1.0), (6, 1.0)],
+        ];
+        let got = [&TineBase::MK1, &TineBase::SUITCASE].map(|base| {
+            let mut h = 0xcbf2_9ce4_8422_2325_u64;
+            for rate in [44_100.0_f32, 48_000.0, 96_000.0] {
+                for set in sets {
+                    for key in (21_u8..=108).step_by(3) {
+                        for v in [1_u8, 40, 80, 127] {
+                            let mut voice = EpVoice::new(rate);
+                            voice.strike_based(key, f32::from(v) / 127.0, &panel(set), base);
+                            let mut out = frames(&mut voice, 1_500, 128);
+                            voice.damp();
+                            out.extend(frames(&mut voice, 3_000, 128));
+                            fnv(&mut h, &out);
+                        }
+                    }
+                }
+            }
+            h
+        });
+        assert_eq!(got, [4_852_506_511_190_833_845, 1_823_750_760_724_448_960], "a strike from silence moved");
+    }
+
+    /// Nor has a strike on a ringing note that was no spike: like for like
+    /// and loud struck softly (to C7), the deep bass, and every landing on
+    /// the suitcase. The hashes are of the voice as it was before [`Under`].
+    /// Seen to fail with every fall mended (`landing_over` far below 0), and
+    /// with the suitcase given the dry harp's `landing_over`.
+    #[test]
+    #[cfg_attr(
+        not(all(target_arch = "aarch64", target_os = "macos")),
+        ignore = "the hashes are aarch64 macOS floats"
+    )]
+    fn a_strike_on_a_ringing_note_that_was_no_spike_is_what_it_was() {
+        let hash = |base: &TineBase, key: u8, pairs: &[(u8, u8)], gaps: &[f32], h: &mut u64| {
+            for &(v1, v2) in pairs {
+                for (_, _, r) in Restrike::each(RATE, base, &EpKnobs::default(), key, v1, &[v2], gaps) {
+                    fnv(h, &r.both);
+                }
+            }
+        };
+        let mut got = [0xcbf2_9ce4_8422_2325_u64; 3];
+        for key in (21_u8..=108).step_by(3) {
+            if key <= 96 {
+                hash(&TineBase::MK1, key, &NO_HARDER, &[0.03, 0.4], &mut got[0]);
+            }
+            if key < 33 {
+                hash(&TineBase::MK1, key, &HARDER, &[0.03, 0.4], &mut got[1]);
+            }
+            hash(&TineBase::SUITCASE, key, &HARDER, &GAPS, &mut got[2]);
+            hash(&TineBase::SUITCASE, key, &NO_HARDER, &GAPS, &mut got[2]);
+        }
+        assert_eq!(got, [7_880_836_993_970_902_585, 14_235_105_229_809_537_951, 4_299_053_357_345_277_487], "a strike that was no spike moved");
+    }
+
+    /// Four strikes, one of them under a landing hammer, in calls of any
+    /// size. Seen to fail with the notes under the hammer dropped at the end
+    /// of every call.
+    #[test]
+    fn a_strike_on_a_ringing_note_is_the_same_however_short_the_calls() {
+        for (rate, key, bark) in [(44_100.0, 72_u8, 0.5), (48_000.0, 50, 1.0), (96_000.0, 67, 0.0)] {
+            let take = |call: usize| {
+                let mut v = EpVoice::new(rate);
+                let mut out = Vec::new();
+                for (touch, n) in [(40_u8, 3_001), (110, 11), (120, 2_000), (60, 2_000)] {
+                    v.strike_based(key, f32::from(touch) / 127.0, &panel(&[(4, bark)]), &TineBase::MK1);
+                    out.extend(frames(&mut v, n, call).iter().map(|x| x.to_bits()));
+                }
+                out
+            };
+            let whole = take(128);
+            for call in [1, 5, 37, 64, 512] {
+                let differ = whole.iter().zip(take(call)).filter(|(a, b)| **a != *b).count();
+                assert_eq!(differ, 0, "{key} at {rate}, calls of {call} frames: {differ} samples differ");
+            }
+        }
     }
 }

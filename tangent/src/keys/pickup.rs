@@ -318,6 +318,11 @@ impl Transducer {
     /// own number; [`Self::coil_spectrum`] is measured in the same raw units,
     /// so the two agree by construction. Same memory and the same `primed`
     /// rule as `tick`; the two may not be mixed on one note.
+    ///
+    /// (Inlined by order: the tine calls it from two places, and left to
+    /// itself the compiler then calls it once a sample of every held note,
+    /// which made one a tenth dearer.)
+    #[inline(always)]
     pub fn tick_unnormalised(&mut self, x: f32, omega0_per_sample: f32) -> f32 {
         let now = self.curve.flux(self.x0 + x);
         if !self.primed {
@@ -327,6 +332,15 @@ impl Transducer {
         let out = (now - self.prev) / omega0_per_sample.max(OMEGA_FLOOR);
         self.prev = now;
         out
+    }
+
+    /// Take `x` for where the metal was a sample ago, so that the next tick
+    /// differentiates from there: for a consumer that changes how it hands
+    /// its motion over (its regulation, a scale on it) under a ringing note,
+    /// and must not have the change itself read as motion.
+    pub fn settle(&mut self, x: f32) {
+        self.prev = self.curve.flux(self.x0 + x);
+        self.primed = true;
     }
 
     /// The fundamental's amplitude and the RMS of the whole output that
