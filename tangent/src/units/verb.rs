@@ -2827,6 +2827,10 @@ impl Halver {
     }
 }
 
+/// What a sound may need besides to get through it, seconds: down the wire of
+/// a spring, or along the walls and round the tank once.
+const REACHES_S: f32 = 0.5;
+
 /// The unit: any block size, any rate, the dry straight through.
 pub struct Verb {
     engine: Box<Engine>,
@@ -2877,6 +2881,20 @@ impl Verb {
     pub fn set(&mut self, p: &VerbParams) {
         self.engine.asked = p.washed();
         self.late = self.asleep;
+    }
+
+    /// How long it can go on after the last sound into it, seconds, until a
+    /// full-scale one is 80 dB down: whoever stops running it when nothing
+    /// feeds it waits that long first.
+    pub fn rings_s(&self) -> f32 {
+        let p = &self.engine.asked;
+        let kind = kind_of(p.kind);
+        let falls = match kind {
+            GATED | REVERSE => time_s(kind, p.time) + edge_s(p.edge),
+            // TIME is 60 dB of the middle, and the bottom may last longer.
+            _ => time_s(kind, p.time) * bass_at(p.bass).max(1.0) * 80.0 / 60.0,
+        };
+        predelay_s(p.predelay) + falls + REACHES_S
     }
 
     /// Every sound in it let go, and every setting landed.
@@ -4419,6 +4437,27 @@ mod tests {
             see(from, to, when, format!("{}: TIME {a:.2} to {b:.2}, PRE-DELAY {c:.2} to {d:.2} after {when:.2} s", KIND_LABELS[kind]));
         }
         lost.under("dBFS, the loudest a rest has cut off", -80.0);
+    }
+
+    /// Law 15. It says how long it can be heard, and that is what it is: a
+    /// desk that has stopped may stop running it then.
+    /// Red with the bottom, which outlasts TIME, left out: a Dome at BASS 1 is
+    /// still at -65 dBFS.
+    #[test]
+    fn it_says_how_long_it_rings() {
+        let mut left = Worst::new();
+        for (kind, name) in KIND_LABELS.iter().enumerate() {
+            for (time, size, bass, pre) in [(0.3, 0.5, 0.5, 0.0), (0.4, 1.0, 1.0, 1.0), (0.1, 1.0, 0.0, 0.5), (0.5, 0.2, 0.7, 0.2)] {
+                let p = wet(kind, &[(TIME, time), (SIZE, size), (BASS, bass), (3, pre), (DISTANCE, 1.0)]);
+                let mut v = unit(FS, &p);
+                let says = f64::from(v.rings_s());
+                run(&mut v, &[3, 8].map(|seed| pink(24_000, seed)), 128);
+                run(&mut v, &quiet((says * FS) as usize), 512);
+                let y = run(&mut v, &quiet(9_600), 512);
+                left.see(db(power(&span(&y, 0, 9_600)) / 19_200.0), format!("{name} at TIME {time}, SIZE {size}, BASS {bass}, {says:.1} s"));
+            }
+        }
+        left.under("dBFS, what is left when it says it is over", -80.0);
     }
 
     /// Law 15. It rests in every category, wherever the dials stand, and what

@@ -1849,6 +1849,17 @@ impl BuiltinUnit {
         }
     }
 
+    /// **How long it can still be heard after the last sound into it**, in
+    /// seconds, where that may be longer than a stopped desk runs any rack
+    /// (`instrument::RACK_PARK_S`): the Verb, whose Dome takes up to twenty
+    /// seconds to die away and more at the bottom. 0 for the rest.
+    pub fn rings_s(&self) -> f64 {
+        match self {
+            BuiltinUnit::Verb(u) => f64::from(u.kernel.rings_s()),
+            _ => 0.0,
+        }
+    }
+
     /// One normalised value onto one parameter. Out-of-range ids are ignored
     /// — an automation curve can outlive the unit it was drawn for, and a
     /// stale id must move nothing rather than the wrong thing.
