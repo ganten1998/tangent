@@ -187,6 +187,10 @@ Versions 1.x are the original Python/Qt app; 2.x is the Rust rewrite.
   gets already, so turning the knob down leaves that one alone. In the middle,
   where it ships, both sounds are exactly what they were, and so is every
   song and preset that never touched it.
+- **A knob in an LV2 instrument's own window is heard, on Linux and
+  FreeBSD.** Turned while the instrument played, it was drawn and saved, and
+  the sound stayed where it was until the project was opened again. An LV2
+  effect was never affected.
 - **A plugin's window drags as smoothly as Melody's, on macOS.** Most plugin
   windows lagged behind a drag. Each was tied to the main window, so that it
   stays in front of it, and watched, so that macOS could not move it between

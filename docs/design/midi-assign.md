@@ -162,6 +162,63 @@ for ever, and a release of a note that is not down does nothing.
 - `control_set` never saves at once and never commits. The caller owns the
   moment.
 
+## Plugins from others
+
+| File | What it is |
+|---|---|
+| `tangent-host/src/params.rs` | `Knobs`: a VST3 plugin's parameters set, read and picked, and the table that carries a value to its processor. |
+| `tangent-host/src/lv2.rs` | The same table, at the head of an LV2 instance's block. |
+| `tangent-host/src/fake.rs` | A plugin of plain Rust, both halves, for tests. In no shipped build. |
+| `tangent/src/hosted_params.rs` | From a bay to its plugin, for the engine. |
+| `tangent/src/hosted_watch.rs` | Once a frame, between the app and the plugins. |
+| `tangent-ui/src/app_hosted.rs` | What the app reads, sets and picks. |
+
+**A plugin is two halves**, and a set moves both or neither. The processor is
+given a point at the head of its next block, by the road its own window uses,
+the same for an effect and an instrument. The controller is told with
+`setParamNormalized` on the main thread, so the plugin's window follows. The
+request is the one a built-in's knob makes, `RecorderRequest::SetInsertParam`.
+
+- **What is asked is what is read back**, until something else moves the
+  knob. A plugin that rounds is not another hand, which would make the
+  controller let go.
+- **A plugin that answers with another value has the last word**, and that
+  value is the one that plays.
+- **A stepped parameter** goes to its step by the format's own rule, and a
+  sweep inside one step sends nothing.
+- **A parked track is woken for it.** What a plugin saves is what its
+  processor has. A plugin that is bypassed is not run, so there the turn
+  waits: it is heard when the plugin comes back, and a project saved before
+  that does not have it. The plugin's own window has the same limit.
+- **A curve** holds an effect's parameter, and the controller does nothing. On
+  a hosted instrument a drawn curve does not play today, so it holds nothing.
+
+**The limit.** The table to the processor cannot grow, because the audio
+thread reads it. A plugin's own window has 64 places in the life of one
+instance, one per different parameter, as before. A controller has 32 more
+that the window cannot take, because one preset chosen in a window can use up
+all of its own. When both are gone the next parameter is refused in both
+halves, its reading says `Full`, and `hosted_param_read` answers `None`, as
+for a control that is not there. The ones that have a place go on working.
+Loading the plugin again empties the table. LV2 has a place for every control.
+
+**Picking one by touching it.** While a person is assigning, the parameter
+whose knob they took last in the plugin's window is the one to pick:
+`TangentApp::take_touched_param`. A touch is the plugin's own word that a hand
+has a knob (`beginEdit`), or a value from a plugin that never says that. What
+it answers to a controller is none, nor is a preset, which is more than eight
+different parameters between two looks.
+
+**The host says where they stand** once a frame, before the messages are
+heard, and only for the parameters that are assigned or just touched. So a
+knob moved in the plugin's window while Tangent drew nothing is where it is,
+and the controller waits to reach it.
+
+**LV2** has one writer, the host, which keeps the record. A set goes into the
+record, to the sound and to the window. The plugin's own window goes by the
+same road, so the later of the two is what plays, and an instrument hears its
+window as an effect does.
+
 ## What the rest has to do
 
 - **Ports.** The devices that hold assignments are opened too, without closing
@@ -172,8 +229,9 @@ for ever, and a release of a note that is not down does nothing.
   (`commit_view_change`) and the save that a new tempo makes.
 - **Keeping.** A project that has no list replaces the last project's with
   none. A bay that moves takes its assignments along.
-- **Plugins from others** need a setter for the processor and one for the
-  plugin's own window, or the sound and the picture part.
+- **Plugins from others**: the doors of a parameter in a bay go to
+  `app_hosted.rs` when `is_hosted_bay` says so, and the picking asks
+  `take_touched_param` each frame.
 - **Smoothing.** Master, pan and send step once a block today, and a
   controller has 128 positions. They need a slew that lands exactly on the
   target. So do the EQ's coefficients.
