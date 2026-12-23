@@ -316,7 +316,7 @@ pub fn full_build_with(
         thaw = Thaw::at_full_speed(app, spec.span);
         for id in thaw.live().clone() {
             if let Some(why) = app.row_of(id).and_then(|row| crate::thaw::cartridge_word(app, row)) {
-                thaw.hold(id, why);
+                thaw.keep_on_file(id, why);
             }
         }
         bridge.set_thaw(thaw.clone());
@@ -456,7 +456,7 @@ pub fn full_build_with(
                     Ok(()) => e.bay_word(at).map(str::to_owned),
                 };
                 if let Some(why) = lacks {
-                    thaw.hold(id, why);
+                    thaw.keep_on_file(id, why);
                 }
                 continue;
             }
@@ -578,7 +578,7 @@ pub fn full_build_with(
 /// The frozen tracks to be played live that lost one of these files play their
 /// own. Answers whether any did.
 fn hold_what_lacks_a_file(app: &TangentApp, thaw: &mut Thaw, lost: &[(usize, String)]) -> bool {
-    lost.iter().filter(|(row, said)| app.track_at(*row).is_some_and(|id| thaw.hold(id, said.clone()))).count() > 0
+    lost.iter().filter(|(row, said)| app.track_at(*row).is_some_and(|id| thaw.keep_on_file(id, said.clone()))).count() > 0
 }
 
 /// **The stems an export writes, and what each file is called**, by ROW,

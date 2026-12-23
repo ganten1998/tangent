@@ -12,7 +12,7 @@
 //!
 //! **This file is the one place that decides it** ([`Thaw::read`]), and the one
 //! that decides which of them cannot be live and play their file after all
-//! ([`Thaw::hold`]). Whoever asks what a frozen lane does in a pass, its clips,
+//! ([`Thaw::keep_on_file`]). Whoever asks what a frozen lane does in a pass, its clips,
 //! its racks, the gap it can leave, its outboard gear, the receipt, asks the
 //! `Thaw` the pass's bridge holds.
 
@@ -63,7 +63,7 @@ impl Thaw {
         let mut thaw = Self::read(app, span);
         for id in thaw.live.clone() {
             if app.row_of(id).is_some_and(|row| !hw_inserts_in_circuit(app, Some(row)).is_empty()) {
-                thaw.hold(id, "its Tangent Insert plays through outboard gear, which only an export in real time can use");
+                thaw.keep_on_file(id, "its Tangent Insert plays through outboard gear, which only an export in real time can use");
             }
         }
         thaw
@@ -86,7 +86,7 @@ impl Thaw {
     /// **`id` plays its file after all, whole**, because of `why`, which
     /// finishes the receipt's sentence ([`Thaw::word`]). The first reason
     /// stands. Answers whether it was live until now.
-    pub fn hold(&mut self, id: TrackId, why: impl Into<String>) -> bool {
+    pub fn keep_on_file(&mut self, id: TrackId, why: impl Into<String>) -> bool {
         let was = self.live.remove(&id);
         if was {
             self.held.push((id, why.into()));
@@ -144,7 +144,7 @@ impl Thaw {
                 })
                 .or_else(|| cartridge_word(app, row));
             if let Some(why) = lacks {
-                self.hold(id, why);
+                self.keep_on_file(id, why);
             }
         }
     }
@@ -287,7 +287,7 @@ pub fn wake(app: &TangentApp, bridge: &mut Bridge, e: &mut Engine, thaw: Thaw) -
     if !bridge.has_woken() {
         let mut thaw = bridge.thaw().clone();
         for id in thaw.live.clone() {
-            thaw.hold(id, "the audio engine was busy");
+            thaw.keep_on_file(id, "the audio engine was busy");
         }
         bridge.set_thaw(thaw);
     }

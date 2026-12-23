@@ -262,7 +262,7 @@ fn a_span_to_the_very_end_is_the_whole_song() {
     let mut thaw = Thaw::read(&app, Some((0.0, 0.5)));
     assert!(thaw.any(), "a frozen track is cut and plays its file");
     assert_eq!(crate::desktop::pass_word(&app, &thaw, &[], &[]), None);
-    thaw.hold(app.track_ids()[0], "a plugin on it would not load");
+    thaw.keep_on_file(app.track_ids()[0], "a plugin on it would not load");
     let said = crate::desktop::pass_word(&app, &thaw, &[], &[]).expect("a frozen track was cut and nothing said");
     assert!(said.contains("is frozen") && said.contains("end of the span"), "{said}");
     let said = crate::desktop::pass_word(&app, &thaw, &["x.vst3 (gone)".to_owned()], &["a clip".to_owned()]);
