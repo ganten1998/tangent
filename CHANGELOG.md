@@ -63,22 +63,22 @@ Versions 1.x are the original Python/Qt app; 2.x is the Rust rewrite.
   nothing else, on Record as well. It goes for the faders, pans, sends and
   buttons of every track, the band's knobs, the transport, the tempo and the
   master, the knobs of a drum pad, Tangent Keys, Tangent's own effects, the
-  arrows that step their presets, and the plugins you have from others: those show no lights, so touch a knob in
-  the plugin's window and that one is picked, and click its place on the desk
-  for its bypass. A knob takes hold when it reaches where its control stands,
-  so nothing jumps, and until then a mark beside the control shows you where
-  the knob is. MIDI Assignments, in the same menu, lists all of them: there a
-  knob can be made to jump instead, a button to be on for as long as it is
-  down, a range to stop short or run backwards, and an assignment that rests
-  says why. The next and the previous marker and transposing up and down are
-  picked there too, since they are nowhere on the screen. One movement is one
-  undo wherever the mouse's would be.
-  What is on a track or a plugin is kept in the project and goes where the
+  arrows that step their presets, and the plugins you have from others: those
+  show no lights, so touch a knob in the plugin's window and that one is
+  picked, and click its place on the desk for its bypass. A knob takes hold
+  when it reaches where its control stands, so nothing jumps, and until then a
+  mark beside the control shows you where the knob is. MIDI Assignments, in the
+  same menu, lists all of them: there a knob can be made to jump instead, a
+  button to be on for as long as it is down, a range to stop short or run
+  backwards, and an assignment that rests says why. The next and the previous
+  marker and transposing up and down are picked there too, since they are
+  nowhere on the screen. One movement is one undo wherever the mouse's would
+  be. What is on a track or a plugin is kept in the project and goes where the
   track goes; what is on the band is there in every project. A knob that is
-  assigned does that and no longer reaches your instruments or a recording;
-  the pedals and the notes you do not assign play as before. All of it can be
-  done with a screen reader: Tab walks the lit controls and says what each
-  has, and Enter picks.
+  assigned does that and no longer reaches your instruments or a recording; the
+  pedals and the notes you do not assign play as before. All of it can be done
+  with a screen reader: Tab walks the lit controls and says what each has, and
+  Enter picks.
 
 - **The drumpad can have a window of its own.** Press WIN on the drumpad's
   strip and the open drumpad moves out of the main window into a window of
