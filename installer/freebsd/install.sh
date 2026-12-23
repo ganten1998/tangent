@@ -368,6 +368,15 @@ install)
     # Every .pkg is named rather than just the app, because pkg skips the ones
     # already installed and it makes the "nothing is downloaded" claim obvious
     # in the output.
+    #
+    # And that skipping is why an installed Tangent goes out first: pkg add
+    # looks at the NAME, so an older one here would be skipped like any other
+    # package already installed, and this would say Done over the old version.
+    # Settings and recordings live in the home folder and are not touched.
+    if pkg info -e "$PKGNAME" >/dev/null 2>&1; then
+        step "Taking out the $NAME that is installed now"
+        run pkg delete -y "$PKGNAME"
+    fi
     run pkg add "$SELF_DIR"/*.pkg
 
     say ""

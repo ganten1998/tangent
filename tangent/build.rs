@@ -36,8 +36,11 @@ fn main() {
 
     let out = PathBuf::from(env::var("OUT_DIR").expect("OUT_DIR"));
     let version = env::var("CARGO_PKG_VERSION").unwrap_or_else(|_| "0.0.0".into());
-    // "2.3.0" -> "2,3,0,0", which is the only form FILEVERSION accepts.
-    let mut parts: Vec<String> = version
+    // "2.3.0" -> "2,3,0,0", which is the only form FILEVERSION accepts. A
+    // pre-release's own number stays out of it: as a fourth part it would make
+    // 5.4.0-beta.1 a higher version than the 5.4.0 that follows it.
+    let core = version.split(['-', '+']).next().unwrap_or_default();
+    let mut parts: Vec<String> = core
         .split(|c: char| !c.is_ascii_digit())
         .filter(|s| !s.is_empty())
         .take(4)

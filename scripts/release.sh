@@ -135,6 +135,18 @@ if ! grep -qF "\"Welcome to Tangent ${GREETS}!\"" tangent-ui/src/dialogs.rs 2>/d
   exit 2
 fi
 
+# 3c. A finished release must not greet people as a beta. 5.4.0-beta.1 and 5.4.0
+#     both greet "5.4", so the check above passes the beta's card unchanged.
+case "$VERSION" in
+  *-*) ;;
+  *)
+    if sed -n '/^const WELCOME_LINES/,/^];/p' tangent-ui/src/dialogs.rs | grep -qiw beta; then
+      echo "refusing: the Welcome card still says that this is a beta." >&2
+      echo "  Update WELCOME_LINES in tangent-ui/src/dialogs.rs." >&2
+      exit 2
+    fi ;;
+esac
+
 # 4. Pre-releases are rc.N, capped at rc.3. Needing rc.4 means the freeze was
 #    not a freeze — the answer is to stop cutting candidates and fix the thing
 #    that keeps moving.
@@ -204,7 +216,12 @@ if [ "${KEEP_STALE:-0}" != "1" ]; then
            dist/tangent-*-linux-*.tar.gz dist/tangent-*-windows-*.zip \
            dist/Tangent-*-macos.pkg dist/Tangent-*-windows-setup.exe \
            dist/tangent-*-freebsd-*.pkg dist/tangent-*-freebsd-*.tar.gz; do
-    case "$f" in *"-${VERSION}-"*|*"-${PKG_VERSION}-"*) continue ;; esac
+    # The platform word follows the version, or 5.4.0 would keep the files of
+    # 5.4.0-beta.1 and 5.4.0-dev and put them in its own SHA256SUMS.
+    case "$f" in
+      dist/[Tt]angent-"${VERSION}"-macos*|dist/[Tt]angent-"${VERSION}"-linux-*) continue ;;
+      dist/[Tt]angent-"${VERSION}"-windows-*|dist/tangent-"${PKG_VERSION}"-freebsd-*) continue ;;
+    esac
     STALE+=("$f")
   done
   shopt -u nullglob

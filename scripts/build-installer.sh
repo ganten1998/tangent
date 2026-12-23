@@ -105,6 +105,10 @@ build_macos() {
   # `false` on every macOS this has to build on.
   /usr/libexec/PlistBuddy -c "Delete :0:BundleIsRelocatable" "$WORK/macos/app.plist" 2>/dev/null || true
   /usr/libexec/PlistBuddy -c "Add :0:BundleIsRelocatable bool false" "$WORK/macos/app.plist"
+  # And no version check: with it, an older package run over a newer app
+  # changes nothing and still says the installation was successful.
+  /usr/libexec/PlistBuddy -c "Delete :0:BundleIsVersionChecked" "$WORK/macos/app.plist" 2>/dev/null || true
+  /usr/libexec/PlistBuddy -c "Add :0:BundleIsVersionChecked bool false" "$WORK/macos/app.plist"
   [ "$(/usr/libexec/PlistBuddy -c "Print :0:BundleIsRelocatable" "$WORK/macos/app.plist")" = false ] \
     || { echo "error: the component plist does not say BundleIsRelocatable=false" >&2; exit 1; }
 

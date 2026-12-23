@@ -11,15 +11,21 @@ in it.
 It is free with up to 32 tracks. A supporter key removes the limit; buses,
 returns, sends and routes never count toward it.
 
+A version with "beta" in its name is there to be tried: it has new things in it
+that few people have used yet. Keep a copy of a song before you open it in one.
+If something breaks, write to the address in the About box (right-click >
+About), or open an issue on the tracker. Tangent does not look for updates, so
+the next version is yours to fetch from the releases page. The tracker and the
+releases are at the address at the end of this file.
+
 
 First launch
 ------------
 
 macOS
 
-  The easy way is the installer: open Tangent-macos.pkg and follow it. If you
-  took the .dmg or the .zip instead, drag Tangent.app into your Applications
-  folder.
+  The easy way is the installer: open the .pkg and follow it. If you took the
+  .dmg or the .zip instead, drag Tangent.app into your Applications folder.
 
   That is all. Tangent is signed with a Developer ID certificate and notarized by
   Apple, with the ticket stapled to the app, so it opens on a double-click with
@@ -30,8 +36,8 @@ macOS
 
 Windows
 
-  Run Tangent-windows-setup.exe and follow it. It installs the app, puts it in
-  the Start menu, and includes an uninstaller.
+  Run the setup.exe and follow it. It installs the app, puts it in the Start
+  menu, and includes an uninstaller.
 
   In a release build the installer, the app, its video encoder and the
   uninstaller are signed under the author's name, which is what Windows 11's
@@ -151,7 +157,7 @@ metronome, the project's name and the cog for Settings and Audio Setup.
 
   Space          play and stop (in the keyboard view, it sounds the lit chord)
   Cmd/Ctrl+R     record into the arrangement, on every armed track
-  Cmd/Ctrl+T     new track
+  Cmd/Ctrl+T     new track (in the arrangement and in the mixer)
   H (hold)       every shortcut for the view you are in
 
 The cassette on the recorder band starts a take, which can also save a video
@@ -195,6 +201,12 @@ From a terminal:
 
 No keyboard to hand? Press K for Keytoggle, then click keys on the drawn piano
 to hold and release notes.
+
+The knobs, faders and buttons of a MIDI controller can move Tangent's own:
+right-click > "Assign MIDI" (Cmd/Ctrl+Shift+A), click a control that is lit,
+then turn the knob or press the button you want on it. Escape ends it. "MIDI
+Assignments...", in the same menu, lists them and takes them off again. A knob
+that is assigned no longer reaches your instruments.
 
 
 When Tangent names a chord differently than you would

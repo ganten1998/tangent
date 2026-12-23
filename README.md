@@ -28,6 +28,12 @@ works offline, with no account and no telemetry.
 
 ## Download
 
+The links in this table are the last finished release, 5.3. This page also
+describes the 5.4 beta: Tangent Melody, Tangent Verb, Tangent Phaser, the amp's
+spring, cabinet and microphone, and MIDI controllers on the desk are new in it.
+The beta's downloads are on the repository's releases page, marked
+Pre-release.
+
 | Platform | Installer | Or unpack it yourself |
 |---|---|---|
 | macOS 11+ | [`.pkg`](https://github.com/ganten1998/tangent/releases/latest/download/Tangent-macos.pkg) | [`.dmg`](https://github.com/ganten1998/tangent/releases/latest/download/Tangent-macos-universal.dmg) · [`.zip`](https://github.com/ganten1998/tangent/releases/latest/download/Tangent-macos-universal.zip) |
@@ -76,7 +82,8 @@ FreeBSD 15 on amd64.
 ### Edit MIDI
 
 - A piano roll with step entry, a note menu, nudge, humanize (`Shift+H`) and
-  audition as you move notes.
+  audition as you move notes. The editor and the drum pads can each have a
+  window of their own.
 - **Tangent Drums**, a sixteen-pad drum machine. A kit saves as one file
   with its samples inside, so it opens on another machine with nothing
   missing.
@@ -94,6 +101,9 @@ FreeBSD 15 on amd64.
 - Delay compensation across tracks, folders, buses and hardware inserts.
 - Automation lanes for track controls and plugin parameters, in four modes,
   with nodes you can box-select, copy, paste and turn into steps.
+- **A MIDI controller on any control**: press `Cmd/Ctrl+Shift+A`, click a fader,
+  a button or an effect's knob, then turn the knob you want on it. It takes
+  hold when it reaches where the control stands, so nothing jumps.
 - **Render ahead** lets heavy plugin chains run in longer stretches, for the
   CPU headroom of a large buffer without its latency.
 - **Send to Device** plays the master out of a second output as well, such as
@@ -116,13 +126,13 @@ FreeBSD 15 on amd64.
 - Several instruments on one track all play from the same MIDI.
 - **Instruments:** Tangent Keys (ten modelled sounds: an intimate and a
   concert grand, an electric grand, tine and reed electric pianos, clavs and
-  a nylon guitar), an FM synth that reads DX7 patch banks,
+  a nylon guitar), Tangent FM (an FM synth that reads DX7 patch banks),
   Tangent Analog (an analog-style synth with an arpeggiator), Tangent Sampler,
   and Tangent Drums.
 - **Effects:** EQ, Comp, Tape, Imager, Verb (rooms, halls, domes, plates,
   springs, gated and reverse), Plate, Echo, Chorus, Phaser, Trem, Wah,
-  Drive, Amp (a tube amp with a spring, a cabinet, a microphone and seven
-  pedal slots), IR (convolution, with a
+  Drive, Amp (a tube amp with a spring, a cabinet, a microphone, seven pedal
+  slots and forty presets that set the pedals too), IR (convolution, with a
   wizard that captures impulse responses from your own gear), Denoise (a
   noise reducer that learns the noise you play it) and Bitcrush.
 - **Tangent Melody** hears the notes in a vocal take and opens them in a
@@ -132,7 +142,8 @@ FreeBSD 15 on amd64.
 - **Tangent Insert** puts outboard gear in an insert slot: pick the outputs
   it sends on and the inputs it returns on, press PING to measure the round
   trip, and the rest of the session stays in time with it.
-- Presets for every built-in, saved as files you can share.
+- Presets come with Tangent Keys, Tangent Analog and fifteen of the effects, and
+  arrows step through them. The ones you save are files you can share.
 
 ### See what you play
 

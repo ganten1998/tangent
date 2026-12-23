@@ -9,6 +9,19 @@ Versions 1.x are the original Python/Qt app; 2.x is the Rust rewrite.
 
 ## [Unreleased]
 
+**Keep a copy before you go back to 5.3.** A song saved in 5.4 opens in 5.3.0,
+but 5.3.0 does not know everything in it, and it writes the plugin settings
+into the project folder when you close the song, even if you never press Save.
+So copy the whole project folder first and open the copy there. In 5.3.0:
+
+- Tangent Amp plays without its cabinet, spring reverb, microphone and Output,
+  and those settings are then gone from that folder.
+- Tangent Verb, Tangent Phaser and Tangent Melody are missing.
+- Notes you moved in Melody and the pitch wheel in a MIDI clip stay in the
+  song but are not heard. A MIDI clip you glue there loses its wheel.
+- MIDI assignments on tracks, sends and plugins are gone once you press Save.
+- An audio file longer than twenty minutes is silent.
+
 ### Added
 
 - **Tangent Melody moves the notes somebody sang.** It is an effect in the
@@ -55,30 +68,30 @@ Versions 1.x are the original Python/Qt app; 2.x is the Rust rewrite.
   Its keys are on its own card, on H.
 
 - **Put a MIDI controller on any control.** Choose Assign MIDI in the main
-  menu, or press Cmd+Shift+A (Ctrl on Windows and Linux), and every control
-  that can take a knob or a button lights up, in every window, while the rest
-  steps back a little. Click one, turn the knob you want on it, and it wears
-  the knob's name: CC 21. Then click the next, or press Escape. Turning first
-  and clicking second works too. While you assign, a click picks and does
-  nothing else, on Record as well. It goes for the faders, pans, sends and
-  buttons of every track, the band's knobs, the transport, the tempo and the
-  master, the knobs of a drum pad, Tangent Keys, Tangent's own effects, the
-  arrows that step their presets, and the plugins you have from others: those
-  show no lights, so touch a knob in the plugin's window and that one is
-  picked, and click its place on the desk for its bypass. A knob takes hold
-  when it reaches where its control stands, so nothing jumps, and until then a
-  mark beside the control shows you where the knob is. MIDI Assignments, in the
-  same menu, lists all of them: there a knob can be made to jump instead, a
-  button to be on for as long as it is down, a range to stop short or run
-  backwards, and an assignment that rests says why. The next and the previous
-  marker and transposing up and down are picked there too, since they are
-  nowhere on the screen. One movement is one undo wherever the mouse's would
-  be. What is on a track or a plugin is kept in the project and goes where the
-  track goes; what is on the band is there in every project. A knob that is
-  assigned does that and no longer reaches your instruments or a recording; the
-  pedals and the notes you do not assign play as before. All of it can be done
-  with a screen reader: Tab walks the lit controls and says what each has, and
-  Enter picks.
+  menu, or press Cmd+Shift+A (Ctrl on Windows, Linux and FreeBSD), and every
+  control that can take a knob or a button lights up, in every window, while
+  the rest steps back a little. Click one, turn the knob you want on it, and
+  it wears the knob's name: CC 21. Then click the next, or press Escape.
+  Turning first and clicking second works too. While you assign, a click picks
+  and does nothing else, on Record as well. It goes for the faders, pans,
+  sends and buttons of every track, the band's knobs, the transport, the tempo
+  and the master, the knobs of a drum pad, Tangent Keys, Tangent's own
+  effects, the arrows that step their presets, and the plugins you have from
+  others: those show no lights, so touch a knob in the plugin's window and
+  that one is picked, and click its place on the desk for its bypass. A knob
+  takes hold when it reaches where its control stands, so nothing jumps, and
+  until then a mark beside the control shows you where the knob is. MIDI
+  Assignments, in the same menu, lists all of them: there a knob can be made
+  to jump instead, a button to be on for as long as it is down, a range to
+  stop short or run backwards, and an assignment that rests says why. The next
+  and the previous marker and transposing up and down are picked there too,
+  since they are nowhere on the screen. One movement is one undo wherever the
+  mouse's would be. What is on a track or a plugin is kept in the project and
+  goes where the track goes; what is on the band is there in every project. A
+  knob that is assigned does that and no longer reaches your instruments or a
+  recording; the pedals and the notes you do not assign play as before. All of
+  it can be done with a screen reader: Tab walks the lit controls and says
+  what each has, and Enter picks.
 
 - **The drumpad can have a window of its own.** Press WIN on the drumpad's
   strip and the open drumpad moves out of the main window into a window of
@@ -121,7 +134,7 @@ Versions 1.x are the original Python/Qt app; 2.x is the Rust rewrite.
   name is left alone. From now on presets added in an update arrive in a
   folder you already have, which the Analog's could not do before.
 - **Factory presets for the amp, and an amp's preset brings its pedals.**
-  Tangent Amp comes with seventeen, after the guitars on the same records:
+  The first seventeen are after the guitars on the same records:
   a plain amp in a room, a compressed one straight into the desk, wide
   chorus arpeggios, tight sixteenths, a bossa chord melody, a small dark
   combo for jazz, a filter that opens as you pick, a spring for slide. Most
@@ -143,35 +156,36 @@ Versions 1.x are the original Python/Qt app; 2.x is the Rust rewrite.
   seven pedals are there and off, one speaker, the microphone a little back.
   It comes out about 4 dB under the guitar you play into it, and a hard chord
   stays a chord. It is the first in the amp's preset menu, and it arrives
-  once in a preset folder you already have. Amps in your songs, the presets
-  you have saved and the other seventeen sound as they did. **The preset menu
+  once in a preset folder you already have. The new tone turns no knob of the
+  amps in your songs or of the presets you have saved. **The preset menu
   at the foot of an effect's window now says which preset you are on**, for as
   long as you are on it: turn a knob and the name goes, put it back or undo
   and it returns. On the amp, Init takes you back to Front Door, pedals and
   all, and one undo takes that back.
 - **The preset menu has an arrow at each end and its presets by category.** At
-  the foot of every effect's window and of the Keys window, `<` and `>` are
-  the previous preset and the next, and the menu between them keeps its width,
-  so an arrow is still under the pointer after the name has changed. They go
-  through every category and round again at both ends, and from a sound you
-  have changed by hand they go on from the preset you loaded last. However
-  many times you press, one undo takes you back to where you began; rest for
-  two seconds and the next press begins anew. The Keys window says which
-  preset you are on now, as the others do. Open the menu and the categories
-  are on the left, their presets on the right: point at a category, or touch
-  it, and its presets are there, with the preset a new one opens on above them
-  all and your own together at the end, under Yours. A tick marks the preset
-  you are on and a dot its category. You can move slantwise from a category to
-  its presets without the ones you cross lighting up. A list of eight or fewer
-  has no categories, only the presets. The list opens on the side of the strip
-  with more room, so under the few knobs of a Trem it leaves them in view, and
-  what a preset is stands past the end of it and not over the next one down.
-  In a window dragged small the name of the preset gets the room before the
-  field you type a new one in. In the Keys window Delete is on the row you are
-  pointing at, not on every row. With the keyboard, Tab to the menu: left and
-  right step, down opens it, the arrows walk it, Enter loads, Delete asks to
-  delete in the Keys window, and Escape closes the list, where before it closed
-  the window with it. On touch, hold a row to light it without loading it.
+  the foot of every effect's window but Melody's, and of the Keys window, `<`
+  and `>` are the previous preset and the next. The menu between them keeps
+  its width, so an arrow is still under the pointer after the name has
+  changed. They go through every category and round again at both ends, and
+  from a sound you have changed by hand they go on from the preset you loaded
+  last. However many times you press, one undo takes you back to where you
+  began; rest for two seconds and the next press begins anew. The Keys window
+  says which preset you are on now, as the others do. Open the menu and the
+  categories are on the left, their presets on the right: point at a category,
+  or touch it, and its presets are there, with the preset a new one opens on
+  above them all and your own together at the end, under Yours. A tick marks
+  the preset you are on and a dot its category. You can move slantwise from a
+  category to its presets without the ones you cross lighting up. A list of
+  eight or fewer has no categories, only the presets. The list opens on the
+  side of the strip with more room, so under the few knobs of a Trem it leaves
+  them in view, and what a preset is stands past the end of it and not over
+  the next one down. In a window dragged small the name of the preset gets the
+  room before the field you type a new one in. In the Keys window Delete is on
+  the row you are pointing at, not on every row. With the keyboard, Tab to the
+  menu: left and right step, down opens it, the arrows walk it, Enter loads,
+  Delete asks to delete in the Keys window, and Escape closes the list, where
+  before it closed the window with it. On touch, hold a row to light it
+  without loading it.
 - **Twenty-two more presets for the amp, forty in all**, six or seven in each
   of six groups: Clean, Driven, Warm/Classic, Ambient, Modulated and
   Experimental. No two of them have the same pedals on, and they use pedals
@@ -184,15 +198,13 @@ Versions 1.x are the original Python/Qt app; 2.x is the Rust rewrite.
   before the phaser, so no two repeats are alike. Ten have no reverb or room
   in them at all. On a part played as loud as one is recorded they sit within
   3 dB of each other; pick softly and the compressed and the driven ones come
-  out louder than the clean ones, as they do on an amp. The eighteen there were sound exactly as
-  they did, and the new ones arrive once in a preset folder you already have.
+  out louder than the clean ones, as they do on an amp. They arrive once, in a
+  preset folder you already have too.
 - **The amp's reverb pedal is Tangent Verb.** The last of the seven pedals a
   new amp comes with was the Plate. It is the Verb now, off as the others are,
-  and it waits on Sitting Room. Presets that had the Plate there switched off
-  have the Verb there switched off and sound the same; the four that have the
-  Plate on keep it. The amp's preset files in your folder follow, but only the
-  ones you have never changed. An amp in a song you already have keeps its
-  Plate, on or off, and the Plate is still in the list to put on any board.
+  and it waits on Sitting Room. Four of the amp's presets have the Plate there
+  instead, switched on. An amp in a song you already have keeps its Plate, on
+  or off, and the Plate is still in the list to put on any board.
 - **The EQ, the Imager, the Tape, the Comp, the Denoise and the Drive come
   with presets.** Five or six each, named by the job: a vocal made even, a
   bass and a guitar given their seat, drums crushed onto tape, a lead that
@@ -323,11 +335,11 @@ Versions 1.x are the original Python/Qt app; 2.x is the Rust rewrite.
   it, a clip, a folder, an export, a freeze. Each pedal keeps its own switch,
   so the ones that were on are on again when the amp is, and their lamps
   show an ember while they wait. If a track has two amps, the pedals go out
-  when both are off. The amp's own switch no longer clicks either: the amp
-  was cut in and out mid-note, where Tangent's pedals already faded. Another
-  maker's plugin on the board, Denoise and IR are still switched at once.
+  when both are off. The amp's own switch no longer clicks either, nor do the
+  pedals': they were cut in and out mid-note, and fade now. Another maker's
+  plugin on the board, Denoise and IR are still switched at once.
 - **An amp in a track's second row of plugins plays its pedals.** They were
-  drawn there, with their lamps lit, and did nothing: only an amp in the
+  drawn there and did nothing: only an amp in the
   first row, or on a folder, ran them. A song with such an amp and pedals
   switched on will sound them from now on.
 
@@ -336,8 +348,8 @@ Versions 1.x are the original Python/Qt app; 2.x is the Rust rewrite.
   long hall, a dome or a slow echo was cut off in the file. Now it goes on
   until everything it writes is digital silence, what a 24-bit file holds as
   zero, and stops there: the mix and every stem, wet or dry, at full speed and
-  in realtime, and a track you freeze, whose file is as long as its tail. A pause
-  in what rings is not taken for the end: a repeat that comes back after
+  in realtime, and a track you freeze, whose file is as long as its tail.
+  A pause in what rings is not taken for the end: a repeat that comes back after
   seconds of nothing is in the file, and a drum sample with a hole in it plays
   to its own end. A song that is dry when it ends now ends right there,
   without the two seconds of nothing it used to be given, and the stems and
@@ -408,14 +420,14 @@ Versions 1.x are the original Python/Qt app; 2.x is the Rust rewrite.
 - **The EQ and the Imager no longer tick when something is turned at once.** A
   preset, an undo or a double-click on a handle put the new sound in from one
   sample to the next, and under a held note that was a tick, on the EQ a loud
-  one. Both go over in a hundredth of a second now, as the pedals already did.
+  one. Both go over in a hundredth of a second now, as the pedals do.
   At rest they sound exactly as they did. The Denoise goes from one of its
   engines to another without falling silent for 21 ms on the way; the other
   tracks still skip once there, because the whole song is lined up anew.
-- **A pedal put in another's place no longer clicks.** When a preset, or you,
-  put one of Tangent's own effects where another was playing, the old one was
-  cut off and the new one cut in, in the middle of a note. The old one fades
-  out now, the new one fades in, and one with a delay of its own, like the
+- **A pedal put in another's place no longer clicks.** When you put one of
+  Tangent's own effects where another was playing, the old one was cut off
+  and the new one cut in, in the middle of a note. The old one fades out
+  now, the new one fades in, and one with a delay of its own, like the
   Tape, is waited for. Where the Tape comes or goes the other tracks still
   skip once, for up to 26 ms, because the whole song is lined up anew.
 - **Tangent Echo's first repeats come back at the pitch you played.** When a
@@ -426,23 +438,17 @@ Versions 1.x are the original Python/Qt app; 2.x is the Rust rewrite.
   now. A song that uses the Echo from its first bar sounds different there,
   and right. Turning Time under a note still bends it, and no longer ticks
   where the bend begins.
-- **A pedal that a preset switches off goes quietly.** Its knobs were turned to
-  the next preset's while it was still being heard, which on an echo was a
-  chirp in the tail of the last chord. It goes out as it stood now, and its
-  knobs move once it is out.
 - **A button under the pointer looks different from one at rest on every
-  theme.** On Stillwater, Causeway, Pinewood, Meltwater, Daybreak and Sandstone
-  the two were the same colour, or as good as, in Tangent's own windows, menus
-  and panels.
+  theme.** On Sandstone in dark mode the two were the same colour in Tangent's
+  own windows, menus and panels.
 - **A preset is one step back on every effect and instrument of ours.** It
-  was on the amp and on Tangent Keys; anywhere else, undo after a preset took
-  back whatever you did before it and left the preset's settings standing.
+  was on Tangent Keys alone; anywhere else, undo after a preset took back
+  whatever you did before it and left the preset's settings standing.
   Now one undo puts every knob back, and a sampler's file or an impulse with
   them, and Init is one step back too. An undo leaves alone what the preset
-  left alone: an impulse you have loaded since stays. A preset also goes to
-  the plugin you asked for it on, and no other: with two amps open on two
-  tracks it could land on the wrong one, and with the window shut by then it
-  landed nowhere.
+  left alone: an impulse you have loaded since stays. A preset also reaches
+  the plugin you asked for it on when its window is shut by then, where it
+  used to land nowhere.
 - **The Done button of the FM instrument's patch window is whole.** It ran over
   the window's right edge.
 - **The sounds in the Keys window stand in two straight columns.** Each row
@@ -454,9 +460,6 @@ Versions 1.x are the original Python/Qt app; 2.x is the Rust rewrite.
 - **A Tangent Denoise preset brings back what it had learned.** The levels
   were saved with it and lost when it was loaded. A preset saved before
   anything was learned leaves the track's own levels alone.
-- **The Sampler says which preset it is on**, as the other panels do, for as
-  long as it plays that preset's file. The copy a load brings into your
-  project counts as the file it was made from.
 - **With a screen reader, Tab walks and stays.** It went to the next control
   and changed the view at the same press, though the help card says that F6
   is the key for the view. F6 is, and Tab leaves it alone.
@@ -475,8 +478,7 @@ Versions 1.x are the original Python/Qt app; 2.x is the Rust rewrite.
   so nothing needs a fader. A key struck again takes the knob where it stands,
   even while its last note still rings. A soft note high up is as plain as it
   gets already, so turning the knob down leaves that one alone. In the middle,
-  where it ships, both sounds are exactly what they were, and so is every
-  song and preset that never touched it.
+  where it ships, the knob changes nothing.
 - **A soft high note on the reed pianos no longer jumps when you strike it
   again hard.** On Reed 200 and Reed Amp a high note played softly, and
   struck hard while it still rang, came out far louder than the same strike
@@ -551,7 +553,7 @@ Versions 1.x are the original Python/Qt app; 2.x is the Rust rewrite.
   did. Takes were never affected.
 - **The keyboard plays the track whose MIDI clip you are editing, on an
   audio track too.** With the MIDI editor open on a clip on an audio track,
-  a MIDI keyboard played nothing, or the armed instrument track instead. It
+  a MIDI keyboard played nothing, not even an armed instrument track. It
   now plays the edited track's instrument, as it does on a MIDI track.
   Nothing you play there is recorded, and with the editor closed the
   keyboard leaves audio tracks alone, as before.
@@ -560,9 +562,6 @@ Versions 1.x are the original Python/Qt app; 2.x is the Rust rewrite.
   another, and you let go while it was showing, the two pads traded places
   the moment it closed, wherever the pointer was. The drag is now dropped
   and nothing changes.
-- **A name or a number left open in the drumpad's window no longer holds the
-  main window's keys.** Click anywhere in the main window and it is taken,
-  as it is when the drumpad is inside the main window.
 - **The MIDI editor closes when you open another project.** Left open over the
   lanes, it could come up on a clip of the new project that nobody had opened.
   And Escape puts away the editor's humanize and note menus before it touches
@@ -600,7 +599,9 @@ Versions 1.x are the original Python/Qt app; 2.x is the Rust rewrite.
   the audio and reloaded every plugin each time: twenty times in one
   evening on one machine, which then woke into the result. Tangent now
   waits for the display to be awake before it decides an output has
-  stalled.
+  stalled, and knows a shut lid for a sleeping one. An output that keeps
+  going quiet is tried less and less often until you press something in the
+  window.
 - **Plugin instruments follow the song.** Once a third-party instrument's
   track had been silent for half a minute, Tangent stood it down to save
   processor time and stopped telling the plugin anything, so Superior
@@ -631,7 +632,7 @@ Versions 1.x are the original Python/Qt app; 2.x is the Rust rewrite.
   your speakers play, click and audition included, at the level you hear
   it. Takes still leave the click out unless you ask for it, and exports
   never have either.
-- **Tangent FM bends with the pitch wheel again.** The wheel reached the
+- **Tangent FM bends with the pitch wheel.** The wheel reached the
   Analog, the sampler and plugin instruments, but never Tangent FM, so a bend
   played into a Tangent FM track did nothing. It now bends two semitones either
   way, the range the Analog and the sampler ship with, and the whole sound
@@ -656,13 +657,13 @@ Versions 1.x are the original Python/Qt app; 2.x is the Rust rewrite.
   pointer happened to be; and if the pointer was outside the window then,
   or the insert was in the arrangement, the drag waited and landed wherever
   you next let go of a click. A drag let go like that is now dropped and
-  nothing changes, as the routing button's drag already did.
+  nothing changes.
 - **A MIDI clip on an audio track plays through that track's instrument.** With
   Tangent FM or Tangent Keys on an audio track, a MIDI clip on that track was
   silent while the song played and audible in an export, so an export could
   hold a part you had never heard. It now sounds while you play exactly as it
   does in the export. The keyboard still does not play an audio track, armed or
-  not: a track's kind still decides what it hears live. Opening such a clip in
+  not, unless the MIDI editor is open on a clip of it. Opening such a clip in
   the MIDI editor used to silence the editor's auditions on every track; they
   now sound through that track's instrument. Plugin instruments and drum kits
   on an audio track already played their clips, and still do.
@@ -684,28 +685,22 @@ Versions 1.x are the original Python/Qt app; 2.x is the Rust rewrite.
   hold the same. A song that already has such a loop will sound different:
   as it was recorded.
 - **Deleting a track's last MIDI clip while it plays leaves nothing
-  hanging.** If the clip was holding a bend or the sustain pedal at that
-  moment, the Analog, the sampler or a plugin instrument on the track kept
-  it, and the next thing played there came out bent or never let go. What
-  the clip held is now let go when the clip is, and rings out.
-- **A held pitch wheel is where your hand has it.** After Stop, Tangent FM
-  forgot a wheel you were still holding up while the Analog and the sampler
-  kept it, so a layered track came apart. All three now keep it. A track
-  disarmed under a held wheel goes back to centre, and one armed under it
-  starts bent.
-- **A closed laptop no longer rebuilds its audio all afternoon.** With the lid
-  shut and the interface unplugged, Tangent opened the speakers and every
-  plugin again every eighteen seconds for as long as the Mac kept waking. It
-  now knows a shut lid for what it is, and an output that keeps going quiet
-  is tried less and less often until you press something in the window.
+  hanging.** If the clip was holding the sustain pedal at that moment, the
+  Analog, the sampler or a plugin instrument on the track kept it, and the
+  next thing played there never let go. What the clip held, a bend included,
+  is now let go when the clip is, and rings out.
+- **A held pitch wheel is where your hand has it.** A track disarmed under a
+  held wheel stayed bent after you let the wheel go, and one armed under it
+  played straight until the wheel moved. The first goes back to centre now,
+  and the second starts bent.
 - **A key you are holding when a track is disarmed is let go.** On a track
   with clips it went on sounding, through Stop as well, because the track no
   longer heard the key come up. The same went for a track given another
   keyboard under a held key.
 - **Recording with two keyboards keeps each one's pedal and wheel to its
-  own track.** A pedal or a pitch wheel held down when you pressed record
-  was written at the start of every armed MIDI track, whichever keyboard it
-  was on. It is now written only on the tracks that keyboard plays.
+  own track.** A pedal held down when you pressed record was written at the
+  start of every armed MIDI track, whichever keyboard it was on. It is now
+  written only on the tracks that keyboard plays, and so is the wheel.
 - **The Analog sounds the same at every buffer size.** Its slow oscillator
   drift moved a little further each time the audio was cut into smaller
   pieces, so a part could differ slightly between your speakers and the
@@ -715,9 +710,6 @@ Versions 1.x are the original Python/Qt app; 2.x is the Rust rewrite.
 - **The end of an audio recording is no longer cut a moment short.** An
   arrangement recording stopped up to one audio buffer before you did, 5 ms
   at 256 frames. It now waits for that last buffer.
-- **Overlapping MIDI clips that start almost together glue as they play.**
-  Where two clips with pitch bends started within one sample of each other,
-  playback could follow one clip's wheel and glue the other's.
 - **A take says when it is missing a muted audio track that plays an
   instrument.** The line that names the muted tracks a take is not hearing
   left out an audio track whose MIDI clip plays through an instrument on it.
@@ -765,7 +757,7 @@ Versions 1.x are the original Python/Qt app; 2.x is the Rust rewrite.
 - **The Drive pedal asks much less of a PC.** Its filter called a function
   for every tap of every sample on Windows and Linux, where one instruction
   or two do the same work. On an Apple silicon Mac it was that instruction
-  already, and the pedal sounds and costs what it did.
+  already, so this changes nothing there.
 
 - **The Windows installer starts Tangent as you, and asks you to close it
   first.** "Open Tangent now" on the last page started it with an
@@ -874,11 +866,11 @@ Versions 1.x are the original Python/Qt app; 2.x is the Rust rewrite.
   app, covered, or on another Space or workspace. A minimised or hidden
   window stops redrawing them until it is seen again. For the lowest load,
   right-click anywhere in Tangent and choose Window > Rest Meters in the
-  Background: an unfocused window
-  then redraws its meters about ten times a second, and a covered one not
-  at all. A focused window, a take and a camera or window capture keep the
-  full rate, and monitoring itself is unchanged. The heart and the analyzer
-  now also keep moving while a plugin's own window has the keyboard.
+  Background: an unfocused window then redraws its meters about ten times a
+  second, and a covered one not at all. A focused window, a take and a camera
+  or window capture keep the full rate, and monitoring itself is unchanged.
+  The heart and the analyzer now also keep moving while a plugin's own window
+  has the keyboard.
 - **An open plugin window no longer keeps Tangent redrawing at full speed**
   on macOS and Windows. Tangent only needed to notice the window closing,
   which it now does within a quarter of a second.

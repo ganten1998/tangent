@@ -249,7 +249,9 @@ echo "==> Verifying /releases/latest/download/ permalinks"
 FAIL=0
 for u in "${UPLOADS[@]}"; do
   name="$(basename "$u")"
-  case "$name" in *"-${VERSION}"*) continue ;; esac   # aliases only
+  # Aliases only. A pre-release's FreeBSD files wear pkg's spelling of the
+  # version (5.4.0.b1), so that one is skipped by its own name.
+  case "$name" in *"-${VERSION}"*|*"-${PKG_VERSION}-"*) continue ;; esac
   url="https://github.com/${REPO}/releases/latest/download/${name}"
   # A ranged GET for one byte, NOT curl -I. The redirect lands on GitHub's
   # asset CDN, which answers HEAD with an intermittent 503 even when the asset
@@ -263,7 +265,9 @@ for u in "${UPLOADS[@]}"; do
   fi
 done
 
-if [ "$FAIL" = 0 ]; then
+if [ "$FAIL" = 0 ] && [ "$PRERELEASE" = 1 ]; then
+  echo "==> OK. $VERSION is up as a pre-release. The permanent links were not touched: they stay on the last stable release."
+elif [ "$FAIL" = 0 ]; then
   echo "==> OK. Every permanent download link resolves to $VERSION."
 else
   echo "==> PERMALINKS BROKEN — customers' download links are dead. Fix before announcing." >&2
