@@ -120,6 +120,21 @@ Versions 1.x are the original Python/Qt app; 2.x is the Rust rewrite.
   long as you are on it: turn a knob and the name goes, put it back or undo
   and it returns. On the amp, Init takes you back to Front Door, pedals and
   all, and one undo takes that back.
+- **The preset menu has an arrow at each end and its presets by category.**
+  At the foot of every effect's window and of the Keys window, `<` and `>`
+  are the previous preset and the next, and the menu between them keeps its
+  width, so an arrow is still under the pointer after the name has changed.
+  Open the menu and the categories are on the left, their presets on the
+  right: point at a category, or touch it, and its presets are there, with
+  the preset a new one opens on above them all and your own together at the
+  end, under Yours. A tick marks the preset you are on and a dot its
+  category. You can move slantwise from a category to its presets without
+  the ones you cross lighting up. A list of eight or fewer has no
+  categories, only the presets. What a preset is now stands over the list
+  and not over the next one down. In the Keys window Delete is on the row
+  you are pointing at, not on every row. With the keyboard, Tab to the menu:
+  left and right step, down opens it, the arrows walk it, Enter loads and
+  Escape closes the list, where before it closed the window with it.
 
 - **Several plugins open at once.** Tangent's own plugins each open in a
   window of their own, and opening a second no longer closes the first, so
