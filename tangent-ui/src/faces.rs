@@ -798,8 +798,8 @@ impl Standing<'_> {
 /// [`StripVerbs`] it needs.
 ///
 /// **Every width here is a SHARE of the row, and the row wraps.** This strip
-/// used to be four fixed numbers — a caption, a 120-point menu, a 110-point
-/// field and a button — which add up to about three hundred and thirty
+/// used to be four fixed numbers (a caption, a 120-point menu, a 110-point
+/// field and a button) which add up to about three hundred and thirty
 /// points however narrow the panel is. The Imager's own window is 340 wide
 /// and the plugin margin takes twenty-four of those, so the Save button has
 /// sat off the right-hand edge of that panel since the day it shipped, and
@@ -808,8 +808,8 @@ impl Standing<'_> {
 /// never about the Imager or the Amp in particular: it was about the strip
 /// they both wear.
 ///
-/// Two things fix it and both are needed. The shares — [`preset_parts`],
-/// which is where they live now — keep the strip on ONE line at every width
+/// Two things fix it and both are needed. The shares ([`preset_parts`],
+/// which is where they live now) keep the strip on ONE line at every width
 /// a face is opened at, and `horizontal_wrapped` makes the failure mode at
 /// any width below that a SECOND LINE rather than a part that is simply not
 /// there: an item that will not fit the rest of the row starts a new one
