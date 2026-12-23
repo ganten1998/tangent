@@ -28,12 +28,23 @@
 //! - Time is gained and lost in the vowels and the silences. A breath, a
 //!   sibilant or a burst inside a rest gives a third of what they do.
 //!
+//! **An attack is heard once.** A crossing repeats, or leaves out, what it
+//! jumps over, so it keeps clear of every burst and of every place where the
+//! sound sets in ([`bursts`]). And where a move ends on the beginning of a
+//! note, nothing behind that end is read: the crossings near it would play the
+//! first of the next note, go back, and play it again in its place.
+//!
 //! **What is left over.** The periods never add up to exactly the frames a
-//! move has to gain. The rest, half a period at most, is spent in the quietest
-//! place there is, where any two pieces of the take meet unheard; a rest
-//! nearly always has one. Between two notes sung without a gap there is none,
-//! and there the voice is read a few cents fast or slow, in the glides first
-//! ([`super::bend`] spends its own remainder the same way).
+//! move has to gain. A silence takes the rest unheard, for any two pieces of
+//! one meet there; so a note that ends in one ends up to half a period early or
+//! late, and the move reaches a little way in to make that up ([`REST_S`]).
+//! Between notes sung without a gap there is none, and what is left goes
+//! whichever way is heard least: more crossings by whole periods, or the take
+//! read a little fast or slow. Of that each 5 ms take what they can hide
+//! ([`Slack`]): a held note as little as there can be, a glide, noise and the
+//! last of a dying note more, an attack nothing. A crossing between two places
+//! of a loud voice that are not alike is a crackle, and waits as long as there
+//! is another way.
 //!
 //! **By region.** A move is rendered from the source and the analysis alone,
 //! so its [`Path`], a few numbers, can be kept under [`Move::key`] and laid
@@ -69,15 +80,29 @@ const NEAR: f64 = 0.12;
 /// between in a voice under that one while there is time to wait.
 const ALIKE: f64 = 0.95;
 const UNLIKE: f64 = 0.6;
+/// Neighbouring periods of a rough voice are no better alike than that
+/// themselves: a crossing may be as much worse than they are.
+const ROUGHER: f64 = 0.1;
 /// A crossing this far under the loud part of its move is not heard, as a
 /// share of the energy (30 dB).
 const UNHEARD: f64 = 1e-3;
-/// What a crossing may cost, as a share of the loud part's energy, before
-/// reading off the take's speed is thought of: what one between two
-/// neighbouring periods of a real voice costs. And the cents of that which
-/// cost as much as a crossing between strangers at full level.
-const FITS: f64 = 0.02;
-const LEAN_C: f64 = 250.0;
+/// The cents off its pitch a held note may be read by that cost as much as a
+/// crossing between strangers at its full level.
+const LEAN_C: f64 = 60.0;
+/// What a crossing costs against that: one between places of a voice that are
+/// not alike, where the closures break step, and any other, which is hardly
+/// heard at all.
+const BROKEN: f64 = 3.0;
+const ORDINARY: f64 = 0.1;
+/// The most crossings that are added to make a move come out.
+const FITTED: usize = 8;
+/// **The ways a move is walked**: how far the take gets from where it should
+/// be before it is crossed back, as a share of the jump, and how many times
+/// longer the jumps are. The first is right for nearly all. A short note made
+/// shorter still can end a period out with no room left to jump, and then the
+/// others are tried, until one costs no more than this.
+const WAYS: [(f64, f64); 5] = [(0.5, 1.0), (0.2, 1.0), (0.5, 2.0), (0.8, 1.0), (0.2, 2.0)];
+const GOOD: f64 = 0.02;
 /// **A burst**: a millisecond whose sharpest corner is this many times the
 /// fourth sharpest of the [`NEARBY_MS`] either side of it (a voice's closures
 /// come at least that often, and are alike), and no less than this share of
@@ -87,11 +112,27 @@ const BURST: f64 = 2.5;
 const NEARBY_MS: usize = 30;
 const BURST_HEARD: f64 = 0.03;
 const WAITS: f64 = 4.0;
+/// **An attack**: a millisecond with this many times the energy (12 dB) of any
+/// of the [`BEFORE_MS`] before it, or of the period before it in a voice so low
+/// that this is longer; the one just before is not asked, since a consonant
+/// takes two to rise. What comes after does not matter, as it does for a
+/// burst: a vowel behind a consonant is as sharp as the consonant. Under this
+/// share of the loudest millisecond in reach (30 dB) it is no matter either.
+/// And the milliseconds of it that are heard as one with it, before and after.
+const ATTACK: f64 = 16.0;
+const BEFORE_MS: usize = 12;
+const ATTACK_HEARD: f64 = 1e-3;
+const ATTACK_MS: (usize, usize) = (1, 2);
 /// The furthest a move reads past its own ends, seconds.
 const MARGIN_S: f64 = 0.080;
 /// A move shorter than this takes some of the block beside it, seconds: room
 /// to cross over by a period of a low voice.
 const SHORTEST_S: f64 = 0.010;
+/// What a move that ends with a note takes of the rest behind it, seconds, and
+/// no more than half of that rest: room to spend what is left over where no
+/// two pieces of the take can be told apart. The note ends up to half a period
+/// early or late for it, which nobody hears; the next one begins where it did.
+const REST_S: f64 = 0.030;
 /// How freely time is spent in what is not sung, against a vowel's one: in a
 /// silence, and in a breath or a consonant.
 const SILENCE: f64 = 3.0;
@@ -101,15 +142,31 @@ const NOISE: f64 = 0.3;
 const SILENT_DB: f64 = -38.0;
 const NOISY_DB: f64 = -24.0;
 const BESIDE_DB: f64 = 20.0;
-/// The cents a held pitch may be read off by without anybody hearing it, and
-/// what a glide hides: as in [`super::bend`].
-const HELD_C: f64 = 3.0;
-const GLIDE_S: f64 = 0.012;
-const GLIDE_C: f64 = 60.0;
-/// The furthest any 5 ms are read off their speed while others can still take
-/// some, as a share of it: in the sound (three semitones), and in the quiet.
+/// How much further than a held note other sound may be read off its speed for
+/// the same harm: a glide, by so much a semitone a second up to the most, and
+/// noise; and up to how much further again what is not as loud, by its level.
+/// So can the first and the last of a voice, by this many seconds, where there
+/// is no pitch to hear yet or any more. A burst or an attack hides nothing.
+const GLIDES: (f64, f64) = (0.16, 6.0);
+const EDGE: (f64, f64) = (0.025, 6.0);
+const NOISE_TAKES: f64 = 4.0;
+const SOFT_TAKES: f64 = 10.0;
+const SHARP_TAKES: f64 = 0.1;
+/// The furthest any 5 ms are read off their speed as long as the others can
+/// take what is left, as a share of it: a voice at its full level (a
+/// semitone), more by as much as it is softer up to the most, and noise. Where
+/// a move is too short for that, three semitones, or half in the quiet, 20 dB
+/// under the loud part.
+const STEEP_SUNG: f64 = 0.055;
+const STEEP_NOISE: f64 = 0.15;
+/// A held note read this far off its speed (a third of a semitone) hides what
+/// is left over better than a crossing between places that are not alike does.
+/// Further than that it is out of tune, and one crossing in a rough voice is
+/// the smaller harm.
+const HIDDEN: f64 = 0.02;
 const STEEPEST: f64 = 0.2;
 const STEEPEST_QUIET: f64 = 0.5;
+const QUIET: f64 = 0.01;
 
 // ── the layout ─────────────────────────────────────────────────────────────
 
@@ -142,10 +199,11 @@ pub struct Layout {
 }
 
 impl Layout {
-    /// The layout of `anchors` over a take of `frames` at `rate`. An anchor
-    /// past the take, or not after the one before it, is left out.
+    /// The layout of `anchors` over a take of `frames` that `analysis` heard.
+    /// An anchor past the take, or not after the one before it, is left out.
     #[must_use]
-    pub fn new(anchors: &[TimeAnchor], frames: usize, rate: u32) -> Self {
+    pub fn new(anchors: &[TimeAnchor], frames: usize, analysis: &Analysis) -> Self {
+        let rate = analysis.rate;
         let mut knots: Vec<(usize, usize)> = Vec::with_capacity(anchors.len() + 2);
         for a in anchors {
             let (from, to) = (a.src as usize, a.dst as usize);
@@ -193,8 +251,31 @@ impl Layout {
             }
         }
         let mut layout = Self { frames: knots[knots.len() - 1].1, blocks, moves };
+        layout.give_rests(analysis);
         layout.give_room((SHORTEST_S * f64::from(rate)).ceil() as usize);
         layout
+    }
+
+    /// A move that ends where a note does takes the first of the rest behind
+    /// it: see [`REST_S`].
+    fn give_rests(&mut self, analysis: &Analysis) {
+        let most = (REST_S * f64::from(analysis.rate)) as usize;
+        for m in &mut self.moves {
+            let last = m.knots[m.knots.len() - 1];
+            let next = analysis.notes.partition_point(|n| n.start as usize <= last.0);
+            // The anchors stand on whole frames of another rate now and then.
+            if !next.checked_sub(1).is_some_and(|i| (analysis.notes[i].end as usize).abs_diff(last.0) <= 2) {
+                continue;
+            }
+            let Some(b) = self.blocks.iter_mut().find(|b| b.src == last.0 && b.dst == last.1) else { continue };
+            let rest = analysis.notes.get(next).map_or(b.src + b.len, |n| n.start as usize).saturating_sub(last.0);
+            let by = most.min(rest / 2).min(b.len);
+            if by > 0 {
+                (b.src, b.dst, b.len) = (b.src + by, b.dst + by, b.len - by);
+                m.knots.push((last.0 + by, last.1 + by));
+            }
+        }
+        self.blocks.retain(|b| b.len > 0);
     }
 
     /// Too short a move has no room to cross over in: it takes what it needs
@@ -273,7 +354,7 @@ pub fn render(interleaved: &[f32], channels: usize, analysis: &Analysis, pitch: 
     if channels == 0 || anchors.iter().all(|a| a.src == a.dst) {
         return None;
     }
-    let layout = Layout::new(anchors, interleaved.len() / channels, analysis.rate);
+    let layout = Layout::new(anchors, interleaved.len() / channels, analysis);
     let mut out = vec![0.0f32; layout.frames * channels];
     for b in &layout.blocks {
         b.lay(interleaved, channels, &mut out[b.dst * channels..(b.dst + b.len) * channels]);
@@ -330,12 +411,12 @@ struct Ear {
     x: Vec<f32>,
     /// The energy up to each frame.
     sum: Vec<f64>,
-    /// How many [`BURST`]s there are up to each millisecond, and how many
-    /// frames one of those is.
+    /// How many milliseconds of [`BURST`]s and [`ATTACK`]s there are up to each
+    /// one, and how many frames one of those is.
     bursts: Vec<u32>,
     ms: usize,
-    /// How long the take is.
-    frames: i64,
+    /// The frame nothing is read from: the take's end, or the move's own.
+    end: i64,
 }
 
 /// How alike two places are.
@@ -355,7 +436,8 @@ impl Likeness {
 }
 
 impl Ear {
-    fn new(interleaved: &[f32], channels: usize, src: Range<usize>, margin: usize, ms: usize) -> Self {
+    /// `period` answers for a frame of the take, where it has one.
+    fn new(interleaved: &[f32], channels: usize, src: Range<usize>, end: usize, margin: usize, ms: usize, period: &dyn Fn(f64) -> Option<f64>) -> Self {
         let base = src.start as i64 - margin as i64;
         let len = src.len() + 2 * margin;
         let frames = interleaved.len() / channels;
@@ -379,19 +461,20 @@ impl Ear {
             e += f64::from(*v) * f64::from(*v);
             sum.push(e);
         }
-        let bursts = bursts(&x, ms);
-        Self { base, x, sum, bursts, ms, frames: frames as i64 }
+        let bursts = bursts(&x, &sum, ms, &|i| period((base + i as i64) as f64));
+        Self { base, x, sum, bursts, ms, end: end.min(frames) as i64 }
     }
 
     /// Whether a crossing of `half` frames each side, from around one frame of
-    /// the take to around another, stays inside the take. None may do anything
-    /// else: a take that was cut off in the middle of a note stops as sharply
-    /// as any burst.
+    /// the take to around another, stays inside what may be read. None may do
+    /// anything else. A take that was cut off in the middle of a note stops as
+    /// sharply as any burst, and a note that has been begun and left again is
+    /// heard to begin twice.
     fn stays(&self, p: i64, q: i64, half: usize) -> bool {
-        p.min(q) >= half as i64 && p.max(q) + half as i64 <= self.frames
+        p.min(q) >= half as i64 && p.max(q) + half as i64 <= self.end
     }
 
-    /// Whether it jumps over a burst.
+    /// Whether it jumps over a burst or an attack.
     fn jumps_a_burst(&self, p: i64, q: i64, half: usize) -> bool {
         let last = self.bursts.len() as i64 - 1;
         let at = |f: i64| ((f - self.base).div_euclid(self.ms as i64)).clamp(0, last) as usize;
@@ -443,16 +526,33 @@ impl Ear {
     }
 }
 
-/// The bursts up to each millisecond of `x`, a corner being the second
-/// difference: what a consonant has and the body of a vowel does not.
-fn bursts(x: &[f32], ms: usize) -> Vec<u32> {
+/// The milliseconds of bursts and of attacks up to each one of `x`, whose
+/// energy up to each frame is `sum`. A corner is the second difference, what a
+/// consonant has and the body of a vowel does not, over the same time at any
+/// rate: from one frame to the next at 96 kHz it is the hiss at the top of the
+/// band.
+fn bursts(x: &[f32], sum: &[f64], ms: usize, period: &dyn Fn(usize) -> Option<f64>) -> Vec<u32> {
+    let far = (ms / 44).max(1);
     let sharp: Vec<f32> = (0..x.len().div_ceil(ms))
         .map(|k| {
-            let part = &x[(k * ms).saturating_sub(2)..((k + 1) * ms).min(x.len())];
-            part.windows(3).fold(0.0f32, |m, w| m.max((w[0] - 2.0 * w[1] + w[2]).abs()))
+            let part = &x[(k * ms).saturating_sub(2 * far)..((k + 1) * ms).min(x.len())];
+            part.windows(2 * far + 1).fold(0.0f32, |m, w| m.max((w[0] - 2.0 * w[far] + w[2 * far]).abs()))
         })
         .collect();
     let floor = BURST_HEARD * f64::from(sharp.iter().fold(0.0f32, |m, v| m.max(*v)));
+    let energy: Vec<f64> = (0..sharp.len()).map(|k| sum[((k + 1) * ms).min(x.len())] - sum[k * ms]).collect();
+    let heard = ATTACK_HEARD * energy.iter().fold(0.0f64, |m, e| m.max(*e));
+    let mut attack = vec![false; sharp.len()];
+    for k in 2..energy.len() {
+        let since = |ms: usize| energy[k.saturating_sub(ms)..k - 1].iter().fold(0.0f64, |m, e| m.max(*e));
+        if energy[k] <= heard.max(ATTACK * since(BEFORE_MS)) {
+            continue;
+        }
+        let low = period(k * ms).map_or(0, |p| (1.3 * p / ms as f64) as usize + 1);
+        if low <= BEFORE_MS || energy[k] > ATTACK * since(low) {
+            attack[k.saturating_sub(ATTACK_MS.0)..(k + ATTACK_MS.1 + 1).min(sharp.len())].fill(true);
+        }
+    }
     let mut out = Vec::with_capacity(sharp.len() + 1);
     let mut count = 0;
     out.push(count);
@@ -462,7 +562,7 @@ fn bursts(x: &[f32], ms: usize) -> Vec<u32> {
         let near = k.saturating_sub(NEARBY_MS)..(k + NEARBY_MS + 1).min(sharp.len());
         around.extend(near.filter(|i| i.abs_diff(k) > 1).map(|i| sharp[i]));
         let fourth = if around.len() > 3 { *around.select_nth_unstable_by(3, |a, b| b.total_cmp(a)).1 } else { 0.0 };
-        count += u32::from(f64::from(*own) > (BURST * f64::from(fourth)).max(floor));
+        count += u32::from(attack[k] || f64::from(*own) > (BURST * f64::from(fourth)).max(floor));
         out.push(count);
     }
     out
@@ -532,7 +632,15 @@ impl Move {
         let (src, dst) = (self.src(), self.dst());
         let rate = f64::from(analysis.rate);
         let ms = (rate / 1000.0).round().max(1.0) as usize;
-        let ear = Ear::new(interleaved, channels, src.clone(), margin(analysis.rate), ms);
+        let regions: Vec<&PitchRegion> = near(pitch, src.clone(), margin(analysis.rate)).collect();
+        // Nothing of the note behind a rest is played before that note begins.
+        // Where the voice runs on into it, it has no beginning to be heard.
+        let hop = analysis.hop_frames();
+        let next = analysis.notes.partition_point(|n| n.start + 1 < src.end as u64);
+        let begins = analysis.notes.get(next).is_some_and(|n| n.start <= src.end as u64 + 1);
+        let runs_on = || (0..3).all(|h| sung(analysis, (src.end as f64 / hop - f64::from(h)).round().max(0.0) as usize).is_some());
+        let end = if begins && !runs_on() { src.end } else { usize::MAX };
+        let ear = Ear::new(interleaved, channels, src.clone(), end, margin(analysis.rate), ms, &|at| period(analysis, &regions, at));
         let mut levels: Vec<f64> = (src.start..src.end).step_by(5 * ms).map(|at| ear.level(at as i64, 3 * ms)).collect();
         levels.sort_by(f64::total_cmp);
         // A rest is as quiet as the notes beside it are loud, whatever it is
@@ -542,62 +650,114 @@ impl Move {
         let walk = Walk {
             ear,
             analysis,
-            pitch: near(pitch, src.clone(), margin(analysis.rate)).collect(),
+            pitch: regions,
             src: src.clone(),
             len: dst.len(),
             rate,
             loud,
         };
         let mut map = walk.map(self);
-        let mut crosses = walk.crosses(&mut map);
-        let mut left = src.len() as f64 - dst.len() as f64 - crosses.iter().map(|c| c.by).sum::<f64>();
-        // Whole periods that found no place on the way, of the last thing sung:
-        // a move often ends in the rest after it.
-        let hop = analysis.hop_frames();
-        let hops = (src.len() as f64 / hop) as usize;
-        let last = (0..=hops).find_map(|h| walk.period((src.end - 1) as f64 - h as f64 * hop));
-        for _ in 0..4 {
-            let Some(period) = last.filter(|p| left.abs() >= 0.6 * p) else { break };
-            // A silence takes any length at all.
-            if walk.place(&crosses, left, false).is_some_and(|p| p.0 < FITS * walk.loud) {
+        let mut best: Option<(f64, Path)> = None;
+        for way in WAYS {
+            let (cost, path) = walk.path(&mut map, way);
+            // The longer jumps are, the further from its place each moment is
+            // played: another way has to be worth it.
+            if best.as_ref().is_none_or(|b| cost < 0.5 * b.0) {
+                best = Some((cost, path));
+            }
+            if best.as_ref().is_some_and(|b| b.0 <= GOOD) {
                 break;
             }
-            let lag = (left / period).round() * period;
-            let Some((_, cross, i)) = walk.place(&crosses, lag, true) else { break };
-            left -= cross.by;
-            walk.insert(&mut crosses, i, cross);
         }
-        let mut path = Path { src: src.start, len: dst.len(), crosses, lean: Vec::new(), lean_step: 0 };
-        if left.abs() < 1e-6 {
-            return path;
-        }
-        // Two ways to spend it: one more crossing, where it is quiet or where
-        // that very jump happens to fit, or the take read off its own speed.
-        let (lean, step, cents) = walk.lean(&path.crosses, left);
-        match walk.place(&path.crosses, left, false) {
-            Some((cost, cross, i)) if cost / walk.loud < (cents / LEAN_C).powi(2).max(FITS) => {
-                walk.insert(&mut path.crosses, i, cross);
-            }
-            _ => (path.lean, path.lean_step) = (lean, step),
-        }
-        path
+        best.map_or_else(Path::default, |b| b.1)
     }
 }
 
+/// The period of what the pitch stage left at a frame of the take, in frames.
+fn period(analysis: &Analysis, pitch: &[&PitchRegion], at: f64) -> Option<f64> {
+    let hop = (at / analysis.hop_frames()).round().max(0.0) as usize;
+    let cents = sung(analysis, hop)?;
+    let moved = pitch
+        .iter()
+        .find(|r| (r.start..r.end).contains(&(at.max(0.0) as u64)))
+        .and_then(|r| r.delta_c.get((hop as u64).checked_sub(r.hop0)? as usize))
+        .filter(|d| d.is_finite())
+        .map_or(0.0, |d| f64::from(*d));
+    Some(f64::from(analysis.rate) / (A4_HZ * detmath::exp((cents + moved - 6900.0) / 1200.0 * std::f64::consts::LN_2)))
+}
+
 impl Walk<'_> {
-    /// The period of what the pitch stage left at a frame of the take, in
-    /// frames.
     fn period(&self, at: f64) -> Option<f64> {
-        let hop = (at / self.analysis.hop_frames()).round().max(0.0) as usize;
-        let cents = sung(self.analysis, hop)?;
-        let moved = self
-            .pitch
-            .iter()
-            .find(|r| (r.start..r.end).contains(&(at.max(0.0) as u64)))
-            .and_then(|r| r.delta_c.get((hop as u64).checked_sub(r.hop0)? as usize))
-            .filter(|d| d.is_finite())
-            .map_or(0.0, |d| f64::from(*d));
-        Some(self.rate / (A4_HZ * detmath::exp((cents + moved - 6900.0) / 1200.0 * std::f64::consts::LN_2)))
+        period(self.analysis, &self.pitch, at)
+    }
+
+    /// One way through the move, and what is heard of it, against a crossing
+    /// between strangers at full level.
+    fn path(&self, map: &mut Map, way: (f64, f64)) -> (f64, Path) {
+        let mut crosses = self.crosses(map, way);
+        let mut left = self.src.len() as f64 - self.len as f64 - crosses.iter().map(|c| c.by).sum::<f64>();
+        // What the walk left over: as many more crossings as make less of it
+        // heard than they are themselves, and the rest read off the take's own
+        // speed.
+        let mut slack = self.slack(&crosses);
+        for _ in 0..FITTED {
+            if left == 0.0 {
+                break;
+            }
+            let Some((_, cross, i)) = self.place(&crosses, left, &slack).filter(|p| p.0 < slack.cost(left) * self.loud) else { break };
+            left -= cross.by;
+            self.insert(&mut crosses, i, cross);
+            slack = self.slack(&crosses);
+        }
+        let mut cost = slack.cost(left);
+        let mut off = 0.0;
+        for c in &crosses {
+            let p = (self.src.start as f64 + c.at as f64 + off) as i64;
+            let q = p + c.by as i64;
+            // One between two places that are alike is not counted: there is
+            // no other way to gain time, and a few long jumps are no better
+            // than many short ones.
+            if let Some(l) = self.told(p, q, c.half).filter(|l| l.score() < UNLIKE && self.voice(p, q).is_some()) {
+                cost += self.heard(p, q, l, self.ear.level(p, c.half).max(self.ear.level(q, c.half))) / self.loud;
+            }
+            cost += f64::from(u8::from(self.ear.jumps_a_burst(p, q, c.half)));
+            off += c.by;
+        }
+        let mut path = Path { src: self.src.start, len: self.len, crosses, lean: Vec::new(), lean_step: slack.step };
+        if left != 0.0 {
+            path.lean = slack.lean(left);
+            path.keep_places();
+        }
+        (cost, path)
+    }
+
+    /// How alike two places are to an ear, that a crossing of `half` frames
+    /// each side goes between. Any two are for a few frames: in a voice it
+    /// takes half a period each side to tell.
+    fn told(&self, p: i64, q: i64, half: usize) -> Option<Likeness> {
+        let wide = self.voice(p, q).map_or(half, |p| half.max((0.5 * p) as usize));
+        self.ear.alike(p, q, wide).or_else(|| self.ear.alike(p, q, half))
+    }
+
+    /// The period at either of two places: a crossing out of a voice or into
+    /// one is heard as much as one inside it.
+    fn voice(&self, p: i64, q: i64) -> Option<f64> {
+        self.period(p as f64).or_else(|| self.period(q as f64))
+    }
+
+    /// Whether a crossing between two places is of no matter for being soft, or
+    /// for being in no voice. A note that dies away falls by several dB within
+    /// a period, so it is heard over all of one.
+    fn soft(&self, p: i64, q: i64) -> bool {
+        self.voice(p, q).is_none_or(|v| self.ear.level(p, v as usize).max(self.ear.level(q, v as usize)) < UNHEARD * self.loud)
+    }
+
+    /// The energy a frame of what is heard of a crossing between two frames of
+    /// the take, where it is `level` loud.
+    fn heard(&self, p: i64, q: i64, l: Likeness, level: f64) -> f64 {
+        let broken = l.score() < UNLIKE && self.voice(p, q).is_some();
+        let worth = if broken { BROKEN } else { ORDINARY };
+        worth * level * (1.0 - l.score()).max(0.0)
     }
 
     /// **The move's own map**: from knot to knot, the time spent hop by hop in
@@ -661,7 +821,7 @@ impl Walk<'_> {
 
     /// What a crossing at a frame of the take would be, where the map runs at
     /// `speed`.
-    fn step(&self, at: f64, speed: f64) -> Step {
+    fn step(&self, at: f64, speed: f64, longer: f64) -> Step {
         let period = self.period(at);
         let (unit, fade, mut lag) = match period {
             Some(p) => (p, p.max(LEAST_FADE_S * self.rate), (JUMP_S * self.rate / p).round().max(1.0) * p),
@@ -673,6 +833,7 @@ impl Walk<'_> {
         // Far from the voice's own speed the crossings come close together, and
         // each has to be over before the next begins: jump further then.
         let need = SLACK * fade * (speed - 1.0).abs();
+        lag *= longer;
         if lag < need {
             lag = (need / unit).ceil() * unit;
         }
@@ -682,21 +843,22 @@ impl Walk<'_> {
     /// **The crossings on the way through a move**: the take is played until
     /// it is half a jump from where the map wants it, and then crossed over to
     /// half a jump on the other side.
-    fn crosses(&self, map: &mut Map) -> Vec<Cross> {
+    fn crosses(&self, map: &mut Map, (lead, longer): (f64, f64)) -> Vec<Cross> {
         let tick = (0.001 * self.rate).round().max(1.0) as usize;
         let mut out: Vec<Cross> = Vec::new();
         // The take's frame at the render's frame t is t + off, both counted
         // from the move's start; `owed` is the part of a frame the jumps have
         // been rounded by.
         let (mut off, mut owed, mut free, mut t) = (0.0f64, 0.0f64, 0usize, 0usize);
-        // Further ahead than this and the move ends past the end of the take.
-        let most = (self.ear.frames - (self.src.start + self.len) as i64) as f64;
         while t < self.len {
             let (want, speed) = map.at(t as f64);
             let late = want - (t as f64 + off);
             let here = self.src.start as f64 + t as f64 + off;
-            let step = self.step(here, speed);
-            if late.abs() < 0.5 * step.lag || t < free + step.half || t + step.half > self.len {
+            let step = self.step(here, speed, longer);
+            // The other way only when it is far out: what has just been jumped
+            // over is not jumped back.
+            let lead = if (late > 0.0) == (speed > 1.0) { lead } else { 1.2 - lead };
+            if late.abs() < lead * step.lag || t < free + step.half || t + step.half > self.len {
                 t += tick;
                 continue;
             }
@@ -706,9 +868,6 @@ impl Walk<'_> {
                 continue;
             };
             let by = (ideal + owed).round();
-            if by > 0.0 && off + by > most {
-                break;
-            }
             owed += ideal - by;
             out.push(Cross::new(at, step.half, by, &likeness));
             off += by;
@@ -744,7 +903,12 @@ impl Walk<'_> {
             if late < WAITS && burst(at, way * step.lag) {
                 return None;
             }
-            let (lag, likeness) = self.lag(source(at), way, step.lag, 0.25, step.half)?;
+            let found = self.lag(source(at), way, step.lag, 0.25, step.half);
+            // The likest may be further off, and over something.
+            let (lag, likeness) = found.filter(|(lag, _)| late >= WAITS || !burst(at, *lag)).or_else(|| {
+                let lag = way * step.lag;
+                Some((lag, self.ear.alike(source(at), source(at) + lag.round() as i64, step.half)?))
+            })?;
             return stays(at, lag).then_some((at, lag, likeness));
         }
         let (mut lag, mut likeness) = self.lag(source(t), way, step.lag, NEAR, step.half)?;
@@ -768,8 +932,24 @@ impl Walk<'_> {
                 }
             }
         }
-        let fits = likeness.score() >= UNLIKE || late >= 1.0;
+        // One between unlike places waits, the longer the more there is of it
+        // to hear.
+        let (p, q) = (source(at), source(at) + lag.round() as i64);
+        let level = self.ear.level(p, step.half).max(self.ear.level(q, step.half)) / self.loud;
+        let (soft, harm) = (self.soft(p, q), self.heard(p, q, likeness, level));
+        let fits = likeness.score() >= UNLIKE
+            || (soft && harm < GOOD * late * late * late * late)
+            || step.period.and_then(|period| self.own(p, period, step.half)).is_some_and(|own| likeness.score() >= own - ROUGHER);
         (stays(at, lag) && (late >= WAITS || (fits && !burst(at, lag)))).then_some((at, lag, likeness))
+    }
+
+    /// How alike the voice and its own next period are, or the one before.
+    /// Not asked where it sets in or dies away: there they are unlike however
+    /// smooth it is.
+    fn own(&self, from: i64, period: f64, half: usize) -> Option<f64> {
+        let edge = EDGE.0 * self.rate;
+        (self.period(from as f64 - edge)?, self.period(from as f64 + edge)?);
+        Some([1.0, -1.0].iter().filter_map(|way| self.lag(from, *way, period, NEAR, half)).fold(-1.0, |m, (_, k)| k.score().max(m)))
     }
 
     /// **The jump of about `lag` frames that lands on the most similar
@@ -799,47 +979,62 @@ impl Walk<'_> {
         Some((way.signum() * (l as f64 + part), self.ear.alike(from, to(l), half)?))
     }
 
-    /// **The cheapest place for one more crossing of `by` frames** (exactly,
-    /// or the most similar waveform near it): what it costs, the crossing, and
-    /// which of `crosses` it goes in front of. The cost is an energy a frame:
-    /// how loud it is there and how unlike the two sides are, more by as much as
-    /// it is quicker than it should be, and as much as anything can cost for a
-    /// burst jumped over.
-    fn place(&self, crosses: &[Cross], by: f64, similar: bool) -> Option<(f64, Cross, usize)> {
+    /// **The best place for one more crossing** of `left` frames, or of as many
+    /// whole periods as come nearest to them there: what it costs, the
+    /// crossing, and which of `crosses` it goes in front of. The cost is an
+    /// energy a frame: how loud it is there and how unlike the two sides are,
+    /// more by as much as it is quicker than it should be, and as much as
+    /// anything can cost for a burst jumped over; with what the frames it does
+    /// not take cost, read off the take's speed.
+    fn place(&self, crosses: &[Cross], left: f64, slack: &Slack) -> Option<(f64, Cross, usize)> {
         let ms = (0.001 * self.rate).round().max(1.0) as usize;
-        let mut tried: Vec<(f64, f64, usize, usize, usize, f64)> = Vec::new();
+        struct Try {
+            top: f64,
+            burst: f64,
+            lag: f64,
+            whole: bool,
+            at: usize,
+            half: usize,
+            i: usize,
+            here: i64,
+        }
+        let mut tried: Vec<Try> = Vec::new();
         let mut off = 0.0;
         let mut free = 0;
         let tail = crosses.last().map_or(0, |c| self.len - c.at - c.half);
-        // One that may land near `by` has to leave room for the furthest.
-        let far = if similar { 1.1 * by } else { by };
         for i in 0..=crosses.len() {
             let next = crosses.get(i);
             // The crossings after it keep their places in the take, so they
-            // come `by` frames sooner.
-            let until = next.map_or(self.len as f64, |c| (c.at - c.half) as f64 - far.max(0.0));
-            let fits = next.is_none() || by >= 0.0 || tail as f64 >= -far;
+            // come as many frames sooner as it jumps over.
+            let until = next.map_or(self.len, |c| c.at - c.half);
             // Every millisecond, and the middle: in a narrow place that is the
             // one there is.
-            let middle = ((free as f64 + until) * 0.5).max(0.0) as usize;
-            for at in (free..until.max(0.0) as usize).step_by(ms).chain([middle]) {
-                if !fits {
-                    break;
-                }
+            for at in (free..until).step_by(ms).chain([free.midpoint(until)]) {
                 let here = self.src.start as f64 + at as f64 + off;
-                let fade = self.period(here).map_or(0.75 * NOISE_FADE_S * self.rate, |p| p.max(LEAST_FADE_S * self.rate));
-                let room = until - free as f64;
-                let half = ((0.5 * fade).min(0.5 * room)).floor() as usize;
-                if half >= 8 && at >= free + half && (at + half) as f64 <= until {
-                    let (v, u) = (here as i64, (here + by).round() as i64);
-                    // The furthest it may land, where it may choose.
+                let period = self.period(here);
+                let fade = period.map_or(0.75 * NOISE_FADE_S * self.rate, |p| p.max(LEAST_FADE_S * self.rate));
+                let whole = period.map(|p| (left / p).round() * p).filter(|l| *l != 0.0);
+                // The last milliseconds of a note are the quietest a voice has,
+                // and only a short crossing fits into them.
+                let least = Some(left).filter(|_| fade > 1.5 * LEAST_FADE_S * self.rate);
+                for (lag, whole, long) in [(Some(left), false, fade), (least, false, LEAST_FADE_S * self.rate), (whole, true, fade)] {
+                    let Some(lag) = lag else { continue };
+                    // One that may land near it has to leave room for the
+                    // furthest.
+                    let far = if whole { 1.1 * lag } else { lag };
+                    let until = until as f64 - if next.is_some() { far.max(0.0) } else { 0.0 };
+                    let room = until - free as f64;
+                    let half = (0.5 * long).min(0.5 * room).floor() as usize;
+                    if room <= 0.0 || half < 8 || at < free + half || (at + half) as f64 > until || (next.is_some() && (tail as f64) < -far) {
+                        continue;
+                    }
+                    let (v, u) = (here as i64, (here + lag).round() as i64);
                     if !self.ear.stays(v, (here + far).round() as i64, half) {
                         continue;
                     }
-                    let top = self.ear.loudest(v.min(u) - half as i64, v.max(u) + half as i64, 2 * ms);
-                    let top = top * 0.5 * fade / half as f64;
+                    let top = self.ear.loudest(v.min(u) - half as i64, v.max(u) + half as i64, 2 * ms) * 0.5 * fade / half as f64;
                     let burst = if self.ear.jumps_a_burst(v, u, half) { self.loud } else { 0.0 };
-                    tried.push((top, burst, at, half, i, here));
+                    tried.push(Try { top, burst, lag, whole, at, half, i, here: v });
                 }
             }
             if let Some(c) = next {
@@ -849,25 +1044,27 @@ impl Walk<'_> {
         }
         // The quiet places, and a row of others: in a held vowel a jump of any
         // length can be as good as none.
-        tried.sort_by(|a, b| (a.0 + a.1).total_cmp(&(b.0 + b.1)).then(a.2.cmp(&b.2)));
-        let every = (tried.len() / 48).max(1);
+        tried.sort_by(|a, b| (a.top + a.burst).total_cmp(&(b.top + b.burst)).then(a.at.cmp(&b.at)).then(a.whole.cmp(&b.whole)));
+        let every = (tried.len() / 96).max(1);
+        let hides = slack.steepness(left).is_some_and(|s| s.0 < HIDDEN);
         let mut best: Option<(f64, Cross, usize)> = None;
-        for (k, (top, burst, at, half, i, here)) in tried.iter().enumerate() {
-            if k >= 24 && k % every != 0 {
+        for (_, t) in tried.iter().enumerate().filter(|(k, _)| *k < 24 || k % every == 0) {
+            let found = if t.whole {
+                self.lag(t.here, t.lag.signum(), t.lag.abs(), 0.08, t.half).map(|(lag, l)| (lag.round(), l))
+            } else {
+                self.ear.alike(t.here, t.here + t.lag as i64, t.half).map(|l| (t.lag, l))
+            };
+            let Some((by, likeness)) = found else { continue };
+            let burst = if t.whole && self.ear.jumps_a_burst(t.here, t.here + by as i64, t.half) { self.loud } else { t.burst };
+            let told = self.told(t.here, t.here + by as i64, t.half).unwrap_or(likeness);
+            // Never a loud voice between unlike places while what is left can
+            // be hidden.
+            if hides && told.score() < UNLIKE && !self.soft(t.here, t.here + by as i64) {
                 continue;
             }
-            let from = *here as i64;
-            let (lag, likeness) = if similar {
-                let Some(found) = self.lag(from, by.signum(), by.abs(), 0.08, *half) else { continue };
-                found
-            } else {
-                let Some(l) = self.ear.alike(from, from + by.round() as i64, *half) else { continue };
-                (by, l)
-            };
-            let cost = burst + top * (1.0 - likeness.score()).max(0.0);
+            let cost = burst + self.heard(t.here, t.here + by as i64, told, t.top) + slack.cost(left - by) * self.loud;
             if best.as_ref().is_none_or(|b| cost < b.0) {
-                let by = if similar { lag.round() } else { by };
-                best = Some((cost, Cross::new(*at, *half, by, &likeness), *i));
+                best = Some((cost, Cross::new(t.at, t.half, by, &likeness), t.i));
             }
         }
         best
@@ -882,77 +1079,137 @@ impl Walk<'_> {
         crosses.insert(i, cross);
     }
 
-    /// **Read the take ahead of itself by `owed` frames in all**, spread over
-    /// the move by how much each moment hides. With the step it is written at
-    /// goes the furthest off its pitch that puts anything loud, in cents.
-    fn lean(&self, crosses: &[Cross], owed: f64) -> (Vec<f64>, usize, f64) {
+    /// **Where a move can be read off the take's own speed**, along the way it
+    /// takes with `crosses`: how much of it each 5 ms can hide.
+    fn slack(&self, crosses: &[Cross]) -> Slack {
         let step = (0.005 * self.rate).round().max(1.0) as usize;
-        let points = self.len.div_ceil(step);
+        let hop = self.analysis.hop_frames();
         let mut off = 0.0;
         let mut next = crosses.iter().peekable();
-        let weights: Vec<(f64, f64, bool)> = (0..points)
+        let parts = (0..self.len.div_ceil(step))
             .map(|k| {
                 let mid = (k * step + step / 2).min(self.len - 1);
                 while next.peek().is_some_and(|c| c.at <= mid) {
                     off += next.next().map_or(0.0, |c| c.by);
                 }
                 let at = self.src.start as f64 + mid as f64 + off;
-                let hop = self.analysis.hop_frames();
-                let c = match (self.period(at - hop), self.period(at + hop)) {
+                let level = (self.ear.level(at as i64, step) / self.loud).max(1e-9);
+                let sung = match (self.period(at - hop), self.period(at + hop)) {
                     (Some(a), Some(b)) => {
-                        let cents = 1200.0 * detmath::ln(a / b).abs() / std::f64::consts::LN_2;
-                        HELD_C + (cents / (2.0 * self.analysis.hop_s) * GLIDE_S).min(GLIDE_C)
+                        let semitones = 12.0 * detmath::ln(a / b).abs() / std::f64::consts::LN_2;
+                        Some((semitones / (2.0 * self.analysis.hop_s) * GLIDES.0).clamp(1.0, GLIDES.1))
                     }
-                    _ => GLIDE_C,
+                    _ => self.period(at).map(|_| EDGE.1),
                 };
-                let quiet = self.ear.level(at as i64, step) < 0.01 * self.loud;
-                let len = step.min(self.len - k * step) as f64;
-                (len, if quiet { GLIDE_C * GLIDE_C } else { c * c }, quiet)
+                // Where a voice sets in or stops, there is no pitch to hear yet
+                // or any more.
+                let edge = EDGE.0 * self.rate;
+                let edge = self.period(at - edge).is_none() || self.period(at + edge).is_none();
+                let sung = sung.map(|s| if edge { EDGE.1 } else { s });
+                let soft = (1.0 / level).sqrt().max(1.0);
+                // How soft a voice is hides its pitch less than it hides noise.
+                let soft = if sung.is_some() { soft.sqrt() } else { soft };
+                // The first ten milliseconds of an attack are heard as it.
+                let (half, rings) = (step as i64 / 2, 2 * step as i64);
+                Part5 {
+                    len: step.min(self.len - k * step) as f64,
+                    takes: if self.ear.jumps_a_burst(at as i64 - half - rings, at as i64 + half, 0) { SHARP_TAKES } else { sung.unwrap_or(NOISE_TAKES) * soft.min(SOFT_TAKES) },
+                    most: [
+                        if sung.is_some() { (STEEP_SUNG * soft).min(STEEPEST) } else { STEEP_NOISE },
+                        if level < QUIET { STEEPEST_QUIET } else { STEEPEST },
+                    ],
+                }
             })
             .collect();
-        let shares = shared_out(&weights, owed);
-        let mut lean = Vec::with_capacity(points + 1);
-        let (mut done, mut steepest) = (0.0, 0.0f64);
-        lean.push(0.0);
-        for (share, (len, _, quiet)) in shares.iter().zip(&weights) {
-            done += share;
+        Slack::new(parts, step)
+    }
+}
+
+/// Five milliseconds of a move: how long they are, how much further off their
+/// speed they can be read than a held note at the move's full level, and the
+/// furthest: as long as the others take what is left, and at all.
+struct Part5 {
+    len: f64,
+    takes: f64,
+    most: [f64; 2],
+}
+
+/// **What a move can hide of being read faster or slower**: to each part by
+/// what it takes, and to none more than its most as long as the others can take
+/// it, so that a held note is read off its pitch by as little as there can be.
+struct Slack {
+    parts: Vec<Part5>,
+    step: usize,
+    /// For either most, the steepness of a held note at which each part is at
+    /// it, in order, with the frames all of them take there.
+    full: [Vec<(f64, f64)>; 2],
+}
+
+impl Slack {
+    fn new(parts: Vec<Part5>, step: usize) -> Self {
+        let full = [0, 1].map(|most| {
+            let mut order: Vec<&Part5> = parts.iter().collect();
+            let at = |p: &Part5| p.most[most] / p.takes;
+            order.sort_by(|a, b| at(a).total_cmp(&at(b)));
+            let mut open: f64 = parts.iter().map(|p| p.len * p.takes).sum();
+            let mut held = 0.0;
+            order
+                .iter()
+                .map(|p| {
+                    let all = held + at(p) * open;
+                    held += p.len * p.most[most];
+                    open -= p.len * p.takes;
+                    (at(p), all)
+                })
+                .collect()
+        });
+        Self { parts, step, full }
+    }
+
+    /// How far off its speed a held note is read, as a share of it, for the
+    /// move to come out `owed` frames shorter or longer, and which of its mosts
+    /// a part is held to. `None` when that is more than all of it takes.
+    fn steepness(&self, owed: f64) -> Option<(f64, usize)> {
+        let owed = owed.abs();
+        self.full.iter().enumerate().find_map(|(most, full)| {
+            let i = full.partition_point(|f| f.1 < owed);
+            let up = full.get(i)?;
+            let down = if i > 0 { full[i - 1] } else { (0.0, 0.0) };
+            let c = if up.1 > down.1 { down.0 + (up.0 - down.0) * (owed - down.1) / (up.1 - down.1) } else { up.0 };
+            Some((c, most))
+        })
+    }
+
+    /// What that costs, against a crossing between strangers at full level.
+    fn cost(&self, owed: f64) -> f64 {
+        let cents = |steep: f64| 1200.0 * detmath::ln(1.0 + steep) / std::f64::consts::LN_2;
+        let c = match self.steepness(owed) {
+            Some((c, _)) => cents(c),
+            None => cents(STEEPEST + owed.abs() / (self.step * self.parts.len()) as f64),
+        };
+        (c / LEAN_C) * (c / LEAN_C)
+    }
+
+    /// **Read the take ahead of itself by `owed` frames in all**: how far it is
+    /// at every step.
+    fn lean(&self, owed: f64) -> Vec<f64> {
+        let all: f64 = self.parts.iter().map(|p| p.len).sum();
+        let steep = self.steepness(owed);
+        let mut lean = Vec::with_capacity(self.parts.len() + 1);
+        let mut done = 0.0;
+        lean.push(done);
+        for p in &self.parts {
+            done += match steep {
+                Some((c, most)) => owed.signum() * p.len * (c * p.takes).min(p.most[most]),
+                None => owed * p.len / all,
+            };
             lean.push(done);
-            let part = (share / len).abs();
-            steepest = steepest.max(if *quiet { 0.2 * part } else { part });
         }
         // The sum is a hair off, and the block after the move is not.
         if let Some(end) = lean.last_mut() {
             *end = owed;
         }
-        (lean, step, 1200.0 * detmath::ln(1.0 + steepest) / std::f64::consts::LN_2)
-    }
-}
-
-/// `owed` frames over steps of a length, a weight and whether it is quiet
-/// there: to each by its weight, and to none more than it can be read off its
-/// speed by, as long as the others can take it.
-fn shared_out(steps: &[(f64, f64, bool)], owed: f64) -> Vec<f64> {
-    let most = |(len, _, quiet): &(f64, f64, bool)| len * if *quiet { STEEPEST_QUIET } else { STEEPEST };
-    let mut shares: Vec<Option<f64>> = vec![None; steps.len()];
-    let mut rest = owed;
-    loop {
-        let open: f64 = steps.iter().zip(&shares).filter(|(_, s)| s.is_none()).map(|(s, _)| s.0 * s.1).sum();
-        if open <= 0.0 {
-            let all: f64 = steps.iter().map(|s| s.0).sum();
-            return steps.iter().map(|s| owed * s.0 / all).collect();
-        }
-        let each = rest / open;
-        let mut full = false;
-        for (step, share) in steps.iter().zip(&mut shares).filter(|(_, s)| s.is_none()) {
-            if (each * step.0 * step.1).abs() > most(step) {
-                *share = Some(most(step) * owed.signum());
-                rest -= most(step) * owed.signum();
-                full = true;
-            }
-        }
-        if !full {
-            return steps.iter().zip(shares).map(|(s, share)| share.unwrap_or(each * s.0 * s.1)).collect();
-        }
+        lean
     }
 }
 
@@ -1088,6 +1345,25 @@ impl Path {
     pub fn from(&self, at: usize) -> f64 {
         let off: f64 = self.crosses.iter().take_while(|c| c.at <= at).map(|c| c.by).sum();
         self.src as f64 + at as f64 + off + self.ahead(at)
+    }
+
+    /// Every crossing back to the place in the take it was found at, which the
+    /// lean has moved it away from: what is not jumped over there is not jumped
+    /// over here.
+    fn keep_places(&mut self) {
+        let mut free = 0;
+        let mut tail: usize = self.crosses.iter().map(|c| 2 * c.half).sum();
+        for i in 0..self.crosses.len() {
+            let c = self.crosses[i];
+            let mut at = c.at as f64;
+            for _ in 0..4 {
+                at = c.at as f64 - self.ahead((at.max(0.0) as usize).min(self.len - 1));
+            }
+            tail -= 2 * c.half;
+            let last = (self.len - tail).saturating_sub(c.half);
+            self.crosses[i].at = (at.round().max(0.0) as usize).min(last).max(free + c.half);
+            free = self.crosses[i].at + c.half;
+        }
     }
 
     fn ahead(&self, t: usize) -> f64 {

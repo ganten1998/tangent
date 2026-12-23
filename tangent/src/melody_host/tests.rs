@@ -350,7 +350,8 @@ fn a_plan_with_nothing_in_it_keeps_every_key_as_it_was() {
     // leaves a hole where a note got longer, and a warp a step. And under a
     // name of its own, so no warp of the same map ever stands in for it.
     let sliced = ArrClip { warp_fit: "slice".to_owned(), ..clip.clone() };
-    assert_eq!(sung.clip(&sliced, RATE, 200_000).warp_fit, VOICE_FIT);
+    assert_eq!(sung.clip(&sliced, RATE, 200_000).warp_fit, sung.voice_fit());
+    assert!(sung.voice_fit().starts_with(VOICE_FIT));
     let warp_key = |c: &ArrClip| warp_plan(c, path, RATE).expect("a map").0;
     let moved = sung.clip(&clip, RATE, 200_000);
     assert_ne!(warp_key(&moved), warp_key(&ArrClip { warp_fit: "stretch".to_owned(), ..moved.clone().into_owned() }));
@@ -458,6 +459,45 @@ fn moving_one_note_in_time_leaves_the_others_paths() {
     let back = desk.rest().remove(&id).expect("the clip");
     assert_eq!(made(&desk), all + one, "a note put back was worked out again");
     assert_eq!(differ(&before.audio.audio().samples, &back.audio.audio().samples), None);
+}
+
+/// **A note moved in time alone is rendered from what its range hears**: how a
+/// voice is played longer is read off the melody, so a high voice heard as a
+/// bass, or as an instrument, is another render of the same moves, under
+/// another key, and the desk plays the one an export writes. Back on the first
+/// range it is the first render again. Undone (a fit that names nothing it
+/// heard), all three ranges share a key, the desk goes on with the first one's
+/// render, and the file holds other samples.
+#[test]
+fn a_new_range_is_another_render_of_the_same_moves() {
+    let mut desk = Desk::new("ranges in time", vec![on_take(0.0)]);
+    let notes = [(7_230.0, 0.40), (7_420.0, 0.35), (7_640.0, 0.45), (7_360.0, 0.30), (7_270.0, 0.50)];
+    desk.overwrite("take.wav", &to_interleaved_stereo(&sing(&VoiceSpec::new(RATE).rest(0.2).notes(&notes, 0.18)).0));
+    let id = desk.id();
+    desk.rest();
+    desk.edit(id, |e| {
+        let end = e.notes[1].t_end;
+        assert!(e.set_end(1, end + 7_000));
+        assert!(e.move_notes(&[3], 1_100));
+    });
+    let mut keys = Vec::new();
+    let mut heard = Vec::new();
+    for range in [Range::Voice, Range::Bass, Range::Instrument, Range::Voice] {
+        desk.turn(TrackMacros { range, ..TrackMacros::default() });
+        let played = desk.rest().remove(&id).expect("the clip");
+        assert!(played.settled, "{range:?}");
+        let sung = desk.host.singers[&id].sung.clone().expect("an edit");
+        assert_eq!((sung.heard.range, sung.pitch), (range, None), "a move in time alone, on the range that was asked for");
+        let file = desk.export(RATE);
+        assert_eq!(differ(&played.audio.audio().samples, &file[0].clip.samples), None, "{range:?}: the desk is not the file");
+        let clip = &desk.app.arrangement().clips[0];
+        keys.push(sung.key(clip, Path::new("take.wav"), RATE, 200_000).expect("a render"));
+        heard.push(played.audio.audio().samples.clone());
+    }
+    assert!(keys[0] != keys[1] && keys[0] != keys[2] && keys[1] != keys[2], "two ranges share a key");
+    assert_eq!(keys[0], keys[3]);
+    assert!(differ(&heard[0], &heard[1]).is_some(), "the ranges hear the same, so this proves nothing");
+    assert_eq!(differ(&heard[0], &heard[3]), None);
 }
 
 /// **The kept paths have a limit too**, and the ones in use outlive it.
