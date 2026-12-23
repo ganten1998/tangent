@@ -217,7 +217,7 @@ impl Rig {
     /// Turn a knob of the first controller.
     pub fn turn(&mut self, cc: u8, values: &[u8]) {
         for v in values {
-            self.app.hear_control(0, 1, &[0xB0, cc, *v]);
+            self.app.hear_control(0, 1, &[0xB0, cc, *v], false);
             let ctx = self.ctx.clone();
             self.app.move_controls(&ctx);
         }
@@ -717,7 +717,8 @@ fn a_picked_control_shows_what_it_has_and_remove() {
 ///
 /// Bites, each undone alone: with `rests` asking no tenant nothing was said of
 /// the amp whose place another unit has; without `midi_ports_seen` the old box
-/// looked plugged in.
+/// looked plugged in; without `track_frozen` asked, nothing was said of the
+/// frozen piano's knob.
 #[test]
 fn the_list_says_why_an_assignment_rests() {
     let mut rig = rig();
@@ -728,7 +729,7 @@ fn the_list_says_why_an_assignment_rests() {
     };
     let amp = crate::faces_amp::AMP_PATH;
     let later = serde_json::json!([{ "target": "t500:gain:sparkle", "source": "cc:9" }]);
-    rig.app.settings.desk_midi_controls = ControlList::read(Some(&later));
+    rig.app.settings.desk_midi_controls = ControlList::read(Some(&later), Home::Project);
     rig.app.adopt_controls();
     let mut far = of("t502:gain", 9, "");
     far.device = "Old box".to_owned();
@@ -777,6 +778,18 @@ fn the_list_says_why_an_assignment_rests() {
     rig.app.settings.rows[0].frozen =
         Some(crate::desk_model::Frozen { path: "media/frozen.wav".to_owned(), len_s: 1.0 });
     assert_eq!(treble(&rig).as_deref(), Some("Rests while its track is frozen."));
+    // A knob of the Keys and one of a pad are in what a frozen track plays too.
+    rig.app.settings.desk_midi_controls = ControlList::default();
+    rig.app.adopt_controls();
+    rig.app.drumpad_kits.entry(crate::desk_id::TrackId(502)).or_default().pads[36].path = "media/kick.wav".to_owned();
+    rig.app.assign_control(on("t501:keys:0:2", 1));
+    rig.app.assign_control(on("t502:pad:36:pan", 2));
+    let why = |rig: &Rig| rig.app.assignment_lines().into_iter().map(|l| l.rests).collect::<Vec<_>>();
+    assert_eq!(why(&rig), [None, None]);
+    for row in [1, 2] {
+        rig.app.settings.rows[row].frozen = rig.app.settings.rows[0].frozen.clone();
+    }
+    assert_eq!(why(&rig), vec![Some("Rests while its track is frozen.".to_owned()); 2]);
 }
 
 /// **A line this version cannot read is taken away as well**, that one and no
@@ -792,7 +805,7 @@ fn a_line_from_a_later_version_can_be_removed() {
         { "target": "two", "source": "cc:9" },
         { "target": "three", "source": "cc:9" },
     ]);
-    let mut list = ControlList::read(Some(&v));
+    let mut list = ControlList::read(Some(&v), Home::Project);
     let words = |l: &ControlList| -> Vec<String> {
         l.entries()
             .iter()

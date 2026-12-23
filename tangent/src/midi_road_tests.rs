@@ -337,6 +337,18 @@ fn work_the_surface(room: &mut Room, when: &str) -> Vec<String> {
     if !matches!(asked[..], [RecorderRequest::Play, RecorderRequest::Toggle]) {
         wrong.push(format!("{when}: Play and Record asked the host for {asked:?}"));
     }
+    // Pressed twice while a file panel was up, and wanted no more.
+    room.asked.clear();
+    let old = Instant::now().checked_sub(Duration::from_secs(5)).expect("the machine has been up for longer");
+    let src = room.ears("Surface").src;
+    for v in [127, 0, 127, 0] {
+        room.stamp += 1_000;
+        room.tap.keep_since(old, src, room.stamp, &[0xB0, 40, v], For::Controls);
+    }
+    room.frame(&[]);
+    if !room.asked.is_empty() {
+        wrong.push(format!("{when}: what was pressed behind a file panel asked for {:?}", room.asked));
+    }
     let played = std::iter::from_fn(|| room.played.pop().ok()).count();
     if played > 0 || !room.kept.is_empty() {
         wrong.push(format!("{when}: the instruments were given {played} and the record {}", room.kept.len()));
@@ -354,7 +366,8 @@ fn work_the_surface(room: &mut Room, when: &str) -> Vec<String> {
 /// 120; with a set that spread over the selection the other two faders moved;
 /// with an undo step for every frame, one undo left the value before the last;
 /// with the slots never told, nothing moved; with the withheld bytes let
-/// through, the instruments and the record were given all 43 of them.
+/// through, the instruments and the record were given all 43 of them; without
+/// `waited` handed on, Play was pressed for each press that lay in the tap.
 #[test]
 fn a_surface_works_every_kind_of_control_and_the_files_keep_it() {
     let dir = scratch("midi-road");

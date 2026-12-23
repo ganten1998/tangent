@@ -40,7 +40,7 @@ pub(super) struct Owed {
     /// BEFORE the first value goes through.
     pub(super) tempo: bool,
     /// Points were written into an armed automation row.
-    curves: bool,
+    pub(super) curves: bool,
     /// A drum pad's knob moved. The kits are a file of their own.
     kits: bool,
 }
@@ -663,7 +663,7 @@ impl TangentApp {
         bay.seat.node.track().is_some_and(|id| self.track_frozen(id))
     }
 
-    fn track_frozen(&self, id: TrackId) -> bool {
+    pub(super) fn track_frozen(&self, id: TrackId) -> bool {
         self.row_of(id).is_some_and(|row| self.lane_frozen(row).is_some())
     }
 

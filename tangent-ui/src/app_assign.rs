@@ -621,11 +621,21 @@ impl TangentApp {
                     },
                     Entry::Idle(v) => {
                         unread += 1;
+                        // One it can read all the same is in the wrong list,
+                        // where only a hand can have put it.
+                        let read = Assignment::from_value(v).ok();
                         let what = v.get("target").and_then(|t| t.as_str()).unwrap_or("An assignment");
+                        let (what, why) = match read {
+                            Some(a) => (
+                                self.assignment_words(&a),
+                                "Rests: the file has it in the wrong list. Remove it here and assign it again.",
+                            ),
+                            None => (what.to_owned(), "Made by a later version of Tangent. It is kept, and rests here."),
+                        };
                         Line {
                             home,
-                            what: what.to_owned(),
-                            rests: Some("Made by a later version of Tangent. It is kept, and rests here.".to_owned()),
+                            what,
+                            rests: Some(why.to_owned()),
                             unplugged: false,
                             is: LineIs::Unread(unread - 1),
                         }
@@ -668,6 +678,11 @@ impl TangentApp {
                 if curve {
                     return Some("Rests: its automation moves it.".to_owned());
                 }
+            }
+        }
+        if let ControlName::Keys { track, .. } | ControlName::Pad { track, .. } = a.target {
+            if self.track_frozen(track) {
+                return Some("Rests while its track is frozen.".to_owned());
             }
         }
         let acts = self.sort_of_control(&a.target) == Sort::Action;

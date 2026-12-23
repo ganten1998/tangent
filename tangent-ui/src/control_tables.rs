@@ -307,8 +307,13 @@ impl TangentApp {
     /// What the `row`-th automation row of a lane automates, which is what
     /// its dial shows: the control itself, by its own name.
     fn curve_name(&self, lane: AutoLane, row: usize) -> Option<ControlName> {
+        self.curve_of(lane, *self.arr_auto_rows(lane).get(row)?)
+    }
+
+    /// The control that a curve of a lane moves.
+    pub(super) fn curve_of(&self, lane: AutoLane, param: AutoParam) -> Option<ControlName> {
         let node = self.auto_owner(lane)?;
-        match *self.arr_auto_rows(lane).get(row)? {
+        match param {
             AutoParam::Gain => Some(ControlName::strip(node, StripControl::Gain)),
             AutoParam::Pan => Some(ControlName::strip(node, StripControl::Pan)),
             AutoParam::Send => Some(ControlName::strip(node, StripControl::Send)),

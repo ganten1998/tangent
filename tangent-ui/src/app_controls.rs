@@ -43,6 +43,8 @@ pub(super) struct Controls {
     pub(super) owed: Owed,
     /// The device in each slot when the table was last written.
     slots: Vec<String>,
+    /// The devices that were open in the last frame.
+    open: Vec<String>,
     /// **One movement of a controller**, from the first value it sets until it
     /// has rested for [`REST`]: when the last one was, while it goes on.
     moved_at: Option<Instant>,
@@ -51,10 +53,30 @@ pub(super) struct Controls {
     /// An assignment was made and may still be made better by the same knob:
     /// its undo step is taken when it cannot be any more.
     owes_step: bool,
-    /// The controls a hand moved in a plugin's window, and when.
-    hands: Vec<(ControlName, Instant)>,
+    /// The controls a hand moved in a plugin's window or in the Keys'.
+    hands: Vec<Hand>,
     /// What a person sees of all this (`app_assign.rs`).
     pub(super) ui: super::app_assign::AssignUi,
+}
+
+/// **A hand on a control in a window that says each move of it** and never
+/// that it is still there.
+struct Hand {
+    on: ControlName,
+    /// Its last move.
+    at: Instant,
+    /// This move has not been looked at yet by [`TangentApp::note_the_presses`].
+    new: bool,
+    /// The press of the mouse it is part of, by its window and when it began.
+    /// A hand that holds a knob still says nothing, and is there for as long
+    /// as this press is.
+    press: Option<(egui::ViewportId, f64)>,
+}
+
+impl Hand {
+    fn is_there(&self, now: Instant) -> bool {
+        self.press.is_some() || now.saturating_duration_since(self.at) < HAND
+    }
 }
 
 impl Controls {
@@ -89,10 +111,11 @@ impl TangentApp {
 
     /// **A message arrived**, from the device in slot `src`, played at `at_ns`
     /// on the host's clock. For every message, assigned or not: what nobody
-    /// has assigned is not kept, unless a person is assigning.
-    pub fn hear_control(&mut self, src: u8, at_ns: i64, bytes: &[u8]) {
+    /// has assigned is not kept, unless a person is assigning. `waited` is of
+    /// one that no frame came for: see [`Heard::waited`].
+    pub fn hear_control(&mut self, src: u8, at_ns: i64, bytes: &[u8], waited: bool) {
         if self.controls.map.table().wakes(src, bytes) {
-            self.controls.heard.extend(Heard::of(src, at_ns, bytes));
+            self.controls.heard.extend(Heard::of(src, at_ns, bytes).map(|h| h.after_a_wait(waited)));
         }
     }
 
@@ -112,6 +135,7 @@ impl TangentApp {
     }
 
     fn move_controls_at(&mut self, ctx: &egui::Context, now: Instant) {
+        self.note_the_presses(ctx, now);
         if self.controls.assigning.is_some() {
             if let Some(touched) = self.take_touched_param() {
                 self.pick_control(touched);
@@ -251,6 +275,7 @@ impl TangentApp {
             D::Gain { lane, .. } => strip(lane.strip_ref(), StripControl::Gain),
             D::Send { lane, .. } => strip(crate::recorder::StripRef::Row(lane), StripControl::Send),
             D::HdrPan { lane, .. } => strip(crate::recorder::StripRef::Row(lane), StripControl::Pan),
+            D::AutoDial { lane, param, .. } => self.curve_of(lane, param),
             _ => None,
         });
         let mixer = self.mixer_grab.and_then(|g| self.control_of_the_mixer(g.hit));
@@ -262,11 +287,7 @@ impl TangentApp {
                 knob: g.param,
             })
         });
-        let window = self
-            .controls
-            .hands
-            .iter()
-            .any(|(h, at)| h == c && now.saturating_duration_since(*at) < HAND);
+        let window = self.controls.hands.iter().any(|h| h.on == *c && h.is_there(now));
         window || [band, header, mixer, tempo, pad].into_iter().flatten().any(|h| h == *c)
     }
 
@@ -308,9 +329,25 @@ impl TangentApp {
             }
             _ => return,
         };
-        let now = Instant::now();
-        self.controls.hands.retain(|(c, at)| now.saturating_duration_since(*at) < HAND && !on.contains(&Some(*c)));
-        self.controls.hands.extend(on.into_iter().flatten().map(|c| (c, now)));
+        let at = Instant::now();
+        self.controls.hands.retain(|h| h.is_there(at) && !on.contains(&Some(h.on)));
+        self.controls.hands.extend(on.into_iter().flatten().map(|on| Hand { on, at, new: true, press: None }));
+    }
+
+    /// **Which press each of those hands is part of**, once a frame and in
+    /// the frame they moved in: the mouse is down in one window at a time, and
+    /// what moved in this frame moved under it.
+    fn note_the_presses(&mut self, ctx: &egui::Context, now: Instant) {
+        if self.controls.hands.is_empty() {
+            return;
+        }
+        let windows: Vec<egui::ViewportId> = ctx.input(|i| i.raw.viewports.keys().copied().collect());
+        let down = |id| ctx.input_for(id, |i| i.pointer.press_start_time().filter(|_| i.pointer.primary_down()));
+        let press = windows.into_iter().find_map(|id| Some((id, down(id)?)));
+        for hand in &mut self.controls.hands {
+            hand.press = if std::mem::take(&mut hand.new) { press } else { hand.press.filter(|p| Some(*p) == press) };
+        }
+        self.controls.hands.retain(|h| h.is_there(now));
     }
 }
 
@@ -333,16 +370,30 @@ impl TangentApp {
         if let Some(assigning) = assigning {
             if assigning.made().is_some_and(|a| !is_there(a)) {
                 assigning.unmade();
+                // Its knob is one for this control again. What it was known
+                // by would keep it silent until another one is turned.
+                brain.learn_anew();
             }
         }
         self.renew_the_control_table();
     }
 
-    /// **The devices' slots as they are now**, once a frame and after the
-    /// ports: one that has just been opened has a slot, and what is assigned
-    /// on it is not in the table yet.
+    /// **The devices and their slots as they are now**, once a frame and after
+    /// the ports: one that has just been opened has a slot, and what is
+    /// assigned on it is not in the table yet. One that is not open any more
+    /// keeps its slot, and the brain forgets where its knobs stood.
     pub(super) fn note_the_slots(&mut self) {
-        let slots = self.ports.as_ref().map(|p| p.source_slots()).unwrap_or_default();
+        let ports = self.ports.as_ref();
+        let (open, slots) = ports.map(|p| (p.open_ports(), p.source_slots())).unwrap_or_default();
+        if open != self.controls.open {
+            let Controls { brain, slots, open: was, .. } = &mut self.controls;
+            for gone in was.iter().filter(|d| !open.contains(d)) {
+                if let Some(slot) = slots.iter().position(|s| s == gone).and_then(|s| u8::try_from(s).ok()) {
+                    brain.lose(slot, gone);
+                }
+            }
+            *was = open;
+        }
         if slots != self.controls.slots {
             self.controls.slots = slots;
             self.renew_the_control_table();
@@ -419,6 +470,7 @@ impl TangentApp {
     /// when it is the project's; the app's list is no part of a project and
     /// is not undone with one.
     pub fn assign_control(&mut self, a: Assignment) {
+        self.settle_assignment();
         self.change_controls(a.target.home(), |list| list.add(a));
         self.undo_commit();
     }
@@ -426,6 +478,7 @@ impl TangentApp {
     /// **Take one assignment away.** One undo step, on the same terms.
     /// Answers whether it was there.
     pub fn unassign_control(&mut self, a: &Assignment) -> bool {
+        self.settle_assignment();
         let mut was = false;
         self.change_controls(a.target.home(), |list| was = list.remove(a));
         self.undo_commit();
@@ -434,6 +487,7 @@ impl TangentApp {
 
     /// **Take several away in one gesture**, which is one undo step.
     pub(super) fn unassign_all(&mut self, all: &[Assignment]) {
+        self.settle_assignment();
         for a in all {
             self.change_controls(a.target.home(), |list| {
                 list.remove(a);
@@ -444,6 +498,7 @@ impl TangentApp {
 
     /// **Take away the `nth` entry of a list that this build cannot read.**
     pub(super) fn unassign_unread(&mut self, home: Home, nth: usize) {
+        self.settle_assignment();
         self.change_controls(home, |list| list.remove_unread(nth));
         self.undo_commit();
     }
@@ -520,7 +575,9 @@ impl TangentApp {
     /// **Put a knob on the picked control**, or put the same one on it again
     /// now that more is known of it: that takes the place of the first guess.
     fn give_control(&mut self, l: Learnt, target: ControlName) {
-        let made = self.controls.assigning.as_ref().and_then(|a| a.made().cloned());
+        // Out of the pick while it is made again: a list without it is no
+        // sign that somebody took it away.
+        let made = self.controls.assigning.as_mut().and_then(Assigning::unmade);
         let tenant = target.bay().map(|bay| self.plugin(bay).unwrap_or_default().to_owned());
         let way = way_for(l.way, self.sort_of_control(&target))
             // An empty bay has nothing to assign.
@@ -555,7 +612,8 @@ impl TangentApp {
     }
 
     /// **The assignment in hand is final**, so it is an undo step now: one,
-    /// however often its knob was turned to tell what it is.
+    /// however often its knob was turned to tell what it is. Whatever else
+    /// changes a list begins with this, or the two would be one step.
     fn settle_assignment(&mut self) {
         if std::mem::take(&mut self.controls.owes_step) {
             self.undo_commit();
@@ -614,12 +672,12 @@ mod tests {
     #[test]
     fn a_message_nobody_assigned_is_not_kept() {
         let (ctx, mut app) = headless(Caps::DESKTOP);
-        app.hear_control(0, 1, &[0xB0, 21, 5]);
+        app.hear_control(0, 1, &[0xB0, 21, 5], false);
         assert!(app.controls.heard.is_empty(), "nothing is assigned, and a message was kept");
         app.control_table().fill([(0, 0, Source::Cc(21))]);
-        app.hear_control(0, 2, &[0xB0, 21, 6]);
-        app.hear_control(0, 3, &[0xB0, 22, 6]);
-        app.hear_control(1, 4, &[0xB0, 21, 6]);
+        app.hear_control(0, 2, &[0xB0, 21, 6], false);
+        app.hear_control(0, 3, &[0xB0, 22, 6], false);
+        app.hear_control(1, 4, &[0xB0, 21, 6], false);
         assert_eq!(app.controls.heard.iter().map(|h| h.at_ns).collect::<Vec<_>>(), [2]);
         app.move_controls(&ctx);
         assert!(app.controls.heard.is_empty(), "the next frame would hear it again");

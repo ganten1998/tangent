@@ -116,7 +116,7 @@ impl TangentApp {
 mod tests {
     use super::super::tests::headless;
     use super::*;
-    use crate::control_name::{Assignment, Source, Way};
+    use crate::control_name::{Assignment, ControlName, Source, Way};
     use crate::host::Caps;
     use crate::midi_event::MidiEvent;
     use crate::ports::MidiPorts;
@@ -299,6 +299,48 @@ mod tests {
         app.unassign_control(&on("Keys"));
         app.reconcile_midi_ports();
         assert_eq!(ports.open_ports(), names(&["Keys"]));
+    }
+
+    /// **What was turned while its device was away throws nothing when it is
+    /// back.** A knob that had hold of its control and one that waited below
+    /// it both wait for the control where the knob is found now.
+    ///
+    /// Bites: without `lose` in `note_the_slots`, one message threw the master
+    /// from 0.20 to 0.80 where the knob had had hold of it, and from 0.50 to 0.99
+    /// where the knob had waited.
+    #[test]
+    fn a_knob_turned_while_its_device_was_away_waits_for_its_control() {
+        let master: ControlName = "band:master".parse().unwrap();
+        let mut thrown = Vec::new();
+        for (last, stands, back) in [(25, 25.0 / 127.0, 102), (0, 0.5, 126)] {
+            let (ctx, mut app, _) = audio_desk();
+            app.assign_control(on("Knobs"));
+            app.reconcile_midi_ports();
+            assert!(app.control_set(&master, stands));
+            let turn = |app: &mut TangentApp, v: u8| {
+                app.hear_control(1, 1, &[0xB0, 21, v], false);
+                app.move_controls(&ctx);
+                app.control_read(&master).expect("the master")
+            };
+            turn(&mut app, last);
+            assert_eq!(app.control_waiting(&master).is_none(), last > 0, "fixture: it has hold, or it waits");
+            app.midi_ports_seen = names(&["Faders", "Keys"]);
+            app.reconcile_midi_ports();
+            app.midi_ports_seen = names(&["Faders", "Keys", "Knobs"]);
+            app.reconcile_midi_ports();
+            let now = turn(&mut app, back);
+            if (now - stands).abs() >= 0.01 {
+                thrown.push(format!("from {stands:.2} to {now:.2}"));
+                continue;
+            }
+            assert!(app.control_waiting(&master).is_some_and(|v| v > 0.79), "nothing says where the knob is");
+            // And takes hold when it gets there.
+            for v in (10..back).rev() {
+                turn(&mut app, v);
+            }
+            assert!(app.control_read(&master).is_some_and(|v| v < 0.1), "it is dead after that");
+        }
+        assert!(thrown.is_empty(), "the master was thrown {thrown:?}");
     }
 
     /// A device that another program holds is a fault for the person whose

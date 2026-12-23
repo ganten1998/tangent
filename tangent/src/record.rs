@@ -1176,14 +1176,27 @@ impl Summary {
     }
 }
 
-/// One message out of [`Session::drain_tap`], on the take's clock.
-struct Drained {
-    src: u8,
-    at: Nanos,
-    /// See `midi::Tapped::withheld`.
-    withheld: bool,
-    bytes: Vec<u8>,
+/// One message out of [`Session::pump_midi`], on the take's clock.
+pub struct Drained {
+    /// The device's source slot. See `midi::MidiEvent::src`.
+    pub src: u8,
+    /// When it was played.
+    pub at: Nanos,
+    /// When the port had it.
+    arrived: Nanos,
+    /// **No frame came for it for a while** ([`WAITED`]).
+    pub waited: bool,
+    /// See `midi::Tapped::whose`.
+    pub whose: crate::midi_gate::For,
+    pub bytes: Vec<u8>,
 }
+
+/// **How long a message may lie before it is an old one.** A file panel of
+/// the system's holds the window's thread for as long as it is up, and a
+/// minimised window is given no frames. What was pressed meanwhile was pressed
+/// into silence, several times over, and is not to be done all at once when
+/// the frames come back. Far longer than any frame, a slow one too.
+const WAITED: Nanos = 1_000_000_000;
 
 /// The recorder, as the app holds it.
 pub struct Session {
@@ -2109,41 +2122,44 @@ impl Session {
     /// The monitor engine needs the same notes the take does — that is the
     /// whole point of hosting an instrument — so they come from one drain.
     ///
-    /// **The last thing `on_event` is told is whether the message was kept
-    /// from the instruments**, because its knob or button is assigned to a
-    /// control (`midi::Tapped::withheld`). The take does not get those: it
-    /// holds what was played. The listener does, since the control is theirs
-    /// to move.
+    /// **`Drained::whose` says who it is for.** The take holds what was
+    /// played, so it is not given what was kept from the instruments because
+    /// its knob is assigned to a control. The listener is, since the control
+    /// is theirs to move.
     ///
     /// **Every message reaches `on_event` once, in the order it came.** The
     /// end of a take drains the tap as well ([`Session::stop`]), in the
     /// middle of a frame and with nobody listening, so what it finds is kept
     /// and is the first thing the next frame hears. It used to be lost to
     /// everybody but the take: a button pressed in that instant did nothing.
-    pub fn pump_midi(&mut self, mut on_event: impl FnMut(u8, Nanos, &[u8], bool)) {
-        for m in std::mem::take(&mut self.late) {
-            on_event(m.src, m.at, &m.bytes, m.withheld);
-        }
-        self.drain_tap(|m| on_event(m.src, m.at, &m.bytes, m.withheld));
+    pub fn pump_midi(&mut self, mut on_event: impl FnMut(&Drained)) {
+        let now = self.timebase.now();
+        let mut hand_on = |mut m: Drained| {
+            m.waited = now - m.arrived > WAITED;
+            on_event(&m);
+        };
+        std::mem::take(&mut self.late).into_iter().for_each(&mut hand_on);
+        self.drain_tap(hand_on);
     }
 
     /// The tap's one drain: into the take, and to `on_event`.
     fn drain_tap(&mut self, mut on_event: impl FnMut(Drained)) {
         let now = self.timebase.now();
-        for crate::midi::Tapped { src, stamp_us: stamp, arrived, withheld, bytes } in self.tap.drain() {
+        for crate::midi::Tapped { src, stamp_us: stamp, arrived, whose, bytes } in self.tap.drain() {
+            let arrived = self.timebase.at(arrived);
             // Pair the device stamp with the arrival reading taken in the midir
             // callback, not with `now`: this loop runs at frame rate, and a
             // uniformly late reading is exactly what a running-minimum anchor
             // cannot see through.
-            self.midi_clock.observe(stamp, self.timebase.at(arrived));
+            self.midi_clock.observe(stamp, arrived);
             let t = self
                 .midi_clock
                 .to_timebase(stamp)
-                .unwrap_or_else(|| self.timebase.at(arrived));
-            if !withheld {
+                .unwrap_or(arrived);
+            if whose.is_played() {
                 self.midi.push(Captured::new(t, bytes.as_slice()));
             }
-            on_event(Drained { src, at: t, withheld, bytes });
+            on_event(Drained { src, at: t, arrived, waited: false, whose, bytes });
         }
         // A rolling window BEHIND the present, and — critically — behind T0 as
         // well once a take is running.
@@ -3025,7 +3041,7 @@ pub fn record_test(seconds: Option<String>) {
     let until = Instant::now() + Duration::from_secs_f64(seconds);
     while Instant::now() < until {
         std::thread::sleep(Duration::from_millis(50));
-        session.pump_midi(|_, _, _, _| {});
+        session.pump_midi(|_| {});
     }
     session.stop();
 
@@ -4693,7 +4709,7 @@ mod tests {
         s.state = RecordState::Rolling;
         s.t0 = 5_000_000_000;
         s.midi.push(Captured::new(6_000_000_000, [0x90, 60, 90]));
-        s.pump_midi(|_, _, _, _| {});
+        s.pump_midi(|_| {});
         assert_eq!(
             s.midi.len(),
             2,
@@ -4702,28 +4718,54 @@ mod tests {
     }
 
     /// **An assigned knob is no part of the performance, and is still heard**
-    /// by the one listener that moves the control.
+    /// by the one listener that moves the control. What puts the wheel back is
+    /// the other way round.
     ///
-    /// Bites: with the mark not looked at, the take held three messages and not two.
+    /// Bites: with `whose` not looked at, the take held four messages and not three.
     #[test]
     fn a_withheld_message_reaches_the_listener_and_not_the_take() {
+        use crate::midi_gate::For;
         let mut s = session();
         let tap = Arc::clone(&s.tap);
         tap.push(2, 10, &[0x90, 60, 90]);
-        tap.keep(2, 20, &[0xB0, 21, 5], true);
+        tap.keep(2, 15, &[0xE0, 0, 64], For::Players);
+        tap.keep(2, 20, &[0xB0, 21, 5], For::Controls);
         tap.push(1, 30, &[0x80, 60, 0]);
         let mut heard = Vec::new();
-        s.pump_midi(|src, _, bytes, withheld| heard.push((src, bytes.to_vec(), withheld)));
+        s.pump_midi(|m| heard.push((m.src, m.bytes.clone(), m.whose)));
         assert_eq!(
             heard,
             [
-                (2, vec![0x90, 60, 90], false),
-                (2, vec![0xB0, 21, 5], true),
-                (1, vec![0x80, 60, 0], false)
+                (2, vec![0x90, 60, 90], For::Everybody),
+                (2, vec![0xE0, 0, 64], For::Players),
+                (2, vec![0xB0, 21, 5], For::Controls),
+                (1, vec![0x80, 60, 0], For::Everybody)
             ],
             "each once, in the order they came"
         );
-        assert_eq!(s.midi.len(), 2, "the take holds a controller that is assigned, or lost a note");
+        assert_eq!(s.midi.len(), 3, "the take holds a controller that is assigned, or lost a note");
+    }
+
+    /// **What lay in the tap for a while says so**, by when the port had it
+    /// and not by the device's own stamp, which says nothing between two
+    /// devices.
+    ///
+    /// Bites: with `waited` never set, a button pressed while a file panel was
+    /// up was as good as one pressed now.
+    #[test]
+    fn a_message_that_waited_for_a_frame_says_so() {
+        use crate::midi_gate::For;
+        let mut s = session();
+        let tap = Arc::clone(&s.tap);
+        std::thread::sleep(Duration::from_millis(5));
+        let now = Instant::now();
+        for (ago, stamp) in [(30_000, 1), (1_500, 2), (300, 3), (0, 4)] {
+            let arrived = now.checked_sub(Duration::from_millis(ago)).unwrap_or(now);
+            tap.keep_since(arrived, 0, stamp, &[0x90, 60, 90], For::Controls);
+        }
+        let mut waited = Vec::new();
+        s.pump_midi(|m| waited.push(m.waited));
+        assert_eq!(waited, [true, true, false, false]);
     }
 
     /// **A button pressed in the frame a take ends is not lost.** Stop drains
@@ -4735,14 +4777,14 @@ mod tests {
         let mut s = session();
         let tap = Arc::clone(&s.tap);
         s.state = RecordState::Rolling;
-        tap.keep(2, 10, &[0xB0, 21, 127], true);
+        tap.keep(2, 10, &[0xB0, 21, 127], crate::midi_gate::For::Controls);
         tap.push(2, 20, &[0x80, 60, 0]);
         s.stop();
-        tap.keep(2, 30, &[0xB0, 21, 0], true);
+        tap.keep(2, 30, &[0xB0, 21, 0], crate::midi_gate::For::Controls);
         let mut heard = Vec::new();
-        s.pump_midi(|_, _, bytes, _| heard.push(bytes.to_vec()));
+        s.pump_midi(|m| heard.push(m.bytes.clone()));
         assert_eq!(heard, [vec![0xB0, 21, 127], vec![0x80, 60, 0], vec![0xB0, 21, 0]]);
-        s.pump_midi(|_, _, bytes, _| panic!("{bytes:x?} was heard twice"));
+        s.pump_midi(|m| panic!("{:x?} was heard twice", m.bytes));
         assert_eq!(s.midi.len(), 1, "the take has the note's end once");
     }
 
@@ -4759,7 +4801,7 @@ mod tests {
         // And one second before it, which is inside the window.
         s.midi
             .push(Captured::new(s.t0 - 1_000_000_000, [0xB0, 64, 127]));
-        s.pump_midi(|_, _, _, _| {});
+        s.pump_midi(|_| {});
         assert_eq!(
             s.midi.len(),
             1,

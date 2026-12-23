@@ -43976,7 +43976,11 @@ impl TangentApp {
             // A pass just ended, so what it wrote is worth writing DOWN —
             // and worth being one undo step rather than the eighty points it
             // laid down.
-            if !self.arrangement.automation.is_empty() {
+            if self.controls.moving() {
+                // Not in the middle of a controller's movement, which is one
+                // step whether or not the song stopped in it.
+                self.controls.owed.curves |= !self.arrangement.automation.is_empty();
+            } else if !self.arrangement.automation.is_empty() {
                 self.arr_save_edits();
             }
         }
@@ -74627,7 +74631,7 @@ mod tests {
             s.theme_name = "Rhodes".into();
             s.midi_controls = crate::control_map::ControlList::read(Some(&serde_json::json!([{
                 "device": "Knobs", "channel": 0, "source": "cc:20", "target": "band:tempo", "way": "pickup",
-            }])));
+            }])), crate::control_name::Home::App);
             let (ctx, mut app) = headless_with(Caps::DESKTOP, s);
             app.apply_dialog_action(DialogAction::ResetTo(scope));
             run_frame(&ctx, &mut app);
@@ -87962,7 +87966,7 @@ mod folder_tests {
         let knob = serde_json::json!([{
             "device": "Knobs", "channel": 0, "source": "cc:21", "target": "t1:gain", "way": "pickup",
         }]);
-        s.desk_midi_controls = crate::control_map::ControlList::read(Some(&knob));
+        s.desk_midi_controls = crate::control_map::ControlList::read(Some(&knob), crate::control_name::Home::Project);
         assert_eq!(s.desk_midi_controls.iter().count(), 1, "the fixture's knob is not one this build reads");
 
         // Written into the document exactly as a save writes one.
@@ -88022,7 +88026,7 @@ mod folder_tests {
         let s = &app.settings;
         assert_eq!(
             s.desk_midi_controls,
-            crate::control_map::ControlList::read(Some(&knob)),
+            crate::control_map::ControlList::read(Some(&knob), crate::control_name::Home::Project),
             "what the song's controls are assigned to"
         );
         let near = |got: f64, want: f64, what: &str| {

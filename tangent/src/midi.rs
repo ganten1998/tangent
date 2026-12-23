@@ -53,11 +53,12 @@
 #[cfg(target_os = "freebsd")]
 use crate::umidi as midir;
 
+use crate::midi_gate::{For, Gate, Verdict};
 use tangent_ui::control_map::ControlTable;
 use tangent_ui::midi_event::parse_message;
 pub use tangent_ui::midi_event::MidiEvent;
 use std::collections::VecDeque;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
 use std::time::Instant;
 
@@ -111,6 +112,10 @@ pub struct RawMidiTap {
     queue: Mutex<VecDeque<Tapped>>,
     capacity: usize,
     dropped: AtomicU64,
+    /// **The frame that will drain it is asked for already.** A knob sends
+    /// hundreds of messages a second and one frame hears them all, while
+    /// asking egui for one takes its lock on the port's thread.
+    asked: AtomicBool,
 }
 
 /// One message off the tap.
@@ -123,12 +128,10 @@ pub struct Tapped {
     pub stamp_us: u64,
     /// When the callback had it.
     pub arrived: Instant,
-    /// **It was kept from the instruments**, because its knob or button is
-    /// assigned to a control, so it is no part of a performance either.
-    /// Decided once, in the callback, and carried: asked again at the drain,
-    /// a frame later, the answer could be the other one, and a take would
-    /// hold a note nobody heard.
-    pub withheld: bool,
+    /// **Who it is for.** Decided once, in the callback, and carried: asked
+    /// again at the drain, a frame later, the answer could be the other one,
+    /// and a take would hold a note nobody heard.
+    pub whose: For,
     pub bytes: Vec<u8>,
 }
 
@@ -141,6 +144,7 @@ impl RawMidiTap {
             queue: Mutex::new(VecDeque::with_capacity(capacity.min(4096))),
             capacity,
             dropped: AtomicU64::new(0),
+            asked: AtomicBool::new(false),
         }
     }
 
@@ -148,11 +152,15 @@ impl RawMidiTap {
     /// fails: a poisoned lock is recovered from rather than propagated, because
     /// losing MIDI is worse than losing whatever invariant a panicking drainer
     /// broke.
-    pub(crate) fn keep(&self, src: u8, stamp_us: u64, bytes: &[u8], withheld: bool) {
+    pub(crate) fn keep(&self, src: u8, stamp_us: u64, bytes: &[u8], whose: For) {
         // BEFORE the lock. Whatever this costs, it must not include however
         // long another thread held the queue — that would put the drain's
         // contention into the clock pairing this reading exists to make.
-        let arrived = Instant::now();
+        self.keep_since(Instant::now(), src, stamp_us, bytes, whose);
+    }
+
+    /// [`Self::keep`], of a message that arrived at `arrived`.
+    pub(crate) fn keep_since(&self, arrived: Instant, src: u8, stamp_us: u64, bytes: &[u8], whose: For) {
         let mut q = match self.queue.lock() {
             Ok(q) => q,
             Err(poisoned) => poisoned.into_inner(),
@@ -164,14 +172,14 @@ impl RawMidiTap {
             q.pop_front();
             self.dropped.fetch_add(1, Ordering::Relaxed);
         }
-        q.push_back(Tapped { src, stamp_us, arrived, withheld, bytes: bytes.to_vec() });
+        q.push_back(Tapped { src, stamp_us, arrived, whose, bytes: bytes.to_vec() });
     }
 
     /// [`Self::keep`] as every message was kept before a knob could be
     /// assigned: heard by the instruments too.
     #[cfg(all(test, feature = "recorder"))]
     pub(crate) fn push(&self, src: u8, stamp_us: u64, bytes: &[u8]) {
-        self.keep(src, stamp_us, bytes, false);
+        self.keep(src, stamp_us, bytes, For::Everybody);
     }
 
     /// Take everything captured so far.
@@ -184,11 +192,20 @@ impl RawMidiTap {
     /// through the MIDI callback.
     #[cfg(feature = "recorder")]
     pub fn drain(&self) -> Vec<Tapped> {
+        // BEFORE the lock: a message kept after this one is emptied finds it
+        // down and asks, and one kept before is in what is about to be taken.
+        self.asked.store(false, Ordering::Relaxed);
         let mut q = match self.queue.lock() {
             Ok(q) => q,
             Err(poisoned) => poisoned.into_inner(),
         };
         q.drain(..).collect()
+    }
+
+    /// **Whether a frame has to be asked for**, for what was just kept. `false`
+    /// when one is asked for and has not drained yet: it will find this too.
+    pub(crate) fn is_to_ask(&self) -> bool {
+        !self.asked.swap(true, Ordering::Relaxed)
     }
 
     /// How many messages were shed because nothing drained in time. Belongs in
@@ -235,19 +252,20 @@ pub struct MidiFastLane {
     slot: Mutex<Option<rtrb::Producer<crate::instrument::MidiEvent>>>,
     /// Whether the drumpad is up with MIDI live — pushed by the desktop each
     /// frame. Frame-stale by nature; so was the UI-drain mirror it replaces.
-    pads_live: std::sync::atomic::AtomicBool,
+    pads_live: AtomicBool,
     /// **What is assigned to a control** (`TangentApp::control_table`), which
-    /// is not played. App-lifetime, as the lane is, and for the same reason.
-    assigned: Arc<ControlTable>,
+    /// is not played, and what was played before it was. App-lifetime, as the
+    /// lane is, and for the same reason.
+    gate: Gate,
 }
 
 impl MidiFastLane {
     pub fn new(assigned: Arc<ControlTable>) -> Self {
         Self {
-            assigned,
+            gate: Gate::new(assigned),
             #[cfg(feature = "recorder")]
             slot: Mutex::new(None),
-            pads_live: std::sync::atomic::AtomicBool::new(false),
+            pads_live: AtomicBool::new(false),
         }
     }
 
@@ -271,17 +289,18 @@ impl MidiFastLane {
     /// event silently: the tap still has it, so the RECORD is whole either
     /// way, and a shed here only costs the monitor one note.
     ///
-    /// **An assigned knob or button is not played**, and the answer says so:
-    /// `true` when this message was withheld. It is asked here, before the
-    /// ring, so that nothing past it (an instrument, a hosted plugin's own
-    /// controller map, the pads' mirror) has to know that controls can be
-    /// assigned. Atomic loads and nothing else.
-    pub fn play(&self, src: u8, bytes: &[u8]) -> bool {
-        if self.assigned.withholds(src, bytes) {
-            return true;
+    /// **An assigned knob or button is not played**, and the answer says so.
+    /// It is asked here, before the ring, so that nothing past it (an
+    /// instrument, a hosted plugin's own controller map, the pads' mirror) has
+    /// to know that controls can be assigned. Atomics and nothing else.
+    pub fn play(&self, src: u8, bytes: &[u8]) -> Verdict {
+        let verdict = self.gate.ask(src, bytes);
+        match verdict {
+            Verdict::Played => self.sound(src, bytes),
+            Verdict::Withheld { first: Some(first) } => self.sound(src, &first),
+            Verdict::Withheld { first: None } => {}
         }
-        self.sound(src, bytes);
-        false
+        verdict
     }
 
     fn sound(&self, src: u8, bytes: &[u8]) {
@@ -354,7 +373,7 @@ impl PortEars {
     fn hear(&self, stamp_us: u64, message: &[u8]) {
         // SOUND before bookkeeping: the fast lane is why the note is
         // audible this block instead of after the next UI frame.
-        let withheld = self.lane.play(self.src, message);
+        let verdict = self.lane.play(self.src, message);
         // `stamp_us` is MICROSECONDS on every midir backend (the CoreMIDI
         // one is literally `AudioConvertHostTimeToNanos(t) / 1000`), so it is
         // handed on unscaled and `tangent_record::clock::SourceClock`
@@ -365,18 +384,33 @@ impl PortEars {
         // callback is arrival time, which carries OS delivery latency
         // and its jitter, and on ALSA the sequencer queue's own
         // scheduling on top.
-        self.tap.keep(self.src, stamp_us, message, withheld);
-        // An assigned pad is a button and not a note, so the chord display
-        // is not told of it either.
-        let shown = if withheld { None } else { parse_message(message) };
-        let wakes = shown.is_some() || self.lane.assigned.wakes(self.src, message);
-        if let Some(event) = shown {
-            let _ = self.tx.send(event);
-        }
+        let shown = match verdict {
+            Verdict::Played => {
+                self.tap.keep(self.src, stamp_us, message, For::Everybody);
+                parse_message(message)
+            }
+            // An assigned pad is a button and not a note, so the chord
+            // display is not told of it either.
+            Verdict::Withheld { first } => {
+                if let Some(first) = first {
+                    self.tap.keep(self.src, stamp_us, &first, For::Players);
+                }
+                self.tap.keep(self.src, stamp_us, message, For::Controls);
+                None
+            }
+        };
         // **After the tap has it**, so the frame this asks for finds it
         // there. And only for these: a wheel somebody is playing must not
-        // redraw the window for each of its steps.
-        if wakes {
+        // redraw the window for each of its steps. What the chord display
+        // shows asks each time, because it is read at the start of a frame
+        // and the tap at its end.
+        let asks = if let Some(event) = shown {
+            let _ = self.tx.send(event);
+            true
+        } else {
+            self.lane.gate.assigned.wakes(self.src, message) && self.tap.is_to_ask()
+        };
+        if asks {
             self.ctx.request_repaint_of(egui::ViewportId::ROOT);
         }
     }
@@ -394,10 +428,12 @@ pub(crate) fn hear_the_ports(
     ctx: &egui::Context,
     mut played: impl FnMut(u8, tangent_record::clock::Nanos, &[u8]),
 ) {
-    session.pump_midi(|src, t, bytes, withheld| {
-        app.hear_control(src, t, bytes);
-        if !withheld {
-            played(src, t, bytes);
+    session.pump_midi(|m| {
+        if m.whose.is_a_hand() {
+            app.hear_control(m.src, m.at, &m.bytes, m.waited);
+        }
+        if m.whose.is_played() {
+            played(m.src, m.at, &m.bytes);
         }
     });
     app.move_controls(ctx);
@@ -789,6 +825,8 @@ mod tests {
         /// The statuses that reached the audio thread's ring.
         played: Vec<u8>,
         withheld: bool,
+        /// What the take was given beside it, that no hand sent.
+        first: Vec<Vec<u8>>,
         shown: bool,
         woke: bool,
     }
@@ -822,12 +860,13 @@ mod tests {
             let ears = PortEars { src: 3, tx, ctx, tap: Arc::clone(&self.tap), lane: Arc::clone(&self.lane) };
             ears.hear(7, message);
             let mut tapped = self.tap.drain();
-            assert_eq!(tapped.len(), 1, "the tap keeps every message, once");
-            let m = tapped.remove(0);
+            let m = tapped.pop().expect("the tap keeps every message");
+            let first: Vec<Vec<u8>> = tapped.into_iter().map(|m| (m.whose == For::Players).then_some(m.bytes).expect("a message kept twice")).collect();
             assert_eq!((m.src, m.stamp_us, &m.bytes[..]), (3, 7, message));
             Did {
                 played: std::iter::from_fn(|| self.rx.pop().ok()).map(|e| e.status).collect(),
-                withheld: m.withheld,
+                withheld: m.whose == For::Controls,
+                first,
                 shown: shown.try_recv().is_ok(),
                 woke: woke.load(Ordering::Relaxed) > 0,
             }
@@ -858,30 +897,86 @@ mod tests {
             let did = b.hear(&[0xB0, pedal, 127]);
             assert!(!did.withheld && did.played == [0xB0], "pedal {pedal}: {did:?}");
         }
-        // While a person is assigning, any knob wakes the window, and still
-        // plays: nothing is assigned until they are done.
+        // While a person is assigning, any knob wakes the window and is the
+        // controls', or the instrument would keep what its turn said.
         b.table.set_learning(true);
-        assert_eq!(b.hear(&[0xB0, 22, 5]), Did { woke: true, ..played(0xB0) });
+        assert_eq!(b.hear(&[0xB0, 22, 5]), taken());
         b.table.set_learning(false);
         assert_eq!(b.hear(&[0xB0, 22, 5]), played(0xB0));
     }
 
     /// **An assigned pad is a button**: it strikes no pad, plays no note and
-    /// is no part of the chord, and its release is let through, for the pad
-    /// that was down when it was assigned.
+    /// is no part of the chord, and neither is its release. One that was down
+    /// when it was assigned is let go of everywhere it sounds.
     ///
-    /// Bites: with the release withheld too, the note that was down was never let go.
+    /// Bites: with every release passed on, an assigned pad's end was played,
+    /// shown and taped, though nobody had been given its start.
     #[cfg(feature = "recorder")]
     #[test]
-    fn an_assigned_pad_strikes_nothing_and_its_release_is_let_through() {
+    fn an_assigned_pad_strikes_nothing_and_ends_nothing() {
         use tangent_ui::control_name::Source;
         let mut b = Bench::new(&[(0, Source::Note(40))]);
         b.lane.set_pads_live(true);
-        assert_eq!(b.hear(&[0x90, 40, 90]), Did { withheld: true, woke: true, ..Did::default() });
-        let release = b.hear(&[0x80, 40, 0]);
-        assert_eq!(release, Did { played: vec![0x80, 0x89], shown: true, woke: true, ..Did::default() });
-        let other = b.hear(&[0x90, 41, 90]);
-        assert_eq!(other, Did { played: vec![0x90, 0x99], shown: true, woke: true, ..Did::default() });
+        let taken = || Did { withheld: true, woke: true, ..Did::default() };
+        for message in [[0x90, 40, 90], [0x80, 40, 0], [0x90, 40, 90], [0x90, 40, 0]] {
+            assert_eq!(b.hear(&message), taken(), "{message:x?}");
+        }
+        let played = |two: [u8; 2]| Did { played: two.to_vec(), shown: true, woke: true, ..Did::default() };
+        assert_eq!(b.hear(&[0x90, 41, 90]), played([0x90, 0x99]));
+        // Assigned while it is down.
+        b.table.fill([(3, 0, Source::Note(41))]);
+        assert_eq!(b.hear(&[0x80, 41, 0]), played([0x80, 0x89]));
+        assert_eq!(b.hear(&[0x90, 41, 90]), taken());
+    }
+
+    /// **The wheel that is taken in mid-bend is put back for whoever was
+    /// playing**: the instrument, and the take, before the message itself,
+    /// which is the control's. The app is not told of it as a hand's.
+    ///
+    /// Bites: without `first`, the instrument stayed a tone sharp.
+    #[cfg(feature = "recorder")]
+    #[test]
+    fn a_wheel_that_is_taken_is_put_back_first() {
+        use tangent_ui::control_name::Source;
+        let mut b = Bench::new(&[]);
+        assert_eq!(b.hear(&[0xE0, 0, 127]), Did { played: vec![0xE0], ..Did::default() });
+        b.table.fill([(3, 0, Source::Bend)]);
+        let did = b.hear(&[0xE0, 0, 126]);
+        let taken = Did { withheld: true, woke: true, ..Did::default() };
+        assert_eq!(did, Did { played: vec![0xE0], first: vec![vec![0xE0, 0, 64]], ..taken });
+        assert_eq!(b.hear(&[0xE0, 0, 125]), Did { withheld: true, woke: true, ..Did::default() });
+    }
+
+    /// **A knob asks for one frame until that frame has drained the tap**, and
+    /// what the chord display shows asks every time.
+    ///
+    /// Bites: with every message asking, three did; with the drain leaving
+    /// `asked` up, the knob after it did not.
+    #[cfg(feature = "recorder")]
+    #[test]
+    fn a_knob_asks_for_a_frame_once() {
+        let tap = RawMidiTap::new(16);
+        let asks = |n: u8| {
+            tap.keep(0, 1, &[0xB0, 21, n], For::Controls);
+            tap.is_to_ask()
+        };
+        assert_eq!([asks(1), asks(2), asks(3)], [true, false, false]);
+        assert_eq!(tap.drain().len(), 3);
+        assert_eq!([asks(4), asks(5)], [true, false]);
+        let ctx = egui::Context::default();
+        for _ in 0..4 {
+            let _ = ctx.run(egui::RawInput::default(), |_| {});
+        }
+        let woke = Arc::new(AtomicU64::new(0));
+        let seen = Arc::clone(&woke);
+        ctx.set_request_repaint_callback(move |_| {
+            seen.fetch_add(1, Ordering::Relaxed);
+        });
+        let lane = Arc::new(MidiFastLane::default());
+        let ears = PortEars { src: 0, tx: mpsc::channel().0, ctx: ctx.clone(), tap: Arc::new(tap), lane };
+        // The knob's frame is asked for already, and a note asks all the same.
+        ears.hear(1, &[0x90, 60, 90]);
+        assert_eq!(woke.load(Ordering::Relaxed), 1);
     }
 
     #[test]

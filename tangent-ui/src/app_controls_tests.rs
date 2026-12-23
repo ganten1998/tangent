@@ -100,7 +100,7 @@ fn app_with(tag: &str, list: Vec<Assignment>) -> (egui::Context, TangentApp) {
 /// What the host does with one frame's messages.
 fn frame(ctx: &egui::Context, app: &mut TangentApp, bytes: &[[u8; 3]], now: Instant) {
     for b in bytes {
-        app.hear_control(0, 1, b);
+        app.hear_control(0, 1, b, false);
     }
     app.move_controls_at(ctx, now);
 }
@@ -267,7 +267,8 @@ fn undo_during_a_sweep_takes_the_sweep_back() {
 
 /// Bites, each undone alone: without `hand_is_on` in `do_deeds`, the
 /// controller moved each of them under the hand; without `note_the_hand` in
-/// `apply_dialog_action`, no window's knob was ever held.
+/// `apply_dialog_action`, no window's knob was ever held; without `AutoDial`
+/// in `hand_is_on`, the row's dial was turned out of the hand.
 #[test]
 fn a_hand_on_a_control_keeps_it() {
     let list = vec![knob(21, "t500:gain", "", Way::Jump), knob(22, "band:tempo", "", Way::Jump)];
@@ -297,6 +298,11 @@ fn a_hand_on_a_control_keeps_it() {
     });
     both(&ctx, &mut app);
     assert_eq!(stands(&app), before);
+    // On the dial of the fader's automation row, which is the fader.
+    let dial = |param| ArrDrag::AutoDial { lane: AutoLane::Row(0), param, from_y: 0.0, from: 0.0 };
+    app.arr_drag = Some(dial(crate::automation::AutoParam::Gain));
+    both(&ctx, &mut app);
+    assert_eq!(stands(&app).0, before.0, "the row's dial is no hand on the fader");
     // The hand on another track's fader is on another control.
     app.arr_drag = Some(ArrDrag::Gain { lane: Column::Track(1), from_y: 0.0, from: 0.0 });
     app.grabbed = None;
@@ -314,6 +320,76 @@ fn a_hand_on_a_control_keeps_it() {
         assert!(!app.hand_is_on(&c, now + HAND), "{c}: held for ever");
     }
     assert!(!app.hand_is_on(&ControlName::Param { bay, id: 4 }, now));
+}
+
+/// **A hand that holds a knob still in a plugin's window has it** for as long
+/// as the mouse is down, however long that is, and no longer.
+///
+/// Bites: without `note_the_presses` the controller had it after 250 ms.
+#[test]
+fn a_hand_that_holds_still_keeps_its_knob() {
+    let (ctx, mut app) = app_with("controls-still", Vec::new());
+    let bay = SeatBay::new(Node::Master, Rack::Chain(0), 0);
+    let c = ControlName::Param { bay, id: 3 };
+    let at = Pos2::new(50.0, 50.0);
+    let button = |pressed| egui::Event::PointerButton {
+        pos: at,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
+    };
+    let t0 = Instant::now();
+    let mut time = 0.0;
+    let mut go = |app: &mut TangentApp, after: Duration, events: Vec<egui::Event>, turned: bool| {
+        time += 1.0;
+        let input = egui::RawInput { time: Some(time), events, ..Default::default() };
+        let _ = ctx.run(input, |ctx| {
+            if turned {
+                app.apply_dialog_action(DialogAction::SetInsertParam { bay, id: 3, value: 0.5 });
+            }
+            app.move_controls_at(ctx, t0 + after);
+        });
+        app.hand_is_on(&c, t0 + after)
+    };
+    assert!(go(&mut app, ms(0), vec![egui::Event::PointerMoved(at), button(true)], true));
+    assert!(go(&mut app, ms(5_000), Vec::new(), false), "the hand is still there");
+    assert!(go(&mut app, ms(9_000), Vec::new(), true) && go(&mut app, ms(20_000), Vec::new(), false));
+    assert!(!go(&mut app, ms(20_100), vec![button(false)], false), "it was let go of");
+    // Another press is another hand's, and a step of the arrow keys has none.
+    assert!(!go(&mut app, ms(20_200), vec![button(true)], false));
+    go(&mut app, ms(20_300), vec![button(false)], false);
+    go(&mut app, ms(0), Vec::new(), true);
+    assert!(!go(&mut app, ms(20_600), Vec::new(), false), "held for ever by nobody");
+}
+
+/// **The song stopping in the middle of a sweep is no end of it**: what the
+/// rows were written is saved with the sweep, in one step.
+///
+/// Bites: without `controls.moving()` asked where a pass ends, the half-way
+/// fader was a step of its own.
+#[test]
+fn a_sweep_goes_on_when_the_song_stops() {
+    let (ctx, mut app) = app_with("controls-stop", vec![knob(21, "t500:gain", "", Way::Jump)]);
+    let point = crate::automation::Point { at_s: 1.0, value: 0.7, shape: crate::automation::Shape::Linear };
+    let lane = AutoLane::Row(1);
+    app.arrangement.automation.entry(lane, crate::automation::AutoParam::Pan).put(point);
+    let look = |app: &mut TangentApp| {
+        let _ = ctx.run(egui::RawInput::default(), |ctx| app.frame(ctx));
+    };
+    app.recorder.playing = true;
+    look(&mut app);
+    app.undo_reset();
+    let at = app.hist_at;
+    // Later than any clock the frames in between read.
+    let t0 = Instant::now() + ms(60_000);
+    frame(&ctx, &mut app, &[cc(21, 40)], t0);
+    app.recorder.playing = false;
+    look(&mut app);
+    look(&mut app);
+    assert_eq!((app.hist_at, app.controls.moving()), (at, true), "the stop cut the sweep in two");
+    frame(&ctx, &mut app, &[cc(21, 90)], t0 + ms(100));
+    app.rest_controls_at(&ctx, t0 + ms(100) + REST);
+    assert_eq!((app.hist_at, app.controls.moving()), (at + 1, false));
 }
 
 /// A knob nobody listens to may be turned meanwhile, so where it stood is no
@@ -752,6 +828,75 @@ fn a_person_assigns_by_picking_and_turning_in_either_order() {
     assert!(app.assigning().is_some_and(|a| a.made().is_some()));
     app.undo();
     assert!(app.assigning().is_some_and(|a| a.made().is_none() && a.picked().is_some()));
+}
+
+/// **What was undone or taken away can be made again with the same knob**, at
+/// once: the control is still picked, and nobody would think of turning
+/// another knob first. And what a person does to a list next is a step of its
+/// own, not part of the assignment they have just made.
+///
+/// Bites, each undone alone: without `learn_anew` in `adopt_controls` the knob
+/// was silent after the undo; without `settle_assignment` in `unassign_all`, the
+/// assignment and what came after it were one step.
+#[test]
+fn an_assignment_can_be_made_again_and_ends_before_the_next_change() {
+    let (ctx, mut app) = app_with("controls-again", vec![knob(21, "t500:gain", "", Way::Jump)]);
+    let turn = |app: &mut TangentApp, n: u8, values: &[u8]| {
+        for v in values {
+            frame(&ctx, app, &[cc(n, *v)], Instant::now());
+        }
+    };
+    let on = |app: &TangentApp, t: &str| app.controls_on(&name(t)).iter().map(|a| (a.source, a.way)).collect::<Vec<_>>();
+    app.start_assigning();
+    app.pick_control(name("t501:gain"));
+    let twos = [(Source::Cc(40), Way::Relative(Encoder::Twos))];
+    turn(&mut app, 40, &[127, 127, 1, 1]);
+    assert_eq!(on(&app, "t501:gain"), twos);
+    app.undo();
+    assert_eq!(on(&app, "t501:gain"), []);
+    turn(&mut app, 40, &[127, 127, 1, 1]);
+    assert_eq!(on(&app, "t501:gain"), twos, "after an undo");
+    let made = app.controls_on(&name("t501:gain"))[0].clone();
+    assert!(app.unassign_control(&made));
+    turn(&mut app, 40, &[127, 127, 1, 1]);
+    assert_eq!(on(&app, "t501:gain"), twos, "after Remove");
+
+    // On another control as well, and then only there.
+    app.pick_control(name("t502:gain"));
+    turn(&mut app, 21, &[10, 20]);
+    let others = [knob(21, "t500:gain", "", Way::Jump)];
+    let at = app.hist_at;
+    app.unassign_all(&others);
+    assert_eq!(app.hist_at, at + 2, "the assignment and what came after it are one step");
+    assert_eq!((on(&app, "t500:gain").len(), on(&app, "t502:gain").len()), (0, 1));
+    app.undo();
+    assert_eq!((on(&app, "t500:gain").len(), on(&app, "t502:gain").len()), (1, 1));
+    app.stop_assigning();
+}
+
+/// **A pair of controllers is one knob for good once it is known for one**, also
+/// when its halves come in two frames. What it was taken for at first is gone.
+///
+/// Bites: with `made` left in the pick while it is made again, the list without
+/// it was taken for somebody's Remove, what was known of the knob was forgotten,
+/// and it was the one and the other in turn.
+#[test]
+fn a_pair_that_is_known_for_one_stays_one() {
+    let (ctx, mut app) = app_with("controls-pair", Vec::new());
+    app.start_assigning();
+    app.pick_control(name("t501:gain"));
+    let mut seen: Vec<Vec<Source>> = Vec::new();
+    // The upper half alone, as long as the lower one stands still. Turned so
+    // fast that either half alone would be a knob that is meant.
+    let halves = (0..18u8).flat_map(|k| [cc(7, 20 + k * 5), cc(39, k * 7)]);
+    for m in [cc(7, 10), cc(7, 16)].into_iter().chain(halves) {
+        frame(&ctx, &mut app, &[m], Instant::now());
+        let on: Vec<Source> = app.controls_on(&name("t501:gain")).iter().map(|a| a.source).collect();
+        if seen.last() != Some(&on) {
+            seen.push(on);
+        }
+    }
+    assert_eq!(seen, [vec![], vec![Source::Cc(7)], vec![Source::Cc14(7)]]);
 }
 
 /// Bites: with an encoder let onto an action the list held one that can do

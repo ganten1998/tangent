@@ -199,6 +199,7 @@ mod shelf;
 #[cfg(target_os = "freebsd")]
 mod umidi;
 mod midi;
+mod midi_gate;
 /// The recording session. Absent from a Minimal build, where `tangent-record` is
 /// not linked at all — the exclusion the compiler enforces rather than a flag
 /// anyone can flip (docs/RECORDER-PLAN.md §12a).

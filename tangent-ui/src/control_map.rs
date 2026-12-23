@@ -11,7 +11,7 @@ use std::sync::Arc;
 
 use serde_json::Value;
 
-use crate::control_name::{Assignment, ControlName, Source};
+use crate::control_name::{Assignment, ControlName, Home, Source};
 use crate::desk_id::{BayRelabel, SeatBay};
 use crate::recorder::MIDI_SOURCES;
 
@@ -35,12 +35,23 @@ pub struct ControlList {
 }
 
 impl ControlList {
-    /// The list in a file, or `None` when what is there is no list: the
-    /// caller then leaves it where it was, as it does any key it does not
-    /// know.
-    pub fn from_value(value: &Value) -> Option<Self> {
-        let entry = |v: &Value| Assignment::from_value(v).map_or_else(|_| Entry::Idle(v.clone()), Entry::Live);
-        Some(ControlList { entries: value.as_array()?.iter().map(entry).collect() })
+    /// The list in a file, or `None` when what is there is no list.
+    ///
+    /// The same knob twice on the same control, as only a hand can have
+    /// written it, is there once, behaving as the later one says.
+    ///
+    /// `home` is whose list it is. An assignment that belongs in the other
+    /// one stands idle: every gesture goes by its target to the other list
+    /// and would not find it here, so it could be neither changed nor removed.
+    fn from_value(value: &Value, home: Home) -> Option<Self> {
+        let mut list = ControlList::default();
+        for v in value.as_array()? {
+            match Assignment::from_value(v) {
+                Ok(a) if a.target.home() == home => list.add(a),
+                _ => list.entries.push(Entry::Idle(v.clone())),
+            }
+        }
+        Some(list)
     }
 
     pub fn to_value(&self) -> Value {
@@ -98,17 +109,17 @@ impl ControlList {
         });
     }
 
-    /// **The list under its key in a file**, whatever is there. A file
-    /// without the key has none, and a `null` is none.
+    /// **The list under its key in a file**, whatever is there, and which of
+    /// the two it is. A file without the key has none, and a `null` is none.
     ///
     /// Something that is no list is kept whole as one line that stands idle.
     /// No build has ever written such a thing, and if one does, a person sees
     /// that something is there which this build cannot read, and it is still
     /// in the file after the next save.
-    pub fn read(value: Option<&Value>) -> Self {
+    pub fn read(value: Option<&Value>, home: Home) -> Self {
         match value {
             None | Some(Value::Null) => ControlList::default(),
-            Some(v) => Self::from_value(v)
+            Some(v) => Self::from_value(v, home)
                 .unwrap_or_else(|| ControlList { entries: vec![Entry::Idle(v.clone())] }),
         }
     }
@@ -327,15 +338,21 @@ impl ControlTable {
         }
     }
 
-    /// **Whether the instruments and the take are not to be given it.**
+    /// **Whether an instrument is not to be given it, going by what is
+    /// assigned**: that is one thing, and the turn of any knob while a person
+    /// is assigning is the other. The turn says which knob they mean, and an
+    /// instrument that was given it would keep the value for good, since the
+    /// ones after it are withheld. Notes and pedals play on meanwhile.
     ///
-    /// Everything assigned but a note's release. A pad may be down at the
-    /// moment it is assigned, and withholding its release would leave the
-    /// instrument sounding for ever, while a release of a note that is not
-    /// down does nothing.
+    /// Not the last word: a note's release goes by its start
+    /// (`tangent/src/midi_gate.rs`).
     pub fn withholds(&self, slot: u8, bytes: &[u8]) -> bool {
-        let release = matches!(*bytes, [s, _, v, ..] if s & 0xF0 == 0x80 || (s & 0xF0 == 0x90 && v == 0));
-        !release && self.holds(slot, bytes)
+        let a_knob = match *bytes {
+            [0xB0..=0xBF, n, _, ..] => Source::Cc(n).is_valid(),
+            [0xE0..=0xEF, _, _, ..] => true,
+            _ => false,
+        };
+        (a_knob && usize::from(slot) < MIDI_SOURCES && self.is_learning()) || self.holds(slot, bytes)
     }
 
     /// **Whether it should wake the window.** What is assigned does, and so
@@ -349,7 +366,7 @@ impl ControlTable {
     }
 
     /// Whether a person is assigning, so that a knob nobody has assigned yet
-    /// is heard. Wakes the window for it and withholds nothing.
+    /// is heard, and played no more.
     pub fn set_learning(&self, on: bool) {
         self.learning.store(on, Ordering::Relaxed);
     }
@@ -370,7 +387,7 @@ fn row_of(slot: u8, channel: u8) -> Option<usize> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::control_name::{Action, Home, Way};
+    use crate::control_name::{Action, Way};
     use crate::recorder::MIDI_SRC_APP;
     use serde_json::json;
 
@@ -385,20 +402,41 @@ mod tests {
     fn what_a_list_cannot_read_stands_idle_in_its_place() {
         let mut later = knob(3, "t1:gain").to_value();
         later["target"] = json!("t1:warmth");
-        let file = json!([knob(1, "band:tempo").to_value(), later, 7, knob(2, "t1:pan").to_value()]);
-        let mut list = ControlList::from_value(&file).unwrap();
+        let file = json!([knob(1, "t1:mono").to_value(), later, 7, knob(2, "t1:pan").to_value()]);
+        let mut list = ControlList::from_value(&file, Home::Project).unwrap();
         assert_eq!(list.iter().map(|a| a.source).collect::<Vec<_>>(), [Source::Cc(1), Source::Cc(2)]);
         assert_eq!(list.entries().len(), 4);
         assert_eq!(list.to_value().to_string(), file.to_string());
 
         // Still there after the ones around it have gone.
-        assert!(list.remove(&knob(1, "band:tempo")));
+        assert!(list.remove(&knob(1, "t1:mono")));
         assert!(list.remove(&knob(2, "t1:pan")));
         assert!(!list.is_empty());
         assert_eq!(list.to_value(), json!([file[1], 7]));
 
-        assert_eq!(ControlList::from_value(&json!({ "version": 2 })), None);
-        assert!(ControlList::from_value(&json!([])).unwrap().is_empty());
+        assert_eq!(ControlList::from_value(&json!({ "version": 2 }), Home::App), None);
+        assert!(ControlList::from_value(&json!([]), Home::App).unwrap().is_empty());
+    }
+
+    /// **A list a hand has edited is one the gestures can work with**: what
+    /// belongs in the other list stands idle and is written back, and one knob
+    /// twice on one control is there once.
+    ///
+    /// Bites, each undone alone: without `home` the tempo was live in the
+    /// project's list, where nothing could change or remove it; with every
+    /// entry pushed the pan was there twice.
+    #[test]
+    fn a_list_edited_by_hand_is_taken_as_far_as_it_makes_sense() {
+        let tempo = knob(1, "band:tempo").to_value();
+        let jumps = Assignment { way: Way::Jump, ..knob(2, "t1:pan") };
+        let file = json!([tempo, knob(2, "t1:pan").to_value(), knob(3, "t1:pan").to_value(), jumps.to_value()]);
+        let mut list = ControlList::read(Some(&file), Home::Project);
+        assert_eq!(list.iter().cloned().collect::<Vec<_>>(), [jumps.clone(), knob(3, "t1:pan")]);
+        assert_eq!(list.to_value(), json!([tempo, jumps.to_value(), knob(3, "t1:pan").to_value()]));
+        assert!(matches!(&list.entries()[0], Entry::Idle(v) if *v == tempo));
+        list.remove_unread(0);
+        assert_eq!(list.entries().len(), 2);
+        assert_eq!(ControlList::read(Some(&json!([tempo])), Home::App).iter().count(), 1);
     }
 
     /// Bites: with the second go added at the end, the first was still there.
@@ -553,23 +591,27 @@ mod tests {
         }
     }
 
-    /// The release of a pad that was down when it was assigned has to reach
-    /// the instrument, or it sounds for ever.
+    /// Which knobs an instrument is not given: the assigned ones, and any that
+    /// can be assigned while a person is assigning. What a note's release does
+    /// is the gate's, with the tests there.
     ///
-    /// Bites: with everything assigned withheld, `[0x89, 36, 0]` was.
+    /// Bites: with only what is assigned withheld, controller 7 turned while
+    /// assigning was the instrument's.
     #[test]
-    fn the_release_of_an_assigned_note_is_passed_on() {
+    fn a_knob_is_the_controls_when_it_is_assigned_or_a_person_is_assigning() {
         let table = ControlTable::default();
         table.fill([(0, 9, Source::Note(36)), (0, 9, Source::Cc(21))]);
         assert!(table.withholds(0, &[0x99, 36, 100]));
-        for release in [[0x89, 36, 0], [0x89, 36, 64], [0x99, 36, 0]] {
-            assert!(!table.withholds(0, &release), "{release:?}");
-            // The window hears it: a button can be followed.
-            assert!(table.holds(0, &release) && table.wakes(0, &release), "{release:?}");
-        }
         // A controller at 0 is a value like any other.
         assert!(table.withholds(0, &[0xB9, 21, 0]));
-        assert!(!table.withholds(0, &[0xB9, 22, 100]));
+        let knobs = [[0xB9, 7, 100], [0xB2, 1, 0], [0xE9, 0, 64]];
+        assert!(knobs.iter().all(|m| !table.withholds(0, m)));
+        table.set_learning(true);
+        assert!(knobs.iter().all(|m| table.withholds(0, m)));
+        for played in [[0x99, 37, 100], [0xB9, 64, 127], [0xB9, 99, 1], [0xB9, 123, 0], [0xA9, 36, 1]] {
+            assert!(!table.withholds(0, &played), "{played:?}");
+        }
+        assert!(!table.withholds(MIDI_SRC_APP, &knobs[0]) && !table.withholds(0, &[0xF8]));
     }
 
     /// A wheel somebody is playing must not redraw the window for each step.
@@ -583,7 +625,6 @@ mod tests {
         assert!(!table.wakes(0, &[0xB0, 1, 5]));
         table.set_learning(true);
         assert!(table.wakes(0, &[0xB0, 1, 5]));
-        assert!(!table.withholds(0, &[0xB0, 1, 5]), "assigning took a knob from the instruments");
         assert!(!table.wakes(MIDI_SRC_APP, &[0xB0, 1, 5]) && !table.wakes(0, &[0xF8]));
         table.set_learning(false);
         assert!(!table.wakes(0, &[0xB0, 1, 5]));
