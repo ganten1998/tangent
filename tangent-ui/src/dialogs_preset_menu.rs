@@ -262,8 +262,8 @@ fn an_arrow_steps_the_bay_its_window_is_on() {
 }
 
 /// **Every plugin of ours wears the arrows, and both of them ask**, at the
-/// smallest its window can be dragged to and in all three fonts: the eighteen
-/// of the picker's shelf but Melody, whose window has no presets to name, and the
+/// smallest its window can be dragged to and in all three fonts: the eighteen of
+/// the picker's shelf but Melody, whose window has no presets to name, and the
 /// two voices. On the IR they say it is an impulse they step.
 ///
 /// Undone (the arrows left out of `preset_menu`), the first of them has none.

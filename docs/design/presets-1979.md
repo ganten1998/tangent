@@ -97,7 +97,7 @@ amp does (Front Door), and nothing in this is the amp's own:
   the menu. It arrives once in a folder that has the others, and not again if
   it is renamed or deleted.
 
-## The amp's (built: thirty-four)
+## The amp's (built: forty)
 
 Clean first, because the amp is. `tangent/src/units/amp_presets.rs`, the
 first eighteen:
@@ -123,36 +123,57 @@ first eighteen:
 | Long Shadows | comp, drive, plate | the smooth late solo, middle and sustain |
 | Standing Room | comp as a clean push | the amp full up, whole chords |
 
-And sixteen more, asked for on 2026-12-22 with the six groups of the menu:
-Clean 6, Driven 6, Warm/Classic 6, Ambient 6, Modulated 5, Experimental 5.
-Each does something none of the eighteen did:
+And twenty-two more, asked for on 2026-12-22, in place of sixteen that stood
+here for a day and leaned on the comp and the amp's own spring: 21 of the 34
+had the one and 22 the other, and none a phaser. The groups of the menu are
+now Clean 7, Driven 7, Warm/Classic 6, Ambient 7, Modulated 7, Experimental 6.
+The pedals are in the order the signal runs, which is not always the usual
+one:
 
-| Group | Preset | The board | What it is for |
-|---|---|---|---|
-| Clean | Rooftop Laundry | comp, plate | open chords, wide and all air, beside an acoustic |
-| Driven | Storm Shutters | comp, drive | a lead as heavy as this amp goes |
-| Driven | Machine Shed | drive, clipping unevenly | a riff on the low strings |
-| Warm/Classic | Grange Hall | echo | one short echo and the spring, a bass string and a brush |
-| Warm/Classic | Back Booth | comp | a slow blues, all middle, close |
-| Warm/Classic | Noon Ferry | comp | chords on the offbeat, no bottom, a splash of spring |
-| Ambient | Frozen Canal | comp, chorus, plate | the plate at its longest, a chord every other bar |
-| Ambient | Far Platform | comp, echo | an echo of three quarters of a second that goes on for twelve |
-| Ambient | Next Valley Over | comp, drive, echo, plate | a lead heard across distance |
-| Modulated | Rope Bridge | nothing on | the amp's vibrato between two speakers |
-| Modulated | Vacancy Sign | tremolo | one chord, flickering |
-| Modulated | Spiral Ramp | chorus, tremolo | pitch and side going round together, for an organ's part |
-| Experimental | Lobby Intercom | comp, wah | the wah held open by the compressor, so it is a filter that stands |
-| Experimental | Culvert After Rain | comp, echo | an echo so short that it is a pipe |
-| Experimental | Moving Walkway | tremolo, echo | cuts in eighths and an echo between them, at 100 beats a minute |
-| Experimental | Lost Property Office | all seven | two notes, held, and whatever comes back |
+| Group | Preset | The board | Its space | What it is for |
+|---|---|---|---|---|
+| Clean | Drafting Room | comp, EQ | none | no speaker at all, straight into the desk, flat and quick: for sixteenths that have to be neat |
+| Clean | Both Ends of the Sofa | imager, verb | room | one guitar that sits on both sides of you, in a small room: for open chords strummed under a voice |
+| Driven | Quarry Gate | drive, verb | gated | a slab of stone behind every stroke, then nothing: for a riff on the low strings with gaps in it |
+| Driven | Heat off the Road | drive, phaser | none | a thick pedal and a slow phaser after it, three notches that ring: for whole chords held down |
+| Driven | Upstairs Window | EQ, drive | none | the middle pushed hard into the pedal, all nose and no floor: for a lead that cuts through a band |
+| Warm/Classic | Airing Cupboard | tape | none | off a slow reel, soft at both ends and a little unsteady: for close chords in the evening |
+| Warm/Classic | Motel Pool in October | verb, tremolo | spring | a long spring and then a tremolo, so that the splash throbs as well: for two strings and a slow song |
+| Warm/Classic | Net Curtains | comp, phaser | none | round chords with two soft notches going by under them, once in a bar: for sevenths and a singer |
+| Ambient | Lighthouse Road | phaser, verb | hall | a phaser, one side up as the other goes down, and four seconds of hall: for a chord every two bars |
+| Ambient | Empty Planetarium | verb | dome | a dome ten seconds deep that hands the note back: turn the guitar's volume up behind each chord |
+| Ambient | Slow Thaw | chorus, verb | reverse | each chord comes up out of nothing after the hand has gone, and shimmers: a pad with no pick in it |
+| Ambient | Across the Reservoir | comp, drive, echo, verb | plate | a lead that has come a long way over water, dark, late and singing: for the end of the song |
+| Modulated | Poplars in the Wind | phaser | none | a phaser too quick and too shallow to follow, all shimmer: for chords picked apart high on the neck |
+| Modulated | Passing Carriages | echo, phaser | none | an echo into a phaser, so every repeat comes back another colour: for a muted line that drives |
+| Modulated | Fairground in the Rain | drive, phaser, tremolo | none | a horn that turns six times a second, with some growl in it: for an organ's part on a guitar |
+| Modulated | Houseboat Lounge | tape, verb | room | the pitch itself leans over and comes back, in a low wooden room: for chords broken slowly |
+| Modulated | Rope Bridge | nothing on | none | the amp's vibrato thrown from one speaker to the other: for chords with nothing else on |
+| Experimental | Storm Behind Glass | verb, drive, tape | reverse | a backwards swell driven until it is one wall, and the wall leans: for slow chords, played loud |
+| Experimental | Radio in the Shed | bitcrush, EQ, verb | spring | four bits, a cheap speaker and a spring in a small tin box: for a hook of four notes, or the intro |
+| Experimental | Coin Down a Well | echo, wah | none | an echo into a filter that listens, so each repeat is darker than the last: for a stab, then wait |
+| Experimental | Level Crossing | comp, verb, tremolo | hall | a hall with a tremolo behind it, so the room goes on and off in eighths at 100: hold one chord |
+| Experimental | Boiler House | echo, verb, phaser, tape | gated | an echo so short that it rings like a pipe, with a clap of bare wall behind it: for muted notes |
 
-**How heavy the heaviest is.** A held chord comes back from Storm Shutters
-with other notes at 48 % of its own level, against 42 for Long Shadows and
-18 for the amp alone with its volume all the way up. That is a combo with a
-pedal in front turned up as far as it is any use: thick and sustained, and
-not a modern high gain, which this amp has no stage for. With the top left on
-it goes to 68 %, and then no Output sits it among the rest: a wave that
-square is as loud on a verse as on the low strings.
+**What makes them twenty-two and not one** is counted
+(`units::amp_variety`), and each count is seen to fail with the table changed:
+no two have the same pedals on; twelve have the Verb and between them all seven
+of its keys, none more than twice; the amp's own spring is in none of them and
+the Plate in none; seven have a phaser, and it is slow under a clean chord,
+thick behind a drive, quick and shallow, and in stereo into a hall; four have
+the comp; tape, EQ, imager and bitcrusher are each in one at least; every
+cabinet and both ends of the microphone's reach are used; ten have no space at
+all; five have their pedals in an order of their own, and in the usual order
+each of those is 3 to 7 dB away from itself.
+
+**And that each does what its line says** is held by the same file, beside the
+same preset with the pedal or the dial undone that does it: Rope Bridge goes
+11 dB from one speaker to the other; a turn of Net Curtains' phaser takes
+three seconds; Houseboat Lounge leans by 39 cents and Storm Behind Glass by 56;
+Slow Thaw is loudest a second after the hand has stopped, 10 dB over what it
+was; Quarry Gate's slab is at -12 dB and a third of a second later at nothing;
+Empty Planetarium is 10.8 s deep; the fourth repeat of Coin Down a Well has its
+middle at 44 % of the first's.
 
 They were voiced by measurement on a guitar the bench plays
 (`audition::guitar`: a plucked string with a pickup near the neck or the
@@ -169,12 +190,12 @@ was voiced again. Held by the tests in the same file:
 
 - on their own parts, on the verse and on the low guitar they lie within
   2.9 dB of each other, and no two are nearer than 2.6 dB in tone, ring and
-  motion (Front Door and Saturday Market; of the later sixteen, Noon Ferry is
-  the nearest to another, 3.1 from Dry Lake);
-- the highest true peak is -3.5 dBFS, and -1.4 on the low guitar, which is
+  motion (Front Door and Saturday Market; of the later twenty-two, Rope Bridge
+  is the nearest to another, 3.9 from Morning Downbeat);
+- the highest true peak is -5.1 dBFS, and -1.4 on the low guitar, which is
   hotter than a part should be;
-- a hard chord comes back with 0.4 to 2.9 % of other notes in it from the
-  clean ones, 4 % from Gravel Turnout, and 18 to 48 % from the seven that
+- a hard chord comes back with 0.2 to 3.1 % of other notes in it from the
+  clean ones, 4 % from Gravel Turnout, and 18 to 64 % from the ten that
   are pushed;
 - Arcade Floor's filter follows the pick: 345 to 1301 Hz over its own part,
   and no further than 381 when the part is picked 9 dB softer. The wah's
@@ -184,30 +205,30 @@ was voiced again. Held by the tests in the same file:
   second against four) and 7 dB deep, and Cabin Lights goes 7 dB from side to
   side. The tremolo's slowest is two and a half times a second, so nothing on
   the board crosses the speakers slowly;
-- on a steady noise Rope Bridge goes 14 dB from one speaker to the other,
-  Vacancy Sign 12 dB down and up in both at once nearly seven times a second,
-  Spiral Ramp 11 dB across at the 3.2 turns a second its chorus makes, and
-  Moving Walkway 7 dB across in eighths at 100 beats a minute;
-- Lobby Intercom's filter stands at 1 kHz, within a semitone and a half,
-  however hard the guitar in front of it is played;
-- **an echo near its limit always ends.** The echo hands on 1.25 times its
-  Feedback, so it runs away from 0.8 of the dial; Far Platform stands at 0.6.
-  A chord struck once is 40 dB down after 12.5 seconds and 55 after nineteen.
-  No other preset hangs for longer than 6;
+- **a long tail always ends.** Empty Planetarium is 40 dB down 6.5 seconds
+  after a chord, Coin Down a Well after 3.9, and every other sooner. The echo
+  hands on 1.25 times its Feedback, so it runs away from 0.8 of the dial; the
+  highest here stands at 0.5 but for Boiler House, whose echo is a pipe;
 - every knob of the amp and of every pedal is in the file, so none of them is
   read as an amp from before the spring and the cabinet.
 
 The first eighteen have been played by the owner: the spirit is right. The
-later sixteen have been heard by nobody and are not the last word. Of the 34,
-21 have the compressor on and 22 the amp's own spring to be heard, and none a
-phaser, so they are to be made again with more between them once there is a
-phaser and a reverb with more than one kind of room.
+later twenty-two have been heard by nobody: every figure here is a measurement.
+
+**The board ends in the Verb** (the owner, 2026-12-22). Thirty-six of the forty
+have it, on or off, last but in three that want something after it; the Plate
+stays, on, in Seventeenth Floor, Afternoon Shade, Cabin Lights and Long
+Shadows, whose sound it is. The
+fourteen of the first eighteen that had it there switched off sound the same to
+the bit. A file of theirs in somebody's folder that is exactly as Tangent wrote
+it is written again with the Verb; one that has been changed is left alone
+(`factory/renew.rs`). A song keeps the board it was saved with.
 
 Output is what levels them; Volume is tone. The echoes are in seconds, not
 beats: Outer Loop's dotted eighth is one at 112 beats a minute, and its Time
 is there to be turned. On the real guitar the first seventeen lay 2.7 dB apart
 and under -1.5 dBFS; Front Door and the
-later sixteen have not been played on it.
+later twenty-two have not been played on it.
 
 What still differs is the pickup. The same verse from the one by the bridge
 lies 9.5 dB apart and a solo high on the neck 15, with Afternoon Shade
@@ -233,8 +254,8 @@ prints the row the table would have.
 
 The second writes every preset as sound, a folder a group. Every other file in
 the candidates' folder is read as a neighbour's, so several people can voice at
-once and hear about one another. `tools/amprig`, which was first, knows the
-usual seven pedals and no other.
+once and hear about one another. `tools/amprig`, which was first, knows seven
+pedals, the Plate at the end, and passes over what has any other on.
 
 A new preset goes at the end of the table: the menu sorts them, and the test
 that goes down the table under a held chord loads each at a moment that must

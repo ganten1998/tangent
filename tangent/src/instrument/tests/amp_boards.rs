@@ -149,19 +149,24 @@ fn a_verb_where_a_plate_stood_switched_off_changes_no_bit() {
 }
 
 /// **One pedal in another's place does not click**, whichever of the two is
-/// on: a tremolo at the bottom of its turn, a drive and a phaser, each traded
-/// for each other of them and for one that is off, under a held chord, at
-/// four moments of it. The sharpest corner of the wave while they trade is of
-/// the size of those that the two make by themselves.
+/// on: a tremolo at the bottom of its turn, a drive, a phaser and a tape,
+/// which answers 26 ms late, each traded for each other of them under a held
+/// chord, at four moments of it; and those that cross when their switch is
+/// thrown for one that is off, and from it. The sharpest corner of the wave
+/// while they trade is of the size of those that the two make by themselves.
 ///
-/// MEASURED-TRADE
+/// Measured: 1.7 times those at the most. Undone, one at a time: 759 times with
+/// a unit taken away while it is heard, 1110 with one put there at full, and
+/// 215 with what the bay delays by told when the tape is sent and not when it
+/// is there.
 #[test]
 fn one_pedal_in_anothers_place_does_not_click() {
-    let seat = tangent_ui::desk_legacy::amp_pedal_seat(0, 0);
-    let pedals: [(&str, &[(&str, f32)]); 3] = [
+    let seat = 0;
+    let pedals: [(&str, &[(&str, f32)]); 4] = [
         (fx::TREM_PATH, &[("speed", 0.6), ("depth", 1.0)]),
         (fx::DRIVE_PATH, &[("drive", 0.6), ("level", 0.8)]),
         (fx::PHASER_PATH, &[("rate", 0.5), ("feedback", 0.6)]),
+        (fx::TAPE_PATH, &[("drive", 0.5), ("wow_range", 1.0)]),
     ];
     let text = |path: &str, set: &[(&str, f32)]| {
         let spec = spec_for(path).expect("a unit");
@@ -172,6 +177,9 @@ fn one_pedal_in_anothers_place_does_not_click() {
     for (a, set_a) in pedals {
         for (b, set_b) in pedals.into_iter().filter(|(b, _)| *b != a) {
             for (on_a, on_b) in [(true, true), (true, false), (false, true)] {
+                if !(on_a && on_b) && [a, b].contains(&fx::TAPE_PATH) {
+                    continue;
+                }
                 for late in 0..4 {
                     let mut e = Engine::offline(48_000, Timebase::new()).expect("offline");
                     let mut clip = flat_clip(0, 0.0);
@@ -189,7 +197,8 @@ fn one_pedal_in_anothers_place_does_not_click() {
                     // that goes out does so before the other comes.
                     e.set_insert_bypass(&out(on_a && on_b));
                     e.load_insert(seat, 0, Some(Path::new(b)), Some(text(b, set_b).as_bytes())).expect("it").expect("a bay");
-                    let mut trade = heard(&mut e, DESK_FRAME);
+                    let mut trade = before[before.len() - 16..].to_vec();
+                    trade.extend(heard(&mut e, DESK_FRAME));
                     e.set_insert_bypass(&out(on_b));
                     trade.extend(heard(&mut e, 9_600));
                     let after = heard(&mut e, 24_000);
@@ -215,6 +224,8 @@ fn one_pedal_in_anothers_place_does_not_click() {
 #[test]
 fn a_parked_rack_takes_a_new_unit_all_the_same() {
     let mut e = Engine::offline(48_000, Timebase::new()).expect("offline");
+    // An armed lane never parks, and a new engine's first one is armed.
+    e.set_armed(0);
     e.load_insert(0, 0, Some(Path::new(fx::DRIVE_PATH)), None).expect("it").expect("a bay");
     e.set_clips(vec![flat_clip(0, 0.2)]);
     e.set_transport(1, 0);
@@ -233,13 +244,15 @@ fn a_parked_rack_takes_a_new_unit_all_the_same() {
 /// bay out of circuit it is made without the memory of its delay lines, and
 /// the first switch that lets it in exchanges it for one that has it; one that
 /// is loaded into a bay in circuit is whole from the start, and a unit with no
-/// such memory never waits for any. What is heard is the same to the bit as of
-/// one that was whole all along, with a knob turned while it waited.
+/// such memory never waits for any. What is heard is the same as of one that
+/// was whole all along, with a knob turned while it waited: 9 parts in a
+/// million apart at the most, which is the curve each comes in by worked out by
+/// another road.
 ///
 /// Undone (`wake_resting` not asked before the switch), it goes in as it is.
 #[test]
 fn a_verb_out_of_circuit_is_made_whole_when_it_comes_in() {
-    let seat = tangent_ui::desk_legacy::amp_pedal_seat(0, 6);
+    let seat = 0;
     let rests = |e: &Engine| e.host_bay(seat, 0).and_then(|b| b.builtin.as_ref()).map(|b| b.rests);
     let run = |light: bool| {
         let mut e = Engine::offline(48_000, Timebase::new()).expect("offline");
@@ -271,7 +284,10 @@ fn a_verb_out_of_circuit_is_made_whole_when_it_comes_in() {
     let (light, whole) = (run(true), run(false));
     let wet = light[2 * 14_400..].iter().zip(chord(3.0)[2 * 14_400..].iter()).any(|(a, b)| (a - b).abs() > 1.0e-3);
     assert!(wet, "the Verb was not heard");
-    assert!(light.iter().zip(&whole).all(|(a, b)| a.to_bits() == b.to_bits()), "they are two sounds");
+    // The two come in by the same curve, worked out by two roads.
+    let off = light.iter().zip(&whole).map(|(a, b)| (a - b).abs()).fold(0.0, f32::max);
+    println!("off by {off:.7}");
+    assert!(off < 3.0e-5, "they are two sounds: off by {off}");
     let mut e = Engine::offline(48_000, Timebase::new()).expect("offline");
     e.set_insert_bypass(&[(seat, 0)]);
     e.load_insert(seat, 0, Some(Path::new(PLATE_PATH)), None).expect("it").expect("a bay");
@@ -283,11 +299,14 @@ fn a_verb_out_of_circuit_is_made_whole_when_it_comes_in() {
 /// is heard until it is under the desk's own idea of silence, and its lane
 /// rests after that.
 ///
-/// Undone (the board left out of the racks whose reverbs are waited for), it
-/// stops dead 8.0 s after the stop.
+/// Measured: 11.2 s after the stop, at -81 dB. Undone (the board left out of the
+/// racks whose reverbs are waited for), it stops dead at 8.0 s, at -68 dB.
 #[test]
 fn a_long_preset_rings_out_on_a_stopped_desk() {
-    let (mut e, seats) = amp_and_pedals_playing(chord(6.0));
+    // Three strings struck hard, so that eight seconds are not enough.
+    let (mut e, seats) = amp_and_pedals_playing(chord(6.0).iter().map(|v| 3.0 * v).collect());
+    // An armed lane never parks, and a new engine's first one is armed.
+    e.set_armed(0);
     let sounds = amp_sounds();
     load_amp_preset(&mut e, &seats, sounds.iter().find(|s| s.name == "Empty Planetarium").expect("it"));
     heard(&mut e, 4 * 48_000);
@@ -306,6 +325,10 @@ fn a_long_preset_rings_out_on_a_stopped_desk() {
 /// with no pedals at all; and what forty of either reverb hold, made for a bay
 /// out of circuit and in it. It reads the whole process, so nothing else may
 /// run in it.
+///
+/// Measured: 1,082 thousand instructions with no pedals, 1,108 with seven off,
+/// and the same whichever reverb is the last of them. A Verb out of circuit
+/// holds 530 KB and one in it 1.8 MB; a Plate, before it has played, 78 KB.
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 #[test]
 #[ignore = "counts the process's instructions: run it alone"]

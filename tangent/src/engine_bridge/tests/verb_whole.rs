@@ -151,8 +151,7 @@ fn a_fresh_verb_is_the_sitting_room_wherever_it_is_put_and_init_goes_back() {
 
     // A preset, read off the file the app wrote.
     let cistern = sounds.saved.iter().find(|p| p.name == "Winter Cistern").expect("its file").clone();
-    let (unit, path) = (VERB_PATH.to_owned(), cistern.path.clone());
-    app.apply_dialog_action(DialogAction::FaceLoadPreset { bay: verb, unit, path });
+    app.apply_dialog_action(DialogAction::FaceLoadPreset { bay: verb, unit: VERB_PATH.to_owned(), path: cistern.path.clone() });
     app.set_preset_loaded(tangent_ui::ports::PresetLoaded { bay: Some(verb), ..cistern });
     key(&mut app, egui::Key::F24, egui::Modifiers::NONE);
     frame(&mut app, &mut p, &mut e, &mut displaced);

@@ -110,10 +110,10 @@ const STAY: usize = 18;
 
 /// A pedal on the board, every dial of it in its unit's order.
 #[derive(Clone, PartialEq, Debug)]
-struct Pedal {
-    path: &'static str,
-    on: bool,
-    values: Vec<f32>,
+pub(super) struct Pedal {
+    pub(super) path: &'static str,
+    pub(super) on: bool,
+    pub(super) values: Vec<f32>,
 }
 
 /// Where a patch came from.
@@ -128,18 +128,18 @@ enum Whose {
 }
 
 #[derive(Clone, Debug)]
-struct Patch {
-    name: String,
+pub(super) struct Patch {
+    pub(super) name: String,
     /// Which try at its name it is, from 1.
     try_no: usize,
-    category: String,
+    pub(super) category: String,
     about: String,
     part: (Phrase, Pickup),
     /// Every dial of the amp in its own order.
-    amp: Vec<f32>,
+    pub(super) amp: Vec<f32>,
     /// The amp's Output is to be found and not read.
     find_output: bool,
-    board: Vec<Pedal>,
+    pub(super) board: Vec<Pedal>,
     whose: Whose,
 }
 
@@ -151,16 +151,16 @@ fn at(spec: &UnitSpec, symbol: &str) -> usize {
     spec.params.iter().position(|p| p.symbol == symbol).unwrap_or_else(|| panic!("{} has no {symbol}", spec.path))
 }
 
-fn word(path: &str) -> &str {
+pub(super) fn word(path: &str) -> &str {
     path.trim_start_matches("@tangent-")
 }
 
 impl Patch {
-    fn amp_at(&self, symbol: &str) -> f32 {
+    pub(super) fn amp_at(&self, symbol: &str) -> f32 {
         self.amp[at(amp_spec(), symbol)]
     }
 
-    fn heard(&self) -> impl Iterator<Item = &Pedal> {
+    pub(super) fn heard(&self) -> impl Iterator<Item = &Pedal> {
         self.board.iter().filter(|p| p.on)
     }
 
@@ -198,7 +198,7 @@ impl Patch {
     }
 
     /// A part through it, and `tail` seconds of what comes after.
-    fn play(&self, dry: &[f32], tail: f32, still: bool) -> Vec<f32> {
+    pub(super) fn play(&self, dry: &[f32], tail: f32, still: bool) -> Vec<f32> {
         let mut chain = self.chain(still);
         let frames = dry.len() / 2 + (tail * RATE) as usize;
         let mut out = Vec::with_capacity(frames * 2);
@@ -229,7 +229,7 @@ fn output_db(output: f32) -> f32 {
 
 /// The table's own, as a load reads them out of their files, and the part
 /// each is for.
-fn shipped() -> Vec<Patch> {
+pub(super) fn shipped() -> Vec<Patch> {
     let sounds = crate::factory::amp_sounds();
     let in_order = |spec: &'static UnitSpec, values: &[(String, f64)]| -> Vec<f32> {
         let named = |s: &str| values.iter().find(|(k, _)| k == s).map(|(_, v)| *v as f32);
@@ -499,17 +499,17 @@ struct Read {
 
 /// Trough to crest and times a second, of each thing that can move.
 #[derive(Clone, Copy, Default, Debug)]
-struct Motion {
+pub(super) struct Motion {
     /// Both sides together, dB, the mean over the same places as `colour`.
-    level: [f32; 2],
+    pub(super) level: [f32; 2],
     /// The left over the right, dB.
-    across: [f32; 2],
+    pub(super) across: [f32; 2],
     /// One part of the spectrum against the rest of it, dB, on the mean of
     /// eighteen places from 100 Hz to 6 kHz: what a phaser does and a tremolo
     /// does not.
-    colour: [f32; 2],
+    pub(super) colour: [f32; 2],
     /// Cents.
-    pitch: [f32; 2],
+    pub(super) pitch: [f32; 2],
 }
 
 /// The dry things every patch is read on.
@@ -530,7 +530,7 @@ const TONES_HZ: [usize; 18] = [100, 140, 180, 240, 300, 400, 500, 640, 800, 1000
 const TONES_S: f32 = 26.0;
 const SETTLED_S: f32 = 3.0;
 
-fn tones() -> Vec<f32> {
+pub(super) fn tones() -> Vec<f32> {
     let mut one = [0.0f32; 2_400];
     for (k, hz) in TONES_HZ.iter().enumerate() {
         let level = (400.0 / *hz as f32).min(1.0).sqrt();
@@ -589,7 +589,7 @@ fn often(rows: &[Vec<f32>]) -> f32 {
 }
 
 /// What moves in a render of [`tones`].
-fn motion(stereo: &[f32]) -> Motion {
+pub(super) fn motion(stereo: &[f32]) -> Motion {
     const HOP: usize = 480;
     let from = (SETTLED_S * RATE) as usize;
     let hops = stereo.len() / 2 / HOP - from / HOP;
@@ -672,7 +672,7 @@ fn motion(stereo: &[f32]) -> Motion {
     }
 }
 
-fn rms_db(x: &[f32]) -> f32 {
+pub(super) fn rms_db(x: &[f32]) -> f32 {
     10.0 * (x.iter().map(|v| v * v).sum::<f32>() / x.len() as f32).max(1.0e-18).log10()
 }
 
