@@ -285,20 +285,20 @@ Versions 1.x are the original Python/Qt app; 2.x is the Rust rewrite.
   seconds to a fast one that goes round your head, and the first of them is
   the one a new phaser opens on. The phaser in the recorder's band sounds
   exactly as it did.
-- **A MIDI clip keeps the pitch wheel.** A part recorded with the wheel
-  played back and exported without it, and a `.mid` brought in lost its
-  bends at the door. The wheel is now recorded into the clip with the notes,
-  a wheel already off centre when you press record included, and it plays
-  back and exports as it was played, on the DX7, the Analog, the sampler
-  and plugin instruments. It follows the clip the way the sustain pedal
-  does: every pass of a loop starts where the wheel stood, the clip's end
-  brings it back to centre, Stop and a jump leave nothing bent, and a
-  split, a glue, a stretch or a tempo change carries it. Where two clips
-  overlap on one track the one that started later has the wheel. The wheel
-  you play adds to the clip's. A `.mid` brings its bends in and an export
-  writes them. Nothing draws the wheel in the MIDI editor yet; a clip that
-  holds one gets Clear Pitch Bend in its right-click menu, one undo step.
-  A song with no wheel in it sounds and saves exactly as before.
+- **A MIDI clip keeps the pitch wheel.** A part recorded with the wheel played
+  back and exported without it, and a `.mid` brought in lost its bends at the
+  door. The wheel is now recorded into the clip with the notes, a wheel already
+  off centre when you press record included, and it plays back and exports as
+  it was played, on Tangent FM, the Analog, the sampler and plugin instruments.
+  It follows the clip the way the sustain pedal does: every pass of a loop
+  starts where the wheel stood, the clip's end brings it back to centre, Stop
+  and a jump leave nothing bent, and a split, a glue, a stretch or a tempo
+  change carries it. Where two clips overlap on one track the one that started
+  later has the wheel. The wheel you play adds to the clip's. A `.mid` brings
+  its bends in and an export writes them. Nothing draws the wheel in the MIDI
+  editor yet; a clip that holds one gets Clear Pitch Bend in its right-click
+  menu, one undo step. A song with no wheel in it sounds and saves exactly as
+  before.
 
 - **Arrows on the FM instrument, the drumpad and the IR.** Two small arrows go
   to the next one and the one before, and round again at both ends. On the FM
@@ -361,8 +361,8 @@ Versions 1.x are the original Python/Qt app; 2.x is the Rust rewrite.
   the computer can do in realtime, the message that says so names the track. An
   export of the whole song plays the frozen file, as it always has.
 - **A frozen drum track plays.** With a drum kit on it, alone or beside Tangent
-  Keys or the DX7, it was silent from the moment it was frozen, on the desk and
-  in every export and stem. It plays its frozen file now.
+  Keys or Tangent FM, it was silent from the moment it was frozen, on the desk
+  and in every export and stem. It plays its frozen file now.
 - **A frozen track's Tangent Insert no longer holds an export to realtime.** The
   track plays its file and nothing goes out to the gear, so the export runs at
   full speed. Nor is a plugin or a sample that only a frozen track would have
@@ -626,23 +626,22 @@ Versions 1.x are the original Python/Qt app; 2.x is the Rust rewrite.
   your speakers play, click and audition included, at the level you hear
   it. Takes still leave the click out unless you ask for it, and exports
   never have either.
-- **The built-in DX7 bends with the pitch wheel again.** The wheel reached
-  the Analog, the sampler and plugin instruments, but never the DX7, so a
-  bend played into a DX7 track did nothing. It now bends two semitones
-  either way, the range the Analog and the sampler ship with, and the
-  whole sound moves together, so a bent note is the same patch at another
-  pitch rather than another patch. A sweep of the wheel glides instead of
-  stepping, even from a keyboard that sends the wheel coarsely. With the
-  wheel at rest the DX7 sounds exactly as it did.
-- **The Analog's and the sampler's pitch wheels glide.** Both took each
-  message of the wheel as a jump to the next pitch, so a slow bend from a
-  keyboard that sends the wheel coarsely was heard as a staircase of steps.
-  They now glide through the messages over five milliseconds, as the DX7's
-  wheel does: quick enough that a bend or a vibrato on the wheel keeps its
-  shape, and every built-in instrument on a layered track bends alike. A
-  key struck with the wheel already up still starts at the bent pitch
-  rather than sliding up to it, and with the wheel at rest both sound
-  exactly as they did.
+- **Tangent FM bends with the pitch wheel again.** The wheel reached the
+  Analog, the sampler and plugin instruments, but never Tangent FM, so a bend
+  played into a Tangent FM track did nothing. It now bends two semitones either
+  way, the range the Analog and the sampler ship with, and the whole sound
+  moves together, so a bent note is the same patch at another pitch rather than
+  another patch. A sweep of the wheel glides instead of stepping, even from a
+  keyboard that sends the wheel coarsely. With the wheel at rest Tangent FM
+  sounds exactly as it did.
+- **The Analog's and the sampler's pitch wheels glide.** Both took each message
+  of the wheel as a jump to the next pitch, so a slow bend from a keyboard that
+  sends the wheel coarsely was heard as a staircase of steps. They now glide
+  through the messages over five milliseconds, as Tangent FM's wheel does:
+  quick enough that a bend or a vibrato on the wheel keeps its shape, and every
+  built-in instrument on a layered track bends alike. A key struck with the
+  wheel already up still starts at the bent pitch rather than sliding up to it,
+  and with the wheel at rest both sound exactly as they did.
 - **A strip or an insert you were dragging no longer lands somewhere you
   did not let it go.** If a message or a window came up while you were
   carrying a strip to a new place on the mixer, or an insert to another
@@ -653,16 +652,15 @@ Versions 1.x are the original Python/Qt app; 2.x is the Rust rewrite.
   or the insert was in the arrangement, the drag waited and landed wherever
   you next let go of a click. A drag let go like that is now dropped and
   nothing changes, as the routing button's drag already did.
-- **A MIDI clip on an audio track plays through that track's instrument.**
-  With the built-in DX7 or Tangent Keys on an audio track, a MIDI clip on
-  that track was silent while the song played and audible in an export, so
-  an export could hold a part you had never heard. It now sounds while you
-  play exactly as it does in the export. The keyboard still does not play
-  an audio track, armed or not: a track's kind still decides what it hears
-  live. Opening such a clip in the MIDI editor used to silence the editor's
-  auditions on every track; they now sound through that track's
-  instrument. Plugin instruments and drum kits on an audio track already
-  played their clips, and still do.
+- **A MIDI clip on an audio track plays through that track's instrument.** With
+  Tangent FM or Tangent Keys on an audio track, a MIDI clip on that track was
+  silent while the song played and audible in an export, so an export could
+  hold a part you had never heard. It now sounds while you play exactly as it
+  does in the export. The keyboard still does not play an audio track, armed or
+  not: a track's kind still decides what it hears live. Opening such a clip in
+  the MIDI editor used to silence the editor's auditions on every track; they
+  now sound through that track's instrument. Plugin instruments and drum kits
+  on an audio track already played their clips, and still do.
 - **A copied track's plugins sound like the ones you copied.** Pasting a
   track gave its plugins the settings they had at the last save, or new ones
   if you had not saved since you put them in. They now come across as they
@@ -685,11 +683,11 @@ Versions 1.x are the original Python/Qt app; 2.x is the Rust rewrite.
   moment, the Analog, the sampler or a plugin instrument on the track kept
   it, and the next thing played there came out bent or never let go. What
   the clip held is now let go when the clip is, and rings out.
-- **A held pitch wheel is where your hand has it.** After Stop, the
-  built-in DX7 forgot a wheel you were still holding up while the Analog
-  and the sampler kept it, so a layered track came apart. All three now
-  keep it. A track disarmed under a held wheel goes back to centre, and one
-  armed under it starts bent.
+- **A held pitch wheel is where your hand has it.** After Stop, Tangent FM
+  forgot a wheel you were still holding up while the Analog and the sampler
+  kept it, so a layered track came apart. All three now keep it. A track
+  disarmed under a held wheel goes back to centre, and one armed under it
+  starts bent.
 - **A closed laptop no longer rebuilds its audio all afternoon.** With the lid
   shut and the interface unplugged, Tangent opened the speakers and every
   plugin again every eighteen seconds for as long as the Mac kept waking. It
