@@ -825,6 +825,20 @@ impl LatencyHandle {
         // returns a plain `uint32`.
         unsafe { self.processor.getLatencySamples() }
     }
+
+    /// **How long the plugin rings after its input goes quiet**, in frames, as
+    /// it reports it now: 0 for none, `u32::MAX` for the format's "endless".
+    /// Asked, never assumed: a reverb's answer moves with its preset. Main
+    /// thread only.
+    ///
+    /// A figure to wait by and not one to cut by: a plugin may report less
+    /// than it rings, or nothing at all, so what ends a render is what the
+    /// plugin puts out.
+    pub fn tail_samples(&self) -> u32 {
+        // SAFETY: as `latency_samples`: main thread, the instance alive for as
+        // long as this handle is, a plain `uint32` answered and nothing taken.
+        unsafe { self.processor.getTailSamples() }
+    }
 }
 
 /// The part of the component handler both threads share.
@@ -3908,6 +3922,8 @@ mod tests {
     struct TimeProbe {
         seen: std::sync::Arc<std::sync::Mutex<Vec<Option<(u32, f64, i64, i64, f64, f64, f64, i32, i32)>>>>,
         heard: std::sync::Arc<std::sync::Mutex<Vec<(i32, u16)>>>,
+        /// The tail it reports, in samples.
+        tail: uint32,
     }
 
     /// What the probe answers `getProcessContextRequirements` with: tempo,
@@ -4052,7 +4068,7 @@ mod tests {
             kResultOk
         }
         unsafe fn getTailSamples(&self) -> uint32 {
-            0
+            self.tail
         }
     }
 
@@ -4076,7 +4092,7 @@ mod tests {
     #[test]
     fn a_blocks_events_reach_the_plugin_in_time_order() {
         let heard = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
-        let component = ComWrapper::new(TimeProbe { seen: Default::default(), heard: heard.clone() })
+        let component = ComWrapper::new(TimeProbe { seen: Default::default(), heard: heard.clone(), tail: 0 })
             .to_com_ptr::<IComponent>()
             .expect("the wrapper exposes IComponent");
         let setup = Setup { sample_rate: 48_000.0, max_block: 512 };
@@ -4099,6 +4115,21 @@ mod tests {
         );
     }
 
+    /// **A plugin is asked how long it rings, and its word comes back whole**,
+    /// the format's "endless" as much as a figure: an export waits by it. Red
+    /// with the handle answering 0, which is what never asking came to.
+    #[test]
+    fn a_plugins_tail_is_asked_of_the_plugin() {
+        for tail in [0, 96_000, uint32::MAX] {
+            let component = ComWrapper::new(TimeProbe { seen: Default::default(), heard: Default::default(), tail })
+                .to_com_ptr::<IComponent>()
+                .expect("the wrapper exposes IComponent");
+            let setup = Setup { sample_rate: 48_000.0, max_block: 512 };
+            let inst = Instance::from_component(component, setup).expect("the double assembles");
+            assert_eq!(inst.latency_handle().tail_samples(), tail);
+        }
+    }
+
     /// **The context reaches the plugin's own `process` call.** Every block
     /// before `set_transport` existed went out with a null pointer, and a
     /// builder that filled a struct nobody pointed at would pass every test
@@ -4107,7 +4138,7 @@ mod tests {
     #[test]
     fn the_plugin_reads_the_filled_context_inside_its_own_process() {
         let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
-        let component = ComWrapper::new(TimeProbe { seen: seen.clone(), heard: Default::default() })
+        let component = ComWrapper::new(TimeProbe { seen: seen.clone(), heard: Default::default(), tail: 0 })
             .to_com_ptr::<IComponent>()
             .expect("the wrapper exposes IComponent");
         let setup = Setup { sample_rate: 44_100.0, max_block: 128 };
