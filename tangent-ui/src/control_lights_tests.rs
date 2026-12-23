@@ -52,7 +52,8 @@ fn the_shade_covers_all_but_the_controls_and_covers_it_once() {
 /// rather than on its neighbour.** A row of knobs as close as the arrangement's
 /// headers have them, at the edge of the window.
 ///
-/// Bites: with `free` always true two words lay on each other.
+/// Bites, each undone alone: with `free` always true two words lay on each
+/// other; without the turn of the places the row's word lay under it.
 #[test]
 fn the_words_lie_apart_and_inside() {
     let ctx = crate::face::fit::a_ctx(fonts::FontChoice::Courier);
@@ -60,6 +61,8 @@ fn the_words_lie_apart_and_inside() {
     let mut spots: Vec<Spot> = (0..4u8).map(|i| (at_xywh(4.0 + f32::from(i) * 18.0, 60.0, 16.0, 16.0), name(u32::from(i)))).collect();
     spots.push((at_xywh(100.0, 100.0, 80.0, 90.0), name(9)));
     spots.push((at_xywh(200.0, 100.0, 90.0, 40.0), name(10)));
+    spots.push((at_xywh(4.0, 10.0, 120.0, 14.0), name(11)));
+    spots.push((at_xywh(200.0, 40.0, 60.0, 40.0), name(12)));
     let words: Vec<(ControlName, String)> = spots.iter().map(|(_, c)| (*c, "CC 120".to_owned())).collect();
     let mut placed = Vec::new();
     let _ = ctx.run(egui::RawInput { screen_rect: Some(whole), ..Default::default() }, |ctx| {
@@ -75,6 +78,9 @@ fn the_words_lie_apart_and_inside() {
     // On its own control where that is large, and off the middle of a wide one.
     assert!(spots[4].0.contains_rect(placed[4].0));
     assert!(spots[5].0.contains_rect(placed[5].0) && placed[5].0.left() > spots[5].0.center().x);
+    // Past the end of a row, and not on a wide one that has no corner free.
+    assert!(placed[6].0.left() > spots[6].0.right(), "{:?}", placed[6]);
+    assert!(!spots[7].0.intersects(placed[7].0), "{:?}", placed[7]);
 }
 
 /// Bites: with less than half kept too, a sliver of a covered fader was lit.

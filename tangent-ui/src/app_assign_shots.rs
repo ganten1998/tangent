@@ -58,6 +58,12 @@ fn dressed(name: &str, size: Vec2) -> Rig {
     let mut amp = on("t500-c0-b1:p:2", 24);
     amp.tenant = crate::faces_amp::AMP_PATH.to_owned();
     rig.app.assign_control(amp);
+    let mut row = on("t500-c0-b2:p:3", 25);
+    row.tenant = "@tangent-comp".to_owned();
+    rig.app.assign_control(row);
+    let mut keys = on("t500:keys:1:3", 26);
+    keys.device = "Pads".to_owned();
+    rig.app.assign_control(keys);
     rig
 }
 
@@ -121,6 +127,9 @@ fn the_mode() {
                 r.app.unassign_control(&on("t500:gain", 21));
                 r.app.unassign_control(&on("t500:pan", 22));
                 r.app.unassign_control(&on("t503:gain", 23));
+                let mut row = on("t500-c0-b2:p:3", 25);
+                row.tenant = "@tangent-comp".to_owned();
+                r.app.unassign_control(&row);
                 r.app.open_assignments();
             }),
             ("smallest", crate::settings::MIN_WINDOW, |r| {

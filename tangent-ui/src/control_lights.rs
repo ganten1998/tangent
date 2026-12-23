@@ -394,21 +394,29 @@ fn tags(painter: &Painter, whole: Rect, spots: &[Spot], words: &[(ControlName, S
             )
         };
         let gap = 2.0 + size.y * 0.5;
-        // In the middle of its foot; and in the corner of one that is wide,
-        // whose knob the middle may be.
-        let foot = if r.width() > r.height() && r.width() > size.x * 1.5 {
-            r.right() - size.x * 0.5 - 2.0
+        // In the middle of its foot; in the corner of one that is wide, where
+        // a knob may be anywhere but there; and at the head of a row, whose
+        // names end at its slider and leave that free.
+        let (wide, row) = (r.width() > r.height(), r.width() > r.height() * 3.0);
+        let foot = r.bottom() - size.y * 0.5 - 1.0;
+        let own = inside(if row {
+            Pos2::new(r.left() + size.x * 0.5 + 3.0, r.center().y)
+        } else if wide {
+            Pos2::new(r.right() - size.x * 0.5 - 2.0, foot)
         } else {
-            r.center().x
-        };
-        let own = inside(Pos2::new(foot, r.bottom() - size.y * 0.5 - 1.0));
-        let roomy = r.height() > size.y * 2.4 && r.width() >= size.x;
-        let near = [
+            Pos2::new(r.center().x, foot)
+        });
+        let roomy = r.height() > size.y * 2.4 && r.width() >= size.x * if wide { 2.0 } else { 1.0 };
+        let mut near = [
             inside(Pos2::new(r.center().x, r.bottom() + gap)),
             inside(Pos2::new(r.center().x, r.top() - gap)),
             inside(Pos2::new(r.right() + 3.0 + size.x * 0.5, r.center().y)),
             inside(Pos2::new(r.left() - 3.0 - size.x * 0.5, r.center().y)),
         ];
+        // Past the end of a row first: what stands under a row is about it.
+        if row {
+            near.rotate_left(2);
+        }
         let free = |t: &Rect| {
             let t = t.shrink(0.5);
             !spots.iter().enumerate().any(|(j, (o, _))| (j == i || o != r) && o.intersects(t))
