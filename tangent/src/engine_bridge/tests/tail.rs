@@ -143,18 +143,33 @@ impl Desk {
     /// [`Desk::built`], with what the build says of it.
     fn build(&self, app: &TangentApp, spec: &ProjectExportSpec, freeze: Option<usize>) -> (Built, Said) {
         let (live, live_bridge) = self.live(app);
+        self.build_beside((&live, &live_bridge), app, spec, freeze)
+    }
+
+    /// The same, beside a live desk that has been at work.
+    fn build_beside(
+        &self,
+        live: (&Engine, &Bridge),
+        app: &TangentApp,
+        spec: &ProjectExportSpec,
+        freeze: Option<usize>,
+    ) -> (Built, Said) {
         let build = match freeze {
             Some(row) => BuildFor::Freeze(app.track_ids()[row]),
             None => BuildFor::Export(spec.clone()),
         };
-        let mut ctx = Furnish { live: Some((&live, &live_bridge)), ..Furnish::default() };
+        let mut ctx = Furnish { live: Some(live), ..Furnish::default() };
         let built = full_build_with(app, spec.rate, Timebase::new(), build, &mut ctx).expect("an offline engine");
         (built, Said { refused: ctx.refused, unread: ctx.unread, thaw: ctx.thaw })
     }
 
     fn pass(&self, app: &TangentApp, spec: &ProjectExportSpec, freeze: Option<usize>) -> Took {
+        self.write(self.built(app, spec, freeze), app, spec, freeze)
+    }
+
+    fn write(&self, built: Built, app: &TangentApp, spec: &ProjectExportSpec, freeze: Option<usize>) -> Took {
         let out = self.dir.join("out");
-        let (files, over, end) = render_pass(self.built(app, spec, freeze), app, spec, freeze, &out);
+        let (files, over, end) = render_pass(built, app, spec, freeze, &out);
         let files = files.into_iter().map(|(name, ..)| (name.clone(), read(&out.join(&name)))).collect();
         Took { files, over, end }
     }

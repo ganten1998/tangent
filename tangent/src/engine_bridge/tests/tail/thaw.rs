@@ -463,7 +463,7 @@ fn a_frozen_track_that_cannot_be_live_plays_its_file_and_says_so() {
         let word = pass_word(&app, spec, &said.thaw, &[], &[]).unwrap_or_else(|| panic!("{what}: nothing said"));
         let opens = format!("{} is frozen and could not be played live, because ", app.channel_display_name(0));
         assert!(word.starts_with(&opens) && word.contains(why), "{what}: {word}");
-        assert!(word.ends_with("so its own reverb and echo stop at the end of the span."), "{what}: {word}");
+        assert!(word.ends_with("so its own reverb and echo stop at the end of the range."), "{what}: {word}");
         assert!(!word.contains(app.channel_display_name(1)), "{what}: {word}");
         let whole = d.build(&app, &ProjectExportSpec { stems: true, ..float(RATE) }, None).1;
         assert_eq!((whole.refused, whole.unread, whole.thaw), (vec![], vec![], Thaw::default()), "{what}: of the whole song");
@@ -621,8 +621,10 @@ impl Window {
         self.b.clips_laid();
     }
 
-    /// One frame: the push, and the clips a pass that began or ended owes.
+    /// One frame: the push, and the clips a pass that began or ended owes. First
+    /// what the last one ended with, a list its ring had no room for sent again.
     fn frame(&mut self, app: &TangentApp, pass: Option<&Thaw>) {
+        self.e.retire_tick();
         self.b.set_thaw(standing(pass, Some(&self.e)));
         let synced = self.b.sync(app, &mut self.e);
         for (row, slot) in synced.made_dx7 {
@@ -853,6 +855,73 @@ fn a_realtime_pass_pressed_while_the_song_plays_opens_clean() {
     alike("pressed while it plays", &take(true), &still);
 }
 
+/// **The device's callback runs whenever it likes**, between a plan and what the
+/// window tells the engine next too: an instrument frozen with its notes held,
+/// and a song that was playing, leave nothing at the head of the export. The
+/// same files as from a desk that has only just been opened.
+///
+/// Red with the fresh instruments sent behind the plan that wakes their lanes
+/// (`Bridge::sync`): the keyboard played the notes it was frozen on into the
+/// reverb that had just been emptied.
+#[test]
+fn a_callback_in_the_middle_of_the_waking_hears_nothing_of_before() {
+    for (what, make) in live_desks() {
+        let mut d = make();
+        let hand = d.opened();
+        let app = d.frozen(&[0]);
+        let out = d.dir.join("rt");
+        let take = |w: &mut Window| {
+            w.b.blocks_between = 1;
+            let mut pass = w.press(&app, PART, &out);
+            assert!(pass.thaw.any(), "{what}: the pass plays the file");
+            w.run(&app, &mut pass, 60.0);
+            w.over(&app, pass, &out).expect("a pass that never ended")
+        };
+        let want = take(&mut Window::just_opened(&d, &app));
+        let mut w = Window::new(&d, &hand);
+        w.play(1.0);
+        w.frame(&app, None);
+        w.lay(&app);
+        w.callbacks(4);
+        alike(&format!("{what}, frozen as it played"), &take(&mut w), &want);
+        w.play(1.0);
+        alike(&format!("{what}, pressed as its file played"), &take(&mut w), &want);
+    }
+}
+
+/// **An export begun the moment another was stopped opens clean**, on an engine
+/// that had room for the plan which froze the track again and none for the word
+/// to empty its racks. Red with that debt kept among the lanes that are live:
+/// the second pass had nothing to wake, and opened on the tail of the first.
+#[test]
+fn an_export_begun_right_after_a_stopped_one_opens_clean() {
+    let mut d = live_desks()[0].1();
+    let app = d.frozen(&[0]);
+    let out = d.dir.join("rt");
+    let whole = |w: &mut Window| {
+        let mut pass = w.press(&app, PART, &out);
+        w.run(&app, &mut pass, 60.0);
+        w.over(&app, pass, &out).expect("a pass that never ended")
+    };
+    let want = whole(&mut Window::new(&d, &app));
+    let mut w = Window::new(&d, &app);
+    let mut pass = w.press(&app, PART, &out);
+    w.run(&app, &mut pass, 2.0);
+    assert!(!pass.files.done(), "fixture: the pass is over before it is stopped");
+    pass.files.stop();
+    // Room for the plan alone.
+    let beside = w.b.lane(1).expect("its lane");
+    let room = (0..).take_while(|_| w.e.hush_lane(beside.slot, beside.gen).is_ok()).count();
+    w.callbacks(1);
+    for _ in 1..room {
+        w.e.hush_lane(beside.slot, beside.gen).expect("room");
+    }
+    drop(w.over(&app, pass, &out));
+    assert!(!w.b.thaw().any());
+    w.callbacks(1);
+    alike("right after", &whole(&mut w), &want);
+}
+
 /// **By every other way out the track is back on its file by the next frame**:
 /// stopped in the part, stopped in its tail, a pass that lost audio, and an
 /// engine that went with its device, with the pass still standing in the
@@ -975,6 +1044,49 @@ fn a_realtime_pass_leaves_a_track_the_desk_cannot_play_on_its_file() {
         };
         let word = held(&d, &app, &refused).unwrap_or_else(|| panic!("{what}: played live"));
         assert!(word.contains(why), "{what}: {word}");
+        assert!(!word.contains(".)"), "{what}, a sentence inside the sentence: {word}");
+    }
+}
+
+/// **What a track only keeps is not missing from it**: the plugins of a pad
+/// whose kit has gone, and the pedals of an amp that has. Red by either road
+/// with those bays asked for like the rest: the track played its file for the
+/// want of a plugin nobody would have heard.
+#[test]
+fn a_plugin_a_track_only_keeps_holds_no_track_on_its_file() {
+    for rack in [Rack::Pad(36), Rack::Pedal(2)] {
+        let mut d = reverbed();
+        drop(d.frozen(&[0]));
+        let sb = SeatBay::new(row(&d.corpus.settings, 0), rack, 0);
+        d.corpus.settings.plugins.insert(sb, "/nowhere/Gone.vst3".to_owned());
+        let app = d.opened();
+        let spec = &both_stems(RATE)[0];
+        let (_, said) = d.build(&app, spec, None);
+        let (e, b) = d.live(&app);
+        let mut thaw = Thaw::read(&app, PART);
+        thaw.hold_what_the_desk_lacks(&app, &e, &b, &HashMap::new());
+        let speed = pass_word(&app, spec, &said.thaw, &said.refused, &said.unread);
+        assert_eq!((speed, thaw.word(&app, spec)), (None, None), "{rack:?}: at full speed, and in real time");
+        assert!(said.thaw.any() && thaw.any(), "{rack:?}");
+        // With nothing else in its racks it has nothing that rings.
+        d.strip(0);
+        d.corpus.settings.plugins.insert(sb, "/nowhere/Gone.vst3".to_owned());
+        assert_eq!(Thaw::read(&d.opened(), PART), Thaw::default(), "{rack:?}");
+    }
+}
+
+/// **A plugin that did not get its settings back is named**, whatever its
+/// format: the receipt has the engine's sentence and nothing beside it. A source
+/// scan, because no maker's plugin is there to be asked. Red with one format's
+/// bare word: "because the state header is malformed".
+#[test]
+fn every_format_names_the_plugin_that_lost_its_settings() {
+    let src = include_str!("../../../instrument.rs");
+    let src = &src[..src.find("\nmod tests {").expect("the engine's tests")];
+    let restores: Vec<&str> = src.match_indices("inst.load_state(").map(|(at, _)| &src[at..at + 200]).collect();
+    assert!(restores.len() >= 2, "the restores are gone");
+    for restore in restores {
+        assert!(restore.contains("'s saved settings were not restored: {e}\""), "{restore}");
     }
 }
 

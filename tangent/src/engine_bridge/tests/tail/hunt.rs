@@ -287,7 +287,7 @@ fn a_span_to_the_very_end_is_the_whole_song() {
     assert_eq!(crate::desktop::pass_word(&app, &float(RATE), &thaw, &[], &[]), None);
     thaw.keep_on_file(app.track_ids()[0], "a plugin on it would not load");
     let said = crate::desktop::pass_word(&app, &float(RATE), &thaw, &[], &[]).expect("a frozen track was cut and nothing said");
-    assert!(said.contains("is frozen") && said.contains("end of the span"), "{said}");
+    assert!(said.contains("is frozen") && said.contains("end of the range"), "{said}");
     let said = crate::desktop::pass_word(&app, &float(RATE), &thaw, &["x.vst3 (gone)".to_owned()], &["a clip".to_owned()]);
     let said = said.expect("something is missing and nothing said");
     assert!(said.starts_with("Missing from it: a plugin that would not load, x.vst3 (gone), and one more. "), "{said}");

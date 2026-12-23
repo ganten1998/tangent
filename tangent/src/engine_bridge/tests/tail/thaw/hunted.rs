@@ -253,6 +253,10 @@ fn apart(got: &[Vec<f32>], want: &[Vec<f32>]) -> f64 {
 /// from the moment it was loaded or emptied. Two passes by hand differ by as
 /// much. Units that turn by themselves are not among these, nor instruments that
 /// never play a note the same way twice.
+///
+/// Seeds 16 and 20 are over the bound and are no fault: an EQ or an amp behind
+/// the convolver makes its rounding louder, to 2e-4 of a quiet stem. At their
+/// varispeed two passes by hand that begin a block apart differ by half.
 #[test]
 fn any_desk_exports_a_part_in_realtime_the_same_frozen_and_by_hand() {
     for seed in seeds(REALTIME) {
@@ -286,26 +290,86 @@ fn any_desk_exports_a_part_in_realtime_the_same_frozen_and_by_hand() {
 /// **An engine with no room for the plan leaves the track on its file**, for the
 /// whole of the pass, and that is said. Red with `thaw::wake` not asking whether
 /// the plan went: the track was to be live from whichever block had room for it.
+/// And one that finds room only after it had none for the word to empty the
+/// racks, red with that word's going unasked: the track woke with whatever it
+/// had been frozen on still in it.
 #[test]
 fn a_busy_engine_plays_the_frozen_file_and_says_so() {
     let mut d = live_desks()[0].1();
     let app = d.frozen(&[0]);
     let spec = ProjectExportSpec { span: PART, stems: true, ..float(RATE) };
     let out = d.dir.join("rt");
-    let busy = || {
+    let busy = |blocks_between: usize| {
         let mut w = window(&d, &app);
         w.callbacks(8);
+        w.b.blocks_between = blocks_between;
         let lane = w.b.lane(0).expect("its lane");
         // No callback runs, so nothing is taken out again.
         while w.e.hush_lane(lane.slot, lane.gen).is_ok() {}
         w
     };
-    let pass = press(&mut busy(), &app, &spec, &out);
-    assert!(!pass.thaw.any(), "a track is live that the engine was never told of");
-    let word = pass.thaw.word(&app, &spec).expect("nothing said");
-    assert!(word.contains("because the audio engine was busy"), "{word}");
-    let got = whole(&mut busy(), &app, &spec, &out, 512);
+    let got = [0, 1].map(|blocks_between| {
+        let pass = press(&mut busy(blocks_between), &app, &spec, &out);
+        assert!(!pass.thaw.any(), "a track is live that the engine was never told of, {blocks_between} between");
+        let word = pass.thaw.word(&app, &spec).expect("nothing said");
+        assert!(word.contains("because the audio engine was busy"), "{word}");
+        whole(&mut busy(blocks_between), &app, &spec, &out, 512)
+    });
     d.strip(0);
     let app = d.opened();
-    alike("busy", &got, &whole(&mut window(&d, &app), &app, &spec, &out, 512));
+    let want = whole(&mut window(&d, &app), &app, &spec, &out, 512);
+    alike("busy", &got[0], &want);
+    alike("busy until the plan", &got[1], &want);
+}
+
+/// **Whatever is exported the moment a realtime pass was stopped is what it
+/// would have been alone**: the whole song, which plays the frozen file, the
+/// same part again, and another part. So is one at full speed, a freeze of the
+/// other track, and one on the engine that stands in place of an engine that
+/// went in the middle of the pass. Red with the clips not owed again once a pass
+/// is over (`Bridge::owes_clips`): the whole song played the live track's.
+#[test]
+fn whatever_follows_a_stopped_pass_at_once_is_what_it_is_alone() {
+    let mut d = live_desks()[0].1();
+    let app = d.frozen(&[0]);
+    let spec = |span| ProjectExportSpec { span, stems: true, ..float(RATE) };
+    let out = d.dir.join("rt");
+    let stopped = |after_s: f64| {
+        let mut w = window(&d, &app);
+        let mut pass = press(&mut w, &app, &spec(PART), &out);
+        assert!(pass.thaw.any(), "fixture: the pass plays the file");
+        w.run(&app, &mut pass, after_s);
+        assert!(!pass.files.done(), "fixture: over before it is stopped");
+        pass.files.stop();
+        drop(w.over(&app, pass, &out));
+        // The one block the window cannot be quicker than. The track that is not
+        // frozen waits as long for the reverb beside it, and would still have
+        // that much of the stopped pass to play, as it has with nothing frozen.
+        w.callbacks(1);
+        w
+    };
+    for span in [None, PART, Some((0.25, 1.0))] {
+        let want = whole(&mut window(&d, &app), &app, &spec(span), &out, 512);
+        for after_s in [0.5, 2.0] {
+            let got = whole(&mut stopped(after_s), &app, &spec(span), &out, 512);
+            alike(&format!("{span:?}, {after_s} s into another"), &got, &want);
+        }
+    }
+    let want = whole(&mut window(&d, &app), &app, &spec(PART), &out, 512);
+    let mut w = window(&d, &app);
+    let mut pass = press(&mut w, &app, &spec(PART), &out);
+    w.run(&app, &mut pass, 0.5);
+    w.e = d.live(&app).0;
+    w.b.engine_replaced();
+    w.frame(&app, Some(&pass.thaw));
+    drop(w.over(&app, pass, &out));
+    w.furnish(&app);
+    furnish(&mut w, &app);
+    w.callbacks(1);
+    alike("on another engine", &whole(&mut w, &app, &spec(PART), &out, 512), &want);
+    let w = stopped(2.0);
+    for (what, span, freeze) in [("at full speed", PART, None), ("a freeze", None, Some(1))] {
+        let beside = |w: &Window| d.write(d.build_beside((&w.e, &w.b), &app, &spec(span), freeze).0, &app, &spec(span), freeze);
+        alike(what, &beside(&w), &beside(&window(&d, &app)));
+    }
 }
