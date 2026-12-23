@@ -8,17 +8,20 @@ overrule any decision below, so the code keeps each in one place.
 
 ## What a person does
 
-1. Turns on **Assign MIDI**, a row in the main menu, with a key once one is
-   free on the help card. Every control that can be assigned is lit, in every
-   window. The rest is dimmed a little.
+1. Turns on **Assign MIDI**: the row in the main menu, or Cmd+Shift+A (Ctrl
+   elsewhere), which is on the help card. Every control that can be assigned
+   is lit, in every window. The rest is dimmed a little. A small window says
+   that the mode is on and what to do now.
 2. Clicks a control. It is picked and does nothing else. Then turns a knob or
    presses a button on the controller. Done: the control wears "CC 21". They
-   can pick the next one, or leave with Escape. The other order works too:
-   turn first, then click.
-3. Picking an assigned control shows what it has, with **Remove**.
-4. **MIDI assignments...** in the same menu opens a list: control, device,
-   controller, how it behaves, Remove. It is the only place for controls that
-   are not on screen.
+   can pick the next one, or leave with Escape, Done, the row or the key. The
+   other order works too: turn first, then click.
+3. Picking an assigned control shows what it has, with **Remove**. A knob that
+   was on another control already is said to be, with **Only here** and **Keep
+   both**: until one is pressed it is on both.
+4. **MIDI Assignments...** in the same menu, and in the small window, opens a
+   list: control, controller and device, how it behaves, its range, Remove. It
+   is the only place for controls that are not on screen. What rests says why.
 
 ## Decisions
 
@@ -35,9 +38,10 @@ overrule any decision below, so the code keeps each in one place.
 - **It moves one control.** Never the selected tracks, and never affected by
   Alt or Shift.
 - **Pickup**: an absolute knob takes hold when it reaches or passes the
-  control's value. Until then the control shows where the knob is. "Jump" is a
-  choice in the list. Endless encoders (three common ways of sending) move by
-  steps and need no pickup; the first turns while assigning tell which kind.
+  control's value. Until then the control shows where the knob is, while it is
+  turned and 1.6 seconds more. "Jump" is a choice in the list. Endless
+  encoders (three common ways of sending) move by steps and need no pickup;
+  the first turns while assigning tell which kind.
 - **Buttons**: a press (from under 64 to 64 or over) toggles a switch or does
   the action. "Follow the button" is a choice in the list, for buttons that
   latch by themselves. A note counts as a button.
@@ -146,6 +150,9 @@ goes with the plugins.
 | `control_report.rs` | What a plugin's window drew, control by control, while somebody asks. |
 | `app_controls.rs` | Where a frame's messages arrive and where a movement ends, the hand that wins, the one road that changes a list, and assigning. |
 | `app_control_ports.rs` | Which devices are open for the controllers. |
+| `control_lights.rs` | What is lit and dimmed in a window, the words on the controls, and which press is taken. Knows no app. |
+| `assign_panel.rs` | The two windows' bodies, the small one and the list. Pure. |
+| `app_assign.rs` | Between those two and the app: the mode, what the windows show, what a press in them does, and the reasons an assignment rests. |
 
 **The road.** The port's callback (`PortEars` in `tangent/src/midi.rs`) asks
 the shared table whether a message is assigned: if so it wakes the window, and
@@ -276,6 +283,61 @@ for ever, and a release of a note that is not down does nothing.
   button and no rows of its own for it, and the routing window is not one of
   these surfaces.
 
+## The mode on the screen
+
+**The press is taken out of the input.** Half the app reads the pointer
+straight off the input, so a layer over it would stop a widget and neither a
+fader nor a pad. `Lights` is an egui plugin and is given each window's raw
+input before the window's pass begins. A press on a lit control becomes "pick
+this" and goes no further, and a press on anything else becomes "that takes no
+controller". No surface has to know that a person is assigning, and one that is
+added later cannot forget. A release goes the way its press went, also when the
+mode ends between the two. The wheel is let through, to reach what is further
+down.
+
+**A window says each pass what a press on it means in the next one**: the parts
+that are shut, with what is lit there, and the parts that go on working (its
+bar, a menu, the small window, a question). A window that says nothing is free,
+so a question that comes up works at once and nothing has to be opened again
+when the mode ends. `shell::surface` says it for whatever is drawn in the
+canvas. A plugin's window is lit where all of them are drawn
+(`show_dialog_viewport`), and its widgets are asleep, not greyed.
+
+**What is lit is lit by being itself**: the rest of the window is under one
+veil, and a control has a hair round it, a light line inside a dark one, so
+that one of the two shows on any ground. The word of its knob stands on it
+where there is room, and otherwise beside it on nothing else that is lit.
+Colours come from the theme. The veil is thinner on a pale theme than on a dark
+one.
+
+**The small window** opens beside the main window where the screen has room for
+it, and otherwise in its bottom right corner. It never takes the keyboard.
+
+**What a click cannot do while assigning**: open anything. A plugin's window
+has to be open before the mode begins, or is opened after it: a click on its
+bay is a click on something that takes no controller, and the small window says
+where its knobs are. The other button of the mouse brings up the main menu in
+the main window, because the row that ends the mode is in it, and nothing in
+the others.
+
+**A plugin from another maker** draws its own window and cannot be lit. When
+there is one on the desk the small window says to touch a knob in it.
+
+**With a screen reader** every lit control is a stop of the Tab key, in place
+of the panel's own: its name, and what it has. Enter and Space pick it, and
+Space plays nothing. The controls of an open plugin's window are among them,
+for that window is drawn in the canvas then. **Without one** the keyboard does
+the mode itself (the key, Escape) and not the picking: the canvas has no
+stops then, as it has none outside the mode.
+
+**What it is not told**: the small window's words are read when they are
+reached and not when they change. This crate cannot name what a live region
+needs.
+
+**Outside the mode** nothing of it is drawn or kept: until somebody assigns,
+the egui plugin is not even in the context. The one thing drawn there is the
+mark of a knob that waits for its control.
+
 ## Plugins from others
 
 | File | What it is |
@@ -336,9 +398,6 @@ window as an effect does.
 
 ## What the rest has to do
 
-- **The Assign mode itself**: the lit controls, the click that picks and does
-  nothing else, the badges and the list of assignments. It calls
-  `start_assigning`, `pick_control` and `stop_assigning`.
 - **Presets**: `tie_presets` answers that nothing happened until a unit's
   presets can be stepped through with its window shut.
 
@@ -349,6 +408,14 @@ window as an effect does.
   instrument and no record hears of it, one undo takes it back, and the
   project and the settings opened again do the same. The host's frame is run by
   the functions the window runs.
+- **The mode, in the app's own windows** (`app_assign_tests.rs`): every place
+  on the band and the desk pressed, and nothing asked of the host and no
+  setting changed; a plugin's window; the two orders; every way in and out; a
+  question that comes up; a knob taken elsewhere; the reasons an assignment
+  rests; a reader's walk; the smallest window and a large one; and outside the
+  mode every shape as before. The words, the hair and what is dimmed are
+  measured on every theme, light and dark.
+- **Pictures of all of it**: `app_assign_shots.rs`, for a person to look at.
 - A controller on a selected track's fader moves that track only.
 - A sweep of 128 values is one undo step, tempo included.
 - 127, 0, 127, 0 on a mute that follows the button ends where the last value

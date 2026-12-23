@@ -36,6 +36,7 @@ try is in the last column. The files to listen to are in
 | **A plugin's window is let go of while it is dragged** (macOS). The owner found the cause: without the tie to the main window and its guard there was no lag | `design/detached-windows.md` | The drag itself, a third-party window, a click on a bar without a drag |
 | **The transport buttons redrawn, and a border round each theory view** (Theory > Hide Theory Frames has the open one back) | `spec/ui-spec.md` 16 | The same. Follow MIDI is in that menu now, one step deeper |
 | **Plugin faces, the MIDI editor and the drumpad in windows of their own** | `design/detached-windows.md` | A window server: focus, a second display, fullscreen and back, Escape, quitting with one up |
+| **A MIDI controller on any control**: Assign MIDI in the main menu (Cmd or Ctrl+Shift+A), a click and a turn; the list is under MIDI Assignments. Knobs on a preset's arrows are a name in the format and do nothing yet | `design/midi-assign.md` | A real controller, knobs, buttons and pads both: pickup by hand, an endless encoder, a button that latches, a box pulled out and put back. The look on the owner's screen, over a plugin of somebody else's too. A screen reader |
 | **A withheld microphone is out of the room** through a folder, a bus or a track whose rack delays | `design/withheld-folder-residue.md` | The owner's own desk, monitoring off |
 | **A closed lid is known for asleep**, and a dead output is retried less and less often | `instrument::RebuildPace` | An afternoon with the lid shut |
 

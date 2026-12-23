@@ -51,6 +51,30 @@ Versions 1.x are the original Python/Qt app; 2.x is the Rust rewrite.
   In fullscreen and in screen-reader mode it is a panel in the main window.
   Its keys are on its own card, on H.
 
+- **Put a MIDI controller on any control.** Choose Assign MIDI in the main
+  menu, or press Cmd+Shift+A (Ctrl on Windows and Linux), and every control
+  that can take a knob or a button lights up, in every window, while the rest
+  steps back a little. Click one, turn the knob you want on it, and it wears
+  the knob's name: CC 21. Then click the next, or press Escape. Turning first
+  and clicking second works too. While you assign, a click picks and does
+  nothing else, on Record as well. It goes for the faders, pans, sends and
+  buttons of every track, the band's knobs, the transport, the tempo and the
+  master, the knobs of a drum pad, Tangent Keys, Tangent's own effects and
+  the plugins you have from others: those show no lights, so touch a knob in
+  the plugin's window and that one is picked. A knob takes hold when it
+  reaches where its control stands, so nothing jumps, and until then a mark
+  beside the control shows you where the knob is. MIDI Assignments, in the
+  same menu, lists all of them: there a knob can be made to jump instead, a
+  button to be on for as long as it is down, a range to stop short or run
+  backwards, and an assignment that rests says why. One movement is one undo
+  wherever the mouse's would be.
+  What is on a track or a plugin is kept in the project and goes where the
+  track goes; what is on the band is there in every project. A knob that is
+  assigned does that and no longer reaches your instruments or a recording;
+  the pedals and the notes you do not assign play as before. All of it can be
+  done with a screen reader: Tab walks the lit controls and says what each
+  has, and Enter picks.
+
 - **The drumpad can have a window of its own.** Press WIN on the drumpad's
   strip and the open drumpad moves out of the main window into a window of
   its own, which you can put anywhere, on another display included; press
@@ -177,6 +201,9 @@ Versions 1.x are the original Python/Qt app; 2.x is the Rust rewrite.
 
 ### Fixed
 
+- **With a screen reader, Tab walks and stays.** It went to the next control
+  and changed the view at the same press, though the help card says that F6
+  is the key for the view. F6 is, and Tab leaves it alone.
 - **A screen reader names the knobs in the plugin windows.** On every effect
   whose controls are rows, the slider had no name at all, the button of a
   row with choices said the choice and not what it chooses, and the arrow
