@@ -33121,9 +33121,24 @@ fn matches_stock(d: &crate::arrangement::DeskSnap, shipped: &[(usize, &str)]) ->
         param: crate::automation::AutoParam,
         v: f64,
     ) {
-        let armed = self.auto_row(lane, param).is_some_and(|row| self.arr_auto_armed.contains(&row));
-        if !self.recorder.playing || !armed {
-            return;
+        if self.auto_point_if_armed(lane, param, v) {
+            self.arr_save_edits();
+        }
+    }
+
+    /// Whether a move of this control is written down now: its row is armed
+    /// and the transport rolls. See [`Self::auto_write_if_armed`].
+    fn auto_writes_now(&self, lane: AutoLane, param: crate::automation::AutoParam) -> bool {
+        self.recorder.playing && self.auto_row(lane, param).is_some_and(|row| self.arr_auto_armed.contains(&row))
+    }
+
+    /// **The point alone**, without the moment, for a caller whose movement
+    /// is not over (`control_doors.rs`): a controller sends a hundred values,
+    /// and a moment for each would push the rest of the history out. Answers
+    /// whether one was written.
+    fn auto_point_if_armed(&mut self, lane: AutoLane, param: crate::automation::AutoParam, v: f64) -> bool {
+        if !self.auto_writes_now(lane, param) {
+            return false;
         }
         // NOT snapped: a written point records when the hand actually moved.
         // Snapping it to the grid would be a lie about the performance, and
@@ -33137,7 +33152,7 @@ fn matches_stock(d: &crate::arrangement::DeskSnap, shipped: &[(usize, &str)]) ->
         self.arrangement.automation.entry(lane, param).put(
             crate::automation::Point { at_s, value: v.clamp(0.0, 1.0), shape },
         );
-        self.arr_save_edits();
+        true
     }
 
     /// **What to call an automated parameter on this lane.**

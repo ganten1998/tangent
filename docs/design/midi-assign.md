@@ -152,17 +152,38 @@ for ever, and a release of a note that is not down does nothing.
     fn control_press(&mut self, c: &ControlName) -> bool       // a toggle or an action
     fn control_words(&self, c: &ControlName) -> String         // "Bass, volume"
 
-- The desk: `apply_mixer_hit_one`, with Alt and Shift taken out of it. A set
-  of a switch is absolute.
-- The band: `apply_recorder_hit(hit.with_value(v))`, after `band_refuses`.
-- Units: `set_bay_param`, after `face_param_automated`. An open window
-  follows.
+- The desk: `apply_mixer_hit_one` for the levels. The switches are written
+  where they are kept, because their doors toggle, read Alt and save at once.
+  `strip_hit` is the one place that says which strip has which control, and a
+  test holds it to what the desk draws.
+- The drum bus and the effects return have settings and no strip anybody can
+  see. Their names are read and answer that they are not there.
+- The band: `apply_recorder_hit(hit.with_value(v))`, after `band_refuses`. The
+  master goes by the desk's fader instead: it is the same number, and only
+  the desk's road moves the master's base node with it.
+- Units: `set_bay_param`, after `face_param_automated`. That one knows open
+  windows only, so for a shut one the document's curves are asked. An open
+  window follows.
 - Keys: by the sound in the name, which need not be the one the track plays.
   An open window follows.
-- Presets: one step along the unit's list.
-- A frozen track refuses in silence.
+- Pads: by track and pad, whatever the panel shows. An empty pad has no knobs
+  there and none here.
+- Presets: one step along the unit's list (`tie_presets`).
+- A frozen track refuses in silence for what is in its rack: that is in the
+  file it plays. Its fader, pan and switches are live, as under a hand.
+- An armed row is written while the transport rolls, also for a plugin's knob,
+  and a row that is being written does not refuse its writer.
 - `control_set` never saves at once and never commits. The caller owns the
-  moment.
+  moment, and ends it with `settle_controls`: that writes down what the
+  movement put off (the tempo's document, an armed row's points, the kits'
+  file) and leaves one undo step.
+- A press is a step of its own where it is pressed, and part of the movement
+  when one is under way.
+- `control_read` answers where the control came to stand, not what it was
+  sent: the tempo stands on whole beats, the varispeed holds on to its centre
+  and a stepped parameter to its steps. An endless encoder's steps are smaller
+  than those: read back after each one, such a control would never leave its
+  place. So the brain has to add them up itself while the encoder turns.
 
 **What lights up and what a press picks**, in `control_tables.rs`:
 
