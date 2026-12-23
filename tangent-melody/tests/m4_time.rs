@@ -694,9 +694,8 @@ fn t6_the_same_bits_from_any_order() {
 /// **T6, a note is its own**: under a quantize, which has an anchor on every
 /// attack and leaves nothing at its own length, another landing for one note
 /// changes the stretch before it and the one after it, and not a sample
-/// behind the next attack that comes out of a rest. Nor does a take that
-/// begins later. Undone (the moves of a quantize left in one chain),
-/// the notes behind it are played another way.
+/// behind the next attack that comes out of a rest. Undone (the moves of a
+/// quantize left in one chain), the notes behind it are played another way.
 #[test]
 fn t6_a_note_does_not_hang_on_the_ones_before_it() {
     for rate in RATES {
