@@ -740,7 +740,7 @@ pub const AMP_PARTS: [(&str, Phrase, Pickup); 40] = [
     ("Long Shadows", Phrase::Solo, Pickup::Bridge),
     ("Standing Room", Phrase::Stand, Pickup::Bridge),
     ("Drafting Room", Phrase::Chop, Pickup::Bridge),
-    ("Both Ends of the Sofa", Phrase::Brush, Pickup::Neck),
+    ("Sunday Kitchen", Phrase::Brush, Pickup::Neck),
     ("Quarry Gate", Phrase::Riff, Pickup::Bridge),
     ("Heat off the Road", Phrase::Stand, Pickup::Bridge),
     ("Upstairs Window", Phrase::Solo, Pickup::Bridge),

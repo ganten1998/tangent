@@ -13,6 +13,9 @@ pub mod amp;
 /// The bench the amp's presets are voiced on, out of a file and with no build.
 #[cfg(all(test, feature = "recorder"))]
 mod amp_bench;
+/// Any sound through every one of them, at its own rate.
+#[cfg(all(test, feature = "recorder"))]
+mod amp_player;
 /// The amp's factory presets, as data; `crate::factory` writes them out.
 #[cfg(feature = "recorder")]
 pub mod amp_presets;

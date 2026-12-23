@@ -156,8 +156,9 @@ Versions 1.x are the original Python/Qt app; 2.x is the Rust rewrite.
   pitch that leans; the EQ, the Imager and the Bitcrush. In some the order is
   the sound: a spring before the tremolo, so the splash throbs, or an echo
   before the phaser, so no two repeats are alike. Ten have no reverb or room
-  in them at all. They sit within 3 dB of each other, so going down the menu
-  changes the tone and not the level. The eighteen there were sound exactly as
+  in them at all. On a part played as loud as one is recorded they sit within
+  3 dB of each other; pick softly and the compressed and the driven ones come
+  out louder than the clean ones, as they do on an amp. The eighteen there were sound exactly as
   they did, and the new ones arrive once in a preset folder you already have.
 - **The amp's reverb pedal is Tangent Verb.** The last of the seven pedals a
   new amp comes with was the Plate. It is the Verb now, off as the others are,
