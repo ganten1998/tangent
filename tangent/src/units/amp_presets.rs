@@ -1,4 +1,4 @@
-//! **The amp's factory presets**: eighteen tones, each one the amp and the
+//! **The amp's factory presets**: thirty-four tones, each one the amp and the
 //! seven pedals in front of it, written in the words on their panels.
 //!
 //! **The first is the one a fresh amp opens on** ([`START`]): the amp clean
@@ -12,7 +12,12 @@
 //! the American radio of the same years. Clean first, because the amp is: a
 //! big tube combo with its volume where the notes stay clear, and what makes
 //! one of these different from the next is mostly the pedals, the microphone
-//! and the room. Three of them push it, and only those break up on a chord.
+//! and the room. Seven of them push it, and only those break up on a chord.
+//!
+//! **A new one goes at the end of the table**, whatever its group: the menu
+//! sorts, and a test that walks the table loads each at a moment of a held
+//! chord that must not move. Voice it with `tools/amprig`, which reads a
+//! candidate from a file and says in seconds what the tests below will.
 //!
 //! **A name is a place, an hour, a road or a room.** Never a player, a song,
 //! a record or anybody's product, nor a hint at one: the line under the name
@@ -106,7 +111,7 @@ const PLATE: &str = "@tangent-plate";
 /// The cabinet knob's middle position; its last is two twelves.
 const ONE_TWELVE: f32 = 0.5;
 
-pub const FACTORY: [Factory; 18] = [
+pub const FACTORY: [Factory; 34] = [
     // Three decisions, all against the panel at noon, which hands the middle
     // of a guitar on about 20 dB under its top. The middle nearly up and the
     // other two nearly down is where this tone stack passes the most even
@@ -243,6 +248,142 @@ pub const FACTORY: [Factory; 18] = [
         amp: &[("volume", 1.0), ("middle", 0.7), ("bass", 0.27), ("reverb", 0.1), ("mic_dist", 0.24), ("output", 0.14)],
         board: [on(COMP, &[("threshold", 1.0), ("ratio", 0.0), ("makeup", 0.69)]), off(WAH), off(DRIVE), off(CHORUS), off(TREM), off(ECHO), off(PLATE)],
     },
+    // ── the sixteen after them, group by group ──
+    // The shortest plate there is stands in for the room: with only the
+    // panel's air on it this was Ticket Gate with fewer strokes.
+    Factory {
+        name: "Rooftop Laundry",
+        category: "Clean",
+        about: "open chords strummed wide and even, all air: for the guitar that sits beside an acoustic",
+        amp: &[("bright", 1.0), ("volume", 0.55), ("treble", 0.6), ("middle", 0.4), ("bass", 0.27), ("reverb", 0.0), ("mic_pos", 0.12), ("mic_dist", 0.8), ("output", 0.525)],
+        board: [on(COMP, &[("threshold", 0.65), ("ratio", 0.35), ("attack", 0.75), ("release", 0.4), ("makeup", 0.6), ("key_hpf", 0.7)]), off(WAH), off(DRIVE), off(CHORUS), off(TREM), off(ECHO), on(PLATE, &[("decay", 0.05), ("width", 1.0), ("mix", 0.6)])],
+    },
+    // Three gains one after another, the compressor's makeup, the pedal's and
+    // the amp's, and the top taken off at the microphone and not before it.
+    // With the top left on, 68 % of a held chord comes back as other notes and
+    // not 48, and it stands over the others: a wave that square is as loud on
+    // a verse as on the low strings.
+    Factory {
+        name: "Storm Shutters",
+        category: "Driven",
+        about: "as heavy as this amp goes, dry and close: for one long note over everybody",
+        amp: &[("volume", 0.95), ("treble", 0.4), ("middle", 0.9), ("bass", 0.25), ("reverb", 0.0), ("mic_pos", 0.8), ("output", 0.12)],
+        board: [on(COMP, &[("threshold", 0.5), ("ratio", 0.6), ("makeup", 0.75), ("key_hpf", 0.6)]), off(WAH), on(DRIVE, &[("drive", 1.0), ("level", 0.85)]), off(CHORUS), off(TREM), off(ECHO), off(PLATE)],
+    },
+    Factory {
+        name: "Machine Shed",
+        category: "Driven",
+        about: "the pedal clipping more on one side than the other: for a riff on the low strings",
+        amp: &[("volume", 0.75), ("treble", 0.45), ("middle", 0.75), ("reverb", 0.0), ("cab", ONE_TWELVE), ("mic_pos", 0.25), ("mic_dist", 0.05), ("output", 0.295)],
+        board: [off(COMP), off(WAH), on(DRIVE, &[("drive", 0.3), ("level", 0.6), ("symmetry", 1.0)]), off(CHORUS), off(TREM), off(ECHO), off(PLATE)],
+    },
+    Factory {
+        name: "Grange Hall",
+        category: "Warm/Classic",
+        about: "one short echo and the spring in a wooden room: for a bass string and a brush",
+        amp: &[("volume", 0.78), ("treble", 0.42), ("middle", 0.6), ("bass", 0.15), ("reverb", 0.32), ("cab", ONE_TWELVE), ("mic_pos", 0.5), ("mic_dist", 0.5), ("output", 0.485)],
+        board: [off(COMP), off(WAH), off(DRIVE), off(CHORUS), off(TREM), on(ECHO, &[("time", 0.375), ("feedback", 0.14), ("tone", 0.4), ("mix", 0.75)]), off(PLATE)],
+    },
+    Factory {
+        name: "Back Booth",
+        category: "Warm/Classic",
+        about: "thick and close, the middle all the way up: for a slow blues with the band down low",
+        amp: &[("volume", 0.9), ("treble", 0.3), ("middle", 1.0), ("bass", 0.08), ("reverb", 0.2), ("cab", ONE_TWELVE), ("mic_pos", 0.5), ("mic_dist", 0.0), ("output", 0.595)],
+        board: [on(COMP, &[("threshold", 0.55), ("ratio", 0.55), ("makeup", 0.65), ("key_hpf", 0.3)]), off(WAH), off(DRIVE), off(CHORUS), off(TREM), off(ECHO), off(PLATE)],
+    },
+    Factory {
+        name: "Noon Ferry",
+        category: "Warm/Classic",
+        about: "no bottom, all bark, a splash of spring behind each stroke: for chords on the offbeat",
+        amp: &[("volume", 0.6), ("treble", 0.4), ("middle", 1.0), ("bass", 0.05), ("reverb", 0.36), ("mic_pos", 0.0), ("mic_dist", 0.0), ("output", 0.655)],
+        board: [on(COMP, &[("threshold", 0.6), ("ratio", 0.5), ("attack", 0.2), ("release", 0.3), ("makeup", 0.66), ("key_hpf", 0.9)]), off(WAH), off(DRIVE), off(CHORUS), off(TREM), off(ECHO), off(PLATE)],
+    },
+    // The compressor hears the low strings here as well: let past it, they
+    // leave the plate no room behind a held chord.
+    Factory {
+        name: "Frozen Canal",
+        category: "Ambient",
+        about: "the plate at its longest and a chorus that hardly moves: for a chord every other bar",
+        amp: &[("volume", 0.8), ("middle", 0.7), ("bass", 0.08), ("reverb", 0.0), ("mic_pos", 0.4), ("output", 0.63)],
+        board: [on(COMP, &[("threshold", 0.45), ("ratio", 0.55), ("attack", 0.0), ("release", 0.3), ("makeup", 0.72), ("key_hpf", 0.2)]), off(WAH), off(DRIVE), on(CHORUS, &[("rate", 0.03), ("depth", 0.9), ("width", 1.0), ("tone", 0.35)]), off(TREM), off(ECHO), on(PLATE, &[("decay", 1.0), ("predelay", 0.25), ("width", 1.0), ("mix", 0.9)])],
+    },
+    // The echo hands 0.75 of each repeat on to the next (Feedback 0.6 of the
+    // way to 1.25); at 0.8 of its travel it hands all of it on and never stops.
+    Factory {
+        name: "Far Platform",
+        category: "Ambient",
+        about: "the echo goes on saying what you played, a dozen times: leave room, and answer it",
+        amp: &[("volume", 0.75), ("middle", 0.7), ("bass", 0.08), ("reverb", 0.15), ("output", 0.685)],
+        board: [on(COMP, &[("threshold", 0.6), ("ratio", 0.4), ("attack", 0.3), ("makeup", 0.6), ("key_hpf", 0.4)]), off(WAH), off(DRIVE), off(CHORUS), off(TREM), on(ECHO, &[("time", 0.82), ("feedback", 0.6), ("tone", 0.25), ("mix", 0.8)]), off(PLATE)],
+    },
+    Factory {
+        name: "Next Valley Over",
+        category: "Ambient",
+        about: "a lead heard across distance, soft at the front and slow to leave: for the end of the song",
+        amp: &[("treble", 0.4), ("middle", 0.8), ("bass", 0.3), ("reverb", 0.0), ("mic_pos", 0.5), ("output", 0.43)],
+        board: [on(COMP, &[("threshold", 0.5), ("ratio", 0.6), ("attack", 0.3), ("makeup", 0.65), ("key_hpf", 0.8)]), off(WAH), on(DRIVE, &[("drive", 0.4), ("tone", 0.35), ("level", 0.6)]), off(CHORUS), off(TREM), on(ECHO, &[("time", 0.75), ("feedback", 0.45), ("tone", 0.3), ("mix", 0.6)]), on(PLATE, &[("decay", 0.85), ("predelay", 0.4), ("width", 1.0), ("mix", 0.8)])],
+    },
+    Factory {
+        name: "Rope Bridge",
+        category: "Modulated",
+        about: "the amp's vibrato thrown from one speaker to the other: for chords with nothing else on",
+        amp: &[("volume", 0.72), ("middle", 0.6), ("bass", 0.15), ("vib_on", 1.0), ("vib_speed", 0.25), ("vib_depth", 0.55), ("vib_stereo", 1.0), ("reverb", 0.15), ("output", 0.685)],
+        board: [off(COMP), off(WAH), off(DRIVE), off(CHORUS), off(TREM), off(ECHO), off(PLATE)],
+    },
+    Factory {
+        name: "Vacancy Sign",
+        category: "Modulated",
+        about: "the tremolo fast and nearly all the way down: for one chord that flickers through a verse",
+        amp: &[("volume", 0.95), ("middle", 0.7), ("bass", 0.12), ("reverb", 0.1), ("cab", ONE_TWELVE), ("mic_pos", 0.4), ("mic_dist", 0.6), ("output", 0.62)],
+        board: [off(COMP), off(WAH), off(DRIVE), off(CHORUS), on(TREM, &[("speed", 0.7), ("depth", 0.95)]), off(ECHO), off(PLATE)],
+    },
+    // The chorus at its fastest turns 3.2 times a second and the tremolo is set
+    // to the same, so pitch and side go round together, as they do when it is
+    // the horn that turns.
+    Factory {
+        name: "Spiral Ramp",
+        category: "Modulated",
+        about: "chorus and tremolo turning together, like a horn in a box: for an organ's part on a guitar",
+        amp: &[("volume", 0.85), ("treble", 0.42), ("middle", 0.8), ("bass", 0.1), ("reverb", 0.1), ("mic_pos", 0.5), ("output", 0.465)],
+        board: [off(COMP), off(WAH), off(DRIVE), on(CHORUS, &[("rate", 1.0), ("depth", 1.0), ("width", 1.0), ("tone", 0.6)]), on(TREM, &[("speed", 0.178), ("depth", 0.5), ("stereo", 1.0)]), off(ECHO), off(PLATE)],
+    },
+    // The compressor holds the wah's follower full, so the filter stands an
+    // octave and a half over its Base while anything sounds, and that is where
+    // a voice is.
+    Factory {
+        name: "Lobby Intercom",
+        category: "Experimental",
+        about: "the wah stopped halfway and left there, a voice out of a wall: for a hook of four notes",
+        amp: &[("volume", 0.9), ("treble", 0.4), ("middle", 0.7), ("reverb", 0.0), ("cab", ONE_TWELVE), ("mic_pos", 0.5), ("output", 0.785)],
+        board: [on(COMP, &[("threshold", 0.4), ("ratio", 0.8), ("attack", 0.0), ("release", 0.3), ("makeup", 0.78)]), on(WAH, &[("sens", 0.0), ("base", 1.0), ("q", 0.6), ("mix", 0.75)]), off(DRIVE), off(CHORUS), off(TREM), off(ECHO), off(PLATE)],
+    },
+    // The echo's loop gives back all it is given from a Feedback of 0.678 on,
+    // and there it goes on by itself: this is as near as it can stand and
+    // still end. See `every_echo_that_ships_dies_away_by_itself`.
+    Factory {
+        name: "Culvert After Rain",
+        category: "Experimental",
+        about: "an echo so short that it is the inside of a pipe: for muted notes, picked hard",
+        amp: &[("volume", 0.6), ("middle", 0.6), ("bass", 0.25), ("reverb", 0.25), ("output", 0.52)],
+        board: [on(COMP, &[("threshold", 0.6), ("ratio", 0.5), ("makeup", 0.6)]), off(WAH), off(DRIVE), off(CHORUS), off(TREM), on(ECHO, &[("time", 0.0), ("feedback", 0.65), ("tone", 0.7)]), off(PLATE)],
+    },
+    // Eighths of 300 ms and an echo of 450: one repeat falls between two cuts
+    // and the next on the one after. A tremolo in two speakers would cancel
+    // in the echo, whose tape is one track.
+    Factory {
+        name: "Moving Walkway",
+        category: "Experimental",
+        about: "tremolo in eighths and an echo that answers between them from the left, at 100: hold a chord",
+        amp: &[("volume", 0.85), ("middle", 0.6), ("bass", 0.1), ("reverb", 0.0), ("output", 0.58)],
+        board: [off(COMP), off(WAH), off(DRIVE), off(CHORUS), on(TREM, &[("speed", 0.2075), ("depth", 1.0)]), on(ECHO, &[("time", 0.692), ("feedback", 0.45), ("tone", 0.2), ("mix", 0.9)]), off(PLATE)],
+    },
+    Factory {
+        name: "Lost Property Office",
+        category: "Experimental",
+        about: "all seven pedals on at once: for two notes, held, and whatever comes back",
+        amp: &[("volume", 0.65), ("treble", 0.4), ("middle", 0.7), ("reverb", 0.0), ("mic_pos", 0.6), ("output", 0.515)],
+        board: [on(COMP, &[("threshold", 0.65), ("ratio", 0.4), ("makeup", 0.58)]), on(WAH, &[("sens", 0.6), ("base", 0.4), ("mix", 0.35)]), on(DRIVE, &[("drive", 0.15), ("level", 0.6)]), on(CHORUS, &[("rate", 0.5), ("depth", 0.9), ("width", 1.0), ("mix", 0.8)]), on(TREM, &[("speed", 0.2), ("depth", 0.5), ("stereo", 1.0)]), on(ECHO, &[("time", 0.66), ("feedback", 0.55), ("mix", 0.6)]), on(PLATE, &[("decay", 0.8), ("width", 1.0), ("mix", 0.7)])],
+    },
 ];
 
 #[cfg(test)]
@@ -257,7 +398,9 @@ mod tests {
     use crate::units::wah::{Wah, WahParams};
 
     /// The ones whose tone is the amp or a pedal giving way.
-    const PUSHED: [&str; 3] = ["Hillside Drive", "Long Shadows", "Standing Room"];
+    const PUSHED: [&str; 7] = [
+        "Hillside Drive", "Long Shadows", "Standing Room", "Storm Shutters", "Machine Shed", "Next Valley Over", "Lost Property Office",
+    ];
 
     /// The units a shipped file asks for, in the order the signal meets
     /// them, read back out of what the file says as a load reads it. `still`
@@ -305,7 +448,9 @@ mod tests {
     /// there, each once, on the dial and away from where the unit ships
     /// them; the seven pedals in the places a new amp has them; a part of
     /// its own to be judged on; and a name for the menu that is nobody
-    /// else's, not another unit's preset, not a maker, not a player.
+    /// else's, not another unit's preset, not a maker, not a player. And no
+    /// group of the menu is a corner: each has five or more to step through.
+    /// Seen to fail on that with the first eighteen alone: "Driven has only 4".
     #[test]
     fn the_factory_turns_real_knobs_and_wears_nobodys_name() {
         let knobs = |name: &str, path: &str, set: &[(&str, f32)]| {
@@ -338,6 +483,10 @@ mod tests {
             assert!(!theirs.contains(&f.name), "{} is another unit's preset", f.name);
             assert!(FACTORY[..i].iter().all(|g| g.name != f.name), "{} is there twice", f.name);
         }
+        for category in CATEGORIES {
+            let held = FACTORY.iter().filter(|f| f.category == category).count();
+            assert!(held >= 5, "{category} has only {held}");
+        }
     }
 
     /// **Stepping down the list is a change of tone and not of level.** Each
@@ -349,10 +498,11 @@ mod tests {
     /// other on the verse in tone, ring and motion (`audition::apart_db`; an
     /// ear tells one).
     ///
-    /// Measured: 2.8 dB on their own parts, 2.7 on the verse, 2.9 on the low
-    /// guitar; the highest peaks are Arcade Floor's at -5.3 dBFS and, on the
+    /// Measured: 2.8 dB on their own parts, 2.9 on the verse and on the low
+    /// guitar; the highest peaks are Lobby Intercom's at -3.5 dBFS and, on the
     /// hot guitar, Ceiling Fan's at -1.4; the nearest pair is Front Door and
-    /// Saturday Market, 2.6 dB apart. Seen to fail with the presets as they
+    /// Saturday Market, 2.6 dB apart, and with one of the last sixteen in it
+    /// Noon Ferry and Dry Lake, 3.1. Seen to fail with the presets as they
     /// were voiced on the first two alone: "on the low guitar: 7.5 dB from
     /// Arcade Floor to Downstairs Bar".
     #[test]
@@ -519,6 +669,58 @@ mod tests {
         seat.values.iter().find(|(k, _)| k == symbol).expect("its knob").1 as f32
     }
 
+    /// Where the wah of a preset stands while something sounds, a millisecond
+    /// at a time behind the preset's own compressor, Hz: the tenth, the half
+    /// and the ninetieth hundredth of it.
+    fn wah_stands(sounds: &[Sound], name: &str, dry: &[f32]) -> [f32; 3] {
+        let s = sounds.iter().find(|s| s.name == name).expect("the preset");
+        let at = |symbol: &str| knob(s, WAH, symbol);
+        let dials = WahParams { sens: at("sens"), base: at("base"), q: at("q"), mix: at("mix") };
+        let mut comp = rig(s, false).swap_remove(0);
+        let mut wah = Wah::new(RATE);
+        let shut = wah.corner_hz(&dials);
+        let mut hz = Vec::new();
+        for block in dry.chunks_exact(48 * 2) {
+            let io: Vec<Vec<f32>> = (0..2).map(|c| block.iter().skip(c).step_by(2).copied().collect()).collect();
+            let mut held = vec![vec![0.0f32; 48]; 2];
+            comp.process(&io, 48, &mut held);
+            let mut both: Vec<f32> = (0..48).flat_map(|f| [held[0][f], held[1][f]]).collect();
+            wah.process(&mut both, 48, 2, &dials);
+            hz.push(wah.corner_hz(&dials));
+        }
+        hz.retain(|v| *v > shut * 1.05);
+        hz.sort_by(f32::total_cmp);
+        [1, 5, 9].map(|tenth| hz[hz.len() * tenth / 10])
+    }
+
+    /// **Lobby Intercom's filter is parked**, as its line says: its
+    /// compressor holds the wah's follower full, so once a note sounds the
+    /// filter stands within a semitone and a half, and in the same place on
+    /// its part, on the part picked 9 dB softer and on a hot guitar tuned
+    /// down. Arcade Floor's, on the same three, is nowhere twice.
+    ///
+    /// Measured: its middle at 1023, 989 and 1039 Hz on the three, a tenth of
+    /// the time over 1082, 1042 and 1057. Seen to fail with the compressor
+    /// off ("moves by 1.16 and is 1.51 apart on the three") and as it was
+    /// first voiced, with less of it (1.10 and 1.15).
+    #[test]
+    fn lobby_intercoms_filter_stands_still() {
+        let sounds = amp_sounds();
+        let part = guitar(Phrase::Double, Pickup::Neck);
+        let soft: Vec<f32> = part.iter().map(|v| v * 0.355).collect();
+        let stands = |name: &str| {
+            let at = [&part, &soft, &low_guitar()].map(|dry| wah_stands(&sounds, name, dry));
+            println!("{name}: {at:.0?} Hz on its part, picked softer, on the low guitar");
+            let (low, high) = at.iter().fold((f32::MAX, f32::MIN), |(l, h), a| (l.min(a[1]), h.max(a[1])));
+            (low, high / low, at.iter().map(|a| a[2] / a[1]).fold(0.0, f32::max))
+        };
+        let (at, apart, moves) = stands("Lobby Intercom");
+        assert!(apart < 1.09 && moves < 1.09, "the filter moves by {moves:.2} and is {apart:.2} apart on the three");
+        assert!(at > 900.0, "it is parked at {at:.0} Hz, which is no voice");
+        let (_, apart, moves) = stands("Arcade Floor");
+        assert!(apart > 1.5 && moves > 1.2, "any wah would have done");
+    }
+
     /// **Arcade Floor's filter opens as hard as you pick**, as its line says.
     /// Its own compressor in front of its own wah, and where the wah's corner
     /// stands every millisecond while something sounds: over the part it is
@@ -533,26 +735,9 @@ mod tests {
     #[test]
     fn arcade_floors_filter_follows_the_pick() {
         let sounds = amp_sounds();
-        let s = sounds.iter().find(|s| s.name == "Arcade Floor").expect("the preset");
-        let at = |symbol: &str| knob(s, WAH, symbol);
-        let dials = WahParams { sens: at("sens"), base: at("base"), q: at("q"), mix: at("mix") };
-        // The tenth and the ninetieth hundredth of where the corner stood.
         let opened = |dry: &[f32]| {
-            let mut comp = rig(s, false).swap_remove(0);
-            let mut wah = Wah::new(RATE);
-            let shut = wah.corner_hz(&dials);
-            let mut hz = Vec::new();
-            for block in dry.chunks_exact(48 * 2) {
-                let io: Vec<Vec<f32>> = (0..2).map(|c| block.iter().skip(c).step_by(2).copied().collect()).collect();
-                let mut held = vec![vec![0.0f32; 48]; 2];
-                comp.process(&io, 48, &mut held);
-                let mut both: Vec<f32> = (0..48).flat_map(|f| [held[0][f], held[1][f]]).collect();
-                wah.process(&mut both, 48, 2, &dials);
-                hz.push(wah.corner_hz(&dials));
-            }
-            hz.retain(|v| *v > shut * 1.05);
-            hz.sort_by(f32::total_cmp);
-            (hz[hz.len() / 10], hz[hz.len() * 9 / 10])
+            let [low, _, high] = wah_stands(&sounds, "Arcade Floor", dry);
+            (low, high)
         };
         let part = guitar(Phrase::Funk, Pickup::Bridge);
         let soft: Vec<f32> = part.iter().map(|v| v * 0.355).collect();
@@ -583,6 +768,30 @@ mod tests {
         (high - low, times as f32 * 100.0 / levels.len() as f32)
     }
 
+    /// Each side's level under a steady noise eight seconds long, over
+    /// `window` samples, a hundredth of a second apart, once the first second
+    /// has gone by.
+    fn sides(s: &Sound, window: usize) -> [Vec<f32>; 2] {
+        let mut seed = 1u32;
+        let steady: Vec<f32> = (0..(8.0 * RATE) as usize)
+            .flat_map(|_| {
+                seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                let v = ((seed >> 8) as f32 / 8_388_608.0 - 1.0) * 0.12;
+                [v, v]
+            })
+            .collect();
+        let heard = play(s, &steady);
+        std::array::from_fn(|c| {
+            let x: Vec<f32> = heard.chunks_exact(2).skip(RATE as usize).map(|f| f[c]).collect();
+            x.windows(window).step_by(480).map(|w| 10.0 * (w.iter().map(|v| v * v).sum::<f32>() / window as f32).log10()).collect()
+        })
+    }
+
+    /// The left over the right.
+    fn across([left, right]: &[Vec<f32>; 2]) -> Vec<f32> {
+        left.iter().zip(right).map(|(l, r)| l - r).collect()
+    }
+
     /// **What sways does so as its line says**: Ceiling Fan's vibrato slower
     /// than the amp's own speed and deep, and Cabin Lights' chords from one
     /// speaker to the other. A steady noise through each, eight seconds.
@@ -595,49 +804,209 @@ mod tests {
     fn what_a_line_says_of_the_sway_is_heard() {
         let sounds = amp_sounds();
         let named = |name: &str| sounds.iter().find(|s| s.name == name).expect("the preset");
-        let mut seed = 1u32;
-        let steady: Vec<f32> = (0..(8.0 * RATE) as usize)
-            .flat_map(|_| {
-                seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
-                let v = ((seed >> 8) as f32 / 8_388_608.0 - 1.0) * 0.12;
-                [v, v]
-            })
-            .collect();
-        // Each side's level over a tenth of a second, a hundredth apart, once
-        // the first second has gone by.
-        let sides = |s: &Sound| -> [Vec<f32>; 2] {
-            let heard = play(s, &steady);
-            std::array::from_fn(|c| {
-                let x: Vec<f32> = heard.chunks_exact(2).skip(RATE as usize).map(|f| f[c]).collect();
-                x.windows(4_800).step_by(480).map(|w| 10.0 * (w.iter().map(|v| v * v).sum::<f32>() / 4_800.0).log10()).collect()
-            })
-        };
-        let (deep, times) = swing(&sides(named("Ceiling Fan"))[0]);
+        let (deep, times) = swing(&sides(named("Ceiling Fan"), 4_800)[0]);
         let mut plain = amp_sounds().into_iter().find(|s| s.name == "Ceiling Fan").expect("the preset");
         let rest = spec_for(AMP_PATH).expect("the amp").params.iter().find(|p| p.symbol == "vib_speed").expect("it");
         plain.values.iter_mut().find(|(k, _)| k == "vib_speed").expect("it").1 = f64::from(rest.default);
-        let (_, amps_own) = swing(&sides(&plain)[0]);
+        let (_, amps_own) = swing(&sides(&plain, 4_800)[0]);
         println!("Ceiling Fan: {deep:.1} dB, {times:.2} times a second; at the amp's own speed {amps_own:.2}");
         assert!(deep > 6.0, "Ceiling Fan is not deep: {deep:.1} dB");
         assert!(times < 0.8 * amps_own, "Ceiling Fan is not slow: {times:.2} times a second against {amps_own:.2}");
 
-        let [left, right] = sides(named("Cabin Lights"));
-        let between: Vec<f32> = left.iter().zip(&right).map(|(l, r)| l - r).collect();
-        let (far, times) = swing(&between);
+        let (far, times) = swing(&across(&sides(named("Cabin Lights"), 4_800)));
         println!("Cabin Lights: {far:.1} dB from side to side, {times:.2} times a second");
         assert!(far > 5.0, "Cabin Lights barely leaves the middle: {far:.1} dB");
     }
 
+    /// **What the later lines promise is heard**, each beside the same preset
+    /// with that one thing undone, so none of these is an amp being an amp:
+    /// Rope Bridge goes from one speaker to the other on the amp's own
+    /// vibrato, Vacancy Sign flickers in both alike, Spiral Ramp turns once
+    /// for each turn of its chorus (3.2 times a second), Moving Walkway trades
+    /// sides in eighths at 100 beats a minute.
+    ///
+    /// Measured: 14.2 dB from side to side 3.6 times a second, 12.2 dB on both
+    /// sides at once 6.7 times, 11.5 dB across 3.2 times and 6.6 dB across 3.4
+    /// times; without what does it, 0.2 to 1.2 dB. Seen to fail with the
+    /// vibrato the same on both sides (0.2 dB), Vacancy Sign's tremolo at half
+    /// speed (5.0 times) and thrown between the speakers, Spiral Ramp's off,
+    /// and Moving Walkway's echo at a fifth of its Mix (2.6 dB).
+    #[test]
+    fn what_the_later_lines_say_of_the_movement_is_heard() {
+        let sounds = amp_sounds();
+        let named = |name: &str| sounds.iter().find(|s| s.name == name).expect("the preset");
+        let mut bad = Vec::new();
+        let mut said = |what: &str, (far, times): (f32, f32), least: f32, often: std::ops::Range<f32>, (still, _): (f32, f32)| {
+            println!("{what}: {far:.1} dB, {times:.2} times a second; without it {still:.1} dB");
+            if far < least || !often.contains(&times) || still > least {
+                bad.push(format!("{what}: {far:.1} dB {times:.2} times a second, and {still:.1} without"));
+            }
+        };
+        let turned = |name: &str, knob: &str, to: f64| {
+            let mut s = amp_sounds().into_iter().find(|s| s.name == name).expect("the preset");
+            s.values.iter_mut().find(|(k, _)| k == knob).expect("its knob").1 = to;
+            s
+        };
+        // Short enough to see the fastest of them.
+        let between = |s: &Sound| swing(&across(&sides(s, 2_400)));
+        let bridge = "Rope Bridge";
+        assert!(FACTORY.iter().find(|f| f.name == bridge).expect("it").board.iter().all(|p| !p.on));
+        said(bridge, between(named(bridge)), 8.0, 3.0..4.0, between(&turned(bridge, "vib_stereo", 0.0)));
+        let sign = sides(named("Vacancy Sign"), 2_400);
+        said("Vacancy Sign", swing(&sign[0]), 8.0, 6.0..7.2, swing(&sides(&without(named("Vacancy Sign"), TREM), 2_400)[0]));
+        assert!(swing(&across(&sign)).0 < 1.0, "Vacancy Sign wanders between the speakers");
+        let ramp = named("Spiral Ramp");
+        said("Spiral Ramp", between(ramp), 6.0, 3.1..3.25, between(&without(ramp, TREM)));
+        let walk = named("Moving Walkway");
+        said("Moving Walkway", between(walk), 4.0, 3.1..3.6, between(&without(walk, ECHO)));
+        assert!(bad.is_empty(), "not as their lines say:\n  {}", bad.join("\n  "));
+    }
+
+    /// The preset with one of its pedals switched off.
+    fn without(s: &Sound, path: &str) -> Sound {
+        let mut state = s.state.clone();
+        let (_, seat) = state.iter_mut().find(|(_, text)| text.starts_with(path)).expect("the pedal");
+        assert!(seat.contains("\non\n"), "{path} is off already: {seat}");
+        *seat = seat.replacen("\non\n", "\noff\n", 1);
+        Sound { unit: s.unit.clone(), values: s.values.clone(), state, ..*s }
+    }
+
+    /// What is left of a chord struck once and stopped after half a second:
+    /// the level of each fifth of a second for twenty of them after it, in dB
+    /// under the loudest.
+    fn after_a_strum(s: &Sound) -> Vec<f32> {
+        let mut strum = guitar(Phrase::Stand, Pickup::Neck);
+        strum.truncate(RATE as usize);
+        let last = strum.len() - 960;
+        strum[last..].iter_mut().enumerate().for_each(|(i, v)| *v *= 1.0 - i as f32 / 960.0);
+        strum.resize(41 * RATE as usize, 0.0);
+        let heard = play(s, &strum);
+        let fifth = |x: &[f32]| 10.0 * (x.iter().map(|v| v * v).sum::<f32>() / x.len() as f32).max(1.0e-18).log10();
+        let levels: Vec<f32> = heard.chunks_exact(RATE as usize * 2 / 5).map(fifth).collect();
+        let top = levels.iter().fold(f32::MIN, |m, v| m.max(*v));
+        levels.iter().map(|v| v - top).collect()
+    }
+
+    /// **An echo near its limit goes on and does not run away**: Far
+    /// Platform still says a chord eight seconds after it, each four seconds
+    /// of it are quieter than the four before, and after twenty it is as good
+    /// as gone. The echo's Feedback runs away at 0.678 and this one is at 0.6.
+    /// Every other preset with an echo has let go by then. And Frozen Canal's
+    /// plate, the longest there is, outlasts the other plates. This listens
+    /// after the amp, which does not pass on everything an echo can be stuck
+    /// at: the test after it listens to the echo.
+    ///
+    /// Measured until it is 40 dB down: Far Platform 12.5 s, and 55 dB down
+    /// after nineteen; Next Valley Over 5.3 and every other one less; Frozen
+    /// Canal 2.7 s against 1.7 for Cabin Lights. Seen to fail with Far
+    /// Platform's Feedback at 0.76 (it stands at -7 dB for good), at 0.7 (-23
+    /// dB after nineteen seconds) and at 0.4 (gone after 4.9), and with Frozen
+    /// Canal's Decay at 0.6 (1.9 s).
+    #[test]
+    fn a_long_tail_is_long_and_always_ends() {
+        let sounds = amp_sounds();
+        let on = |s: &Sound, path: &str| s.state.iter().any(|(_, text)| text.starts_with(path) && text.contains("\non\n"));
+        // Until it is 40 dB down for good.
+        let rings = |levels: &[f32]| (levels.iter().rposition(|v| *v > -40.0).map_or(0, |i| i + 1) as f32 / 5.0 - 0.5).max(0.0);
+        let rung: Vec<(&Sound, Vec<f32>)> = std::thread::scope(|scope| {
+            let these = sounds.iter().filter(|s| on(s, ECHO) || on(s, PLATE));
+            let hands: Vec<_> = these.map(|s| (s, scope.spawn(move || after_a_strum(s)))).collect();
+            hands.into_iter().map(|(s, h)| (s, h.join().expect("a preset"))).collect()
+        });
+        let mut plates = Vec::new();
+        for (s, left) in rung.iter().map(|(s, left)| (*s, left)) {
+            let (secs, end) = (rings(left), left[95..100].iter().fold(f32::MIN, |m, v| m.max(*v)));
+            println!("{:<20} rings {secs:.1} s, {end:.0} dB after nineteen", s.name);
+            let fours: Vec<f32> = left[5..].chunks_exact(20).map(|f| f.iter().fold(f32::MIN, |m, v| m.max(*v))).collect();
+            assert!(fours.windows(2).all(|w| w[1] < w[0] - 3.0 || w[1] < -70.0), "{} does not die away: {fours:.0?}", s.name);
+            assert!(end < -50.0, "{} is still there after nineteen seconds: {end:.0} dB", s.name);
+            if s.name == "Far Platform" {
+                assert!(secs > 8.0, "Far Platform has let go after {secs:.1} s");
+            } else {
+                assert!(secs < 8.0, "{} hangs for {secs:.1} s", s.name);
+            }
+            if !on(s, ECHO) {
+                plates.push((secs, s.name));
+            }
+        }
+        plates.sort_by(|a, b| b.0.total_cmp(&a.0));
+        assert_eq!(plates[0].1, "Frozen Canal", "{plates:?}");
+        assert!(plates[0].0 > plates[1].0 + 0.5, "Frozen Canal's plate is no longer than the next: {plates:?}");
+    }
+
+    /// Every echo that ships, alone, at the values its preset has: the amp's
+    /// boards' and the Echo's own.
+    fn echoes() -> Vec<(String, Vec<f32>)> {
+        let spec = spec_for(ECHO).expect("the echo");
+        let on_a_board = amp_sounds().into_iter().filter_map(|s| {
+            let (board, _) = crate::board::preset_board(&s.state, |_| false)?;
+            let seat = board.into_iter().find(|b| b.on && b.path == ECHO)?;
+            let values = crate::builtin_fx::preset_values(ECHO, &seat.values)?;
+            Some((s.name.to_owned(), values.iter().map(|(_, v)| *v as f32).collect()))
+        });
+        let shelf = &crate::units::unit_presets_b::ECHO;
+        let its_own = shelf.presets.iter().map(|p| (p.name.to_owned(), shelf.values(p).into_iter().map(|(_, v)| v).collect()));
+        let all: Vec<(String, Vec<f32>)> = on_a_board.chain(its_own).collect();
+        assert!(all.iter().all(|(_, v)| v.len() == spec.params.len()));
+        all
+    }
+
+    /// **Every echo that ships dies away by itself**, however it was set
+    /// going, after one tick of five milliseconds as after a strum: it is
+    /// 20 dB down after ten seconds and as good as gone after forty, and the
+    /// tape is back in the middle. The bottom of a sound goes round this loop
+    /// with the least loss, so it is what runs away first, as a rumble or as a
+    /// tape stuck to one side. The amp lets neither through, and the notes
+    /// played into such a tape come out changed.
+    ///
+    /// Measured from 35 s to 40 s: the longest, Near Runaway, at -103 dBFS and
+    /// Far Platform at -93, the rest at the tape's own hiss. Seen to fail with
+    /// Culvert After Rain's Feedback at 0.72, as it was: -12 dBFS from the
+    /// first second to the last, and the tape at 0.25 of its reach.
+    #[test]
+    fn every_echo_that_ships_dies_away_by_itself() {
+        let secs = |s: f32| (s * RATE) as usize;
+        let mut strum = guitar(Phrase::Stand, Pickup::Neck);
+        strum.truncate(secs(1.0) * 2);
+        for (name, values) in echoes() {
+            for (what, struck) in [("a tick", vec![0.5; secs(0.005) * 2]), ("a strum", strum.clone())] {
+                let mut unit = spec_for(ECHO).expect("the echo").create(RATE, &values);
+                let mut wet = Vec::new();
+                for at in (0..secs(41.0)).step_by(BLOCK) {
+                    let ch: Vec<f32> = (at..at + BLOCK).map(|i| struck.get(i * 2).copied().unwrap_or(0.0)).collect();
+                    let mut out = vec![vec![0.0_f32; BLOCK]; 2];
+                    unit.process(&[ch.clone(), ch], BLOCK, &mut out);
+                    wet.extend_from_slice(&out[0]);
+                }
+                let level = |r: std::ops::Range<usize>| {
+                    let x = &wet[r];
+                    10.0 * (x.iter().map(|v| v * v).sum::<f32>() / x.len() as f32).max(1e-18).log10()
+                };
+                let mean = |r: std::ops::Range<usize>| wet[r.clone()].iter().sum::<f32>() / r.len() as f32;
+                let fives: Vec<f32> = (0..8).map(|n| level(secs(5.0 * n as f32 + 1.0)..secs(5.0 * n as f32 + 6.0))).collect();
+                let off = mean(secs(36.0)..secs(41.0));
+                println!("{name:<20} {what:<8} {fives:.0?} dBFS, off the middle by {off:+.5}");
+                assert!(fives[2] < fives[0] - 15.0 || fives[2] < -100.0, "{name}, after {what}: it does not die away: {fives:.0?} dBFS");
+                assert!(fives[7] < -80.0, "{name}, after {what}: still there after forty seconds: {fives:.0?} dBFS");
+                assert!(off.abs() < 1.0e-4, "{name}, after {what}: the tape is stuck at {off:+.3}");
+            }
+        }
+    }
+
     /// **The amp stays clean**: a chord held hard comes back as itself, with
     /// less than a twentieth of it turned into other notes, from every
-    /// preset but the three that are meant to give way, and those do.
+    /// preset but the seven that are meant to give way, and those do, Storm
+    /// Shutters the most, which says it does.
     ///
-    /// Measured: the clean ones 0.4 to 2.4 %, Gravel Turnout at the edge
-    /// 4.2 %, the pushed ones 18 to 42 %. Seen to fail with the drive left on
-    /// in front of Room Twelve: 32 %.
+    /// Measured: the clean ones 0.4 to 2.9 %, Gravel Turnout at the edge
+    /// 4.2 %, the pushed ones 18 to 42 % and Storm Shutters 48. Seen to fail
+    /// with the drive left on in front of Room Twelve (32 %), with Machine
+    /// Shed's off (1.2 %) and with Storm Shutters' at 0.4 (39 %, under Long
+    /// Shadows).
     #[test]
     fn only_the_pushed_ones_break_up_on_a_chord() {
         let chord = still_chord();
+        let mut most = (0.0, "");
         for s in amp_sounds() {
             let share = stray(&through(rig(&s, true), &chord));
             println!("{:<20} {:.1} %", s.name, share * 100.0);
@@ -646,7 +1015,11 @@ mod tests {
             } else {
                 assert!(share < 0.05, "{} breaks up: {:.1} %", s.name, share * 100.0);
             }
+            if share > most.0 {
+                most = (share, s.name);
+            }
         }
+        assert_eq!(most.1, "Storm Shutters", "the heaviest is another: {:.1} %", most.0 * 100.0);
     }
 
     /// **A shipped preset says where every knob stands**, the spring and the

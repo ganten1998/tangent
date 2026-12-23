@@ -67,6 +67,9 @@ pub mod piano;
 pub mod peaks;
 pub mod ports;
 pub mod preset;
+/// The preset menu every strip wears, and the arrows either side of it.
+mod preset_menu;
+mod preset_way;
 pub mod quantize;
 pub mod recorder;
 pub mod analyzer;

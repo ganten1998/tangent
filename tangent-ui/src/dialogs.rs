@@ -241,6 +241,13 @@ pub enum Dialog {
         /// The two held notes this app has shipped ringing were both an
         /// early `return` past the line that would have closed them.
         audition: Option<PatchHold>,
+        /// The places of the loaded bank that hold nobody's patch, which the
+        /// arrows pass over. See `ports::CartridgeInfo::blank`.
+        blank: Vec<usize>,
+        /// Scroll the lit row into view on the next frame, once: a step has
+        /// landed on it, and it may be on the part of the list that is off
+        /// the pane.
+        reveal: bool,
     },
     /// Which instrument the modelled keyboard is being right now.
     ///
@@ -276,6 +283,10 @@ pub enum Dialog {
         preset_rows: Vec<crate::ports::PresetRow>,
         /// The strip's save-as field, as typed.
         preset_name: String,
+        /// **The preset the strip's knobs stand on**, its name and its file,
+        /// or nothing in both: read off the knobs by the app every frame
+        /// (`TangentApp::preset_standing`), as a face's is.
+        preset_on: (String, String),
     },
     /// Build a patch by hand: every number a DX7 stores, and a picture of the
     /// algorithm.
@@ -298,6 +309,12 @@ pub enum Dialog {
         name: String,
         /// What the last Save said, good or bad.
         note: String,
+        /// The staged slot it was opened from, if it was: what its arrows
+        /// step is that bank and not the strip's own.
+        staged: Option<usize>,
+        /// Whether that bank has a patch to step to
+        /// (`TangentApp::refresh_patch_arrows`).
+        steps: bool,
     },
     /// Choose the VST3 instrument Tangent plays through.
     ///
@@ -2119,8 +2136,10 @@ pub enum DialogAction {
     /// Save the face's current values under a name; the app reads its own
     /// mirror for the values, so the action stays a wish, not a payload.
     FaceSavePreset { bay: crate::desk_id::SeatBay, name: String },
-    /// Load a preset file into whatever the open face controls.
-    FaceLoadPreset { unit: String, path: String },
+    /// Load a preset file into the plugin in `bay`, the face's own. `unit` is
+    /// what the face is a panel of, so a face left over a bay that holds
+    /// another plugin by now loads nothing.
+    FaceLoadPreset { bay: crate::desk_id::SeatBay, unit: String, path: String },
     /// Point one bay's sidechain key at a track, or take it off with
     /// `None`: both ends by identity, so a drag under the open picker
     /// cannot turn the choice into another track.
@@ -2353,6 +2372,20 @@ pub enum DialogAction {
     /// **A unit back onto the preset a fresh one opens on.** Appended at the
     /// END, this enum's law. See [`crate::faces::FaceAction::Start`].
     FaceStart { bay: crate::desk_id::SeatBay },
+    /// **One preset on, 1, or one back, -1, in the bay the window is on.**
+    /// Appended at the END, this enum's law. The bay and not the unit, so of
+    /// two amps the one whose arrow was pressed is the one that steps. See
+    /// [`crate::faces::FaceAction::StepPreset`].
+    FaceStepPreset { bay: crate::desk_id::SeatBay, by: i32 },
+    /// The same for the presets of `slot`'s chosen sound, from the Keys
+    /// window's strip. Appended at the END, this enum's law.
+    StepKeysPreset { slot: usize, by: i32 },
+    /// **The FM instrument's arrows**: the patch before (`by` -1) or after
+    /// (1) the one that plays, out of the rows its open window shows.
+    /// Appended at the END, this enum's law. The app reads the window to know
+    /// which (`TangentApp::patch_step`), so the picker and the editor ask the
+    /// same thing.
+    StepPatch { slot: usize, by: i32 },
 }
 
 /// **The `path` that means "raise the file chooser for this bay" rather
@@ -5022,6 +5055,8 @@ impl Dialog {
             note: String::new(),
             question: None,
             audition: None,
+            blank: Vec::new(),
+            reveal: false,
         }
     }
 }
@@ -5039,6 +5074,13 @@ fn visible_patches(voices: &[String], filter: &str) -> Vec<usize> {
         .filter(|(_, v)| f.is_empty() || v.to_lowercase().contains(&f))
         .map(|(i, _)| i)
         .collect()
+}
+
+/// The rows the arrows step: those the filter shows, without the places that
+/// hold nobody's patch (`ports::CartridgeInfo::blank`). A blank place is still
+/// in the list, and a click still plays it.
+pub(crate) fn steppable_patches(voices: &[String], filter: &str, blank: &[usize]) -> Vec<usize> {
+    visible_patches(voices, filter).into_iter().filter(|i| !blank.contains(i)).collect()
 }
 
 /// Stable surface identity: a viewport id on the desktop, an `Area` id in a
@@ -5342,6 +5384,7 @@ impl KeysReturn {
             params: self.params,
             preset_rows: self.rows,
             preset_name: self.name,
+            preset_on: Default::default(),
         }
     }
 }
@@ -8375,6 +8418,7 @@ fn keys_panel(
     params: &mut [f32; KEYS_PARAMS],
     preset_rows: &[crate::ports::PresetRow],
     preset_name: &mut String,
+    (on, on_file): &(String, String),
 ) -> Option<DialogAction> {
     // **The surface derives its own parts.** `surface_of` returns a ground
     // that can carry ink, the ink that holds on it, and the raised shade a
@@ -8403,7 +8447,11 @@ fn keys_panel(
             let rows = KEYS_PATCH_NAMES.len().div_ceil(cols);
             for row in 0..rows {
                 ui.horizontal(|ui| {
-                    let w = (ui.available_width() - 6.0) / cols as f32;
+                    // Less the air `horizontal` puts between them, by its
+                    // own count: a row wider than the panel makes the next
+                    // one wider still, and everything under the grid too.
+                    let air = ui.spacing().item_spacing.x * (cols - 1) as f32;
+                    let w = (ui.available_width() - air) / cols as f32;
                     for col in 0..cols {
                         let i = row * cols + col;
                         let Some((name, about)) =
@@ -8607,12 +8655,13 @@ fn keys_panel(
             // by the app; what each ask means for the strip is the app's to
             // say.
             use crate::faces::PresetAsk;
-            match crate::faces::preset_bar(
+            match crate::faces::preset_bar_on(
                 ui,
                 &p,
                 preset_rows,
                 preset_name,
                 crate::faces::KEYS_VERBS,
+                crate::faces::Standing { name: on, path: on_file, ..Default::default() },
             ) {
                 Some(PresetAsk::Save(name)) => {
                     action = Some(DialogAction::SaveKeysPreset { slot, name });
@@ -8624,6 +8673,9 @@ fn keys_panel(
                 // in front of it (`confirm_keys_preset_delete`).
                 Some(PresetAsk::Delete(path)) => {
                     action = Some(DialogAction::DeleteKeysPreset { slot, path });
+                }
+                Some(PresetAsk::Step(by)) => {
+                    action = Some(DialogAction::StepKeysPreset { slot, by });
                 }
                 // Not a verb this strip wears.
                 Some(PresetAsk::Init) | None => {}
@@ -9013,6 +9065,9 @@ fn show_on(
             let (lcd, lcd_glass) = live_lcd(ctx);
             let st = crate::face::FaceStyle::new(face, lcd, lcd_glass);
             let bay = *bay;
+            // The strip says whose presets its arrows step where that is not
+            // plain: see `faces::FaceLive::on_board`.
+            live.on_board = matches!(bay.seat.rack, crate::desk_id::Rack::Pedal(_));
             let unit = live.face.path.clone();
             // **The clipboard is pushed, like everything else the face
             // reads.** It lives in this file (see `ir_clip`) rather than on
@@ -9111,9 +9166,13 @@ fn show_on(
                                     }
                                     crate::faces::FaceAction::LoadPreset { path } => {
                                         Some(DialogAction::FaceLoadPreset {
+                                            bay,
                                             unit: unit.clone(),
                                             path,
                                         })
+                                    }
+                                    crate::faces::FaceAction::StepPreset { by } => {
+                                        Some(DialogAction::FaceStepPreset { bay, by })
                                     }
                                     crate::faces::FaceAction::OpenPedal { pedal } => {
                                         Some(DialogAction::OpenPedalPicker { bay, pedal })
@@ -9259,6 +9318,7 @@ fn show_on(
             params,
             preset_rows,
             preset_name,
+            preset_on,
         } => {
             let slot = *slot;
             // A share of the screen with a floor and a ceiling, the rule
@@ -9273,7 +9333,7 @@ fn show_on(
                 size,
                 KEYS_MIN,
                 |ui, result| {
-                    match keys_panel(ui, face, slot, selected, params, preset_rows, preset_name) {
+                    match keys_panel(ui, face, slot, selected, params, preset_rows, preset_name, preset_on) {
                         // **A Delete is a question first**, the app's one
                         // answer for a gesture that cannot be taken back,
                         // which the IR panel's Delete takes the same way
@@ -9307,6 +9367,8 @@ fn show_on(
             group,
             name,
             note,
+            staged: _,
+            steps,
         } => {
             let t = theme(face);
             let slot = *slot;
@@ -9337,6 +9399,20 @@ fn show_on(
                                 );
                                 if resp.changed() {
                                     action = Some(DialogAction::SetPatchName(name.clone()));
+                                }
+                                // **The next patch, with the editor open on
+                                // it.** An edit that was not saved is kept,
+                                // where choosing another patch in the picker
+                                // keeps one, and the line below says where.
+                                let arrows = crate::preset_menu::Steps {
+                                    what: "patch",
+                                    note: "an edit you have not saved goes into the staged bank",
+                                    on: name.as_str(),
+                                    can: *steps,
+                                };
+                                let s = crate::recorder_panel::surface_of(face);
+                                if let Some(by) = crate::preset_menu::arrows(ui, &s, resp.rect.height(), &arrows) {
+                                    action = Some(DialogAction::StepPatch { slot, by });
                                 }
                                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                                     if ui
@@ -9563,6 +9639,8 @@ fn show_on(
             note,
             question,
             audition,
+            blank,
+            reveal,
         } => {
             let t = theme(face);
             let slot = *slot;
@@ -9579,6 +9657,7 @@ fn show_on(
                     let bold = |size: f32| FontId::new(size, fonts::courier_bold());
                     let faint = t.text.gamma_multiply(0.72);
                     let first_frame = *focus;
+                    let show_lit = std::mem::take(reveal);
                     // **The pointer, read once for both panes.** A drop is
                     // "the button came up while a staged row contained the
                     // pointer": the row that contains it is drawn in the
@@ -9817,15 +9896,36 @@ fn show_on(
                                     ui.label(
                                         RichText::new("Filter:").font(bold(11.0)).color(t.text),
                                     );
+                                    // **The arrows step what the filter
+                                    // shows**, so they stand at its end. The
+                                    // field takes the rest of the row, less
+                                    // its own margins.
+                                    let pair = crate::preset_menu::ARROW_W * 2.0 + ui.spacing().item_spacing.x;
                                     let resp = ui.add(
                                         egui::TextEdit::singleline(filter)
                                             .font(bold(12.0))
                                             .text_color(t.text)
-                                            .desired_width(f32::INFINITY),
+                                            .desired_width((ui.available_width() - pair - 8.0).max(40.0)),
                                     );
                                     if *focus {
                                         *focus = false;
                                         focus_and_select_all(ui, &resp, filter);
+                                    }
+                                    let (on, can) = match *staged_selected {
+                                        Some(i) => (
+                                            staged.get(i).and_then(Option::as_deref),
+                                            staged.iter().any(Option::is_some),
+                                        ),
+                                        None => (
+                                            selected.and_then(|i| voices.get(i)).map(String::as_str),
+                                            !steppable_patches(voices, filter, blank).is_empty(),
+                                        ),
+                                    };
+                                    let arrows =
+                                        crate::preset_menu::Steps { what: "patch", note: "", on: on.unwrap_or(""), can };
+                                    let s = crate::recorder_panel::surface_of(face);
+                                    if let Some(by) = crate::preset_menu::arrows(ui, &s, resp.rect.height(), &arrows) {
+                                        action = Some(DialogAction::StepPatch { slot, by });
                                     }
                                 });
                             } else {
@@ -9841,7 +9941,11 @@ fn show_on(
                             // would land in on the other.
                             let bottom_h = 64.0;
                             let panes_h = (ui.available_height() - bottom_h).max(60.0);
-                            let pane_w = ((ui.available_width() - BANK_MID_W) / 2.0).max(120.0);
+                            // Less the two gaps the row lays between the
+                            // three: without them it is wider than the window
+                            // and takes the foot's buttons over the edge.
+                            let gaps = ui.spacing().item_spacing.x * 2.0;
+                            let pane_w = ((ui.available_width() - BANK_MID_W - gaps) / 2.0).max(120.0);
                             let list_h = (panes_h - 20.0).max(40.0);
                             let visible = visible_patches(voices, filter);
                             // A drag that began THIS frame, and the staged
@@ -9976,6 +10080,12 @@ fn show_on(
                                                     if first_frame && *selected == Some(i) {
                                                         resp.scroll_to_me(Some(Align::Center));
                                                     }
+                                                    // A step landed on it: no
+                                                    // further than it takes
+                                                    // for the row to show.
+                                                    if show_lit && *selected == Some(i) {
+                                                        resp.scroll_to_me(None);
+                                                    }
                                                 }
                                                 if voices.is_empty() {
                                                     ui.add_space(6.0);
@@ -10104,6 +10214,9 @@ fn show_on(
                                                             ),
                                                         )
                                                         .interact(egui::Sense::click_and_drag());
+                                                    if show_lit && *staged_selected == Some(i) {
+                                                        resp.scroll_to_me(None);
+                                                    }
                                                     // **`contains_pointer`, not
                                                     // `hovered`.** Hover is
                                                     // false for every widget
@@ -24284,17 +24397,21 @@ at: None,
             params: [0.25; KEYS_PARAMS],
             preset_rows: rows.clone(),
             preset_name: "half typed".to_owned(),
+            preset_on: Default::default(),
         };
         for answer in ["Delete", "Cancel"] {
             let mut slot = Slot::new(keys());
             // Open the menu, and press the Delete on the first row's line.
             let _ = slot.click("load\u{2026}");
-            let words = slot.settle();
-            let first = words
+            let first = slot
+                .settle()
                 .iter()
                 .find(|(_, _, w)| w == "Warm Felt")
                 .expect("the menu did not open")
                 .0;
+            // It stands on the row the pointer is on.
+            let _ = slot.frame(vec![egui::Event::PointerMoved(first.center())]);
+            let words = slot.settle();
             let delete = words
                 .iter()
                 .filter(|(_, _, w)| w == "Delete")
@@ -24326,7 +24443,7 @@ at: None,
                 _ => panic!("{answer} asked for the wrong thing"),
             }
             match &slot.dialog {
-                Some(Dialog::KeysPatch { slot: 4, selected: 6, params, preset_rows, preset_name }) => {
+                Some(Dialog::KeysPatch { slot: 4, selected: 6, params, preset_rows, preset_name, .. }) => {
                     assert_eq!(preset_name, "half typed", "{answer} lost the name being typed");
                     assert_eq!(*params, [0.25; KEYS_PARAMS]);
                     assert_eq!(preset_rows.len(), rows.len());
@@ -24668,6 +24785,7 @@ at: None,
                     params: [0.5; KEYS_PARAMS],
                     preset_rows: Vec::new(),
                     preset_name: String::new(),
+                    preset_on: Default::default(),
                 },
             ),
             (
@@ -24682,6 +24800,8 @@ at: None,
                     group: 0,
                     name: String::new(),
                     note: String::new(),
+                    staged: None,
+                    steps: true,
                 },
             ),
             ("PluginPicker", Dialog::plugin_picker(&[], None, false)),
@@ -24807,6 +24927,7 @@ at: None,
             params: [0.5; KEYS_PARAMS],
             preset_rows: Vec::new(),
             preset_name: String::new(),
+            preset_on: Default::default(),
         });
         let mut frame = |events: Vec<egui::Event>| {
             let mut action = None;
@@ -24924,6 +25045,7 @@ at: None,
             params: [0.5; KEYS_PARAMS],
             preset_rows: Vec::new(),
             preset_name: String::new(),
+            preset_on: Default::default(),
         });
         let mut frame = |events: Vec<egui::Event>| {
             let mut action = None;
@@ -25032,6 +25154,7 @@ at: None,
             params: [0.5; KEYS_PARAMS],
             preset_rows: Vec::new(),
             preset_name: String::new(),
+            preset_on: Default::default(),
         });
         let mut action = None;
         for events in [
@@ -25661,7 +25784,7 @@ mod keys_window_tests {
                 },
                 |ctx| {
                     egui::CentralPanel::default().frame(egui::Frame::NONE).show(ctx, |ui| {
-                        let _ = keys_panel(ui, FACE, 0, &mut selected, &mut params, rows, &mut name);
+                        let _ = keys_panel(ui, FACE, 0, &mut selected, &mut params, rows, &mut name, &Default::default());
                     });
                 },
             );
@@ -25757,6 +25880,33 @@ mod keys_window_tests {
         assert!(bad.is_empty(), "the Keys window does not hold a sound whole:\n  {}", bad.join("\n  "));
     }
 
+    /// **The sounds stand in two straight columns, and what is under them ends
+    /// at the panel's margin**, on every font at the smallest window and at the
+    /// one it opens at.
+    ///
+    /// Undone (the grid's rows two points wider than the panel, as they were),
+    /// each row is wider than the last: the right column leans four points to
+    /// the right, and Initialise and Save end two points off the edge.
+    #[test]
+    fn the_keys_windows_columns_are_straight_and_its_margin_is_kept() {
+        for font in crate::face::fit::FONTS {
+            let ctx = crate::face::fit::a_ctx(font);
+            for body in [KEYS_MIN, keys_window_size(None)] {
+                let words = keys_words(&ctx, body, 1, &two_rows());
+                let of = |text: &str| words.iter().find(|w| w.text == text).unwrap_or_else(|| panic!("{text:?}")).rect;
+                let at = format!("{}, {body:?}", font.key());
+                for col in 0..2 {
+                    let left: Vec<f32> = KEYS_PATCH_NAMES.iter().skip(col).step_by(2).map(|(n, _)| of(n).left()).collect();
+                    assert!(left.iter().all(|x| (x - left[0]).abs() < 0.6), "{at}: column {col} stands at {left:?}");
+                }
+                let edge = body.x - f32::from(PLUGIN_MARGIN);
+                for word in ["Initialise", "Save"] {
+                    assert!(of(word).right() < edge, "{at}: {word} ends at {:.1}, over the margin at {edge}", of(word).right());
+                }
+            }
+        }
+    }
+
     /// **Dragged to its smallest, the window still has its grid, its SOUND
     /// row, its strip and a knob.** The knob list is what scrolls, inside
     /// the room the rest leaves it, so what has to survive is everything
@@ -25828,6 +25978,7 @@ mod keys_window_tests {
             params: [0.5; KEYS_PARAMS],
             preset_rows: two_rows(),
             preset_name: String::new(),
+            preset_on: Default::default(),
         });
         for _ in 0..3 {
             let _ = ctx.run(
@@ -25885,7 +26036,7 @@ mod keys_window_tests {
     /// **The strip's three asks come back as the window's own, for its
     /// strip.** A typed name and Save is `SaveKeysPreset` with the name as
     /// typed; a row of the menu is `LoadKeysPreset` with that row's file;
-    /// the Delete beside a row is `DeleteKeysPreset` with that row's file and
+    /// the Delete on the lit row is `DeleteKeysPreset` with that row's file and
     /// no other's, which the window turns into a question before anything
     /// is deleted (`a_keys_preset_is_deleted_only_once_the_question_is_answered`).
     /// And Save with nothing typed asks nothing.
@@ -25908,7 +26059,7 @@ mod keys_window_tests {
                 },
                 |ctx| {
                     egui::CentralPanel::default().frame(egui::Frame::NONE).show(ctx, |ui| {
-                        asked = keys_panel(ui, FACE, slot, &mut selected, &mut params, &rows, &mut name);
+                        asked = keys_panel(ui, FACE, slot, &mut selected, &mut params, &rows, &mut name, &Default::default());
                     });
                 },
             );
@@ -25958,10 +26109,14 @@ mod keys_window_tests {
             _ => panic!("a row of the menu asked for {}", say(&asked)),
         }
 
-        // Open it again, and press the Delete on the FIRST row's line.
+        // Open it again, and press the Delete on the FIRST row's line, which
+        // stands there while the pointer is on that row.
         let menu = at(&frame(Vec::new()).1, "load\u{2026}");
         let (_, words) = click(&mut frame, menu);
+        assert!(!words.iter().any(|w| w.text == "Delete"), "a Delete stands on a row nobody is on");
         let first = words.iter().find(|w| w.text == "Warm Felt").expect("the first row").rect;
+        let _ = frame(vec![egui::Event::PointerMoved(first.center())]);
+        let words = frame(Vec::new()).1;
         let delete = words
             .iter()
             .filter(|w| w.text == "Delete")
@@ -25977,3 +26132,14 @@ mod keys_window_tests {
         }
     }
 }
+
+/// The preset menu in the windows that wear it: what it asks of them, and its
+/// pictures.
+#[cfg(test)]
+#[path = "dialogs_preset_menu.rs"]
+mod preset_menu_in_windows;
+
+/// The arrows of the FM instrument and the IR, in their windows.
+#[cfg(test)]
+#[path = "dialogs_step_tests.rs"]
+mod step_tests;

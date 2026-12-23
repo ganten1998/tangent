@@ -51,7 +51,12 @@ linuxvideo, rfd, winit, lv2-sys, lilv, livi.
 - Every format is append-only: a new field has a default that reads as the
   old behaviour, a parameter's number never moves, and a default that does
   move is pinned for old files (`builtin_fx::absent_reads_as`).
-- **One gesture, one undo moment.** A drag is one, a preset is one.
+- **One gesture, one undo moment.** A drag is one, a preset is one, and so is
+  a run of steps from one preset to the next, until two seconds of rest or
+  any other edit (`app_presets.rs`).
+- **A preset lands on the bay that asked for it**, by the bay's identity and
+  never by its unit. The file's category is one line, and the order of the
+  categories belongs to the unit (`factory::Table`).
 
 ## The engine
 

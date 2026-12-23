@@ -197,9 +197,9 @@ wheel manner to keep, because no dial in the kit answers the wheel.
 
 ## Presets, and the board in them (lane amp-presets)
 
-The amp ships eighteen presets and its presets carry the seven pedals: what
+The amp ships thirty-four presets and its presets carry the seven pedals: what
 stands in each place, its switch and its knobs. The format, what a load does
-to the board and to undo, and the eighteen with their measurements are in
+to the board and to undo, and the presets with their measurements are in
 [presets-1979.md](presets-1979.md).
 
 Three things a load asked of the pedals hold for a hand on them too. A

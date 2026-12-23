@@ -369,6 +369,15 @@ pub struct FaceLive {
     /// Init goes back to; empty for a unit that has none. Appended at the
     /// END, this struct's law.
     pub preset_start: String,
+    /// The file of [`preset_on`](Self::preset_on), which tells two presets of
+    /// one name apart: the menu marks that row. Empty where nobody pushed it,
+    /// and then the first row of that name is the one marked. Appended at the
+    /// END, this struct's law.
+    pub preset_at: String,
+    /// **This face is a pedal's**, standing on an amp's board: its arrows say
+    /// whose presets they step, because the amp has its own. Written by the
+    /// window, which knows the bay. Appended at the END, this struct's law.
+    pub on_board: bool,
 }
 
 /// One row of the IR browser: a folder to walk into, or an impulse to load.
@@ -594,6 +603,11 @@ pub enum FaceAction {
     /// what a preset puts back can be more than knobs, and the face holds
     /// only the knobs.
     Start,
+    /// **One preset on, 1, or one back, -1**: the strip's arrows, or left and
+    /// right while it has the focus. Appended at the END, this enum's law.
+    /// Only the way and not the preset: the app knows where the bay stands,
+    /// what is still on its way to it and where the list turns round.
+    StepPreset { by: i32 },
 }
 
 /// What a slider row asked for, as the action the face raises: a value is
@@ -662,19 +676,19 @@ pub(crate) fn step_row(
 /// take it. A press on it asks, and the window wearing the strip answers
 /// with the confirmation every delete is promised. So a strip is told which
 /// verbs it wears, and [`preset_parts`] pays for the ones on its row; the
-/// Delete costs the row nothing, inside the menu beside the row it removes.
+/// Delete costs the row nothing, inside the menu on the preset it removes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct StripVerbs {
     /// Init, the last part of the row.
     pub init: bool,
-    /// A Delete beside each of the menu's rows.
+    /// A Delete on the lit row of the menu.
     pub delete: bool,
 }
 
 /// The strip every face wears: Init on the row, no delete.
 pub(crate) const FACE_VERBS: StripVerbs = StripVerbs { init: true, delete: false };
 
-/// The Keys window's strip: no Init, a Delete on each row of its menu.
+/// The Keys window's strip: no Init, a Delete in its menu.
 pub(crate) const KEYS_VERBS: StripVerbs = StripVerbs { init: false, delete: true };
 
 /// What a preset strip was asked for this frame. Names and paths only, the
@@ -691,12 +705,33 @@ pub(crate) enum PresetAsk {
     /// Every control back to what it ships with. Only a strip that wears
     /// [`StripVerbs::init`] asks it.
     Init,
+    /// One preset on, 1, or one back, -1. The strip says which way and no
+    /// more: which one that is depends on where the bay stands, on a load
+    /// still on its way and on the ends of the list, and the app knows those.
+    Step(i32),
 }
 
-/// The preset strip as a face wears it at its foot: [`preset_bar`] with
+/// The preset strip as a face wears it at its foot: [`preset_bar_on`] with
 /// [`FACE_VERBS`], its asks turned into the face's own.
 fn preset_strip(ui: &mut egui::Ui, st: &FaceStyle, live: &mut FaceLive) -> Option<FaceAction> {
-    let on = Standing { name: &live.preset_on, start: &live.preset_start };
+    let note = if live.on_board { PEDAL_NOTE } else { "" };
+    // **The IR's arrows step its impulses**: what a hand steps through there is
+    // the folder its browser stands in, and few of its settings are ever saved.
+    let playing = live.face.extra.iter().find(|(k, _)| k == "ir_path").map_or("", |(_, v)| v.as_str());
+    let playing = std::path::Path::new(playing).file_stem().unwrap_or_default().to_string_lossy();
+    let impulses = (live.face.path == "@tangent-ir").then(|| crate::preset_menu::Steps {
+        what: "impulse",
+        note: if note.is_empty() { "" } else { "steps this pedal's own impulses" },
+        on: &playing,
+        can: live.ir_entries.iter().any(|e| !e.dir),
+    });
+    let on = Standing {
+        name: &live.preset_on,
+        path: &live.preset_at,
+        start: &live.preset_start,
+        note,
+        arrows: impulses,
+    };
     match preset_bar_on(ui, &st.s, &live.preset_rows, &mut live.preset_name, FACE_VERBS, on)? {
         PresetAsk::Load(path) => Some(FaceAction::LoadPreset { path }),
         PresetAsk::Save(name) => Some(FaceAction::SavePreset { name }),
@@ -724,8 +759,42 @@ fn preset_strip(ui: &mut egui::Ui, st: &FaceStyle, live: &mut FaceLive) -> Optio
                 live.face.params.iter().map(|p| (p.id, p.default)).collect();
             (!sets.is_empty()).then_some(FaceAction::SetMany { sets })
         }
+        PresetAsk::Step(by) => Some(FaceAction::StepPreset { by }),
         // A face's menu offers no delete (`FACE_VERBS`).
         PresetAsk::Delete(_) => None,
+    }
+}
+
+/// What the arrows of a pedal's own window add on hover. The pedal stands on
+/// an amp that has presets of its own, and a step here is not one of those.
+const PEDAL_NOTE: &str = "steps this pedal's own presets";
+
+/// Where the panel over a strip stands, as far as the strip says it.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct Standing<'a> {
+    /// The preset it is on, or nothing.
+    pub name: &'a str,
+    /// That preset's file, which tells two of one name apart. Empty where
+    /// nobody knows it, and then the first of that name is marked.
+    pub path: &'a str,
+    /// The preset a fresh one opens on, or nothing.
+    pub start: &'a str,
+    /// One more line on the arrows' hover, or nothing.
+    pub note: &'a str,
+    /// What the arrows step where it is not the presets in the menu.
+    pub arrows: Option<crate::preset_menu::Steps<'a>>,
+}
+
+impl Standing<'_> {
+    /// Which of the rows that is.
+    fn row(&self, rows: &[PresetRow]) -> Option<usize> {
+        if !self.path.is_empty() {
+            return rows.iter().position(|r| r.path == self.path);
+        }
+        if self.name.is_empty() {
+            return None;
+        }
+        rows.iter().position(|r| r.name == self.name)
     }
 }
 
@@ -736,8 +805,8 @@ fn preset_strip(ui: &mut egui::Ui, st: &FaceStyle, live: &mut FaceLive) -> Optio
 /// [`StripVerbs`] it needs.
 ///
 /// **Every width here is a SHARE of the row, and the row wraps.** This strip
-/// used to be four fixed numbers — a caption, a 120-point menu, a 110-point
-/// field and a button — which add up to about three hundred and thirty
+/// used to be four fixed numbers (a caption, a 120-point menu, a 110-point
+/// field and a button) which add up to about three hundred and thirty
 /// points however narrow the panel is. The Imager's own window is 340 wide
 /// and the plugin margin takes twenty-four of those, so the Save button has
 /// sat off the right-hand edge of that panel since the day it shipped, and
@@ -746,8 +815,8 @@ fn preset_strip(ui: &mut egui::Ui, st: &FaceStyle, live: &mut FaceLive) -> Optio
 /// never about the Imager or the Amp in particular: it was about the strip
 /// they both wear.
 ///
-/// Two things fix it and both are needed. The shares — [`preset_parts`],
-/// which is where they live now — keep the strip on ONE line at every width
+/// Two things fix it and both are needed. The shares ([`preset_parts`],
+/// which is where they live now) keep the strip on ONE line at every width
 /// a face is opened at, and `horizontal_wrapped` makes the failure mode at
 /// any width below that a SECOND LINE rather than a part that is simply not
 /// there: an item that will not fit the rest of the row starts a new one
@@ -757,27 +826,13 @@ fn preset_strip(ui: &mut egui::Ui, st: &FaceStyle, live: &mut FaceLive) -> Optio
 /// The shares moved out of this function so the one panel that has to
 /// RESERVE room for the strip can ask the same arithmetic how tall it is
 /// going to be rather than guessing. See [`preset_foot_height`].
-pub(crate) fn preset_bar(
-    ui: &mut egui::Ui,
-    s: &crate::recorder_panel::Surface,
-    rows: &[PresetRow],
-    name: &mut String,
-    verbs: StripVerbs,
-) -> Option<PresetAsk> {
-    preset_bar_on(ui, s, rows, name, verbs, Standing::default())
-}
-
-/// Where the panel over a strip stands, as far as the strip says it.
-#[derive(Clone, Copy, Default)]
-pub(crate) struct Standing<'a> {
-    /// The preset it is on, or nothing.
-    pub name: &'a str,
-    /// The preset a fresh one opens on, or nothing.
-    pub start: &'a str,
-}
-
-/// [`preset_bar`], saying which preset the panel is on where it said "load…".
-fn preset_bar_on(
+///
+/// Its menu says which preset the panel is on ([`Standing`]), and "load…"
+/// while it is on none, or on the IR the impulse that plays, which is what the
+/// arrows step there. The menu and the arrows either side of it are
+/// [`crate::preset_menu`]'s; the strip puts them on a row with the name to
+/// save under, Save and Init, all of one height and along one line.
+pub(crate) fn preset_bar_on(
     ui: &mut egui::Ui,
     s: &crate::recorder_panel::Surface,
     rows: &[PresetRow],
@@ -785,34 +840,25 @@ fn preset_bar_on(
     verbs: StripVerbs,
     on: Standing<'_>,
 ) -> Option<PresetAsk> {
+    use crate::preset_menu::{preset_menu, Asked, Menu, Steps};
     let mut ask = None;
     ui.add_space(PRESET_LEAD);
     let bold = |size: f32| egui::FontId::new(size, crate::fonts::courier_bold());
-    let pad = ui.spacing().button_padding.x * 2.0;
-    let PresetParts { captioned, combo_w, name_w, .. } =
+    let PresetParts { captioned, menu_w, name_w, line_h, .. } =
         preset_parts(ui, ui.available_width(), verbs);
     ui.horizontal_wrapped(|ui| {
+        // **One height for every part, and one line through their middles.** A
+        // row starts as tall as the style says a thing to hit must be and
+        // grows downwards as taller parts arrive, so the caption used to stand
+        // two points above the words beside it, and the buttons were shorter
+        // than the menu.
+        ui.spacing_mut().interact_size.y = line_h;
         if captioned {
-            ui.label(
-                egui::RichText::new("PRESET")
-                    .font(bold(10.0))
-                    .color(s.faint),
-            );
+            let word = ui.painter().layout_no_wrap("PRESET".to_owned(), bold(10.0), s.faint);
+            let (_, rect) = ui.allocate_space(Vec2::new(word.rect.width(), line_h));
+            let at = egui::Align2::LEFT_CENTER.align_size_within_rect(word.rect.size(), rect);
+            ui.painter().galley(at.min, word, s.faint);
         }
-        // `ComboBox::width` is the least the whole button may be, its arrow
-        // and its padding included, and it is handed the share with those
-        // taken back off. A closed menu whose words need more than that is
-        // drawn wider, and `preset_parts` counts it at the width it is drawn.
-        let icon = ui.spacing().icon_width + ui.spacing().icon_spacing;
-        // **The menu wears the strip's own style**, the one its window
-        // dressed it in. egui builds a popup from the CONTEXT's style, which
-        // this app never themes, and puts only `popup_style` on top of it,
-        // so every strip's menu was egui's stock popup whatever the theme,
-        // following the system's light or dark; and the Keys strip's Delete,
-        // dressed in the surface's raised and ink, sat in it as a second
-        // palette. Handed the strip's style, the menu's ground is the
-        // surface's and its rows wear the surface's ink, as the strip does.
-        let dressed = egui::style::StyleModifier::from((**ui.style()).clone());
         let says = if !on.name.is_empty() {
             on.name
         } else if rows.is_empty() {
@@ -820,81 +866,35 @@ fn preset_bar_on(
         } else {
             LOAD
         };
-        // The preset the panel is on, cut to the room the row counted for
-        // the menu, or it would push Save and Init onto a line nobody
-        // reserved.
-        let closed = if on.name.is_empty() {
-            says.to_owned()
-        } else {
-            let room = (combo_w - icon - pad).max(closed_menu_least(ui));
-            crate::drumpad_panel::cut_text(ui.painter(), room, says, &bold(10.0))
+        let plays = on.arrows.filter(|a| on.name.is_empty() && !a.on.is_empty()).map(|a| a.on);
+        let menu = Menu {
+            rows,
+            on: on.row(rows),
+            says,
+            short: if rows.is_empty() { NONE_YET } else { "" },
+            plays: plays.map(|p| (p, if rows.is_empty() { "no presets saved yet" } else { "on none of the saved presets" })),
+            start: on.start,
+            delete: verbs.delete,
+            width: menu_w,
+            height: line_h,
+            steps: on.arrows.unwrap_or(Steps {
+                what: "preset",
+                note: on.note,
+                on: on.name,
+                can: !rows.is_empty(),
+            }),
         };
-        let whole = closed == says;
-        let picked = egui::ComboBox::from_id_salt("face-presets")
-            .popup_style(dressed)
-            .selected_text(egui::RichText::new(closed).font(bold(10.0)).color(s.ink))
-            .width((combo_w - icon - pad).max(24.0));
-        let menu = picked.show_ui(ui, |ui| {
-            for row_ in rows {
-                // **What the preset is, on hover**, when its file says: a
-                // name is all the row has room for, and a list of factory
-                // sounds is only a list of names until one of them is
-                // loaded. Words on hover and nothing on the row, so the
-                // menu is the width, the ink and the target it was.
-                let load = |ui: &mut egui::Ui| {
-                    let row = ui.selectable_label(false, egui::RichText::new(&row_.name).font(bold(10.0)));
-                    let row = if row_.about.is_empty() { row } else { row.on_hover_text(&row_.about) };
-                    row.clicked()
-                };
-                if !verbs.delete {
-                    if load(ui) {
-                        ask = Some(PresetAsk::Load(row_.path.clone()));
-                    }
-                    continue;
-                }
-                // **Delete first, then the name it removes**, the way the
-                // taught chords' list lays out a row: the small button at the
-                // row's start, the wide target a hand reaches for the name,
-                // which loads. A press on Delete is an ask and not the act:
-                // the panel wearing the strip puts the question in front of
-                // it (the Keys window's `confirm_keys_preset_delete`), so a
-                // hand that meant to load and landed on it loses nothing.
-                ui.horizontal(|ui| {
-                    if ui
-                        .add(
-                            egui::Button::new(
-                                egui::RichText::new("Delete").font(bold(9.0)).color(s.ink),
-                            )
-                            .fill(s.raised),
-                        )
-                        .on_hover_text("asks first, then deletes this preset's file from the Presets folder")
-                        .clicked()
-                    {
-                        ask = Some(PresetAsk::Delete(row_.path.clone()));
-                    }
-                    if load(ui) {
-                        ask = Some(PresetAsk::Load(row_.path.clone()));
-                    }
-                });
-            }
+        ask = preset_menu(ui, s, &menu).map(|asked| match asked {
+            Asked::Step(by) => PresetAsk::Step(by),
+            Asked::Load(path) => PresetAsk::Load(path),
+            Asked::Delete(path) => PresetAsk::Delete(path),
         });
-        // **Said as what it is, and in full.** egui gives a menu no name and
-        // reads out the words on it, so a screen reader heard a bare "load…",
-        // and of a long name only as much as had fitted. A reader keeps the
-        // last it is given. The eye gets the rest of a cut name on hover.
-        let menu = menu.response;
-        menu.widget_info(|| {
-            let mut info = egui::WidgetInfo::labeled(egui::WidgetType::ComboBox, menu.enabled(), "preset");
-            info.current_text_value = Some(says.to_owned());
-            info
-        });
-        if !whole {
-            menu.on_hover_text(says);
-        }
         let edit = egui::TextEdit::singleline(&mut *name)
             .hint_text("name…")
             .font(bold(10.0))
-            .desired_width((name_w - pad).max(24.0));
+            .min_size(Vec2::new(0.0, line_h))
+            .vertical_align(egui::Align::Center)
+            .desired_width(name_w - TEXT_EDIT_MARGIN.x);
         ui.add(edit);
         let can_save = !name.trim().is_empty();
         if ui
@@ -937,25 +937,36 @@ fn preset_bar_on(
 /// over a folder with none in it.
 const LOAD: &str = "load…";
 const NONE_SAVED: &str = "none saved yet";
+/// The same where the strip is too narrow to say it whole. A reader is told
+/// the whole of it anyway.
+const NONE_YET: &str = "none yet";
 
-/// The width of the wider of those two, in the strip's own type: what the
-/// closed menu's words are counted at when the menu's share is less.
-fn closed_menu_least(ui: &egui::Ui) -> f32 {
-    let font = egui::FontId::new(10.0, crate::fonts::courier_bold());
-    let wide = |text: &str| ui.painter().layout_no_wrap(text.to_owned(), font.clone(), egui::Color32::WHITE).rect.width();
-    wide(NONE_SAVED).max(wide(LOAD))
-}
+/// **The name the closed menu is never too narrow for**: the preset the amp
+/// opens on. A longer one is cut where the strip is narrow.
+const NEVER_CUT: &str = "Front Door";
 
-/// The narrowest the preset menu may be drawn: enough for "load…" and the
-/// arrow beside it, which is the whole of what it has to say when it is
-/// closed.
-const PRESET_MIN_COMBO: f32 = 62.0;
-/// And the narrowest the save-as field may be. Below this it stops being a
-/// field somebody can read their own typing back out of.
-const PRESET_MIN_NAME: f32 = 54.0;
-/// What the two of them and the gap between them cost together — the figure
-/// the caption is weighed against.
-const PRESET_MIN_PARTS: f32 = PRESET_MIN_COMBO + PRESET_MIN_NAME;
+/// The narrowest the save-as field may be drawn, its margin included. Below
+/// this it stops being a field somebody can read their own typing back out
+/// of.
+const PRESET_MIN_NAME: f32 = 38.0;
+
+/// The widest it is worth.
+const PRESET_MOST_NAME: f32 = 160.0;
+
+/// And what it gives way to for a name in the menu: six letters, in a strip
+/// too narrow for both. A name is stepped to again and again and has to be
+/// read at once; one that is typed slides along under the hand.
+const PRESET_TIGHT_NAME: f32 = 48.0;
+
+/// **The longest name that ships.** The menu asks for the room this one takes,
+/// whatever name it says, so that its arrows stay where they are.
+/// `factory::tests` has the names and holds this to them.
+pub const LONGEST_SHIPPED: &str = "Lost Property Office";
+
+/// What the menu takes of the room the two of them share. More than half: it
+/// is the part of the strip that is read and pressed most, and the field is
+/// typed into once for every preset that is kept.
+const PRESET_MENU_SHARE: f32 = 0.6;
 
 /// The space the strip opens with, so it reads as a footer rather than as
 /// one more thing stacked on the last control above it.
@@ -989,7 +1000,10 @@ const TEXT_EDIT_MARGIN: Vec2 = egui::vec2(8.0, 4.0);
 struct PresetParts {
     /// Whether the "PRESET" caption is affordable at this width.
     captioned: bool,
-    combo_w: f32,
+    /// The menu with its arrows, as wide as it is drawn whatever it says: the
+    /// arrow under the pointer must not move when the name beside it does.
+    menu_w: f32,
+    /// The name field, its margin included.
     name_w: f32,
     /// One row of it, from the font and the style rather than a number.
     line_h: f32,
@@ -1020,60 +1034,54 @@ fn preset_parts(ui: &egui::Ui, w: f32, verbs: StripVerbs) -> PresetParts {
     let init_w = word("Init").width() + pad;
     let init_part = if verbs.init { init_w + gap } else { 0.0 };
     let caption_w = word("PRESET").width();
+    // The least the menu is drawn at: its two arrows, and "Front Door" whole
+    // between them. The arrows are counted here and nowhere else, because the
+    // menu and its arrows are one part of the row and never wrap apart.
+    let menu_least = crate::preset_menu::least_width(ui, NEVER_CUT);
     // The caption is the one part that is pure decoration, so it is the
     // first thing the budget spends: a narrow strip says what it is by
     // being a menu and a name field, which nobody mistakes for anything.
-    let captioned = w >= caption_w + gap + init_part + PRESET_MIN_PARTS;
-    let fixed =
-        save_w + gap * 2.0 + init_part + if captioned { caption_w + gap } else { 0.0 };
-    let free = (w - fixed).max(PRESET_MIN_PARTS);
-    // The menu takes a little over half of what is left; the field takes
-    // the rest. Both stop growing well before the panel does — a preset
-    // menu three hundred points wide is not more useful than one at a
-    // hundred and sixty, and the empty run to its right is what tells the
-    // eye the strip is a footer rather than the panel's subject.
-    let combo_w = (free * 0.52).clamp(PRESET_MIN_COMBO, 160.0);
-    let name_w = (free - combo_w).clamp(PRESET_MIN_NAME, 160.0);
-    // **A row is as tall as the tallest thing on it**, and each of the three
-    // is measured the way egui itself sizes it. The menu is the tall one and
-    // not for an obvious reason: `ComboBox` lays its arrow out at
-    // `icon_width` and takes the greater of that and its own text, so a
-    // ten-point word in a twelve-by-four theme rides on a fourteen-point
-    // icon. The Save button is its text and the padding; the name field is
-    // its text and egui's own margin; and nothing on the row may come out
-    // under what the style says a thing you can hit must measure.
+    let captioned = w >= caption_w + gap + menu_least + gap + PRESET_MIN_NAME;
+    let caption_part = if captioned { caption_w + gap } else { 0.0 };
+    // **The menu and the field share what the fixed parts leave them**, on
+    // one line if both fit there at their least, and otherwise on the first
+    // of two, with Save and Init under them. A point is kept back: the wrap is
+    // decided by comparing sums, and a row that fits to the last bit is a row
+    // that wraps on another font.
+    let after = save_w + gap + init_part;
+    let one = w - caption_part - gap - after - 1.0;
+    let free = if one >= menu_least + PRESET_MIN_NAME { one } else { w - caption_part - gap - 1.0 };
+    // Both stop growing well before the panel does: a preset menu three
+    // hundred points wide is not more useful than one that holds the longest
+    // name, and the empty run to its right is what tells the eye the strip is
+    // a footer rather than the panel's subject.
+    let whole = crate::preset_menu::least_width(ui, LONGEST_SHIPPED).min(free - PRESET_TIGHT_NAME);
+    let menu_w = (free * PRESET_MENU_SHARE)
+        .max(whole)
+        .floor()
+        .clamp(menu_least, crate::preset_menu::MOST_W)
+        .min(w.floor());
+    let name_w = (free - menu_w).floor().clamp(PRESET_MIN_NAME, PRESET_MOST_NAME);
+    // **A row is as tall as the tallest thing on it**, and every part is drawn
+    // at that height. It is what a menu of egui's own would be, its arrow laid
+    // out at `icon_width` when that is more than its text, and it stays that:
+    // the panels that keep a foot back for this strip were fitted to it. And
+    // nothing on the row may come out under what the style says a thing you
+    // can hit must measure.
     let row_h = save.height();
     let least = ui.spacing().interact_size.y;
     let pad_y = ui.spacing().button_padding.y * 2.0;
-    let combo_h = (row_h.max(ui.spacing().icon_width) + pad_y).max(least);
+    let menu_h = (row_h.max(ui.spacing().icon_width) + pad_y).max(least);
     let button_h = (row_h + pad_y).max(least);
-    let line_h = combo_h.max(button_h).max(row_h + TEXT_EDIT_MARGIN.y);
-    // **The menu is walked at the width egui draws it, not at its share.**
-    // `ComboBox::width` is only the least the button may be: egui 0.33 draws
-    // it as wide as its words, its arrow and its padding when those come to
-    // more. "none saved yet" does, near the share's least, and it is what
-    // every strip says until its folder has a preset in it. Walked at its
-    // share, a face's strip of an empty folder was one line here and two on
-    // screen from 248 to 342 points across under egui's own padding and
-    // from 264 to 374 under the app's, and at a few widths under 150 with
-    // either (on Courier Prime and JetBrains Mono, swept in steps of two;
-    // Terminess, narrower, to 302 and 334): a foot reserved a whole line
-    // short, under a panel that fills whatever it is handed above it.
-    // "load…" was short as well, from 264 to 272 under the app's padding.
-    // The wider of the two closed words is counted, so neither strip is
-    // walked narrower than it draws.
-    let icon = ui.spacing().icon_width + ui.spacing().icon_spacing;
-    let closed = closed_menu_least(ui);
-    let combo_drawn = (closed + icon + pad).max((combo_w - icon - pad).max(24.0));
-    // The walk, in the order the widgets are added. The field's own margin
-    // is added back on because `desired_width` sizes the TEXT inside it,
-    // which is why the share had it taken off in the first place.
+    let line_h = menu_h.max(button_h).max(row_h + TEXT_EDIT_MARGIN.y);
+    // The walk, in the order the widgets are added, each at the width it is
+    // drawn.
     let mut lines = 1usize;
     let mut used = 0.0_f32;
     for item in [
         captioned.then_some(caption_w),
-        Some(combo_drawn),
-        Some((name_w - pad).max(24.0) + TEXT_EDIT_MARGIN.x),
+        Some(menu_w),
+        Some(name_w),
         Some(save_w),
         // Init walks the same wrap as everything else on the row. Left out
         // of this list it was left out of the HEIGHT, and the foot reserved
@@ -1093,7 +1101,7 @@ fn preset_parts(ui: &egui::Ui, w: f32, verbs: StripVerbs) -> PresetParts {
             used += if used > 0.0 { gap + item } else { item };
         }
     }
-    PresetParts { captioned, combo_w, name_w, line_h, lines }
+    PresetParts { captioned, menu_w, name_w, line_h, lines }
 }
 
 /// **The room a panel must keep back for the preset strip**, when it is the
@@ -4762,7 +4770,7 @@ mod tests {
                                         let gap = ui.spacing().item_spacing.y;
                                         let drew = ui
                                             .scope(|ui| {
-                                                let _ = preset_bar(ui, &st.s, &rows, &mut name, verbs);
+                                                let _ = preset_bar_on(ui, &st.s, &rows, &mut name, verbs, Standing::default());
                                             })
                                             .response
                                             .rect;
@@ -4840,7 +4848,7 @@ mod tests {
                             egui::CentralPanel::default().frame(egui::Frame::NONE).show(ctx, |ui| {
                                 let kept = preset_foot_height(ui);
                                 let gap = ui.spacing().item_spacing.y;
-                                let on = Standing { name, start: "" };
+                                let on = Standing { name, ..Default::default() };
                                 let drew = ui
                                     .scope(|ui| preset_bar_on(ui, &st.s, &rows, &mut typed, FACE_VERBS, on))
                                     .response
@@ -4914,7 +4922,7 @@ mod tests {
                         },
                         |ctx| {
                             egui::CentralPanel::default().frame(egui::Frame::NONE).show(ctx, |ui| {
-                                let on = Standing { name, start: "" };
+                                let on = Standing { name, ..Default::default() };
                                 preset_bar_on(ui, &st.s, rows, &mut typed, FACE_VERBS, on);
                             });
                         },
@@ -4930,6 +4938,265 @@ mod tests {
                 assert_eq!((label.as_deref(), value.as_deref()), (Some("preset"), Some(said)), "{name:?}, {w} wide");
             }
         }
+    }
+
+    /// **Nothing on the strip moves when the preset does.** Steps are pressed
+    /// one after another with the pointer resting on an arrow, so the menu is
+    /// as wide as its share whatever it says: under every name, and under none,
+    /// each word beside it is where it was, at every width a strip is drawn at.
+    ///
+    /// Undone (the menu drawn as wide as its words), Save walks about.
+    #[test]
+    fn nothing_on_the_strip_moves_with_the_name() {
+        let st = a_test_style();
+        for font in face::fit::FONTS {
+            let ctx = face::fit::a_ctx(font);
+            padded(&ctx, Vec2::new(12.0, 4.0));
+            for w in [316.0f32, 336.0, 376.0, 446.0, 576.0, 876.0] {
+                let mut were: Option<Vec<(String, Rect)>> = None;
+                for name in ["", "Dry Lake", "Front Door", "Seventeenth Floor", "A name of twenty-four le"] {
+                    let rows = [PresetRow { name: name.to_owned(), path: "/p".to_owned(), ..Default::default() }];
+                    let mut typed = String::new();
+                    let out = ctx.run(
+                        egui::RawInput {
+                            screen_rect: Some(Rect::from_min_size(egui::pos2(0.0, 0.0), Vec2::new(w, 200.0))),
+                            ..Default::default()
+                        },
+                        |ctx| {
+                            egui::CentralPanel::default().frame(egui::Frame::NONE).show(ctx, |ui| {
+                                let on = Standing { name, ..Default::default() };
+                                preset_bar_on(ui, &st.s, &rows, &mut typed, FACE_VERBS, on);
+                            });
+                        },
+                    );
+                    let mut at: Vec<(String, Rect)> = Vec::new();
+                    for cs in &out.shapes {
+                        match &cs.shape {
+                            egui::Shape::Text(t) if ["PRESET", "Save", "Init"].contains(&t.galley.text()) => {
+                                at.push((t.galley.text().to_owned(), Rect::from_min_size(t.pos, t.galley.rect.size())));
+                            }
+                            // The arrows and the menu's own triangle.
+                            egui::Shape::Path(p) => at.push(("triangle".to_owned(), p.visual_bounding_rect())),
+                            _ => {}
+                        }
+                    }
+                    assert_eq!(at.len(), 6, "{} at {w}: {at:?}", font.key());
+                    match &were {
+                        None => were = Some(at),
+                        Some(were) => assert_eq!(&at, were, "{} at {w}, under {name:?}", font.key()),
+                    }
+                }
+            }
+        }
+    }
+
+    /// **How many lines the strip is, at the widths that were decided**: one
+    /// at the 376 points of the ten faces that go down to a 400 point window,
+    /// one in the Keys window at its smallest, two in the Imager's 340, in all
+    /// three fonts and with "Front Door" whole in every one.
+    #[test]
+    fn the_strip_is_on_the_lines_it_was_planned_on() {
+        for font in face::fit::FONTS {
+            let ctx = face::fit::a_ctx(font);
+            padded(&ctx, Vec2::new(12.0, 4.0));
+            for (w, verbs, lines) in
+                [(376.0f32, FACE_VERBS, 1), (336.0, KEYS_VERBS, 1), (316.0, FACE_VERBS, 2), (446.0, FACE_VERBS, 1)]
+            {
+                let mut seen = None;
+                let _ = ctx.run(
+                    egui::RawInput {
+                        screen_rect: Some(Rect::from_min_size(egui::pos2(0.0, 0.0), Vec2::new(w, 200.0))),
+                        ..Default::default()
+                    },
+                    |ctx| {
+                        egui::CentralPanel::default().frame(egui::Frame::NONE).show(ctx, |ui| {
+                            let p = preset_parts(ui, w, verbs);
+                            seen = Some((p.lines, p.captioned, p.menu_w >= crate::preset_menu::least_width(ui, NEVER_CUT)));
+                        });
+                    },
+                );
+                assert_eq!(seen, Some((lines, true, true)), "{} at {w}", font.key());
+            }
+            // And how far the 376 points of ten windows are from the wrap.
+            let mut narrowest = 376.0f32;
+            let _ = ctx.run(egui::RawInput::default(), |ctx| {
+                egui::CentralPanel::default().frame(egui::Frame::NONE).show(ctx, |ui| {
+                    while preset_parts(ui, narrowest - 0.25, FACE_VERBS).lines == 1 {
+                        narrowest -= 0.25;
+                    }
+                });
+            });
+            assert!(narrowest <= 336.0, "{}: one line only down to {narrowest}", font.key());
+        }
+    }
+
+    /// Press the strip's left (`by` -1) or right arrow: what the strip asked
+    /// for, and every word on it with the pointer still there.
+    fn press_an_arrow(live: &mut FaceLive, by: i32) -> (Vec<FaceAction>, Vec<String>) {
+        let st = a_test_style();
+        let ctx = a_test_ctx();
+        ctx.all_styles_mut(|s| {
+            s.interaction.tooltip_delay = 0.0;
+            s.interaction.show_tooltips_only_when_still = false;
+        });
+        let mut asked = Vec::new();
+        let mut clock = 0.0;
+        let mut frame = |events: Vec<egui::Event>| {
+            clock += 0.1;
+            let out = ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(egui::pos2(0.0, 0.0), Vec2::new(376.0, 200.0))),
+                    time: Some(clock),
+                    events,
+                    ..Default::default()
+                },
+                |ctx| {
+                    egui::CentralPanel::default().frame(egui::Frame::NONE).show(ctx, |ui| {
+                        asked.extend(preset_strip(ui, &st, live));
+                    });
+                },
+            );
+            let (mut arrows, mut words) = (Vec::new(), Vec::new());
+            for cs in &out.shapes {
+                match &cs.shape {
+                    egui::Shape::Path(p) => arrows.push(p.visual_bounding_rect()),
+                    egui::Shape::Text(t) => words.push(t.galley.text().to_owned()),
+                    _ => {}
+                }
+            }
+            arrows.sort_by(|a, b| a.left().total_cmp(&b.left()));
+            (arrows, words)
+        };
+        let arrows = frame(Vec::new()).0;
+        let at = if by < 0 { arrows[0] } else { arrows[arrows.len() - 1] }.center();
+        let button = |pressed| egui::Event::PointerButton {
+            pos: at,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        // Rested on it first, for its words. On the frame they first show, egui
+        // does not know their size yet and may have them over the arrow.
+        frame(vec![egui::Event::PointerMoved(at)]);
+        frame(Vec::new());
+        let words = frame(Vec::new()).1;
+        frame(vec![button(true)]);
+        frame(vec![button(false)]);
+        frame(Vec::new());
+        (asked, words)
+    }
+
+    /// **An arrow leaves the strip as the way it points and nothing more**;
+    /// over an empty folder it asks nothing.
+    ///
+    /// Undone (`own.disable()` taken out of the arrow), the empty folder is
+    /// stepped.
+    #[test]
+    fn an_arrow_asks_for_a_step() {
+        for (saved, by) in [(true, -1), (true, 1), (false, -1), (false, 1)] {
+            let mut live = a_full_face("@tangent-comp", 7);
+            live.preset_rows = vec![PresetRow { name: "One".to_owned(), path: "/p/1".to_owned(), ..Default::default() }];
+            if !saved {
+                live.preset_rows.clear();
+            }
+            let asked = press_an_arrow(&mut live, by).0;
+            let want = if saved { vec![FaceAction::StepPreset { by }] } else { Vec::new() };
+            assert_eq!(asked, want, "saved {saved}, by {by}");
+        }
+    }
+
+    /// **The IR's arrows are its impulses'**: they say so, and there is
+    /// something to step when there is an impulse in the folder its browser
+    /// stands in, whether or not a preset was ever saved.
+    ///
+    /// Undone (the strip's own steps for every face), they say "next preset"
+    /// and are dead until something is saved.
+    #[test]
+    fn the_irs_arrows_step_its_impulses() {
+        let entry = |name: &str, dir: bool| IrEntry { name: name.to_owned(), dir, seconds: 0.0 };
+        for (entries, can) in [
+            (vec![entry("halls", true), entry("a.wav", false)], true),
+            (vec![entry("halls", true)], false),
+            (Vec::new(), false),
+        ] {
+            let mut live = a_full_face("@tangent-ir", 2);
+            live.preset_rows.clear();
+            live.ir_entries = entries;
+            let (asked, words) = press_an_arrow(&mut live, 1);
+            let want = if can { vec![FaceAction::StepPreset { by: 1 }] } else { Vec::new() };
+            assert_eq!(asked, want);
+            assert!(words.iter().any(|w| w == "next impulse"), "{words:?}");
+        }
+    }
+
+    /// **The words between the IR's arrows change with a press**: on no preset
+    /// the menu says the impulse that plays, which is what the arrows step, and
+    /// on hover that there is no preset. On a preset it says the preset, as
+    /// every other panel does; with no impulse, what every other panel says
+    /// there; and a unit whose arrows step presets says nothing of an impulse.
+    ///
+    /// Undone (`plays` left at nothing), it says "none saved yet" between two
+    /// arrows that work, whichever impulse is heard.
+    #[test]
+    fn the_irs_menu_says_the_impulse_that_plays() {
+        let st = a_test_style();
+        let rows = [PresetRow { name: "My Room".to_owned(), path: "/p/room".to_owned(), ..Default::default() }];
+        for (path, impulse, rows, on, says, hover) in [
+            ("@tangent-ir", "/m/IRs/cab-03.wav", &[][..], "", "cab-03", Some("no presets saved yet")),
+            ("@tangent-ir", "/m/IRs/cab-04.wav", &rows[..], "", "cab-04", Some("on none of the saved presets")),
+            ("@tangent-ir", "/m/IRs/cab-04.wav", &rows[..], "My Room", "My Room", None),
+            ("@tangent-ir", "", &rows[..], "", LOAD, None),
+            ("@tangent-ir", "", &[][..], "", NONE_SAVED, None),
+            ("@tangent-eq", "/m/IRs/cab-03.wav", &rows[..], "", LOAD, None),
+        ] {
+            let ctx = a_test_ctx();
+            ctx.style_mut(|s| {
+                s.interaction.tooltip_delay = 0.0;
+                s.interaction.show_tooltips_only_when_still = false;
+            });
+            let mut live = a_full_face(path, 2);
+            live.preset_rows = rows.to_vec();
+            live.preset_on = on.to_owned();
+            live.face.extra = vec![("ir_path".to_owned(), impulse.to_owned())];
+            let mut clock = 0.0;
+            let mut frame = |events: Vec<egui::Event>| -> Vec<(String, egui::Pos2)> {
+                clock += 0.1;
+                let screen_rect = Some(Rect::from_min_size(egui::pos2(0.0, 0.0), Vec2::new(520.0, 200.0)));
+                let input = egui::RawInput { screen_rect, time: Some(clock), events, ..Default::default() };
+                let out = ctx.run(input, |ctx| {
+                    egui::CentralPanel::default().frame(egui::Frame::NONE).show(ctx, |ui| {
+                        let _ = preset_strip(ui, &st, &mut live);
+                    });
+                });
+                let word = |cs: &egui::epaint::ClippedShape| match &cs.shape {
+                    egui::Shape::Text(t) => Some((t.galley.text().to_owned(), Rect::from_min_size(t.pos, t.galley.rect.size()).center())),
+                    _ => None,
+                };
+                out.shapes.iter().filter_map(word).collect()
+            };
+            let words = frame(Vec::new());
+            let at = words.iter().find(|(w, _)| w == says).unwrap_or_else(|| panic!("{path} {on:?}: {words:?}")).1;
+            for _ in 0..3 {
+                frame(vec![egui::Event::PointerMoved(at)]);
+            }
+            let words = frame(Vec::new());
+            for note in ["no presets saved yet", "on none of the saved presets"] {
+                assert_eq!(words.iter().any(|(w, _)| w == note), hover == Some(note), "{path} {says}: {words:?}");
+            }
+        }
+    }
+
+    /// **The menu marks the row the panel is on by its file**: of two presets
+    /// of one name the second is the one marked when it is the one loaded.
+    #[test]
+    fn of_two_presets_of_one_name_the_right_one_stands() {
+        let row = |path: &str| PresetRow { name: "Warm".to_owned(), path: path.to_owned(), ..Default::default() };
+        let rows = [row("/p/a"), row("/p/b")];
+        let on = |name, path| Standing { name, path, ..Default::default() }.row(&rows);
+        assert_eq!(on("Warm", "/p/b"), Some(1));
+        assert_eq!(on("Warm", ""), Some(0), "with no file told, the first of that name");
+        assert_eq!(on("", ""), None);
+        assert_eq!(on("Gone", "/p/gone"), None);
     }
 
     /// **Init asks for the preset the unit opens on where there is one**, and
@@ -5048,8 +5315,7 @@ mod tests {
                 let mut set = crate::settings::Settings::default();
                 theme.apply(&mut set);
                 set.dark_mode = dark;
-                let p = crate::recorder_panel::palette(&set);
-                let s = FaceStyle::new(p.bg, p.lcd, p.lcd_face).s;
+                let s = crate::recorder_panel::surface_of(crate::recorder_panel::panel_face(&set));
                 for (strip, verbs) in [("a face's", FACE_VERBS), ("the Keys window's", KEYS_VERBS)] {
                     // A menu of its own per case, so no case finds the last
                     // one's open.
@@ -5068,7 +5334,7 @@ mod tests {
                                     face::fit::dress(ui.style_mut(), &s);
                                     ui.painter().rect_filled(ui.max_rect(), 0.0, s.bg);
                                     ui.push_id(case, |ui| {
-                                        let _ = preset_bar(ui, &s, &rows, &mut name, verbs);
+                                        let _ = preset_bar_on(ui, &s, &rows, &mut name, verbs, Standing::default());
                                     });
                                 });
                             },
@@ -5181,7 +5447,7 @@ mod tests {
                     },
                     |ctx| {
                         egui::CentralPanel::default().frame(egui::Frame::NONE).show(ctx, |ui| {
-                            ask = preset_bar(ui, &st.s, &rows, &mut name, verbs);
+                            ask = preset_bar_on(ui, &st.s, &rows, &mut name, verbs, Standing::default());
                         });
                     },
                 );
@@ -5233,7 +5499,9 @@ mod tests {
             assert_eq!(find(&over, "My Own"), Some(second), "the row below moved");
             let over = rest(second.center());
             assert!(find(&over, line).is_none(), "one preset's words stand over another");
-            assert_eq!(over.len(), open.len(), "a preset that says nothing shows something: {over:?}");
+            // The lit row of the Keys window's menu has its Delete on it.
+            let more = usize::from(verbs.delete);
+            assert_eq!(over.len(), open.len() + more, "a preset that says nothing shows something: {over:?}");
 
             let _ = rest(first.center());
             let (down, _) = frame(press(first.center(), true));

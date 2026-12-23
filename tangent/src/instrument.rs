@@ -43425,7 +43425,8 @@ mod tests {
     /// loaded at the very moment of the chord it was measured at. What a load
     /// makes depends on that moment: started from 24 others, Parking Level
     /// Two and Saturday Market come to between 1 and 9.5 on the build before
-    /// there was a start, past the 8 this holds them to at six of them.
+    /// there was a start, past the 8 this holds them to at six of them. The
+    /// ones added since come after all of that, for the same reason.
     ///
     /// Measured: six times at the most. Seen to fail with the pedals' knobs
     /// and the switches stepping, as they did (86 times, loading Ticket Gate),
@@ -43434,9 +43435,9 @@ mod tests {
     #[test]
     fn going_down_the_amps_presets_under_a_held_chord_does_not_tick() {
         const HOLD: usize = 24_000;
-        let mut sounds = crate::factory::amp_sounds();
-        sounds.rotate_left(1);
-        sounds.extend(crate::factory::amp_sounds().into_iter().skip(1).take(1));
+        let ships = crate::factory::amp_sounds();
+        let walk = (1..18).chain([0, 1]).chain(18..ships.len());
+        let sounds: Vec<&crate::factory::Sound> = walk.map(|i| &ships[i]).collect();
         let chord = (0..2 * HOLD * (sounds.len() + 2))
             .map(|i| {
                 // Both sides of a frame alike.
@@ -43478,15 +43479,16 @@ mod tests {
     /// echo's own hiss. Its pedals stood switched out in between, and an echo
     /// that is not run keeps what is on its tape.
     ///
-    /// Measured: Outer Loop -102 dBFS and Hillside Drive -110, the others
-    /// nothing. Seen to fail with the unit left as its switch found it: Outer
-    /// Loop came back at -22 dBFS with nothing playing.
+    /// Measured: Outer Loop -102 dBFS, Hillside Drive -107, Far Platform and
+    /// Culvert After Rain -94, the others nothing. Seen to fail with the unit
+    /// left as its switch found it: Outer Loop came back at -22 dBFS with
+    /// nothing playing.
     #[test]
     fn an_amps_preset_comes_back_without_the_last_chord_played_on_it() {
         const RATE: usize = 48_000;
         let sounds = crate::factory::amp_sounds();
         let named = |name: &str| sounds.iter().find(|s| s.name == name).expect("a preset");
-        for name in ["Outer Loop", "Hillside Drive", "Cabin Lights", "Seventeenth Floor"] {
+        for name in ["Outer Loop", "Hillside Drive", "Cabin Lights", "Seventeenth Floor", "Far Platform", "Culvert After Rain"] {
             let chord = (0..2 * 9 * RATE)
                 .map(|i| {
                     let t = (i / 2) as f64 / RATE as f64;
