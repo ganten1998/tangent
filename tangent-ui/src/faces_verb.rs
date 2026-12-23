@@ -2124,7 +2124,12 @@ mod shot {
     /// list of `name` or `name:dark`, `TANGENT_SHOT_SIZES` one of `480x440`,
     /// `TANGENT_SHOT_KINDS` one of numbers, `TANGENT_SHOT_FONT=<key>` the font,
     /// and `TANGENT_SHOT_SET=time=0.7,mix=1` moves dials by their symbols.
-    /// The Verb's pedal on the amp's board is drawn once a theme beside them.
+    /// `TANGENT_SHOT_STATE=bypassed` switches it off, `=focus=mix` puts the
+    /// focus on a dial, or on the key that is down with `=focus=kind`;
+    /// `TANGENT_SHOT_PRESET` is the name the preset menu says, and
+    /// `TANGENT_SHOT_TAG` goes on the end of the file's.
+    /// The Verb's pedal on the amp's board is drawn once a theme beside them,
+    /// switched on and off.
     #[test]
     #[ignore = "writes pictures for a person to look at"]
     fn draw_them() {
@@ -2152,11 +2157,14 @@ mod shot {
             (board[5], board[6]) = ("@tangent-plate", VERB_PATH);
             crate::faces_amp::tests_support::stand(&mut amp, board);
             let window = Vec2::new(760.0, 560.0);
-            let (w, h, rgba) = fit::shoot(&fit::a_ctx(font), window, "", &st.s, &mut |ui| {
-                let _ = crate::faces::draw(ui, &st, &mut amp);
-            });
-            let file = format!("{}-{shade}-pedal.png", name.to_lowercase());
-            fit::write_png(&std::path::Path::new(&dir).join(file), &rgba, w, h);
+            for (off, word) in [(false, ""), (true, "-off")] {
+                amp.pedals_off[6] = off;
+                let (w, h, rgba) = fit::shoot(&fit::a_ctx(font), window, "", &st.s, &mut |ui| {
+                    let _ = crate::faces::draw(ui, &st, &mut amp);
+                });
+                let file = format!("{}-{shade}-pedal{word}.png", name.to_lowercase());
+                fit::write_png(&std::path::Path::new(&dir).join(file), &rgba, w, h);
+            }
             for size in var("SIZES", "480x440,640x580,768x704").split(',') {
                 let (w, h) = size.split_once('x').expect("a width and a height");
                 let window = Vec2::new(w.parse().expect("a width"), h.parse().expect("a height"));
@@ -2167,11 +2175,21 @@ mod shot {
                         let id = fixture::TABLE.iter().position(|t| t.0 == symbol).expect("a symbol");
                         set(&mut live, id as u32, v.parse().expect("a value"));
                     }
+                    let state = var("STATE", "");
+                    live.bypassed = state == "bypassed";
+                    live.preset_on = var("PRESET", "");
+                    let focus = state.strip_prefix("focus=");
+                    let focus = focus.map(|f| fixture::TABLE.iter().position(|t| t.0 == f).expect("a symbol") as u32);
                     let (w, h, rgba) = fit::shoot(&ctx, window, about, &st.s, &mut |ui| {
+                        match focus {
+                            Some(P_KIND) => ui.memory_mut(|m| m.request_focus(ui.id().with(("verb", "key")).with(kind))),
+                            Some(id) => ui.memory_mut(|m| m.request_focus(ui.id().with(("verb", id)))),
+                            None => {}
+                        }
                         let _ = crate::faces::draw(ui, &st, &mut live);
                     });
                     let word = KIND_LABELS[kind].to_lowercase();
-                    let file = format!("{}-{shade}-{size}-{kind}-{word}.png", name.to_lowercase());
+                    let file = format!("{}-{shade}-{size}-{kind}-{word}{}.png", name.to_lowercase(), var("TAG", ""));
                     fit::write_png(&std::path::Path::new(&dir).join(file), &rgba, w, h);
                 }
             }
