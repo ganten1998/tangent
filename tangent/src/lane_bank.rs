@@ -520,6 +520,7 @@ where
                 return Some(EngineOp::Plan(next));
             }
             std::mem::swap(plan, &mut next);
+            plan.carry_walks(&next);
             report.plans_taken += 1;
             Some(EngineOp::Plan(next))
         }

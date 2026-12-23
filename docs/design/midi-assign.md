@@ -158,6 +158,15 @@ overrides the lot: with it, only that one device is open.
 the ports, from the lists as they are. So whoever changes a list has nothing
 to remember, and a frame in which nothing changed costs a comparison.
 
+**The knobs walk** (`tangent/src/knob_walk.rs`). Pan, the sends, a route's
+level and the master fader go to a new value in a straight line of 10 ms and
+end exactly on it, on every pass that multiplies by one. A line and not the
+faders' one-pole, which never quite arrives: at rest the engine multiplies by
+the number it always did, and no pinned render moved. What is not walked: a
+value a drawn curve drives, the master's mute, a route to the jacks, a pad's
+own pan, and a strip that was silent the block before. A band of the EQ fades
+from its old section to its new one over the same 10 ms (`units/eq.rs`).
+
 **The shared table** is atomics only, because the callback and the audio
 thread both read it. A device is its slot there, which is good for one session
 and never written down.
@@ -195,9 +204,6 @@ for ever, and a release of a note that is not down does nothing.
   none. A bay that moves takes its assignments along.
 - **Plugins from others** need a setter for the processor and one for the
   plugin's own window, or the sound and the picture part.
-- **Smoothing.** Master, pan and send step once a block today, and a
-  controller has 128 positions. They need a slew that lands exactly on the
-  target. So do the EQ's coefficients.
 
 ## Tests
 

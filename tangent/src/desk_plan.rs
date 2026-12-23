@@ -31,6 +31,7 @@
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Arc;
 
+use crate::knob_walk::KnobWalk;
 use crate::laneset::LaneSet;
 use tangent_ui::recorder::MidiRoute;
 
@@ -333,7 +334,7 @@ pub struct TransferEdge {
 }
 
 /// The routes, ordered once.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct RouteTable {
     /// Every route that names lanes in this plan, in the host's order.
     pub edges: Box<[PlanRoute]>,
@@ -373,6 +374,9 @@ pub struct RouteTable {
     /// out-pass walks per frame, so a desk of a thousand lane routes pays
     /// nothing at the jacks for them.
     pub hardware_edges: Box<[u32]>,
+    /// **Where each route's level is on the way to its gain**, by edge index:
+    /// the callback's own, as [`SendTable::walk`] is.
+    pub walk: Box<[KnobWalk<1>]>,
 }
 
 /// One send in the plan.
@@ -415,9 +419,31 @@ pub struct SendTable {
     /// the returns that gather the send. The plan is the callback's while it
     /// plays, so this needs no atomics; the host's twin never reads it.
     pub auto: Box<[Option<f32>]>,
+    /// **Where each send's level is on the way to that**, by index: the
+    /// callback's own, as `auto` is (`Renderer::aim_sends`).
+    pub walk: Box<[KnobWalk<1>]>,
 }
 
 impl SendTable {
+    /// Each send's walk out of `old`'s send between the same two ends, on the
+    /// same side of the fader. Two sorted lists, each read once.
+    fn carry_walks(&mut self, old: &SendTable) {
+        let mut first = 0;
+        for &(from, to, i) in &self.by_ends {
+            while old.by_ends.get(first).is_some_and(|&(f, t, _)| (f, t) < (from, to)) {
+                first += 1;
+            }
+            let (Some(me), Some(walk)) = (self.sends.get(i as usize), self.walk.get_mut(i as usize)) else {
+                continue;
+            };
+            for &(_, _, o) in old.by_ends[first..].iter().take_while(|&&(f, t, _)| (f, t) == (from, to)) {
+                if old.sends.get(o as usize).is_some_and(|s| s.pre == me.pre) {
+                    *walk = old.walk.get(o as usize).copied().unwrap_or_default();
+                }
+            }
+        }
+    }
+
     /// **The sends from `from` to `to`**, by index: usually one, two for a
     /// strip sending to one return both pre- and post-fader. The plan's own
     /// passes walk the table by return; this is the tests' way in by ends.
@@ -756,6 +782,24 @@ impl DeskPlan {
     /// The plan an engine starts with: nothing plays.
     pub fn empty() -> Self {
         Self::default()
+    }
+
+    /// **Take over where each route's and each send's level was** from the
+    /// plan this one replaces. A plan is replaced by gestures that have
+    /// nothing to do with the knob being turned, and the knob would land in
+    /// the middle of its turn. Nothing is bought: this is the audio thread.
+    ///
+    /// A route is known by its place in the list, so one that moved there
+    /// lands. A send is known by its ends.
+    pub fn carry_walks(&mut self, old: &DeskPlan) {
+        let slot = |plan: &DeskPlan, rank: u32| plan.lanes.get(rank as usize).map(|l| l.slot);
+        for i in 0..self.routes.walk.len().min(old.routes.walk.len()) {
+            let (Some(a), Some(b)) = (self.routes.edges.get(i), old.routes.edges.get(i)) else { break };
+            if slot(self, a.from) == slot(old, b.from) && a.to == b.to {
+                self.routes.walk[i] = old.routes.walk[i];
+            }
+        }
+        self.sends.carry_walks(&old.sends);
     }
 
     /// The rank a slot plays at, if it plays.
@@ -1316,7 +1360,7 @@ pub fn build_plan(inputs: &PlanInputs, prev: Option<&DeskPlan>) -> DeskPlan {
             .collect(),
     };
 
-    let sends_n = sends.len();
+    let (routes_n, sends_n) = (edges.len(), sends.len());
     let drums_sends = sends.iter().any(|s| s.from == PlanSendFrom::Drums && s.to != PlanSendTo::Fx);
     DeskPlan {
         gen: prev.map_or(1, |p| p.gen + 1),
@@ -1336,12 +1380,14 @@ pub fn build_plan(inputs: &PlanInputs, prev: Option<&DeskPlan>) -> DeskPlan {
             cycle_level,
             routed,
             hardware_edges: hardware_edges.into_boxed_slice(),
+            walk: vec![KnobWalk::default(); routes_n].into_boxed_slice(),
         },
         sends: SendTable {
             sends: sends.into_boxed_slice(),
             into,
             by_ends: by_ends.into_boxed_slice(),
             auto: vec![None; sends_n].into_boxed_slice(),
+            walk: vec![KnobWalk::default(); sends_n].into_boxed_slice(),
         },
         keys: KeyTable {
             keys: keys.into_boxed_slice(),
