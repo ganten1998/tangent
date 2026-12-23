@@ -1526,6 +1526,17 @@ impl UnitSpec {
     /// that faded in over a second would be audible as somebody's preset
     /// arriving late.
     pub fn create(&self, sample_rate: f32, values: &[f32]) -> BuiltinUnit {
+        let mut unit = self.create_resting(sample_rate, values);
+        if let BuiltinUnit::Verb(u) = &mut unit {
+            u.kernel.warm();
+        }
+        unit
+    }
+
+    /// **The same unit for a bay that nobody hears**: it plays the same, and
+    /// a delay line of megabytes is asked for and not fetched. Only the Verb
+    /// has one ([`BuiltinUnit::rests`]).
+    pub fn create_resting(&self, sample_rate: f32, values: &[f32]) -> BuiltinUnit {
         let mut unit = (self.build)(sample_rate);
         for (spec, v) in self.params.iter().zip(values) {
             unit.set_param(spec.id, *v);
@@ -1562,6 +1573,9 @@ pub struct BuiltinBay {
     /// from the blob at load and refreshed by the host when the engine
     /// publishes new measurements (the learn snapshot road).
     pub extra: Vec<(String, String)>,
+    /// The instance was made for a bay out of circuit and is not whole yet
+    /// ([`UnitSpec::create_resting`]).
+    pub rests: bool,
 }
 
 /// Whether `symbol` is one of the EXTRA state lines `path`'s unit owns —
@@ -2176,6 +2190,12 @@ impl BuiltinUnit {
             }
             _ => wire(input, frames, out),
         }
+    }
+
+    /// Whether it was made without the memory it needs to be heard
+    /// ([`UnitSpec::create_resting`]).
+    pub fn rests(&self) -> bool {
+        matches!(self, BuiltinUnit::Verb(u) if !u.kernel.is_warm())
     }
 
     /// **Whether the rack crosses this unit over when its switch is thrown**
@@ -3343,7 +3363,7 @@ pub struct VerbUnit {
 impl VerbUnit {
     fn new(sample_rate: f32) -> Self {
         Self {
-            kernel: crate::units::verb::Verb::new(sample_rate),
+            kernel: crate::units::verb::Verb::resting(sample_rate),
             params: crate::units::verb::VerbParams::default(),
             moved: false,
         }

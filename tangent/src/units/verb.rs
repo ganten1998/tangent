@@ -284,11 +284,13 @@ struct Ring {
 impl Ring {
     fn new(longest: usize) -> Self {
         let len = (longest + 2 * C).div_ceil(C) * C;
-        let mut buf = vec![0.0; FRONT + len + 8];
-        // Fresh memory is only a promise until it is written to. Kept here,
-        // where nobody is waiting, and not on the audio thread.
-        std::hint::black_box(&mut buf[..]).fill(0.0);
-        Self { buf, len, head: 0, lap: false }
+        Self { buf: vec![0.0; FRONT + len + 8], len, head: 0, lap: false }
+    }
+
+    /// Fresh memory is only a promise until it is written to. Kept here,
+    /// where nobody is waiting, and not on the audio thread.
+    fn warm(&mut self) {
+        std::hint::black_box(&mut self.buf[..]).fill(0.0);
     }
 
     #[inline(always)]
@@ -2245,6 +2247,11 @@ impl Engine {
         }
     }
 
+    /// Its delay lines, which are nearly all of what it holds.
+    fn rings(&mut self) -> impl Iterator<Item = &mut Ring> {
+        self.send.iter_mut().chain(&mut self.diffuser.rings).chain(&mut self.tank.lines)
+    }
+
     /// The dials as they stand now: what can slide starts sliding, what cannot
     /// waits its turn to be faded to. Only the newest places ever wait.
     fn take(&mut self) {
@@ -2610,12 +2617,37 @@ pub struct Verb {
     /// What the dry is multiplied by, from this chunk's start to its end.
     dry: (f32, f32),
     asleep: bool,
+    /// Its delay lines have been fetched ([`Verb::warm`]).
+    warm: bool,
 }
 
 impl Verb {
-    /// Everything it will ever need at this rate: the one call that allocates,
-    /// made on the thread that loads. It stands on a fresh bay's settings.
+    /// Everything it will ever need at this rate, and all of it there: the one
+    /// call that allocates, made on the thread that loads. It stands on a
+    /// fresh bay's settings.
     pub fn new(sample_rate: f32) -> Self {
+        let mut unit = Self::resting(sample_rate);
+        unit.warm();
+        unit
+    }
+
+    /// **The delay lines' memory, fetched**, before the first sound into it.
+    pub fn warm(&mut self) {
+        if !std::mem::replace(&mut self.warm, true) {
+            self.engine.rings().for_each(Ring::warm);
+        }
+    }
+
+    /// Whether [`Verb::warm`] has been asked for.
+    pub fn is_warm(&self) -> bool {
+        self.warm
+    }
+
+    /// **One for a bay that is switched off**: the same unit in every way,
+    /// its delay lines asked for and not touched, so that two megabytes are a
+    /// few pages until somebody wants to hear it. Played as it is, it would
+    /// fetch them as it went.
+    pub fn resting(sample_rate: f32) -> Self {
         let rate = f64::from(sample_rate);
         let halves = match rate {
             r if r > 150_000.0 => vec![Halver::new(12, 7.0, C), Halver::new(4, 5.0, 2 * C)],
@@ -2625,7 +2657,7 @@ impl Verb {
         let over = 1 << halves.len();
         let engine = Box::new(Engine::new(Plan::new(rate / over as f64)));
         let z = || [vec![0.0; C * over], vec![0.0; C * over]];
-        let mut unit = Self { engine, halves, over, fill: 0, inp: z(), wet: z(), dry: (1.0, 1.0), asleep: true };
+        let mut unit = Self { engine, halves, over, fill: 0, inp: z(), wet: z(), dry: (1.0, 1.0), asleep: true, warm: false };
         unit.clear();
         unit
     }

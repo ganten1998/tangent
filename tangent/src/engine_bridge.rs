@@ -1209,6 +1209,24 @@ impl Bridge {
         app.out_of_circuit().iter().filter_map(|sb| self.engine_bay(*sb)).collect()
     }
 
+    /// **A bay that comes into circuit for another unit waits for that
+    /// unit.** A preset puts a phaser where a chorus stood switched off and
+    /// switches the place in, all at once, and the host seats one bay a frame:
+    /// until its turn comes the chorus is still the one there, and it would be
+    /// heard for as long as that takes. So such a bay goes on being `bypass`ed
+    /// and is asked about again next frame.
+    fn keep_out_until_seated(&self, app: &TangentApp, e: &Engine, bypass: &mut Vec<EngineBay>) {
+        let coming = self.bypass.iter().flatten().filter(|at| !bypass.contains(at));
+        let waits: Vec<EngineBay> = coming
+            .filter(|at| {
+                let wanted = self.bay_at_engine(**at).and_then(|sb| app.plugin(sb));
+                e.insert_at(at.0, at.1).is_some_and(|there| there.bundle.to_str() != wanted)
+            })
+            .copied()
+            .collect();
+        bypass.extend(waits);
+    }
+
     /// **A node's lane**, for a route or a key's end: a track's through its
     /// lane; a special has none (no route or key reaches one before buses
     /// do).
@@ -1374,8 +1392,9 @@ impl Bridge {
         // moved: `set_insert_bypass_at` reads before it writes, but the
         // translation is a walk too, and the table changes when somebody
         // clicks.
-        let bypass = self.engine_bypass(app);
+        let mut bypass = self.engine_bypass(app);
         if self.bypass.as_ref() != Some(&bypass) {
+            self.keep_out_until_seated(app, e, &mut bypass);
             e.set_insert_bypass_at(&bypass);
             self.bypass = Some(bypass);
         }

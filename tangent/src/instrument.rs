@@ -6503,8 +6503,14 @@ pub(crate) struct Rack {
     /// **How far into circuit each bay's unit is**, 1 in and 0 bypassed, on
     /// its way from one to the other over [`SWITCH_FRAMES`] when its switch
     /// is thrown (`run_rack`). `None` until its first block: a unit that
-    /// arrives starts where its switch stands and fades from nothing.
+    /// arrives starts where its switch stands and fades from nothing. One
+    /// that takes the place of a unit out of circuit comes in from there
+    /// ([`Rack::swap`]).
     wet: [Option<f32>; INSERTS],
+    /// **A unit on its way out because another has come for its bay**
+    /// ([`Rack::let_go`]): how far into circuit it stood when it was last
+    /// looked at, and for how many frames it has stood there.
+    going: [Option<(f32, u32)>; INSERTS],
 }
 
 /// **How long a unit takes to go into or out of circuit**, in frames: twenty
@@ -6517,6 +6523,12 @@ pub(crate) struct Rack {
 /// backwards. An echo that was crossed to at once began to record in the
 /// middle of a wave, and played that edge back as a click one repeat later.
 const SWITCH_FRAMES: f32 = 960.0;
+
+/// **How long a rack that nothing runs keeps a new unit waiting**, in frames:
+/// about as long as the crossing it might have heard. A parked lane's racks
+/// do not run, nor do a frozen one's, and what stands still there is not
+/// fading; a lane that is rendered ahead runs its rack a few blocks apart.
+const LET_GO_FRAMES: u32 = 1_024;
 
 /// How much of its input a unit is fed, and how much of what it answers is
 /// heard, `wet` of the way into circuit ([`SWITCH_FRAMES`]).
@@ -6570,7 +6582,10 @@ impl Rack {
     /// callback never DROPS a plugin — dropping runs the vendor's teardown,
     /// which is not something to do between two blocks of audio — it returns
     /// it for the UI thread to drop.
-    fn swap(&mut self) -> usize {
+    ///
+    /// **And a unit that is being heard is let go of first**
+    /// ([`Rack::let_go`]), `frames` of the callback at a time.
+    fn swap(&mut self, frames: usize) -> usize {
         let mut swapped = 0;
         for i in 0..INSERTS {
             // **Room to give the old one back, checked BEFORE taking the new
@@ -6592,11 +6607,18 @@ impl Rack {
             if self.retiring[i].slots() == 0 {
                 continue;
             }
+            if self.incoming[i].slots() == 0 || !self.let_go(i, frames) {
+                continue;
+            }
             let Ok(next) = self.incoming[i].pop() else {
                 continue;
             };
             let old = std::mem::replace(&mut self.slots[i], next);
-            self.wet[i] = None;
+            // **In the place of a unit out of circuit, from out of circuit.**
+            // An amp's preset puts another pedal in a bay and switches the bay
+            // in; begun at full, the new one cut into the middle of a wave.
+            self.wet[i] = self.wet[i].filter(|wet| *wet == 0.0 && old.0.is_some());
+            self.going[i] = None;
             // Cannot fail: the room was checked one line above and this is the
             // only producer. Still not `unwrap` — a panic here is a panic on
             // the audio thread.
@@ -6604,6 +6626,27 @@ impl Rack {
             swapped += 1;
         }
         swapped
+    }
+
+    /// **Whether bay `i`'s tenant can be taken away now.** At once where
+    /// nobody hears it, and where it is not ours to cross; one of our own that
+    /// is in circuit goes out of it first, over [`SWITCH_FRAMES`] as its switch
+    /// would take it out, and the next one waits those few milliseconds in the
+    /// ring. Taken away in the middle of a wave it was a click, which is how
+    /// stepping down the amp's presets sounded wherever two of them have
+    /// different pedals in one place.
+    fn let_go(&mut self, i: usize, frames: usize) -> bool {
+        let ours = |h: &Hosted| !h.voice && matches!(&h.backend, Backend::Builtin(u) if u.crosses());
+        let own = self.slots[i].0.as_ref().is_some_and(|h| ours(h));
+        let Some(wet) = self.wet[i].filter(|wet| own && *wet > 0.0) else {
+            return true;
+        };
+        let stood = match self.going[i] {
+            Some((at, stood)) if at == wet => stood.saturating_add(frames as u32),
+            _ => 0,
+        };
+        self.going[i] = Some((wet, stood));
+        stood >= LET_GO_FRAMES
     }
 
     /// Whether anything is loaded. The whole point of asking is to leave the
@@ -13087,9 +13130,11 @@ fn run_rack(
         // own arm below, and of those the amp is crossed over too, to that
         // line (`BuiltinUnit::crosses`); a hosted plugin's block is not run
         // past the moment it was switched out.
-        let to = if shared
-            .seat_cell(SeatKind::Bypass, seat * INSERTS + bay)
-            .is_some_and(|c| c.load(Ordering::Relaxed) != 0)
+        //
+        // One that another has come for goes out the same way
+        // (`Rack::let_go`).
+        let to = if rack.going[bay].is_some()
+            || shared.seat_cell(SeatKind::Bypass, seat * INSERTS + bay).is_some_and(|c| c.load(Ordering::Relaxed) != 0)
         {
             0.0
         } else {
@@ -15240,7 +15285,7 @@ impl Renderer {
         }
     }
 
-    fn swap_plugins(&mut self) -> usize {
+    fn swap_plugins(&mut self, frames: usize) -> usize {
         // **Nothing in flight, nothing to walk.**
         //
         // This scanned every seat every block. That was fine at a hundred
@@ -15281,7 +15326,7 @@ impl Renderer {
         // The bank holds no lane's rack (those seats are `None`), so it is
         // walked whole; each lane then swaps its own nine, unless held.
         for rack in self.racks.iter_mut().flatten() {
-            swapped += rack.swap();
+            swapped += rack.swap(frames);
         }
         for (ch, lane) in self.spine.lanes.iter_mut().enumerate() {
             let Some(lane) = lane.as_deref_mut() else {
@@ -15293,7 +15338,7 @@ impl Renderer {
             let b = lane.body_mut();
             let mut arrived = 0;
             for rack in b.chains.iter_mut().chain(b.board.iter_mut()) {
-                arrived += rack.swap();
+                arrived += rack.swap(frames);
             }
             if arrived > 0 {
                 b.state_again();
@@ -15303,7 +15348,7 @@ impl Renderer {
             // (`PadRack`, W7-slot-gaps): its own, in its bank.
             if let Some(bank) = b.pads.as_deref_mut() {
                 for pad in bank.racks.iter_mut().flatten() {
-                    swapped += pad.rack.swap();
+                    swapped += pad.rack.swap(frames);
                 }
             }
         }
@@ -15752,7 +15797,7 @@ impl Renderer {
         // **A plugin arriving or leaving wakes the resting lanes**: a rack
         // that was empty may not be now, and that is half of what decides
         // whether a lane has anything to run (`fill_active`).
-        if self.swap_plugins() > 0 {
+        if self.swap_plugins(frames) > 0 {
             self.rest_wake = true;
         }
         // The sampler's file handoff, in the same breath and for the same
@@ -28602,6 +28647,7 @@ fn new_rack() -> (Rack, [Handoff; INSERTS]) {
         retiring: std::array::from_fn(|_| ret.next().expect("one per insert")),
         told: (u64::MAX, 0),
         wet: [None; INSERTS],
+        going: [None; INSERTS],
     };
     (rack, std::array::from_fn(|_| ends.next().expect("one per insert")))
 }
@@ -30328,6 +30374,7 @@ impl Engine {
                 retiring: std::array::from_fn(|_| ret.next().expect("one per insert")),
                 told: (u64::MAX, 0),
                 wet: [None; INSERTS],
+                going: [None; INSERTS],
             }
         }).collect();
         let mut rack_ends = rack_ends.into_iter();
@@ -31104,7 +31151,12 @@ impl Engine {
     /// no format translation. What it shares is the contract: the same
     /// `Prepared` goes through the same delicate tail in `load_insert`, so
     /// the drop-order rule and the refused-hand-off path are written once.
-    fn prepare_builtin(&self, path: &str, state: Option<&[u8]>) -> Result<Prepared, String> {
+    ///
+    /// `out` is a bay that stands out of circuit: the unit is made without
+    /// the memory it would only need to be heard
+    /// ([`crate::builtin_fx::UnitSpec::create_resting`]), and is made whole
+    /// the day it is switched in ([`Engine::wake_resting`]).
+    fn prepare_builtin(&self, path: &str, state: Option<&[u8]>, out: bool) -> Result<Prepared, String> {
         let spec = crate::builtin_fx::spec_for(path).ok_or_else(|| {
             // A session from a newer build can name a unit this one lacks;
             // the bay stays empty and the sentence says why, exactly as a
@@ -31135,7 +31187,9 @@ impl Engine {
         let extra = state
             .map(|b| crate::builtin_fx::extra_from_state(spec, b))
             .unwrap_or_default();
-        let mut unit = spec.create(self.output.sample_rate as f32, &values);
+        let make = if out { crate::builtin_fx::UnitSpec::create_resting } else { crate::builtin_fx::UnitSpec::create };
+        let mut unit = make(spec, self.output.sample_rate as f32, &values);
+        let rests = unit.rests();
         let state_error = state_error.or_else(|| {
             unit.apply_extra_state(&extra)
                 .map(|e| format!("{} loaded, but {e}", spec.class))
@@ -31165,7 +31219,7 @@ impl Engine {
             editor_handle: None,
             #[cfg(any(target_os = "linux", target_os = "freebsd"))]
             lv2_bay: None,
-            builtin_bay: Some(crate::builtin_fx::BuiltinBay { spec, values, extra }),
+            builtin_bay: Some(crate::builtin_fx::BuiltinBay { spec, values, extra, rests }),
             state_handle: None,
             latency_handle: None,
             latency_now,
@@ -31259,6 +31313,7 @@ impl Engine {
         // `@tangent-trim` would refuse Tangent's own DSP on every launch
         // after any unrelated crash landed between arm and disarm.
         let builtin = bundle.to_str().filter(|s| s.starts_with('@'));
+        let out = self.bypass_seats.borrow().contains(&(seat, bay));
         let _crumb = builtin
             .is_none()
             .then(|| crate::plugin_guard::Armed::new(bundle));
@@ -31269,13 +31324,13 @@ impl Engine {
         // type threaded through every call site.
         #[cfg(any(target_os = "linux", target_os = "freebsd"))]
         let prepared = match (builtin, tangent_host::lv2::uri_of(bundle)) {
-            (Some(name), _) => self.prepare_builtin(name, state)?,
+            (Some(name), _) => self.prepare_builtin(name, state, out)?,
             (None, Some(uri)) => self.prepare_lv2(&uri, state)?,
             (None, None) => self.prepare_vst3(bundle, state)?,
         };
         #[cfg(not(any(target_os = "linux", target_os = "freebsd")))]
         let prepared = match builtin {
-            Some(name) => self.prepare_builtin(name, state)?,
+            Some(name) => self.prepare_builtin(name, state, out)?,
             None => self.prepare_vst3(bundle, state)?,
         };
         let Prepared {
@@ -32878,16 +32933,53 @@ impl Engine {
         }
     }
 
-    pub fn set_insert_bypass_at(&self, bays: &[(RackAddr, usize)]) {
+    /// The bays out of circuit, all of them and no others. A unit that has
+    /// been waiting in one of the rest is made whole first
+    /// ([`Engine::wake_resting`]), which is why this wants the engine whole.
+    pub fn set_insert_bypass_at(&mut self, bays: &[(RackAddr, usize)]) {
         let seats: Vec<(usize, usize)> = bays.iter().filter_map(|(addr, bay)| Some((addr.seat()?, *bay))).collect();
+        self.wake_resting(&seats);
         self.write_insert_bypass(&seats);
     }
 
     /// [`Engine::set_insert_bypass_at`] by the seats racks answer to (a test
     /// shim, design 13 W4-integrate (C)).
     #[cfg(test)]
-    pub fn set_insert_bypass(&self, bays: &[(usize, usize)]) {
+    pub fn set_insert_bypass(&mut self, bays: &[(usize, usize)]) {
+        self.wake_resting(bays);
         self.write_insert_bypass(bays);
+    }
+
+    /// **A unit that was loaded out of circuit is made whole before it comes
+    /// in**, for every bay that `out` no longer names.
+    ///
+    /// A unit that nobody hears is made without its long memory
+    /// (`UnitSpec::create_resting`): an amp arrives with seven pedals switched
+    /// off, and a Verb's two megabytes in every one of twenty amps are forty
+    /// for nothing. It plays all the same, and would fetch the memory as it
+    /// went, on the audio thread and in the middle of a song. So it is
+    /// exchanged here for one that has it, at the settings the bay stands at,
+    /// by the road any unit takes into a bay. Nothing is lost with the old
+    /// one: it has never run. One that the seat will not take stays, and
+    /// plays.
+    fn wake_resting(&mut self, out: &[(usize, usize)]) {
+        let rests = |b: &HostBay| b.builtin.as_ref().is_some_and(|b| b.rests);
+        let mut waking: Vec<(usize, usize)> = Vec::new();
+        for (seat, rack) in self.host_racks.iter() {
+            let bays = rack.bays.iter().enumerate().filter(|(_, b)| rests(b)).map(|(bay, _)| (seat, bay));
+            waking.extend(bays.filter(|at| !out.contains(at)));
+        }
+        let rate = self.output.sample_rate as f32;
+        for (seat, bay) in waking {
+            let Some(b) = self.host_bay_mut(seat, bay).and_then(|b| b.builtin.as_mut()) else {
+                continue;
+            };
+            b.rests = false;
+            let backend = Backend::Builtin(b.spec.create(rate, &b.values));
+            let bufs = vec![vec![0.0; MAX_BLOCK as usize]; TAP_CHANNELS];
+            let whole = Hosted { backend, bufs, channels: TAP_CHANNELS, voice: false, align: None };
+            drop(self.hand_off_insert(seat, bay, PluginBox(Some(Box::new(whole)))));
+        }
     }
 
     fn write_insert_bypass(&self, bays: &[(usize, usize)]) {
@@ -38168,6 +38260,7 @@ mod tests {
             retiring: std::array::from_fn(|_| ret.next().expect("one per insert")),
             told: (u64::MAX, 0),
             wet: [None; INSERTS],
+            going: [None; INSERTS],
         }
     }
 
@@ -38201,6 +38294,7 @@ mod tests {
                 retiring: std::array::from_fn(|_| ret.next().expect("one per insert")),
                 told: (u64::MAX, 0),
                 wet: [None; INSERTS],
+                going: [None; INSERTS],
             }
         }).collect();
         let (racks, spine) = spine_from_bank(racks, LEGACY_GEN);
@@ -39053,6 +39147,7 @@ mod tests {
             retiring: std::array::from_fn(|_| ret.next().expect("one per insert")),
             told: (u64::MAX, 0),
             wet: [None; INSERTS],
+            going: [None; INSERTS],
         };
 
         // Bay 0's retiring ring is full — the UI thread timed out and never
@@ -39068,7 +39163,7 @@ mod tests {
             "the arrival never reached the ring"
         );
 
-        rack.swap();
+        rack.swap(64);
 
         assert_eq!(
             rack.incoming[0].slots(),
@@ -39081,7 +39176,7 @@ mod tests {
         from_audio[0]
             .pop()
             .expect("the retired one was there to collect");
-        rack.swap();
+        rack.swap(64);
         assert_eq!(
             rack.incoming[0].slots(),
             0,
@@ -39117,6 +39212,7 @@ mod tests {
             retiring: std::array::from_fn(|_| ret.next().expect("one per insert")),
             told: (u64::MAX, 0),
             wet: [None; INSERTS],
+            going: [None; INSERTS],
         };
         rack.retiring[0]
             .push(PluginBox(None))
@@ -39125,7 +39221,7 @@ mod tests {
             t.push(PluginBox(None)).expect("room for one");
         }
 
-        rack.swap();
+        rack.swap(64);
 
         assert_eq!(rack.incoming[0].slots(), 1, "bay 0 should still be waiting");
         for i in 1..INSERTS {
@@ -42920,51 +43016,16 @@ mod tests {
         assert!((back - squashed).abs() > 0.1, "the comp came back at the setting it left with: {back}");
     }
 
-    /// The amp on the first track with its seven pedals in their places, and
-    /// `sound` (stereo, interleaved) playing through them from the first
-    /// frame: the engine, and the eight seats from the amp on.
-    fn amp_and_pedals_playing(sound: Vec<f32>) -> (Engine, Vec<usize>) {
-        use crate::builtin_fx as fx;
-        let mut e = Engine::offline(48_000, Timebase::new()).expect("offline");
-        let seats: Vec<usize> =
-            std::iter::once(0).chain((0..7).map(|p| tangent_ui::desk_legacy::amp_pedal_seat(0, p))).collect();
-        let paths = [
-            fx::AMP_PATH, fx::COMP_PATH, fx::WAH_PATH, fx::DRIVE_PATH, fx::CHORUS_PATH, fx::TREM_PATH, fx::ECHO_PATH, fx::PLATE_PATH,
-        ];
-        for (seat, path) in seats.iter().zip(paths) {
-            e.load_insert(*seat, 0, Some(Path::new(path)), None).expect("it loads").expect("the bay reports it");
-        }
-        let mut clip = flat_clip(0, 0.0);
-        clip.len = sound.len() as u64 / 2;
-        clip.clip = Arc::new(tangent_record::decode::Clip { samples: sound, rate: 48_000, source: PathBuf::from("chord.wav") });
-        e.set_clips(vec![clip]);
-        e.set_transport(1, 0);
-        e.set_rolling(true);
-        (e, seats)
-    }
-
-    /// One of the amp's presets onto [`amp_and_pedals_playing`]'s seats, as
-    /// the desk sends it: every knob, then every footswitch at once.
-    fn load_amp_preset(e: &mut Engine, seats: &[usize], s: &crate::factory::Sound) {
-        let board = crate::board::preset_board(&s.state, |_| false).expect("a board").0;
-        let spelled = std::iter::once(&s.values).chain(board.iter().map(|p| &p.values));
-        for (seat, values) in seats.iter().zip(spelled) {
-            let spec = e.builtin_insert(*seat, 0).expect("a unit").0;
-            for (symbol, v) in values {
-                let id = spec.params.iter().find(|p| p.symbol == symbol).expect("its knob").id;
-                assert!(e.set_insert_param(*seat, 0, id, *v as f32));
-            }
-        }
-        let off: Vec<(usize, usize)> =
-            seats[1..].iter().zip(&board).filter(|(_, p)| !p.on).map(|(seat, _)| (*seat, 0)).collect();
-        e.set_insert_bypass(&off);
-    }
+    /// The board of the amp and what a preset lands on it.
+    mod amp_boards;
+    use amp_boards::{amp_and_pedals_playing, load_amp_preset};
 
     /// **Going down the amp's presets under a held chord does not tick**:
     /// every knob of the amp and its seven pedals and every footswitch, all
-    /// at once, on what is sounding, once for each. Around each change the
-    /// sharpest corner in the wave is of the size of the ones the two tones
-    /// make anyway.
+    /// at once, on what is sounding, once for each, and then one bay a frame
+    /// for the pedals that are others than the last one had. Around each
+    /// change the sharpest corner in the wave is of the size of the ones the
+    /// two tones make anyway.
     ///
     /// The one a fresh amp opens on heads the list and is walked onto last
     /// here, and then off onto the one after it, so that every other is
@@ -42977,7 +43038,7 @@ mod tests {
     /// Measured: six times at the most. Seen to fail with the pedals' knobs
     /// and the switches stepping, as they did (86 times, loading Ticket Gate),
     /// and with a unit crossed to without being fed first (42 times: Parking
-    /// Level Two's echo playing back where it began to record).
+    /// Level Two's echo playing back where it began to record). MEASURED-TICK
     #[test]
     fn going_down_the_amps_presets_under_a_held_chord_does_not_tick() {
         const HOLD: usize = 24_000;
@@ -42995,9 +43056,9 @@ mod tests {
         let mut got: Vec<f32> = Vec::new();
         let mut hops = Vec::new();
         for s in &sounds {
-            load_amp_preset(&mut e, &seats, s);
             hops.push(got.len());
             let end = got.len() + HOLD;
+            got.extend(load_amp_preset(&mut e, &seats, s).chunks_exact(2).map(|f| f[0]));
             while got.len() < end {
                 let mut out = vec![0.0f32; 160 * 2];
                 e.render_offline(&mut out);
@@ -43025,8 +43086,7 @@ mod tests {
     /// echo's own hiss. Its pedals stood switched out in between, and an echo
     /// that is not run keeps what is on its tape.
     ///
-    /// Measured: Outer Loop -102 dBFS, Hillside Drive -107, Far Platform and
-    /// Culvert After Rain -94, the others nothing. Seen to fail with the unit
+    /// MEASURED-BACK Seen to fail with the unit
     /// left as its switch found it: Outer Loop came back at -22 dBFS with
     /// nothing playing.
     #[test]
@@ -43034,7 +43094,7 @@ mod tests {
         const RATE: usize = 48_000;
         let sounds = crate::factory::amp_sounds();
         let named = |name: &str| sounds.iter().find(|s| s.name == name).expect("a preset");
-        for name in ["Outer Loop", "Hillside Drive", "Cabin Lights", "Seventeenth Floor", "Far Platform", "Culvert After Rain"] {
+        for name in ["Outer Loop", "Hillside Drive", "Cabin Lights", "Seventeenth Floor", "Empty Planetarium", "Slow Thaw", "Boiler House"] {
             let chord = (0..2 * 9 * RATE)
                 .map(|i| {
                     let t = (i / 2) as f64 / RATE as f64;
@@ -43044,8 +43104,7 @@ mod tests {
                 .collect();
             let (mut e, seats) = amp_and_pedals_playing(chord);
             let mut top = |s: &crate::factory::Sound, secs: usize| {
-                load_amp_preset(&mut e, &seats, s);
-                let mut got: Vec<f32> = Vec::new();
+                let mut got: Vec<f32> = load_amp_preset(&mut e, &seats, s);
                 while got.len() < 2 * secs * RATE {
                     let mut out = vec![0.0f32; 256 * 2];
                     e.render_offline(&mut out);
@@ -43844,7 +43903,7 @@ mod tests {
     /// second at a click on the master.
     #[test]
     fn the_bypass_table_is_republished_without_ever_letting_go() {
-        let e = Engine::offline(48_000, Timebase::new()).expect("offline");
+        let mut e = Engine::offline(48_000, Timebase::new()).expect("offline");
         e.set_insert_bypass(&[(3, 1), (LEGACY_SEATS + 9, 0), (4, INSERTS + 2)]);
         assert!(e.insert_bypassed(3, 1));
         assert!(!e.insert_bypassed(3, 0), "a neighbour was switched off too");
@@ -61815,6 +61874,7 @@ mod sampler_road {
             retiring: std::array::from_fn(|_| ret.next().expect("one per insert")),
             told: (u64::MAX, 0),
             wet: [None; INSERTS],
+            going: [None; INSERTS],
         }
     }
 
