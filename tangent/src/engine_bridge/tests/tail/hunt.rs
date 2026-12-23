@@ -320,9 +320,9 @@ fn a_level_one_shot_is_whole_and_an_endless_one_is_ended() {
 }
 
 /// **A short click into a long echo is in the file for as long as it can be
-/// heard over the echo's own hiss.** Red with the energy of ten seconds alone
-/// asked ([`crate::tail`]): the repeats of a click three thousandths of a
-/// second long are nothing beside ten seconds of hiss, and were faded with it.
+/// heard over the echo's own hiss.** A check on a real unit and no proof of the
+/// loudest moment ([`crate::tail`]): it is green without it too. What is red
+/// there is `a_short_echo_falling_into_a_hiss_is_not_faded_while_it_is_heard`.
 #[test]
 fn a_click_into_a_long_echo_is_not_faded_with_the_hiss() {
     let mut d = Desk::new("click", 1);
