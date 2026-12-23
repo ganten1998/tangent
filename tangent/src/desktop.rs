@@ -3303,7 +3303,7 @@ fn tape_notes(values: &[f32], sample_rate: f32) -> Vec<(String, String)> {
 /// master's two racks are ordered the other way for display only), and
 /// answers ONLY the automated params — their values, their readings
 /// (computed against the whole overlaid bay, since a reading can depend on a
-/// sibling) — plus the unit's picture drawn through them, and any other param
+/// sibling), plus the unit's picture drawn through them, and any other param
 /// that reads otherwise because of them: with the Verb's CATEGORY on a curve,
 /// a TIME nobody moves is 700 ms in the Room and five seconds in the Dome.
 /// Display only: the app overlays it on the saved face and never writes it
