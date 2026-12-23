@@ -45,7 +45,13 @@ pub const TRIM: [f32; 8] = [1.000, 0.972, 0.981, 1.024, 0.994, 1.013, 0.978, 1.0
 /// How much comes round again with FEEDBACK all the way up, at 2, 4, 6 and 8
 /// stages; `units::phaser::LOOP`.
 pub const LOOP: [f32; 4] = [0.60, 0.80, 0.80, 0.80];
-/// The rate the comb is drawn at. Another moves only the last octave of it.
+/// The rate the comb is drawn at until the host has said the engine's own
+/// (`BuiltinFace::curve_db`, one number for this unit).
+///
+/// It is not a detail of the last octave: the loop comes round a frame late,
+/// and a frame at 96 kHz is half of one here. With FEEDBACK up a comb drawn
+/// for this rate stood 7.6 dB off at 4.2 kHz in a 96 kHz session, and up to
+/// a semitone and a half off in where its top notch was.
 pub const DRAW_RATE: f32 = 48_000.0;
 
 /// How far up its travel the sweep is, `turn` turns into it: the band's
@@ -68,6 +74,8 @@ pub struct Comb {
     pub feedback: f32,
     pub stages: usize,
     pub mix: f32,
+    /// The engine's sample rate.
+    pub rate: f32,
 }
 
 type Complex = (f32, f32);
@@ -83,11 +91,12 @@ fn over(a: Complex, b: Complex) -> Complex {
 
 impl Comb {
     /// How much of `hz` comes out with the sweep at `turn`, in dB against the
-    /// dry sound: the first all-pass, the rest of them with their loop round
-    /// them a sample late, and the pedal's equal blend.
+    /// dry sound and before the loudness the unit gives back: the first
+    /// all-pass, the rest of them with their loop round them a sample late,
+    /// and the pedal's equal blend.
     pub fn db(&self, turn: f32, hz: f32) -> f32 {
-        let d = (std::f32::consts::PI * corner_hz(self.depth, turn) / DRAW_RATE).tan();
-        let w = std::f32::consts::TAU * hz / DRAW_RATE;
+        let d = (std::f32::consts::PI * corner_hz(self.depth, turn) / self.rate).tan();
+        let w = std::f32::consts::TAU * hz / self.rate;
         let late: Complex = (w.cos(), -w.sin());
         let stage = |trim: f32| {
             let a = (d * trim - 1.0) / (d * trim + 1.0);
@@ -133,6 +142,7 @@ fn comb_of(live: &FaceLive) -> Comb {
         feedback: value(live, P_FEEDBACK).unwrap_or(0.0),
         stages: face::step_of(value(live, P_STAGES).unwrap_or(0.0), LOOP.len() as i32),
         mix: value(live, P_MIX).unwrap_or(1.0),
+        rate: live.face.curve_db.first().copied().filter(|r| *r >= 8_000.0).unwrap_or(DRAW_RATE),
     }
 }
 
@@ -158,7 +168,7 @@ fn paint_glass(painter: &Painter, r: Rect, st: &FaceStyle, live: &FaceLive) {
         painter.line_segment([Pos2::new(x, plot.top()), Pos2::new(x, plot.bottom())], grid);
         lcd_text(painter, Pos2::new(x, inner.bottom()), Align2::CENTER_BOTTOM, word, pt, LcdTier::Label, st);
     }
-    // As loud as it went in.
+    // The dry sound, before the loudness the unit gives back.
     painter.line_segment([Pos2::new(plot.left(), y_at(0.0)), Pos2::new(plot.right(), y_at(0.0))], grid);
 
     let comb = comb_of(live);
@@ -377,7 +387,7 @@ mod tests {
             (1..hz.len() - 1).filter(|&i| db[i] < db[i - 1] && db[i] <= db[i + 1] && db[i] < -12.0).map(|i| hz[i]).collect()
         };
         for stages in 0..4 {
-            let comb = Comb { depth: 0.6, feedback: 0.3, stages, mix: 1.0 };
+            let comb = Comb { depth: 0.6, feedback: 0.3, stages, mix: 1.0, rate: DRAW_RATE };
             let (low, high) = (notches(comb, 0.0), notches(comb, 0.5));
             assert_eq!([low.len(), high.len()], [stages + 1; 2], "{comb:?}: {low:?}, {high:?}");
             assert!(low.iter().zip(&high).all(|(l, h)| h > l), "{comb:?} did not travel");
@@ -421,6 +431,25 @@ mod tests {
         let wide = [0.34, 0.45, 0.30, 1.0 / 3.0, 1.0, 1.0];
         assert_eq!(lines(&mut a_phaser(wide, 1.3)).len(), 4);
         assert_eq!(sides(1.5, 1.0), (0.5, 0.0));
+    }
+
+    /// **The comb is the one of the rate the engine runs at**, which the host
+    /// pushes with the face; a face that has not been told draws it at 48 kHz.
+    ///
+    /// Undone (drawn at 48 kHz whatever it is told), the two are one picture.
+    #[test]
+    fn the_comb_is_drawn_at_the_engines_own_rate() {
+        let up = [0.34, 0.86, 0.94, 2.0 / 3.0, 0.0, 1.0];
+        let at = |told: &[f32]| {
+            let mut live = a_phaser(up, 1.3);
+            live.face.curve_db = told.to_vec();
+            (comb_of(&live).rate, lines(&mut live))
+        };
+        let (told, untold) = (at(&[48_000.0]), at(&[]));
+        assert!(told.0 == DRAW_RATE && told == untold && at(&[0.0; 4]) == untold);
+        let (rate, drawn) = at(&[96_000.0]);
+        assert_eq!(rate, 96_000.0);
+        assert!(drawn != told.1, "96 kHz is drawn as 48");
     }
 
     /// **The face paints inside the room it is given, on every font and at

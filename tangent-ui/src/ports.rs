@@ -1383,8 +1383,9 @@ pub struct BuiltinFaceParam {
 pub struct BuiltinFace {
     /// The EQ's magnitude response over the face kit's own log grid
     /// (`face::CURVE_POINTS` from `CURVE_LO_HZ` to `CURVE_HI_HZ`), in dB —
-    /// computed with the audio path's math on the host side. Empty for
-    /// units without a curve.
+    /// computed with the audio path's math on the host side. The phaser, which
+    /// draws its own from its dials, is sent one number here: the rate the
+    /// engine runs at. Empty for units without a curve.
     pub curve_db: Vec<f32>,
     /// The bay's extra state lines (the denoise's learned profile, the
     /// IR's file path) - pushed so a face can SHOW what is loaded without

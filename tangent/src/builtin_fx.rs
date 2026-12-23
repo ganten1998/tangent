@@ -6595,10 +6595,12 @@ mod tests {
     /// **The phaser's picture is what it does**: the arithmetic the face
     /// restates, against the band's own functions, and its comb against what
     /// the real chain does to a click, with the loop round it and the sweep
-    /// held still.
+    /// held still, at the rates a session runs at.
     ///
     /// Undone (one stage's trim left out of the face's), it draws 14.7 dB
-    /// where 15.0 are made.
+    /// where 15.0 are made; undone (the comb drawn at 48 kHz whatever the
+    /// rate), it draws 4.69 where 4.70 are made at 96, with two stages and
+    /// low down, and goes no further.
     #[test]
     fn the_phasers_picture_is_what_it_does() {
         use crate::effects::{phaser_chain, phaser_coefficient, phaser_corner_hz, phaser_wave, AllPass};
@@ -6612,9 +6614,13 @@ mod tests {
             assert!((seen - real).abs() < 0.01, "{seen} Hz drawn, {real} Hz swept");
         }
         for stages in 0..4 {
-            for (depth, feedback, mix, turn) in [(0.45, 0.3, 1.0, 0.0), (1.0, 1.0, 1.0, 0.5), (0.6, 0.7, 0.5, 0.2)] {
+            for (depth, feedback, mix, turn, rate) in [
+                (0.45, 0.3, 1.0, 0.0, 48_000.0),
+                (1.0, 1.0, 1.0, 0.5, 96_000.0),
+                (0.6, 0.7, 0.5, 0.2, 44_100.0),
+            ] {
                 let n = 2 * (stages + 1);
-                let d = (std::f32::consts::PI * phaser_corner_hz(depth, phaser_wave(turn)) / face::DRAW_RATE).tan();
+                let d = (std::f32::consts::PI * phaser_corner_hz(depth, phaser_wave(turn)) / rate).tan();
                 let mut line = [AllPass::default(); 8];
                 let (mut last, wet) = (0.0f32, 0.5 * mix);
                 let click: Vec<f64> = (0..32_768)
@@ -6626,10 +6632,10 @@ mod tests {
                         f64::from(x * (1.0 - wet) + last * wet)
                     })
                     .collect();
-                let comb = face::Comb { depth, feedback, stages, mix };
+                let comb = face::Comb { depth, feedback, stages, mix, rate };
                 for k in 0..40 {
                     let hz = 60.0 * 200.0f32.powf(k as f32 / 39.0);
-                    let w = std::f64::consts::TAU * f64::from(hz / face::DRAW_RATE);
+                    let w = std::f64::consts::TAU * f64::from(hz / rate);
                     let (re, im) = click.iter().enumerate().fold((0.0, 0.0), |(re, im), (i, v)| {
                         (re + v * (w * i as f64).cos(), im - v * (w * i as f64).sin())
                     });
