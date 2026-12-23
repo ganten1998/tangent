@@ -4619,7 +4619,7 @@ mod tests {
     /// amp, with the amp's throb stopped: it runs on under a ringing note
     /// and starts at a strike from silence, which is 3 dB between the two
     /// that no strike made. At the most +1.6 dB, a C5 on Reed Amp. Seen to
-    /// fail on the voice before [`Landing`]: 17.7 dB on Reed 200 and 10.4 on
+    /// fail on the voice before [`Landing`]: 17.7 dB on Reed 200 and 9.3 on
     /// Reed Amp.
     #[test]
     fn a_soft_note_struck_hard_does_not_jump_on_the_reed_pianos() {
