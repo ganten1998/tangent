@@ -177,6 +177,13 @@ Versions 1.x are the original Python/Qt app; 2.x is the Rust rewrite.
 
 ### Fixed
 
+- **A screen reader names the knobs in the plugin windows.** On every effect
+  whose controls are rows, the slider had no name at all, the button of a
+  row with choices said the choice and not what it chooses, and the arrow
+  beside it was read as a quotation mark. Now each says its name and what it
+  reads: "Drive, 80%". So do the ten sounds and the eight knobs of the Keys
+  window, and on the sampler the two grips on the wave, the corners of the
+  envelope and the crop's two numbers.
 - **The reed pianos' Reed knob does something.** On Reed 200 and Reed Amp it
   could be turned from end to end and hardly be heard. Turned down, the note
   is now round and hollow, close to a bare fundamental; turned up, you hear

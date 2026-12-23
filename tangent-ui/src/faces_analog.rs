@@ -52,6 +52,7 @@
 //! the pointer on the dial's face, the dead dial, and a real drag through
 //! egui's own input rather than a helper the painter calls.
 
+use crate::control_report::{report, Drawn};
 use crate::face::{self, FaceStyle};
 use crate::faces::{FaceAction, FaceLive};
 use crate::fonts;
@@ -398,6 +399,13 @@ impl Layout {
 
 }
 
+/// The id of every control the panel has a place for, for the tests of who
+/// asks it where they are.
+#[cfg(test)]
+pub(crate) fn placed() -> Vec<u32> {
+    CONTROLS.iter().map(|c| c.id).collect()
+}
+
 // ── the panel ───────────────────────────────────────────────────────────────
 
 /// The pushed value of `id`, or the dial's rest if the host has not pushed
@@ -486,6 +494,10 @@ pub fn draw_analog(ui: &mut egui::Ui, st: &FaceStyle, live: &mut FaceLive) -> Op
             continue;
         };
         let dead = c.id == P_SEM_MODE && ladder;
+        // A dead dial is a hole in the panel: a hand finds nothing there.
+        if !dead {
+            report(ui, Drawn::Param(c.id), cell);
+        }
         let asked = match c.kind {
             Kind::Knob => knob(ui, &painter, st, c, cell, v, default, reading, dead, None),
             Kind::Stepped(n) => knob(ui, &painter, st, c, cell, v, default, reading, false, Some(n)),

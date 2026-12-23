@@ -115,6 +115,9 @@ pub mod control_brain;
 /// What is assigned: the app's list, the project's, and the table the MIDI
 /// callback and the audio thread read.
 pub mod control_map;
+/// What a plugin window drew, control by control: the widgets say it as they
+/// go, and only while somebody asks.
+mod control_report;
 pub mod splash;
 pub mod staff;
 pub mod shell;

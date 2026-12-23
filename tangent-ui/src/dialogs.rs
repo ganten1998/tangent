@@ -14,6 +14,7 @@
 
 use std::path::{Path, PathBuf};
 
+use crate::control_report::{self, Drawn};
 use crate::fonts;
 use crate::menu::ColorTarget;
 // `Layout` is taken by egui's own, and the recorder's is the composite's
@@ -8407,6 +8408,15 @@ fn keys_panel(
                             bold(12.0),
                             p.ink,
                         );
+                        // Painted words, so a reader has to be handed them.
+                        resp.widget_info(|| {
+                            egui::WidgetInfo::selected(
+                                egui::WidgetType::SelectableLabel,
+                                true,
+                                i == chosen,
+                                *name,
+                            )
+                        });
                         let resp = resp.on_hover_text(*about);
                         if resp.clicked() {
                             // **The cell lights up NOW.** Firing the action
@@ -8496,7 +8506,7 @@ fn keys_panel(
                             continue;
                         };
                         let mut v = *cur;
-                        ui.horizontal(|ui| {
+                        let row = ui.horizontal(|ui| {
                             ui.label(
                                 RichText::new(format!("{name:<11}"))
                                     .font(bold(11.0))
@@ -8506,6 +8516,15 @@ fn keys_panel(
                                 egui::Slider::new(&mut v, 0.0..=1.0)
                                     .show_value(false),
                             );
+                            // The slider's own name is empty, and a reader
+                            // keeps the last it is given.
+                            resp.widget_info(|| {
+                                egui::WidgetInfo::slider(
+                                    true,
+                                    f64::from(v),
+                                    format!("{name}, {:.0}%", f64::from(v) * 100.0),
+                                )
+                            });
                             // **Double click puts it back.** On the knob
                             // itself, which is where the hand already is.
                             //
@@ -8560,6 +8579,11 @@ fn keys_panel(
                                 }),
                             );
                         });
+                        control_report::report(
+                            ui,
+                            Drawn::Knob { sound: chosen, knob },
+                            row.response.rect,
+                        );
                         ui.label(
                             RichText::new(*about)
                                 .font(FontId::new(9.0, fonts::courier_bold()))
@@ -9033,7 +9057,10 @@ fn show_on(
                                     .color(p.faint),
                             );
                             ui.add_space(4.0);
-                            if let Some(act) = crate::faces::draw(ui, &st, live) {
+                            let asked = control_report::within(ctx, control_report::Window::Face(bay), || {
+                                crate::faces::draw(ui, &st, live)
+                            });
+                            if let Some(act) = asked {
                                 // **Not every ask is a `DialogAction`.** Copy
                                 // is answered inside this file and Delete
                                 // becomes another window, so the match yields
@@ -9248,7 +9275,10 @@ fn show_on(
                 size,
                 KEYS_MIN,
                 |ui, result| {
-                    match keys_panel(ui, face, slot, selected, params, preset_rows, preset_name) {
+                    let asked = control_report::within(ctx, control_report::Window::Keys, || {
+                        keys_panel(ui, face, slot, selected, params, preset_rows, preset_name)
+                    });
+                    match asked {
                         // **A Delete is a question first**, the app's one
                         // answer for a gesture that cannot be taken back,
                         // which the IR panel's Delete takes the same way
@@ -24621,6 +24651,66 @@ at: None,
             message: "Learned. This voicing now reads Cmaj7.".to_owned(),
         };
         assert!(report.is_modal());
+    }
+
+    /// **The Keys window says what is on it**: each of the ten sounds by its
+    /// name, with the one it is on chosen, and each knob by its name and where
+    /// it stands. The sounds are painted words, which are nothing to a screen
+    /// reader, and a slider's own name is empty.
+    ///
+    /// Walked with Tab, since the window tells a reader a thing's name when
+    /// the keyboard comes to it. Of two names told at one stop the last is
+    /// the one it keeps.
+    ///
+    /// Revert check, performed: take the two `widget_info` calls out of
+    /// `keys_panel` and nine of the nineteen stops are told to a reader, the
+    /// Initialise button the only one of them with a name.
+    #[test]
+    fn the_keys_window_says_its_sounds_and_its_knobs() {
+        let ctx = crate::face::fit::a_ctx(fonts::FontChoice::default());
+        let (mut selected, mut params, mut name) = (6, [0.5; KEYS_PARAMS], String::new());
+        params[1] = 0.25;
+        let mut frame = |events: Vec<egui::Event>| {
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, KEYS_SIZE.1)),
+                events,
+                ..Default::default()
+            };
+            let out = ctx.run(input, |ctx| {
+                egui::CentralPanel::default().frame(egui::Frame::NONE).show(ctx, |ui| {
+                    keys_panel(ui, Color32::from_rgb(0xE3, 0xD9, 0xBD), 0, &mut selected, &mut params, &[], &mut name);
+                });
+            });
+            let told = |e: egui::output::OutputEvent| match e {
+                egui::output::OutputEvent::FocusGained(info) => Some(info),
+                _ => None,
+            };
+            out.platform_output.events.into_iter().filter_map(told).next_back()
+        };
+        frame(Vec::new());
+        let tab = egui::Event::Key {
+            key: egui::Key::Tab,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let told: Vec<egui::WidgetInfo> =
+            (0..KEYS_PATCHES + 1 + KEYS_PARAMS).filter_map(|_| frame(vec![tab.clone()])).collect();
+        let words: Vec<&str> = told.iter().filter_map(|i| i.label.as_deref()).collect();
+        assert_eq!(told.len(), KEYS_PATCHES + 1 + KEYS_PARAMS, "{words:?}");
+        let (sounds, rest) = told.split_at(KEYS_PATCHES);
+        for (i, info) in sounds.iter().enumerate() {
+            assert_eq!(info.label.as_deref(), Some(KEYS_PATCH_NAMES[i].0));
+            assert_eq!(info.selected, Some(i == 6), "{:?}", info.label);
+        }
+        let knobs: Vec<Option<&str>> = rest[1..].iter().map(|i| i.label.as_deref()).collect();
+        let want: Vec<String> = KEYS_PARAM_SPECS[6]
+            .iter()
+            .enumerate()
+            .map(|(k, (name, ..))| format!("{name}, {}%", if k == 1 { 25 } else { 50 }))
+            .collect();
+        assert_eq!(knobs, want.iter().map(|w| Some(w.as_str())).collect::<Vec<_>>());
     }
 
     /// **A Keys knob says when the hand lets go.** The panel reports every

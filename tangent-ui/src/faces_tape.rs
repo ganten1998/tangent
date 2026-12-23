@@ -194,7 +194,7 @@ fn control(ui: &mut egui::Ui, st: &FaceStyle, live: &FaceLive, id: u32) -> Optio
     if p.steps >= 2 {
         crate::faces::step_row(ui, st, &live.face, id, None)
     } else if id == P_BIAS {
-        face::centred_row(ui, st, &p.name, &p.reading, p.value, p.default)
+        face::centred_row(ui, st, Some(id), &p.name, &p.reading, p.value, p.default)
             .map(|ask| crate::faces::ask_to_action(id, ask))
     } else {
         crate::faces::row(ui, st, &live.face, id)
