@@ -2261,7 +2261,10 @@ impl EpVoice {
         let keep = (1.0 - (over - spare) / fall).max(0.0);
         self.read.mem = was.mem.powf(keep);
         self.read.gain = was.gain.powf(keep) * gain.powf(1.0 - keep);
+        // (A rest still on its way from an earlier strike stops here: left to
+        // run, it set the tine back on its own road in the next sample.)
         self.read.x0_now = x0 + keep * (was.x0_now - x0);
+        self.read.x0_left = 0;
         let motion = [self.disp[TINE], self.disp[BAR], self.disp[GRIT]];
         let now = motion.iter().map(|m| m.y1).sum();
         let flux = self.read.flux(now);
@@ -4395,6 +4398,39 @@ mod tests {
                 }
             }
         }
+        worst.end("what sounded, off in its next frame by a share of the peak round it");
+    }
+
+    /// BARK turned between two strikes, and a third strike before the rest
+    /// has got to its new place: it stops where the third one finds it.
+    /// Seen to fail with `come_in` leaving `x0_left` as it was: the rest went
+    /// back to its old road in the next frame, a click of up to a third of
+    /// the note's own peak.
+    #[test]
+    fn a_strike_on_a_note_whose_rest_is_moving_does_not_jump() {
+        let (mut worst, mut mended) = (Worst::default(), 0);
+        for (from, to) in [(0.17, 0.0), (0.76, 0.2), (0.0, 1.0), (1.0, 0.4)] {
+            for touches in [[24_u8, 67, 110], [40, 30, 100], [60, 80, 127]] {
+                for key in (36_u8..=96).step_by(3) {
+                    for apart in [17_usize, 90, 250, 400] {
+                        let mut v = EpVoice::new(RATE);
+                        v.strike_based(key, f32::from(touches[0]) / 127.0, &panel(&[(4, from)]), &TineBase::MK1);
+                        frames(&mut v, 9_000 + 7 * usize::from(key), 128);
+                        v.strike_based(key, f32::from(touches[1]) / 127.0, &panel(&[(4, to)]), &TineBase::MK1);
+                        let x = frames(&mut v, apart, 128);
+                        let mut w = v.clone();
+                        w.strike_based(key, f32::from(touches[2]) / 127.0, &panel(&[(4, to)]), &TineBase::MK1);
+                        if v.read.x0_left == 0 || w.unders == 0 {
+                            continue;
+                        }
+                        mended += 1;
+                        let step = (unstruck(&w) - unstruck(&v)).abs() / Restrike::top(&x).max(Restrike::top(&frames(&mut v, 480, 128)));
+                        worst.see(f64::from(step), 0.05, || format!("{key}, {touches:?}, BARK {from} to {to}, the third {apart} frames after the second"));
+                    }
+                }
+            }
+        }
+        assert!(mended > 100, "only {mended} strikes came in on a moving rest");
         worst.end("what sounded, off in its next frame by a share of the peak round it");
     }
 
