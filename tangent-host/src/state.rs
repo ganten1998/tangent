@@ -95,6 +95,8 @@ use vst3::Steinberg::{
 };
 use vst3::{Class, ComPtr, ComWrapper};
 
+use crate::params::Knobs;
+
 /// Header bytes: magic, version, two lengths, hash.
 const HEADER: usize = 18;
 
@@ -546,6 +548,9 @@ pub(crate) fn load(
 pub struct StateHandle {
     component: ComPtr<IComponent>,
     controller: Option<ComPtr<IEditController>>,
+    /// The parameters, to be moved. A reference of its own to the same
+    /// controller, so the one rule about dropping this handle covers both.
+    knobs: Knobs,
     /// Makes this `!Send` and `!Sync` on purpose: every call it makes is a
     /// main-thread VST3 call. The bindings put an unconditional `unsafe impl
     /// Send` on every interface type, so `ComPtr` carries no thread information
@@ -583,9 +588,11 @@ impl StateHandle {
     pub(crate) fn new(
         component: ComPtr<IComponent>,
         controller: Option<ComPtr<IEditController>>,
+        shared: std::sync::Arc<crate::instance::HandlerShared>,
     ) -> Self {
         Self {
             component,
+            knobs: Knobs::new(controller.clone(), shared),
             controller,
             not_send: std::marker::PhantomData,
         }
@@ -615,48 +622,14 @@ impl StateHandle {
     /// The ORDER of this vector is never persisted — a curve stores the
     /// parameter's own `id` — so sorting it costs nothing later.
     pub fn parameters(&self) -> Vec<ParamInfo> {
-        use vst3::Steinberg::Vst::{ParameterInfo_::ParameterFlags_ as Flags, ParameterInfo};
-        let Some(controller) = self.controller.as_ref() else {
-            return Vec::new();
-        };
-        // SAFETY: a live controller on the thread that owns it — the whole
-        // reason this handle is `!Send`.
-        let count = unsafe { controller.getParameterCount() };
-        if count <= 0 {
-            return Vec::new();
-        }
-        // A plugin that reports an absurd count is a plugin with a bug, and
-        // reserving against it is how a host runs out of memory on somebody
-        // else's mistake.
-        let count = count.min(4096);
-        let mut out = Vec::new();
-        for i in 0..count {
-            // SAFETY: `info` is a valid out-parameter and `i` is in range.
-            let mut info: ParameterInfo = unsafe { std::mem::zeroed() };
-            // SAFETY: as above.
-            if unsafe { controller.getParameterInfo(i, &mut info) } != kResultOk {
-                continue;
-            }
-            let flags = info.flags;
-            let hidden = flags & Flags::kIsHidden as int32 != 0;
-            let read_only = flags & Flags::kIsReadOnly as int32 != 0;
-            if hidden || read_only {
-                continue;
-            }
-            let title = crate::instance::utf16_to_string(&info.title);
-            if title.is_empty() {
-                continue;
-            }
-            out.push(ParamInfo {
-                id: info.id,
-                title,
-                units: crate::instance::utf16_to_string(&info.units),
-                default_normalised: info.defaultNormalizedValue,
-                step_count: info.stepCount,
-            });
-        }
-        out.sort_by(|a, b| a.title.cmp(&b.title).then(a.id.cmp(&b.id)));
-        out
+        self.controller.as_ref().map(offered).unwrap_or_default()
+    }
+
+    /// **The same parameters, to be moved, read and picked** from outside the
+    /// plugin's window. See [`crate::params`]. Main thread only, like
+    /// everything else here.
+    pub fn knobs(&self) -> &Knobs {
+        &self.knobs
     }
 
     /// **What every parameter reads RIGHT NOW, in the plugin's own words** -
@@ -696,6 +669,50 @@ impl StateHandle {
         }
         out
     }
+}
+
+/// What [`StateHandle::parameters`] lists, asked of the controller itself.
+/// Main thread only.
+pub(crate) fn offered(controller: &ComPtr<IEditController>) -> Vec<ParamInfo> {
+    use vst3::Steinberg::Vst::{ParameterInfo_::ParameterFlags_ as Flags, ParameterInfo};
+    // SAFETY: a live controller on the thread that owns it, the whole reason
+    // the handle is `!Send`.
+    let count = unsafe { controller.getParameterCount() };
+    if count <= 0 {
+        return Vec::new();
+    }
+    // A plugin that reports an absurd count is a plugin with a bug, and
+    // reserving against it is how a host runs out of memory on somebody
+    // else's mistake.
+    let count = count.min(4096);
+    let mut out = Vec::new();
+    for i in 0..count {
+        // SAFETY: `info` is a valid out-parameter and `i` is in range.
+        let mut info: ParameterInfo = unsafe { std::mem::zeroed() };
+        // SAFETY: as above.
+        if unsafe { controller.getParameterInfo(i, &mut info) } != kResultOk {
+            continue;
+        }
+        let flags = info.flags;
+        let hidden = flags & Flags::kIsHidden as int32 != 0;
+        let read_only = flags & Flags::kIsReadOnly as int32 != 0;
+        if hidden || read_only {
+            continue;
+        }
+        let title = crate::instance::utf16_to_string(&info.title);
+        if title.is_empty() {
+            continue;
+        }
+        out.push(ParamInfo {
+            id: info.id,
+            title,
+            units: crate::instance::utf16_to_string(&info.units),
+            default_normalised: info.defaultNormalizedValue,
+            step_count: info.stepCount,
+        });
+    }
+    out.sort_by(|a, b| a.title.cmp(&b.title).then(a.id.cmp(&b.id)));
+    out
 }
 
 #[cfg(test)]

@@ -37,7 +37,9 @@
 //! why the block size is fixed at instantiation: LV2 lets a plugin be told a
 //! maximum block length once, and changing it means a new instance.
 
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
+
+use crate::params::{Edits, Taken};
 
 /// The largest block this host will ever hand a plugin.
 ///
@@ -405,6 +407,37 @@ pub struct ParamInfo {
     pub steps: i32,
 }
 
+impl ParamInfo {
+    /// **`value` of the way along this control**, 0 to 1, in its own units,
+    /// and on a step if it has them.
+    ///
+    /// Steps are taken as evenly spaced, which is right for a switch and for
+    /// whole numbers. A list whose values are not is rounded by the plugin.
+    pub fn native(&self, value: f64) -> f32 {
+        let at = crate::params::on_a_step(value.clamp(0.0, 1.0), self.steps - 1);
+        let (min, max) = (f64::from(self.min), f64::from(self.max));
+        (min + at * (max - min)) as f32
+    }
+}
+
+/// Set the control at position `index`, within its range, and keep it in the
+/// table. `false` when there is none there. No allocation: the audio thread
+/// comes through here.
+fn put_control(inner: &mut livi::Instance, params: &mut [ParamInfo], index: usize, value: f32) -> bool {
+    let Some(port) = inner.iter_control_inputs().nth(index).map(|c| c.port_index) else {
+        return false;
+    };
+    let clamped = match params.get(index) {
+        Some(p) => value.clamp(p.min, p.max),
+        None => value,
+    };
+    inner.set_control_input(port, clamped);
+    if let Some(p) = params.get_mut(index) {
+        p.value = clamped;
+    }
+    true
+}
+
 /// Write control values as LV2 state text.
 ///
 /// **Free-standing, and both writers call it.** The host keeps its own record
@@ -453,6 +486,10 @@ pub struct Instance {
     time_urids: crate::transport::TimeUrids,
     /// When the next position is owed: see [`crate::transport::TimeGate`].
     time_gate: crate::transport::TimeGate,
+    /// The values on their way here from the main thread, and what has been
+    /// taken of them. See [`Instance::edits`].
+    edits: Arc<Edits>,
+    taken: Taken,
 }
 
 impl Instance {
@@ -519,8 +556,12 @@ impl Instance {
             })
             .collect();
 
+        // A place for every control, so it is never full.
+        let edits = Arc::new(Edits::new(params.len(), 0));
         Ok(Instance {
             inner,
+            taken: edits.taken(),
+            edits,
             uri: uri.to_owned(),
             audio_in,
             audio_out,
@@ -564,21 +605,33 @@ impl Instance {
 
     /// Set a control port. Takes effect on the next [`Instance::process`].
     pub fn set_param(&mut self, index: usize, value: f32) -> Result<(), String> {
-        let port = self
-            .inner
-            .iter_control_inputs()
-            .nth(index)
-            .map(|c| c.port_index)
-            .ok_or_else(|| format!("no parameter {index}"))?;
-        let clamped = match self.params.get(index) {
-            Some(p) => value.clamp(p.min, p.max),
-            None => value,
-        };
-        self.inner.set_control_input(port, clamped);
-        if let Some(p) = self.params.get_mut(index) {
-            p.value = clamped;
+        if put_control(&mut self.inner, &mut self.params, index, value) {
+            Ok(())
+        } else {
+            Err(format!("no parameter {index}"))
         }
-        Ok(())
+    }
+
+    /// **Where the main thread puts a value for a control**, by its position
+    /// ([`ParamInfo::index`]) and in the port's own units, once this instance
+    /// is on the audio thread. The next block takes it.
+    ///
+    /// For the plugin's own window and for a controller alike, so that when
+    /// both turn one knob the last of the two is what plays, and for an
+    /// instrument as for an effect.
+    pub fn edits(&self) -> Arc<Edits> {
+        Arc::clone(&self.edits)
+    }
+
+    /// Take what [`Self::edits`] holds. Audio-thread code: see
+    /// [`Edits::take`].
+    fn take_edits(&mut self) {
+        let Self { inner, params, edits, taken, .. } = self;
+        edits.take(taken, |id, value| {
+            put_control(inner, params, id as usize, value as f32);
+            // One that names no control is spent too: it never will.
+            true
+        });
     }
 
     /// This plugin's reported latency in samples, or 0 if it declares none.
@@ -739,6 +792,7 @@ impl Instance {
         if frames > MAX_BLOCK {
             return Err(format!("block of {frames} exceeds {MAX_BLOCK}"));
         }
+        self.take_edits();
         let n_out = self.audio_out.min(32);
         if outputs.len() < n_out || outputs.iter().take(n_out).any(|c| c.len() < frames) {
             return Err(format!(
@@ -794,6 +848,7 @@ impl Instance {
                 "block of {frames} exceeds the {MAX_BLOCK} this plugin was instantiated for"
             ));
         }
+        self.take_edits();
         for seq in &mut self.atom_out {
             seq.clear();
         }
@@ -862,6 +917,24 @@ mod tests {
     const AMP: &str = "http://lv2plug.in/plugins/eg-amp";
     /// The spec's metronome: one atom input, `atom:supports time:Position`.
     const METRO: &str = "http://lv2plug.in/plugins/eg-metro";
+
+    /// **A value put from the main thread is in the next block**, in dB, and
+    /// the instance's own table has it.
+    #[test]
+    fn a_value_put_from_outside_is_heard_in_the_next_block() {
+        if !have(AMP) {
+            return;
+        }
+        let mut inst = Instance::create(AMP, 48_000.0).expect("instantiates");
+        let gain = inst.params().iter().find(|p| p.symbol == "gain").expect("a gain").clone();
+        let edits = inst.edits();
+        assert!(edits.put(gain.index as u32, -20.0, crate::By::Host));
+        let mut out = vec![vec![0.0f32; 64]];
+        inst.process_planar(64, &[vec![1.0; 64]], &mut out).expect("a block");
+        assert!((out[0][63] - 0.1).abs() < 1e-3, "-20 dB of 1.0 came out at {}", out[0][63]);
+        assert_eq!(inst.params()[gain.index].value, -20.0);
+        assert_eq!((gain.native(0.0), gain.native(1.0)), (gain.min, gain.max));
+    }
 
     /// **The metronome's control port is found as the time port, the
     /// position goes FIRST in the block's sequence, ahead of the MIDI
