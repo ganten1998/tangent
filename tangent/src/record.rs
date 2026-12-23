@@ -1176,6 +1176,15 @@ impl Summary {
     }
 }
 
+/// One message out of [`Session::drain_tap`], on the take's clock.
+struct Drained {
+    src: u8,
+    at: Nanos,
+    /// See `midi::Tapped::withheld`.
+    withheld: bool,
+    bytes: Vec<u8>,
+}
+
 /// The recorder, as the app holds it.
 pub struct Session {
     timebase: Timebase,
@@ -1216,6 +1225,9 @@ pub struct Session {
     window_seen: Option<camera::WindowRegion>,
     midi_clock: SourceClock,
     midi: MidiTake,
+    /// **What the end of a take drained**, for the next frame's listener:
+    /// see [`Session::pump_midi`]. Empty but for the frame after a stop.
+    late: Vec<Drained>,
     state: RecordState,
     /// Timebase instant of the moment the take started writing.
     t0: Nanos,
@@ -1335,6 +1347,7 @@ impl Session {
             window_seen: None,
             midi_clock: SourceClock::new(MIDIR_SCALE_NS, MIDI_SETTLE_NS),
             midi: MidiTake::new(),
+            late: Vec::new(),
             state: RecordState::Idle,
             meter: tangent_ui::recorder::TimeSignature::default(),
             tap_tx,
@@ -2095,9 +2108,29 @@ impl Session {
     /// consumers means one of them gets each message and the other gets none.
     /// The monitor engine needs the same notes the take does — that is the
     /// whole point of hosting an instrument — so they come from one drain.
-    pub fn pump_midi(&mut self, mut on_event: impl FnMut(u8, Nanos, &[u8])) {
+    ///
+    /// **The last thing `on_event` is told is whether the message was kept
+    /// from the instruments**, because its knob or button is assigned to a
+    /// control (`midi::Tapped::withheld`). The take does not get those: it
+    /// holds what was played. The listener does, since the control is theirs
+    /// to move.
+    ///
+    /// **Every message reaches `on_event` once, in the order it came.** The
+    /// end of a take drains the tap as well ([`Session::stop`]), in the
+    /// middle of a frame and with nobody listening, so what it finds is kept
+    /// and is the first thing the next frame hears. It used to be lost to
+    /// everybody but the take: a button pressed in that instant did nothing.
+    pub fn pump_midi(&mut self, mut on_event: impl FnMut(u8, Nanos, &[u8], bool)) {
+        for m in std::mem::take(&mut self.late) {
+            on_event(m.src, m.at, &m.bytes, m.withheld);
+        }
+        self.drain_tap(|m| on_event(m.src, m.at, &m.bytes, m.withheld));
+    }
+
+    /// The tap's one drain: into the take, and to `on_event`.
+    fn drain_tap(&mut self, mut on_event: impl FnMut(Drained)) {
         let now = self.timebase.now();
-        for (src, stamp, arrived, bytes) in self.tap.drain() {
+        for crate::midi::Tapped { src, stamp_us: stamp, arrived, withheld, bytes } in self.tap.drain() {
             // Pair the device stamp with the arrival reading taken in the midir
             // callback, not with `now`: this loop runs at frame rate, and a
             // uniformly late reading is exactly what a running-minimum anchor
@@ -2107,8 +2140,10 @@ impl Session {
                 .midi_clock
                 .to_timebase(stamp)
                 .unwrap_or_else(|| self.timebase.at(arrived));
-            on_event(src, t, &bytes);
-            self.midi.push(Captured::new(t, bytes));
+            if !withheld {
+                self.midi.push(Captured::new(t, bytes.as_slice()));
+            }
+            on_event(Drained { src, at: t, withheld, bytes });
         }
         // A rolling window BEHIND the present, and — critically — behind T0 as
         // well once a take is running.
@@ -2415,7 +2450,9 @@ impl Session {
         // makes it an audio-versus-MIDI asymmetry rather than a rounding error.
         // `MidiTake::build` already filters to `<= t1`, so nothing past the end
         // can leak in.
-        self.pump_midi(|_, _, _| {});
+        let mut late = std::mem::take(&mut self.late);
+        self.drain_tap(|m| late.push(m));
+        self.late = late;
         let Some(take) = self.take.take() else {
             self.state = RecordState::Idle;
             return;
@@ -2988,7 +3025,7 @@ pub fn record_test(seconds: Option<String>) {
     let until = Instant::now() + Duration::from_secs_f64(seconds);
     while Instant::now() < until {
         std::thread::sleep(Duration::from_millis(50));
-        session.pump_midi(|_, _, _| {});
+        session.pump_midi(|_, _, _, _| {});
     }
     session.stop();
 
@@ -4656,12 +4693,57 @@ mod tests {
         s.state = RecordState::Rolling;
         s.t0 = 5_000_000_000;
         s.midi.push(Captured::new(6_000_000_000, [0x90, 60, 90]));
-        s.pump_midi(|_, _, _| {});
+        s.pump_midi(|_, _, _, _| {});
         assert_eq!(
             s.midi.len(),
             2,
             "the pre-T0 pedal must still be there for the tick-0 snapshot"
         );
+    }
+
+    /// **An assigned knob is no part of the performance, and is still heard**
+    /// by the one listener that moves the control.
+    ///
+    /// Bites: with the mark not looked at, the take held three messages and not two.
+    #[test]
+    fn a_withheld_message_reaches_the_listener_and_not_the_take() {
+        let mut s = session();
+        let tap = Arc::clone(&s.tap);
+        tap.push(2, 10, &[0x90, 60, 90]);
+        tap.keep(2, 20, &[0xB0, 21, 5], true);
+        tap.push(1, 30, &[0x80, 60, 0]);
+        let mut heard = Vec::new();
+        s.pump_midi(|src, _, bytes, withheld| heard.push((src, bytes.to_vec(), withheld)));
+        assert_eq!(
+            heard,
+            [
+                (2, vec![0x90, 60, 90], false),
+                (2, vec![0xB0, 21, 5], true),
+                (1, vec![0x80, 60, 0], false)
+            ],
+            "each once, in the order they came"
+        );
+        assert_eq!(s.midi.len(), 2, "the take holds a controller that is assigned, or lost a note");
+    }
+
+    /// **A button pressed in the frame a take ends is not lost.** Stop drains
+    /// the tap for the take's last notes, in the middle of a frame.
+    ///
+    /// Bites: with what the stop drained let go of, the next frame heard one of three.
+    #[test]
+    fn what_the_end_of_a_take_drains_is_heard_by_the_next_frame_once() {
+        let mut s = session();
+        let tap = Arc::clone(&s.tap);
+        s.state = RecordState::Rolling;
+        tap.keep(2, 10, &[0xB0, 21, 127], true);
+        tap.push(2, 20, &[0x80, 60, 0]);
+        s.stop();
+        tap.keep(2, 30, &[0xB0, 21, 0], true);
+        let mut heard = Vec::new();
+        s.pump_midi(|_, _, bytes, _| heard.push(bytes.to_vec()));
+        assert_eq!(heard, [vec![0xB0, 21, 127], vec![0x80, 60, 0], vec![0xB0, 21, 0]]);
+        s.pump_midi(|_, _, bytes, _| panic!("{bytes:x?} was heard twice"));
+        assert_eq!(s.midi.len(), 1, "the take has the note's end once");
     }
 
     /// The window is bounded, though — an always-on tap that never forgot
@@ -4677,7 +4759,7 @@ mod tests {
         // And one second before it, which is inside the window.
         s.midi
             .push(Captured::new(s.t0 - 1_000_000_000, [0xB0, 64, 127]));
-        s.pump_midi(|_, _, _| {});
+        s.pump_midi(|_, _, _, _| {});
         assert_eq!(
             s.midi.len(),
             1,

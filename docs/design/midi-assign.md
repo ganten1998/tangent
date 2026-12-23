@@ -129,13 +129,45 @@ idle.
 | `control_tables.rs` | Which control a place on a panel is, and every control a surface shows. |
 | `control_report.rs` | What a plugin's window drew, control by control, while somebody asks. |
 | `app_controls.rs` | Where a frame's messages arrive and where a movement ends. |
+| `app_control_ports.rs` | Which devices are open for the controllers, and when the shared table is written. |
 
-**The road.** The port's callback asks the shared table whether a message is
-assigned: if so it wakes the window. The instruments and the take are not
-given it. The host hands the frame's messages to `TangentApp::hear_control`
-and then calls `TangentApp::move_controls`, which asks the brain what they
-mean and goes through the doors. The settings stay the one truth: nothing goes
-from a controller straight to the engine.
+**The road.** The port's callback (`PortEars` in `tangent/src/midi.rs`) asks
+the shared table whether a message is assigned: if so it wakes the window, and
+the instruments, the pads, the chord display and the take are not given it. It
+decides that once, before the ring to the audio thread, and the message carries
+the answer to the frame: asked again a frame later the table could say
+otherwise, and a take would hold a note nobody heard. The host hands the
+frame's messages to `TangentApp::hear_control` and then calls
+`TangentApp::move_controls`, which asks the brain what they mean and goes
+through the doors. The settings stay the one truth: nothing goes from a
+controller straight to the engine.
+
+**One drain** (`Session::pump_midi`). Every message reaches the brain once, in
+the order it came. The end of a take drains as well, in the middle of a frame,
+for the take's last notes: what it finds is kept for the next frame, or a
+button pressed in that instant would do nothing.
+
+**The ports.** `wanted_midi_ports` is what the desk wants for itself, and then
+the devices that hold an assignment, or every device while a person is
+assigning. A desk with no MIDI track wants whatever keyboard is open, so which
+ports are open for the controllers only is remembered (`Lent`): removing the
+last assignment closes the box of knobs and never the keyboard. A device that
+is unplugged is closed, though a desk with no MIDI track otherwise never lets
+go of one, because it has to be opened again when it returns. `-p NAME` still
+overrides the lot: with it, only that one device is open.
+
+**The table is written every frame** (`TangentApp::publish_controls`), after
+the ports, from the lists as they are. So whoever changes a list has nothing
+to remember, and a frame in which nothing changed costs a comparison.
+
+**The knobs walk** (`tangent/src/knob_walk.rs`). Pan, the sends, a route's
+level and the master fader go to a new value in a straight line of 10 ms and
+end exactly on it, on every pass that multiplies by one. A line and not the
+faders' one-pole, which never quite arrives: at rest the engine multiplies by
+the number it always did, and no pinned render moved. What is not walked: a
+value a drawn curve drives, the master's mute, a route to the jacks, a pad's
+own pan, and a strip that was silent the block before. A band of the EQ fades
+from its old section to its new one over the same 10 ms (`units/eq.rs`).
 
 **The shared table** is atomics only, because the callback and the audio
 thread both read it. A device is its slot there, which is good for one session
@@ -206,8 +238,6 @@ for ever, and a release of a note that is not down does nothing.
 
 ## What the rest has to do
 
-- **Ports.** The devices that hold assignments are opened too, without closing
-  the keyboard the chord display uses.
 - **Every press counts, and only the last value of a knob.** A press and its
   release inside one frame are still a press.
 - **A movement that is not over** holds back the frame's own commit
@@ -216,9 +246,6 @@ for ever, and a release of a note that is not down does nothing.
   none. A bay that moves takes its assignments along.
 - **Plugins from others** need a setter for the processor and one for the
   plugin's own window, or the sound and the picture part.
-- **Smoothing.** Master, pan and send step once a block today, and a
-  controller has 128 positions. They need a slew that lands exactly on the
-  target. So do the EQ's coefficients.
 
 ## Tests
 

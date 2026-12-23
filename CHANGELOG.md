@@ -424,6 +424,14 @@ Versions 1.x are the original Python/Qt app; 2.x is the Rust rewrite.
 
 ### Changed
 
+- **A knob turned in steps is not heard in steps.** Pan, the sends, the level
+  one track goes into another at and the master fader used to jump to each new
+  value, and a quick turn could be heard as a row of small clicks. They go
+  there in ten milliseconds now, as a track's fader always has. The EQ does
+  the same with a band you move: its old setting fades into the new one, so a
+  sweep is smooth. A knob that is not moving sounds exactly as it did, to the
+  sample, and so does what you export. A curve drawn for one of these still
+  plays as it did.
 - **The audio thread no longer gives its core away while it waits.** When
   the tracks of a song are shared between cores, the audio thread does its
   part and then waits for the last of the others. On a Mac that wait could

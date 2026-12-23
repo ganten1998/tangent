@@ -501,7 +501,7 @@ impl EqParams {
 /// One section's audio-rate coefficients. f32, per the house split: the
 /// design math above is where precision buys accuracy; here it would buy
 /// nanoseconds.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 struct Coef {
     b0: f32,
     b1: f32,
@@ -549,6 +549,26 @@ impl State {
     }
 }
 
+/// How long a band takes to go from one setting to the next, in seconds:
+/// the house's fade, long enough that neither end of it clicks and done
+/// before the next step of a knob that moves sixty times a second.
+const FADE_SECONDS: f32 = 0.010;
+
+/// **The setting a band is leaving**, still running beside the new one while
+/// the two are faded.
+#[derive(Debug, Clone, Copy)]
+struct Leaving {
+    coef: Coef,
+    state: [State; 2],
+    /// Frames of the fade still to play. Nothing for a band at rest, whose
+    /// old setting does not run.
+    left: u32,
+}
+
+impl Leaving {
+    const NOTHING: Leaving = Leaving { coef: Coef::WIRE, state: [State { z1: 0.0, z2: 0.0 }; 2], left: 0 };
+}
+
 /// The EQ: up to [`MAX_NODES`] sections in series, two channels of state
 /// each, coefficients redesigned only on the block where a band's knobs
 /// actually moved.
@@ -556,7 +576,11 @@ pub struct EqKernel {
     sample_rate: f32,
     coef: [Coef; MAX_NODES],
     state: [[State; 2]; MAX_NODES],
+    /// In circuit, or on its way out of it.
     live: [bool; MAX_NODES],
+    leaving: [Leaving; MAX_NODES],
+    /// Frames in a whole fade, [`FADE_SECONDS`] at this rate.
+    fade: u32,
     /// What each slot's coefficients were designed from, so an unmoved
     /// panel costs zero design work per block.
     cached: [NodeParams; MAX_NODES],
@@ -575,6 +599,8 @@ impl EqKernel {
             coef: [Coef::WIRE; MAX_NODES],
             state: [[State::default(); 2]; MAX_NODES],
             live: [false; MAX_NODES],
+            leaving: [Leaving::NOTHING; MAX_NODES],
+            fade: (sample_rate * FADE_SECONDS) as u32,
             cached: [NodeParams::default(); MAX_NODES],
             designed: false,
         }
@@ -585,13 +611,24 @@ impl EqKernel {
     /// filtered, anything past them is untouched, and fewer than two is not
     /// a thing to guess about.
     ///
-    /// Coefficients step once per block. The house per-sample knob slew
-    /// would mean redesigning eight sections per sample — fifty-odd
-    /// transcendentals each — which is the wrong trade. When a dragged
-    /// handle audibly zippers, the fix is a coefficient CROSSFADE: run the
-    /// old and new sections in parallel for one block and equal-power fade
-    /// between them, paying one extra section only while a knob is actually
-    /// moving. Deferred to the wiring pass; nothing here precludes it.
+    /// **A band that is moved fades from its old section to its new one.**
+    /// The house per-sample knob slew would mean redesigning eight sections
+    /// per sample, fifty-odd transcendentals each, which is the wrong trade;
+    /// and new coefficients on the old delay registers from one sample to
+    /// the next are a kink in the sound, which a swept band makes sixty times
+    /// a second. So the two run side by side for [`FADE_SECONDS`], and one
+    /// extra section is paid only while a knob is moving.
+    ///
+    /// The two weights add up to one, which is not equal power: a step of a
+    /// knob leaves two sections that all but agree, and equal-power weights
+    /// would be three decibels too much in the middle of them. And they are
+    /// eased at both ends. A straight fade starts and stops with a corner,
+    /// and on a narrow band whose frequency is swept the corners were as
+    /// sharp as the jumps they replaced.
+    ///
+    /// A setting that arrives during a fade waits for its end, and only the
+    /// newest is taken up then. At rest the band is its one section, exactly
+    /// as it would be had it never moved.
     pub fn process(
         &mut self,
         buf: &mut [f32],
@@ -604,26 +641,33 @@ impl EqKernel {
         }
         for i in 0..MAX_NODES {
             let want = params.nodes[i];
-            if !self.designed || want != self.cached[i] {
-                if want.on {
-                    self.coef[i] = Coef::from(&want.node().coeffs(f64::from(self.sample_rate)));
-                    if !self.cached[i].on {
-                        // Arriving from off: whatever rang here under some
-                        // earlier setting must not replay into the new one.
-                        self.state[i] = [State::default(); 2];
-                    }
-                } else if self.cached[i].on {
-                    // Leaving circuit: the tail must not sit in the delay
-                    // registers waiting for the band to be switched back on
-                    // half an hour later.
-                    self.state[i] = [State::default(); 2];
-                }
-                self.cached[i] = want;
+            if self.designed && (want == self.cached[i] || self.leaving[i].left > 0) {
+                continue;
             }
-            self.live[i] = want.on;
+            let coef = if want.on {
+                Coef::from(&want.node().coeffs(f64::from(self.sample_rate)))
+            } else {
+                Coef::WIRE
+            };
+            if self.designed && coef != self.coef[i] {
+                self.leaving[i] = Leaving { coef: self.coef[i], state: self.state[i], left: self.fade };
+            }
+            self.coef[i] = coef;
+            if !(want.on && self.cached[i].on) {
+                // Out of circuit, or arriving from there: whatever rang here
+                // under some earlier setting must not replay into the new
+                // one, half an hour later.
+                self.state[i] = [State::default(); 2];
+            }
+            self.cached[i] = want;
+            self.live[i] = want.on || self.leaving[i].left > 0;
         }
         self.designed = true;
 
+        if self.leaving.iter().any(|l| l.left > 0) {
+            self.run_fading(buf, frames, channels);
+            return;
+        }
         for f in 0..frames {
             let at = f * channels;
             for ch in 0..2 {
@@ -638,10 +682,44 @@ impl EqKernel {
         }
     }
 
+    /// A block in which a band is on its way: section after section over the
+    /// whole block, which is the same sound as every section at each sample.
+    fn run_fading(&mut self, buf: &mut [f32], frames: usize, channels: usize) {
+        for i in 0..MAX_NODES {
+            if !self.live[i] {
+                continue;
+            }
+            let (coef, state, old) = (&self.coef[i], &mut self.state[i], &mut self.leaving[i]);
+            for fr in buf.chunks_exact_mut(channels).take(frames) {
+                if old.left == 0 {
+                    for ch in 0..2 {
+                        fr[ch] = state[ch].run(coef, fr[ch]);
+                    }
+                    continue;
+                }
+                let t = old.left as f32 / (self.fade + 1) as f32;
+                let was = t * t * (3.0 - 2.0 * t);
+                for ch in 0..2 {
+                    let new = state[ch].run(coef, fr[ch]);
+                    let gone = old.state[ch].run(&old.coef, fr[ch]);
+                    fr[ch] = new + (gone - new) * was;
+                }
+                old.left -= 1;
+            }
+            if old.left == 0 && !self.cached[i].on {
+                // Faded out of circuit: from here it costs nothing.
+                self.live[i] = false;
+            }
+        }
+    }
+
     /// Empty every section's delay registers. Coefficients stay: a cleared
-    /// EQ is silent, not flat.
+    /// EQ is silent, not flat. A fade ends where it was going: there is no
+    /// sound left to fade.
     pub fn clear(&mut self) {
         self.state = [[State::default(); 2]; MAX_NODES];
+        self.leaving = [Leaving::NOTHING; MAX_NODES];
+        self.live = std::array::from_fn(|i| self.cached[i].on);
     }
 }
 
@@ -978,6 +1056,108 @@ mod tests {
         let mut silent = vec![0.0_f32; frames * 2];
         k.process(&mut silent, frames, 2, &p);
         assert!(silent.iter().all(|&v| v == 0.0), "a cleared EQ still rang");
+    }
+
+    /// The frames in one turn of a 1 kHz tone, exactly.
+    const PERIOD: usize = 48;
+
+    /// A 1 kHz tone through one band that `at` moves every 800 frames, from 0
+    /// to 1 in 128 steps, with `fade` frames to each fade: what comes out,
+    /// left side, from the first step on.
+    fn swept(fade: u32, at: impl Fn(f32) -> NodeParams) -> Vec<f32> {
+        let mut k = EqKernel::new(48_000.0);
+        k.fade = fade;
+        let mut p = EqParams::default();
+        let (mut out, mut n) = (Vec::new(), 0usize);
+        for tick in 0..8 + 128 + 8usize {
+            p.nodes[0] = at(tick.saturating_sub(8).min(127) as f32 / 127.0);
+            // As the desk calls it: blocks, and not a tick at once.
+            for frames in [512, 288] {
+                let mut buf: Vec<f32> = (0..frames)
+                    .flat_map(|_| {
+                        n += 1;
+                        [0.5 * (TAU as f32 * (n % PERIOD) as f32 / PERIOD as f32).sin(); 2]
+                    })
+                    .collect();
+                k.process(&mut buf, frames, 2, &p);
+                if tick >= 8 {
+                    out.extend(buf.chunks_exact(2).map(|f| f[0]));
+                }
+            }
+        }
+        out
+    }
+
+    /// **The kinks in a sound that should have none.** What each period adds
+    /// to the one before, which is nothing for a tone and little for a tone
+    /// that swells, and the largest fourth difference of that, which a slow
+    /// curve all but vanishes in and a corner does not.
+    fn kinks(x: &[f32]) -> f64 {
+        let mut d: Vec<f64> = x.iter().zip(&x[PERIOD..]).map(|(a, b)| f64::from(*b) - f64::from(*a)).collect();
+        for _ in 0..4 {
+            d = d.windows(2).map(|w| w[1] - w[0]).collect();
+        }
+        d.iter().fold(0.0, |m, v| m.max(v.abs()))
+    }
+
+    /// **A band swept by the 128 steps of a MIDI knob bends the sound and
+    /// does not nick it**: its gain, its frequency, and a filter's corner.
+    ///
+    /// Bites: with the new setting taken at once the gain nicked 2.9e-3 and not 8.6e-6, and with a straight fade 4.7e-4.
+    #[test]
+    fn a_swept_band_does_not_nick_the_sound() {
+        type Knob = fn(f32) -> NodeParams;
+        let knobs: [(&str, Knob); 3] = [
+            ("gain", |t| band(NodeKind::Bell, 1_000.0, t * 36.0 - 18.0, 2.0)),
+            ("frequency", |t| band(NodeKind::Bell, 300.0 * 10.0f32.powf(t), 12.0, 4.0)),
+            ("corner", |t| band(NodeKind::LowPass, 8_000.0 * 0.05f32.powf(t), 0.0, 0.707)),
+        ];
+        for (what, knob) in knobs {
+            let (was, is) = (kinks(&swept(0, knob)), kinks(&swept(480, knob)));
+            println!("{what}: {was:.2e} jumped, {is:.2e} faded");
+            assert!(is * 20.0 < was, "{what}: a nick of {is}, where it was {was}");
+        }
+    }
+
+    /// **A band that was moved is afterwards the band it was moved to**, bit
+    /// for bit, and one that was taken out is a wire. Of the settings that
+    /// came during a fade only the last is taken up.
+    ///
+    /// Bites: with a setting let into a running fade, 700 Hz was taken up in the middle.
+    #[test]
+    fn a_band_comes_to_rest_exactly_where_it_was_moved() {
+        let mut seed = 0x0BAD_CAFE_u32;
+        let mut input = |frames: usize| -> Vec<f32> { (0..frames * 2).map(|_| noise(&mut seed, 0.3)).collect() };
+        let at = |hz: f32| {
+            let mut p = EqParams::default();
+            p.nodes[2] = band(NodeKind::Bell, hz, 9.0, 1.0);
+            p
+        };
+        let mut k = EqKernel::new(48_000.0);
+        for p in [at(300.0), at(500.0), at(700.0), at(900.0)] {
+            k.process(&mut input(128), 128, 2, &p);
+        }
+        assert_eq!(k.cached[2], at(500.0).nodes[2], "a setting broke into a running fade");
+        for _ in 0..12 {
+            k.process(&mut input(128), 128, 2, &at(900.0));
+        }
+        assert!(k.leaving.iter().all(|l| l.left == 0), "it is still fading");
+        // The registers of the two have different pasts, so both start anew.
+        k.clear();
+        let mut fresh = EqKernel::new(48_000.0);
+        let dry = input(512);
+        let (mut a, mut b) = (dry.clone(), dry.clone());
+        k.process(&mut a, 512, 2, &at(900.0));
+        fresh.process(&mut b, 512, 2, &at(900.0));
+        assert_eq!(a, b, "what is left of the move is in the sound");
+
+        for _ in 0..4 {
+            k.process(&mut input(128), 128, 2, &EqParams::default());
+        }
+        assert!(!k.live[2], "a band out of circuit still runs");
+        let mut wire = dry.clone();
+        k.process(&mut wire, 512, 2, &EqParams::default());
+        assert_eq!(wire, dry);
     }
 
     #[test]

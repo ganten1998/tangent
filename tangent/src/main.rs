@@ -147,6 +147,9 @@ mod rt_bench;
 /// now, and what only the tests use is `#[cfg(test)]` where it stands.
 #[cfg(feature = "recorder")]
 mod laneset;
+/// A pan, a send and the master, walked to a new value instead of jumped.
+#[cfg(feature = "recorder")]
+mod knob_walk;
 #[cfg(feature = "recorder")]
 mod desk_plan;
 #[cfg(feature = "recorder")]
