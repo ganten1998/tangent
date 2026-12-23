@@ -748,6 +748,27 @@ impl Writer {
 // The audio half, as the session sees it
 // ───────────────────────────────────────────────────────────────────────────
 
+/// The input block a ring is handed over with while nobody can say what it
+/// is: the largest the app offers, because a monitor told too small a block
+/// throws away audio that was still on its way.
+const UNSAID_BLOCK: u32 = 1024;
+
+/// **How many frames the input brings at a time**, which is how much the
+/// monitor lets stand in its ring before the rest is late: the size the
+/// stream was opened at, or, where the driver was left to choose, the size
+/// its callbacks have been seen to bring. `None` while neither is known.
+///
+/// Only ASIO is left to choose (BUFFER SIZE on "Device", see
+/// `audio::open_input`), and its size was taken for 1,024: after any hiccup
+/// a guitar could be heard up to that many frames late, on a driver running
+/// at 128, until the audio was opened again. An ASIO driver has one buffer
+/// set for as long as it is open, so its first callback says the size for
+/// good, and the ring waits the moment that takes. Every other system is
+/// opened at a stated size and is answered as it always was.
+pub(crate) fn input_block(asked: Option<u32>, delivered: Option<u32>) -> Option<u32> {
+    asked.or(delivered)
+}
+
 /// An open input device plus the thread draining it.
 struct Audio {
     /// `!Send`; this is why the whole struct lives on the UI thread.
@@ -837,13 +858,13 @@ impl Audio {
         let dev_channels = sink.device_channels();
         let monitor_picks = sink.picks().clone();
         // **The device's own block, for the monitor's backlog ceiling.**
-        // `Default` means cpal did not say, so this takes the largest buffer
-        // the app offers rather than guessing small — a ceiling that is too
-        // low throws away audio that was legitimately in flight, and that is
-        // a worse failure than a millisecond of latency.
+        // `Default` means cpal did not say, and nor can anybody before the
+        // first callback: the host asks [`Session::input_block`] before it
+        // hands the ring on, and what the ring carries until then is the
+        // largest there is.
         let in_block = match config.buffer_size {
             cpal::BufferSize::Fixed(n) => n,
-            cpal::BufferSize::Default => 1024,
+            cpal::BufferSize::Default => UNSAID_BLOCK,
         };
         // `capture_channel` asserts this, and an assert on the UI thread goes
         // through the panic hook to a dialog and exit(1) — a device claiming
@@ -1429,6 +1450,13 @@ impl Session {
     /// consumer, and that is the engine's render thread.
     pub fn take_monitor(&mut self) -> Option<crate::instrument::MonitorTap> {
         self.audio.as_mut().and_then(|a| a.monitor.take())
+    }
+
+    /// **The open input's block**, for the monitor: see [`input_block`].
+    /// `None` with nothing open, or before the driver has said.
+    pub fn input_block(&self) -> Option<u32> {
+        let a = self.audio.as_ref()?;
+        input_block(a.buffer_frames, a.stream.stats().block_seen())
     }
 
     /// Put out every clip latch the band can show, because the user just said

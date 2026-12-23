@@ -48216,6 +48216,32 @@ mod tests {
         );
     }
 
+    /// **On "Device" under ASIO a guitar is late by the driver's own block at
+    /// the most, after any hiccup.** The driver chooses its size there, and
+    /// the ring was told 1,024 frames whatever it chose: a driver running at
+    /// 128 that once stood still for six blocks was heard six blocks late
+    /// from then on. Fails with `record::input_block` saying 1,024 for a size
+    /// nobody asked for.
+    #[test]
+    fn a_ring_left_to_the_driver_lets_go_of_all_but_the_drivers_block() {
+        const BLOCK: usize = 128;
+        let late = |counted: u32| {
+            let (mut r, _shared, mut tx) = rest_rig(BLOCK, 6 * BLOCK);
+            r.monitor_block = counted as usize;
+            for _ in 0..400 {
+                rest_cycle(&mut r, &mut tx, BLOCK, 0.0);
+            }
+            rest_delay(&mut r, &mut tx, BLOCK)
+        };
+        assert_eq!(late(1024), 6 * BLOCK, "the fixture: a ring told too large a block keeps them all");
+        let delivered = crate::record::input_block(None, Some(BLOCK as u32)).expect("the driver has called back");
+        assert_eq!(late(delivered), BLOCK, "the guitar stays late by what the driver never held");
+        // A size asked for is the size, on every system, and a driver that
+        // has not called back yet is waited for rather than guessed.
+        assert_eq!(crate::record::input_block(Some(64), Some(512)), Some(64));
+        assert_eq!(crate::record::input_block(None, None), None);
+    }
+
     /// **Given leave, the ring lets that block go, and the live input is
     /// heard a block sooner.**
     ///

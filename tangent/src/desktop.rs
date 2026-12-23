@@ -17663,11 +17663,15 @@ impl DesktopApp {
         // ring over needs `&mut`. Here rather than on an edge because this runs
         // every frame the band is open: whenever both halves exist, they are
         // joined, and neither one has to know which was built first.
-        if let Some(tap) = self.recorder.pending_monitor.take() {
-            match self.recorder.engine.as_mut() {
-                Some(e) => e.set_monitor(Some(tap)),
-                // No engine yet — put it back and try next frame.
-                None => self.recorder.pending_monitor = Some(tap),
+        //
+        // **And not before the input says how much it brings at a time**
+        // (`record::input_block`), which under ASIO only its first callback
+        // can. No engine, or no callback, yet: it stays here for next frame.
+        if let (Some(e), Some(block)) = (self.recorder.engine.as_mut(), self.recorder.session.input_block()) {
+            if let Some(mut tap) = self.recorder.pending_monitor.take() {
+                log::info!("monitoring: the input brings {block} frames at a time");
+                tap.3 = block;
+                e.set_monitor(Some(tap));
             }
         }
         // The SESSION's copy first, and outside the engine gate. It is what the
