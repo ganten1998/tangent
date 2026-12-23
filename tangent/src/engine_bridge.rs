@@ -169,7 +169,8 @@ pub fn full_build(app: &TangentApp, rate: u32, timebase: Timebase, build: BuildF
 /// The transport is left where a fresh engine has it: the caller places and
 /// rolls it, because where the render starts is the caller's span.
 /// **The Tangent Inserts in circuit**: every bay holding one that is not
-/// bypassed (a bypassed bay is passed over, so it renders anywhere). With
+/// bypassed, nor a pedal of an amp that is (`TangentApp::out_of_circuit`: the
+/// signal goes past it, so it renders anywhere). With
 /// `row`, only the ones a freeze of that row would render: the row's own
 /// racks, and a folder's children's, whose audio the folder's stem sums.
 pub fn hw_inserts_in_circuit(app: &TangentApp, row: Option<usize>) -> Vec<SeatBay> {
@@ -180,11 +181,12 @@ pub fn hw_inserts_in_circuit(app: &TangentApp, row: Option<usize>) -> Vec<SeatBa
             .map(Node::Track)
             .collect()
     });
+    let out = app.out_of_circuit();
     app.plugins()
         .iter()
         .filter(|(_, p)| p.as_str() == crate::builtin_fx::HWINSERT_PATH)
         .map(|(sb, _)| *sb)
-        .filter(|sb| !app.bay_bypassed(*sb))
+        .filter(|sb| !out.contains(sb))
         .filter(|sb| nodes.as_ref().is_none_or(|n| n.contains(&sb.seat.node)))
         .collect()
 }
@@ -1200,10 +1202,11 @@ impl Bridge {
             .collect()
     }
 
-    /// **The bypassed bays, by the engine's names**: the desk keeps them by
-    /// identity (C11's `bypass`), the engine by its lanes' racks.
+    /// **The bays out of circuit, by the engine's names**: the desk keeps
+    /// them by identity (C11's `bypass`, and the pedals of a bypassed amp,
+    /// `TangentApp::out_of_circuit`), the engine by its lanes' racks.
     pub fn engine_bypass(&self, app: &TangentApp) -> Vec<EngineBay> {
-        app.bypass().iter().filter_map(|sb| self.engine_bay(*sb)).collect()
+        app.out_of_circuit().iter().filter_map(|sb| self.engine_bay(*sb)).collect()
     }
 
     /// **A node's lane**, for a route or a key's end: a track's through its
@@ -5437,6 +5440,223 @@ mod tests {
             if let Some(at) = block.iter().position(|v| *v != 0.0) {
                 panic!("the muted track was heard at block {i}, sample {at} ({})", block[at]);
             }
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    // ── a bypassed amp and its pedals ──────────────────────────────────────
+
+    /// **A clip through an amp in each of `bays` (rack, bay) with a trim on
+    /// their first pedal**, on row 0, which is armed for a guitar, or on the
+    /// folder row 0 is, over the clip on row 1. The desk, the amps' bays and
+    /// the pedal's.
+    fn pedalled(tag: &str, folder: bool, bays: &[(u16, u8)]) -> (PathBuf, TangentApp, Vec<SeatBay>, SeatBay) {
+        let mut s = blank();
+        kind(&mut s, &[0, 1], ChannelKind::Audio);
+        (s.rows[0].folder, s.rows[1].in_folder) = (folder, folder);
+        if !folder {
+            (s.rows[0].arm, s.rows[0].input) = (true, "0".to_owned());
+        }
+        let owner = row(&s, 0);
+        let amps: Vec<SeatBay> = bays.iter().map(|(rack, n)| SeatBay::new(owner, Rack::Chain(*rack), *n)).collect();
+        let pedal = SeatBay::new(owner, Rack::Pedal(0), 0);
+        s.plugins.extend(amps.iter().map(|a| (*a, crate::builtin_fx::AMP_PATH.to_owned())));
+        s.plugins.insert(pedal, TRIM_PATH.to_owned());
+        let mut doc = Arrangement::default();
+        doc.add_clip(audio(usize::from(folder), "n0.wav", 0.0));
+        let c = Corpus { name: "pedalled", settings: s, doc, live: vec![], kits: vec![], freeze: vec![] };
+        let dir = scratch(tag);
+        let app = open(&c, &dir);
+        (dir, app, amps, pedal)
+    }
+
+    /// **Everything the desk seats, loaded into a live engine**, which is the
+    /// host's part and not the bridge's: the amps as they come and the trim
+    /// well down. Then a few blocks at rest for all of it to reach the
+    /// callback; a clip rolled before it has is dry.
+    fn load_the_rack(e: &mut Engine, b: &Bridge, app: &TangentApp) {
+        for (sb, unit) in app.plugins() {
+            let at = b.engine_bay(*sb).expect("the bay");
+            let state = if unit == TRIM_PATH { dialled(TRIM_PATH, &[(0, 0.2)]) } else { dialled(unit, &[]) };
+            e.load_insert_at(at.0, at.1, Some(Path::new(unit)), Some(&state)).expect("it loads").expect("its bay");
+        }
+        let mut out = vec![0.0f32; 512 * 2];
+        for _ in 0..8 {
+            e.render_offline(&mut out);
+        }
+    }
+
+    /// Half a second of `app` as it is played, exported and frozen.
+    fn every_road(app: &TangentApp) -> Vec<(&'static str, Vec<f32>)> {
+        let frames = RATE as usize / 2;
+        let (mut e, b) = live_with_clips(app);
+        load_the_rack(&mut e, &b, app);
+        let mut export = export_with(app, (&e, &b));
+        let mut ctx = Furnish { live: Some((&e, &b)), ..Furnish::default() };
+        let id = app.track_ids()[0];
+        let mut freeze = full_build_with(app, RATE, Timebase::new(), BuildFor::Freeze(id), &mut ctx).expect("a freeze");
+        let slot = |b: &Bridge| b.lane(0).expect("the amp's lane").slot;
+        let (exported, frozen) = (slot(&export.bridge), slot(&freeze.bridge));
+        vec![
+            ("exported", roll_lane(&mut export.engine, exported, frames).1),
+            ("frozen", roll_lane(&mut freeze.engine, frozen, frames).0),
+            ("played", roll_lane(&mut e, slot(&b), frames).1),
+        ]
+    }
+
+    /// A guitar held into the open input of row 0, which is armed: the
+    /// loudest the desk gets once the input has faded in.
+    fn a_guitar_into(app: &TangentApp) -> f32 {
+        let mut e = Engine::offline(RATE, Timebase::new()).expect("a live engine");
+        let mut b = Bridge::new();
+        b.sync(app, &mut e);
+        load_the_rack(&mut e, &b, app);
+        let open = InputStream { device_channels: Some(1), picks: Picks::EVERYTHING };
+        b.sync_inputs(app, &mut e, &open);
+        assert!(b.pick_of(app.track_ids()[0]).is_some(), "the guitar's track took no input");
+        e.set_monitor_on(true);
+        e.set_rolling(false);
+        let mut out = vec![0.0f32; 512 * 2];
+        e.render_offline(&mut out);
+        let (mut jack, ring) = rtrb::RingBuffer::<f32>::new(1 << 15);
+        e.set_monitor(Some((ring, 1, vec![1].into_boxed_slice(), 512, Picks::EVERYTHING)));
+        let mut loudest = 0.0f32;
+        for block in 0..24 {
+            for i in 0..512 {
+                let _ = jack.push(0.1 * (std::f32::consts::TAU * (block * 512 + i) as f32 / 100.0).sin());
+            }
+            out.fill(0.0);
+            e.render_offline(&mut out);
+            if block >= 12 {
+                loudest = loudest.max(peak(&out));
+            }
+        }
+        loudest
+    }
+
+    /// **A bypassed amp takes its pedals out with it**, on every road a
+    /// signal has: played, exported, frozen, and a guitar into the open
+    /// input. Reported from the desk: a pedal was still heard with the amp
+    /// bypassed, because the engine runs the board wherever an amp is SEATED
+    /// and only the amp's own bay was told it was out. On a track, in either
+    /// of its rows of plugins, and on a folder; and on a track with an amp in
+    /// each row, whose one board plays for either and stands down when both
+    /// are out. No switch of a pedal's is moved.
+    ///
+    /// Revert check, performed: with `TangentApp::out_of_circuit` answering
+    /// the switches alone the export is at 0.056 with the amp out, the pedal's
+    /// level, where the plain clip is at 0.295; and with a loose track's
+    /// second rack left out of `lane_board_arms`, as it was, the pedal does
+    /// nothing in front of the amp in the second row.
+    #[test]
+    fn a_bypassed_amp_takes_its_pedals_out_with_it_on_every_road() {
+        let desks: [(&str, bool, &[(u16, u8)]); 5] = [
+            ("amp-out", false, &[(0, 0)]),
+            ("amp-out-second-row", false, &[(1, 0)]),
+            ("amp-out-folder", true, &[(0, 0)]),
+            ("amp-out-folder-second-row", true, &[(1, 0)]),
+            ("amp-out-two", false, &[(0, 0), (1, 0)]),
+        ];
+        for (tag, folder, seats) in desks {
+            let (dir, mut app, bays, pedal) = pedalled(tag, folder, seats);
+            let hear = |app: &TangentApp| {
+                let mut roads: Vec<(&str, f32)> = every_road(app).into_iter().map(|(r, v)| (r, peak(&v))).collect();
+                if !folder {
+                    roads.push(("live", a_guitar_into(app)));
+                }
+                roads
+            };
+            // Each amp in circuit by itself, the last one first: the pedal is
+            // heard in front of it, so the trim is a trim.
+            let mut trimmed = Vec::new();
+            for only in bays.iter().rev() {
+                for a in &bays {
+                    if app.bay_bypassed(*a) == (a == only) {
+                        app.toggle_bay_bypass(*a);
+                    }
+                }
+                trimmed = hear(&app);
+                app.toggle_bay_bypass(pedal);
+                for ((road, on), (_, off)) in trimmed.iter().zip(hear(&app)) {
+                    assert!(off > on * 2.0, "{tag}, {road}: the pedal does nothing in front of an amp in circuit: {on} and {off}");
+                }
+                app.toggle_bay_bypass(pedal);
+            }
+            app.toggle_bay_bypass(pedal);
+            // All of the amp out, its pedal off by hand: the plain signal.
+            app.toggle_bay_bypass(bays[0]);
+            let plain = hear(&app);
+            // And the same with the pedal's own switch on.
+            app.toggle_bay_bypass(pedal);
+            assert!(!app.bay_bypassed(pedal), "{tag}: the pedal's own switch moved");
+            for ((road, want), (_, got)) in plain.iter().zip(hear(&app)) {
+                assert!(*want > 0.01, "{tag}, {road}: nothing to hear: {want}");
+                assert_eq!(got.to_bits(), want.to_bits(), "{tag}, {road}: a pedal is heard past a bypassed amp: {got}, plain {want}");
+            }
+            // In again, and the pedal with it.
+            app.toggle_bay_bypass(bays[0]);
+            for ((road, want), (_, got)) in trimmed.iter().zip(hear(&app)) {
+                assert_eq!(got.to_bits(), want.to_bits(), "{tag}, {road}: the pedal did not come back with the amp");
+            }
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
+
+    /// **The amp goes out and comes back mid-note without a click**, its
+    /// pedals with it: no two neighbouring samples are further apart than
+    /// the loudest of the desk's own resting sounds puts them.
+    ///
+    /// Revert check, performed: with the amp out of `BuiltinUnit::crosses`,
+    /// as it was, its switch a cut while its pedals' was a fade, there is a
+    /// step of 0.41 where the rests have 0.025.
+    #[test]
+    fn an_amp_and_its_pedals_switch_without_a_click() {
+        let (dir, mut app, bays, pedal) = pedalled("amp-click", false, &[(0, 0)]);
+        let (mut e, mut b) = live_with_clips(&app);
+        load_the_rack(&mut e, &b, &app);
+        let at = b.lane(0).expect("the amp's lane");
+        let clip = Arc::new(tangent_record::decode::Clip { samples: tone(), rate: RATE, source: PathBuf::from("tone.wav") });
+        let placed = Placed { clip, strip: 0, start: 0, offset: 0, len: u64::from(RATE), fade_in: 0, fade_out: 0, gain: 1.0 };
+        e.set_clips_slotted(vec![SlotPlaced { slot: at.slot, gen: at.gen, placed }]);
+        e.set_transport(1, 0);
+        e.set_rolling(true);
+        let mut run = |app: &TangentApp, blocks: usize| {
+            b.sync(app, &mut e);
+            let mut heard = Vec::new();
+            for _ in 0..blocks {
+                let mut out = vec![0.0f32; 256 * 2];
+                e.render_offline(&mut out);
+                heard.extend(out.chunks_exact(2).map(|f| f[0]));
+            }
+            heard
+        };
+        let step = |v: &[f32]| v.windows(2).fold(0.0f32, |m, w| m.max((w[1] - w[0]).abs()));
+        // The three rests: the pedal and the amp, the amp alone, neither.
+        let _ = run(&app, 12);
+        let both = step(&run(&app, 8));
+        app.toggle_bay_bypass(pedal);
+        let _ = run(&app, 12);
+        let amp = step(&run(&app, 8));
+        app.toggle_bay_bypass(bays[0]);
+        let _ = run(&app, 12);
+        let neither = step(&run(&app, 8));
+        assert!(amp > both * 2.0 && (amp - neither).abs() > neither * 0.02, "nothing to switch: {both}, {amp}, {neither}");
+        let rests = both.max(amp).max(neither);
+        app.toggle_bay_bypass(bays[0]);
+        app.toggle_bay_bypass(pedal);
+        let _ = run(&app, 12);
+        // Out, and in again, each over the whole of its fade: with the pedal
+        // on, and then the amp by itself.
+        for pedal_on in [true, false] {
+            let mut across = run(&app, 2);
+            app.toggle_bay_bypass(bays[0]);
+            across.extend(run(&app, 12));
+            app.toggle_bay_bypass(bays[0]);
+            across.extend(run(&app, 12));
+            let got = step(&across);
+            assert!(got <= rests * 1.05, "a click, the pedal on: {pedal_on}: a step of {got} where the rests have {rests}");
+            app.toggle_bay_bypass(pedal);
+            let _ = run(&app, 12);
         }
         let _ = std::fs::remove_dir_all(&dir);
     }

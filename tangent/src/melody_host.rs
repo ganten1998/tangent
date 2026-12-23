@@ -3,7 +3,7 @@
 //! The unit's own bay is a wire (`builtin_fx::MELODY_PATH`). What it changes
 //! is the audio its track's clips are placed with, and that is made here, off
 //! the audio thread, before the schedule is built. The stages of a clip are
-//! `decode -> pitch -> warp -> stretch`, and one function runs them all
+//! `decode -> pitch -> time -> stretch`, and one function runs them all
 //! (`desktop::stretched_clip_audio`): the live desk's renders are that
 //! function's output, handed to a crew, so what an export makes and what was
 //! heard cannot be two things.
@@ -13,7 +13,8 @@
 //!   them. A clip whose plan changes nothing has none, and plays the decoded
 //!   `Arc` itself.
 //! - [`Patches`] keeps what the renderer made, a region at a time, so moving
-//!   one note renders that note.
+//!   one note renders that note; and in [`Paths`] how each stretch that became
+//!   longer or shorter plays the take.
 //! - [`Crew`] is the threads that listen and render. Its own, not the
 //!   decoders': a decode in flight raises the cover and stands in line, and a
 //!   note let go must do neither.
@@ -32,8 +33,8 @@ use std::time::{Duration, Instant};
 use serde_json::Value;
 use tangent_melody::analysis::{self, Analysis, Options, Range};
 use tangent_melody::model::{ClipEdits, TrackMacros, VibratoMode, EDITS_V};
-use tangent_melody::plan::{self, Drifts, LinearMap, PitchRegion, Plan};
-use tangent_melody::render::{self, Backend, Patch};
+use tangent_melody::plan::{self, Drifts, LinearMap, PitchRegion, Plan, TimeAnchor};
+use tangent_melody::render::{self, time, Backend, Patch};
 use tangent_record::background::{self, Class};
 use tangent_record::decode::Clip;
 use tangent_ui::arrangement::{ArrClip, Arrangement};
@@ -61,6 +62,15 @@ const STEREO: usize = 2;
 /// costing nothing. Past it the region longest unused goes, and is rendered
 /// again if somebody asks.
 const PATCH_BYTES: usize = 256 * 1024 * 1024;
+
+/// The most time paths kept ([`Paths`]): a kilobyte or two each, dozens of
+/// turns of the dial on three minutes of notes.
+const MOST_PATHS: usize = 20_000;
+
+/// The word a voice's own time stage goes by among the warp's fits, in the
+/// clip a render is made from and so in its key: this, and behind it what was
+/// heard ([`Sung::voice_fit`]). No document holds it.
+const VOICE_FIT: &str = "voice";
 
 /// How long an edit has to stand still under a held button before it is
 /// rendered: longer than two frames, so a hand in motion never is, and short
@@ -104,6 +114,8 @@ pub(crate) struct Sung {
     /// The decode known to be the sound the notes were heard in. Any other is
     /// asked what it holds before a kept region is laid over it.
     of: Weak<Clip>,
+    /// What the last decode that is not `of` was read to hold.
+    read: Arc<Mutex<(Weak<Clip>, u64)>>,
     /// Raised when nobody wants this render any more.
     stop: Arc<AtomicBool>,
     /// Why the voice could not be moved, once a render has found out.
@@ -124,6 +136,7 @@ impl Sung {
             patches: Arc::clone(patches),
             elsewhere: None,
             of: Weak::new(),
+            read: Arc::default(),
             stop: Arc::default(),
             failed: Arc::default(),
         })
@@ -160,8 +173,8 @@ impl Sung {
     /// its bits. Empty when the pitch is as sung, so a clip whose notes only
     /// moved in time keeps the spelling every warp has.
     ///
-    /// The time half needs no word here: it is IN the warp the key already
-    /// spells out (see [`Self::clip`]).
+    /// The time half needs no word here: the warp the key already spells out
+    /// holds its map, and its fit names what was heard ([`Self::voice_fit`]).
     pub(crate) fn tag(&self, rate: u32) -> String {
         let Some(pitch) = self.pitch else {
             return String::new();
@@ -177,17 +190,26 @@ impl Sung {
         )
     }
 
+    /// **What the time half adds to a render's key** besides its map: the
+    /// listening. Where a voice is crossed over, and how far, is read off the
+    /// melody, the levels and the notes that were heard, so the same moves on
+    /// another range, or by another listener, are another render.
+    fn voice_fit(&self) -> String {
+        let a = &self.heard.analysis;
+        format!("{VOICE_FIT}:{}:{:016x}:{:?}:{}", tangent_melody::ALGO, a.content, self.heard.range, a.rate)
+    }
+
     /// **The clip as its warp stage reads it**: the plan's own moves under the
     /// clip's quantize, as one map, or the clip itself when nothing moved in
     /// time.
     ///
-    /// Always stretched, never sliced: a slice plays each piece at its own
-    /// speed and leaves a hole where a note was made longer, which is right
-    /// for a drum and is a dropout in a held vowel.
+    /// The map is a warp's and the render is not: see [`Self::timed`]. A warp
+    /// cuts the take at every anchor and butts the pieces together, which is
+    /// right for a hit and is a click in a held vowel.
     pub(crate) fn clip<'a>(&self, clip: &'a ArrClip, rate: u32, frames: usize) -> Cow<'a, ArrClip> {
         match self.moved(clip, rate, frames) {
             Some(warp) if !past_the_ceiling(frames, &warp) => {
-                Cow::Owned(ArrClip { warp, warp_rate: rate, warp_fit: "stretch".to_owned(), ..clip.clone() })
+                Cow::Owned(ArrClip { warp, warp_rate: rate, warp_fit: self.voice_fit(), ..clip.clone() })
             }
             _ => Cow::Borrowed(clip),
         }
@@ -238,6 +260,119 @@ impl Sung {
         made
     }
 
+    fn analysis_at(&self, decoded: &Clip) -> Cow<'_, Analysis> {
+        let (heard, frames) = (&self.heard.analysis, decoded.frames() as u64);
+        if heard.fits(decoded.rate, frames) {
+            Cow::Borrowed(&**heard)
+        } else {
+            Cow::Owned(heard.at_rate(decoded.rate, frames))
+        }
+    }
+
+    /// What a decode holds, and where the regions made of it are kept.
+    fn store(&self, decoded: &Arc<Clip>) -> (u64, Option<&Arc<Patches>>) {
+        let heard = &self.heard.analysis;
+        let content = if same(&self.of, decoded) {
+            heard.content
+        } else {
+            let mut read = locked(&self.read);
+            if !same(&read.0, decoded) {
+                *read = (Arc::downgrade(decoded), analysis::content_hash(&decoded.samples, STEREO));
+            }
+            read.1
+        };
+        let desks = decoded.rate == heard.rate && content == heard.content;
+        (content, if desks { Some(&self.patches) } else { self.elsewhere.as_ref() })
+    }
+
+    /// **The time stage**: `voice`, which is `decoded` as the pitch stage left
+    /// it, with its notes moved to where `clip`'s map says. `clip` is
+    /// [`Self::clip`]'s, and `None` answers for one that is not: a clip whose
+    /// notes stay where they were sung keeps its own quantize and its own warp.
+    ///
+    /// `render::time`, to the bit, from the paths already kept and the ones
+    /// worked out now, shared out over a few threads. A path is a few numbers,
+    /// so all of a take's are kept, and one moved note costs its own two or
+    /// three and the copying of the rest.
+    pub(crate) fn timed(
+        &self,
+        clip: &ArrClip,
+        decoded: &Arc<Clip>,
+        voice: &Arc<Clip>,
+        path: &Path,
+        renders: &mut HashMap<StretchKey, Arc<Clip>>,
+    ) -> Option<Arc<Clip>> {
+        if !clip.warp_fit.starts_with(VOICE_FIT) {
+            return None;
+        }
+        let rate = voice.rate;
+        let (key, anchors, ..) = warp_plan(clip, path, rate)?;
+        let key = tagged(key, &self.tag(rate));
+        if let Some(made) = renders.get(&key) {
+            return Some(Arc::clone(made));
+        }
+        let anchors: Vec<TimeAnchor> =
+            anchors.iter().map(|a| TimeAnchor { src: a.from as u64, dst: a.to as u64 }).collect();
+        let (analysis, plan) = (self.analysis_at(decoded), self.plan_at(rate));
+        // A voice the pitch stage gave up on is at the pitch it was sung at.
+        let pitch: &[PitchRegion] = if Arc::ptr_eq(decoded, voice) { &[] } else { &plan.pitch };
+        let (content, patches) = self.store(decoded);
+        let layout = time::Layout::new(&anchors, voice.frames(), &analysis);
+        let mut samples = vec![0.0f32; layout.frames * STEREO];
+        // Every copy and every move has a part of the render to itself.
+        let mut parts: Vec<(Part<'_>, &mut [f32])> = Vec::with_capacity(layout.blocks.len() + layout.moves.len());
+        let mut spans: Vec<(std::ops::Range<usize>, Part<'_>)> = layout.blocks.iter().map(|b| (b.dst..b.dst + b.len, Part::Block(b))).collect();
+        spans.extend(layout.moves.iter().map(|m| (m.dst(), Part::Move(m))));
+        spans.sort_by_key(|(at, _)| at.start);
+        let (mut rest, mut at) = (&mut samples[..], 0);
+        for (span, part) in spans {
+            let (_, from) = std::mem::take(&mut rest).split_at_mut((span.start - at) * STEREO);
+            let (here, after) = from.split_at_mut(span.len() * STEREO);
+            parts.push((part, here));
+            (rest, at) = (after, span.end);
+        }
+        let hands = parts.len().min(hands());
+        let parts = Mutex::new(parts.into_iter());
+        let work = || loop {
+            let next = locked(&parts).next();
+            let Some((part, out)) = next.filter(|_| !self.called_off()) else {
+                return;
+            };
+            let m = match part {
+                Part::Block(b) => {
+                    b.lay(&voice.samples, STEREO, out);
+                    continue;
+                }
+                Part::Move(m) => m,
+            };
+            let key = PatchKey {
+                content,
+                heard: self.heard.analysis.content,
+                heard_at: self.heard.analysis.rate,
+                rate,
+                range: self.heard.range,
+                region: m.key(rate, pitch, Backend::default()),
+            };
+            let walked = patches.and_then(|p| p.paths.get(&key)).unwrap_or_else(|| {
+                let made = Arc::new(m.path(&voice.samples, STEREO, &analysis, pitch));
+                if let Some(p) = patches {
+                    p.paths.put(key, Arc::clone(&made));
+                }
+                made
+            });
+            walked.lay(&voice.samples, STEREO, out);
+        };
+        std::thread::scope(|s| {
+            for _ in 1..hands {
+                background::beside(s, work);
+            }
+            work();
+        });
+        let made = Arc::new(Clip { samples, rate, source: voice.source.clone() });
+        renders.insert(key, Arc::clone(&made));
+        Some(made)
+    }
+
     /// `render::render`, to the bit, from the regions already kept and the
     /// ones made now, the missing ones shared out over a few threads.
     ///
@@ -248,19 +383,12 @@ impl Sung {
     /// file was then played by the desk. Only the desk's own decode, or one
     /// that holds the same samples, meets the desk's regions.
     fn render(&self, decoded: &Arc<Clip>) -> Option<Vec<f32>> {
-        let (rate, frames) = (decoded.rate, decoded.frames());
+        let rate = decoded.rate;
         let heard = &self.heard.analysis;
-        let analysis = if heard.fits(rate, frames as u64) {
-            Cow::Borrowed(&**heard)
-        } else {
-            Cow::Owned(heard.at_rate(rate, frames as u64))
-        };
+        let analysis = self.analysis_at(decoded);
         let plan = self.plan_at(rate);
         let backend = Backend::default();
-        let content =
-            if same(&self.of, decoded) { heard.content } else { analysis::content_hash(&decoded.samples, STEREO) };
-        let desks = rate == heard.rate && content == heard.content;
-        let patches = if desks { Some(&self.patches) } else { self.elsewhere.as_ref() };
+        let (content, patches) = self.store(decoded);
         let mut out = decoded.samples.clone();
         let mut owed: Vec<(PatchKey, &PitchRegion)> = Vec::new();
         for region in &plan.pitch {
@@ -311,6 +439,12 @@ impl Sung {
         let out = out.into_inner().unwrap_or_else(std::sync::PoisonError::into_inner);
         self.failed.get().is_none().then_some(out)
     }
+}
+
+/// One part of a time render: a copy, or a move.
+enum Part<'a> {
+    Block(&'a time::Block),
+    Move(&'a time::Move),
 }
 
 /// How many threads one render may spread over: half the machine and four at
@@ -409,6 +543,7 @@ struct PatchKey {
 struct Patches {
     most: usize,
     kept: Mutex<Kept>,
+    paths: Paths,
     /// How many regions have been rendered, not found.
     #[cfg(test)]
     made: AtomicUsize,
@@ -432,6 +567,7 @@ impl Patches {
         Self {
             most,
             kept: Mutex::default(),
+            paths: Paths::default(),
             #[cfg(test)]
             made: AtomicUsize::new(0),
         }
@@ -474,6 +610,42 @@ impl Patches {
             if let Some((_, was)) = kept.regions.remove(&oldest) {
                 kept.bytes -= Self::size(&was);
             }
+        }
+    }
+}
+
+/// **How the moves of a time stage play the take**, kept beside the regions of
+/// the same sound and under the same key, `region` being [`time::Move::key`].
+/// At most [`MOST_PATHS`]: past it the half longest unused goes.
+#[derive(Default)]
+struct Paths {
+    kept: Mutex<(u64, HashMap<PatchKey, (u64, Arc<time::Path>)>)>,
+    /// How many have been worked out, not found.
+    #[cfg(test)]
+    made: AtomicUsize,
+}
+
+impl Paths {
+    fn get(&self, key: &PatchKey) -> Option<Arc<time::Path>> {
+        let (clock, paths) = &mut *locked(&self.kept);
+        *clock += 1;
+        let (used, path) = paths.get_mut(key)?;
+        *used = *clock;
+        Some(Arc::clone(path))
+    }
+
+    fn put(&self, key: PatchKey, path: Arc<time::Path>) {
+        #[cfg(test)]
+        self.made.fetch_add(1, Ordering::Relaxed);
+        let (clock, paths) = &mut *locked(&self.kept);
+        *clock += 1;
+        paths.insert(key, (*clock, path));
+        if paths.len() > MOST_PATHS {
+            let mut used: Vec<u64> = paths.values().map(|(used, _)| *used).collect();
+            let half = used.len() / 2;
+            let (_, middle, _) = used.select_nth_unstable(half);
+            let middle = *middle;
+            paths.retain(|_, (used, _)| *used >= middle);
         }
     }
 }
@@ -1140,12 +1312,13 @@ impl MelodyHost {
             self.look = None;
             owed = true;
         }
+        let out = app.out_of_circuit();
         let seats: Vec<(TrackId, bool)> = app
             .plugins()
             .iter()
             .filter(|(_, unit)| unit.as_str() == melody::UNIT)
             .filter_map(|(bay, _)| match bay.seat.node {
-                Node::Track(id) => Some((id, app.bypass().contains(bay))),
+                Node::Track(id) => Some((id, out.contains(bay))),
                 _ => None,
             })
             .collect();

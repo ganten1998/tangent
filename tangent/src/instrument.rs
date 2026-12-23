@@ -6352,6 +6352,24 @@ pub struct Placed {
 }
 
 impl Placed {
+    /// **What the clip plays `k` frames in**: [`pull_clips_kept`]'s own
+    /// arithmetic, for the few hundred frames of a [`Takeover`].
+    fn frame(&self, k: u64) -> (f32, f32) {
+        let at = usize::try_from(self.offset.saturating_add(k)).ok().and_then(|f| f.checked_mul(2));
+        let Some([l, r]) = at.filter(|_| k < self.len).and_then(|i| self.clip.samples.get(i..i.checked_add(2)?)) else {
+            return (0.0, 0.0);
+        };
+        let mut env = if self.gain.is_finite() { self.gain.clamp(0.0, 64.0) } else { 1.0 };
+        if self.fade_in > 0 && k < self.fade_in {
+            env *= k as f32 / self.fade_in as f32;
+        }
+        let left = self.len - k;
+        if self.fade_out > 0 && left <= self.fade_out {
+            env *= (left - 1) as f32 / self.fade_out as f32;
+        }
+        (l * env, r * env)
+    }
+
     /// A clip that plays a whole file from 0:00, edges bare — what the old
     /// single backing track was, and what most callers still mean.
     ///
@@ -11284,6 +11302,8 @@ struct DeskRef<'a> {
     clips_rolling: bool,
     punch: &'a [u64],
     clip_first: Option<&'a [u32]>,
+    /// What `clips` is taking over from, for thirty milliseconds after a swap.
+    takeover: Option<Takeover<'a>>,
     auto_params: &'a [Vec<tangent_host::ParamPoint>],
     shared: &'a Shared,
     /// The chunk's decoded frozen set, for `run_rack`'s stand-down. See
@@ -11783,7 +11803,8 @@ fn pull_clips_kept(
             };
             // Bounds-checked rather than trusted, and it must STAY that way:
             // this runs inside `render_lane`, which runs in the pool closure,
-            // where a panic crosses a thread boundary.
+            // where a panic crosses a thread boundary. [`Placed::frame`] is
+            // this arithmetic for one frame.
             let (cl, cr) = match (placed.clip.samples.get(i), placed.clip.samples.get(i + 1)) {
                 (Some(a), Some(b)) => (*a, *b),
                 _ => continue,
@@ -11825,6 +11846,115 @@ fn tell_now(seats: &mut LaneSeats<'_>, plan: &LanePlan<'_>, dx7: bool) {
         if plan.is_keys {
             if let Some(k) = seats.keys.as_mut() {
                 Cued::tell(&mut k.inst, cue);
+            }
+        }
+    }
+}
+
+/// How long a new render of a clip takes over from the one that is playing,
+/// frames: ten milliseconds at 48 kHz.
+const TAKEOVER: usize = 480;
+
+/// **How long after the swap that begins**: as far as any lane can have
+/// rendered ahead of the song, the grain it is played from and the one after
+/// it (`Renderer::grain_span`). A lane with that much of the old list still to
+/// play asks for its next span that much late, and it has to find the takeover
+/// where every other lane does.
+const TAKEOVER_WAITS: usize = 2 * MAX_TURN;
+
+/// **The schedule a new one takes over from**, for the thirty milliseconds
+/// after the swap: the old audio first, and then the one into the other. `at`
+/// is the song's frame this chunk begins on and `gone` how long ago the swap
+/// was there.
+///
+/// A clip under Tangent Melody is rendered again while the song plays, at
+/// every rest of a hand on a dial, and the list that arrives holds the same
+/// clip with other audio in it: a note a few milliseconds earlier, a pitch a
+/// little higher. Swapped at a block's edge that was a step in the middle of a
+/// vowel, once for every turn. So where a clip of the new list has a twin in
+/// the old one ([`twin`]), the old one's audio goes out under it as it comes
+/// in. A clip that is the same in both lists, and one that is in only one of
+/// them, plays as if nothing had been swapped.
+struct Takeover<'a> {
+    clips: &'a [Placed],
+    gens: &'a [u32],
+    at: u64,
+    gone: usize,
+}
+
+impl Takeover<'_> {
+    /// The old audio's share at frame `f` of a span that begins on `at`.
+    fn left(&self, at: u64, f: usize) -> f32 {
+        // A lane may be ahead of the song. One on the other side of a loop's
+        // seam is not, whatever the frames say.
+        let ahead = at.checked_sub(self.at).filter(|a| *a <= TAKEOVER_WAITS as u64).unwrap_or(0) as usize;
+        let x = ((self.gone + ahead + f) as f32 - TAKEOVER_WAITS as f32) / TAKEOVER as f32;
+        let x = x.clamp(0.0, 1.0);
+        1.0 - x * x * (3.0 - 2.0 * x)
+    }
+}
+
+/// What a clip of the new schedule takes over from: the entry of the old one
+/// that plays another render of the same file from the same place on the same
+/// lane. `None` when the old list has none, or already had this very audio.
+fn twin<'a>(new: &Placed, gen: u32, was: &Takeover<'a>) -> Option<&'a Placed> {
+    let mut found = None;
+    // `Engine::set_clips` puts every list in order of lane. One that is not may
+    // miss its twin, and is cut to.
+    let first = was.clips.partition_point(|c| c.strip < new.strip);
+    for (i, old) in was.clips.iter().enumerate().skip(first).take_while(|(_, c)| c.strip == new.strip) {
+        if old.start != new.start || !Schedule::<Placed>::plays(was.gens, i, gen) {
+            continue;
+        }
+        if Arc::ptr_eq(&old.clip, &new.clip) {
+            return None;
+        }
+        if found.is_none() && old.clip.source == new.clip.source {
+            found = Some(old);
+        }
+    }
+    found
+}
+
+/// Whether anything that sounds before a takeover is over has one coming, on
+/// any lane. Most lists that arrive are a clip moved or cut, with every clip's
+/// audio as it was, and there is nothing to keep the old one for.
+fn has_twins(clips: &[Placed], was: &Takeover<'_>) -> bool {
+    let end = was.at.saturating_add((TAKEOVER_WAITS + TAKEOVER) as u64);
+    clips.iter().any(|c| c.start < end && was.at < c.start.saturating_add(c.len) && twin(c, 0, was).is_some())
+}
+
+/// **The old render under the new one**, over what [`pull_clips_kept`] has just
+/// written for lane `ch`: `(old - new)` times what is left of the old one.
+/// Allocates nothing, and is over thirty milliseconds after a swap.
+#[allow(clippy::too_many_arguments)]
+fn take_over(
+    clips: &[Placed],
+    keep: &dyn Fn(usize) -> bool,
+    was: &Takeover<'_>,
+    gen: u32,
+    ch: usize,
+    at: u64,
+    frames: usize,
+    punch: u64,
+    out: &mut [Vec<f32>],
+) {
+    let end = at.saturating_add(frames as u64).min(punch);
+    for (i, new) in clips.iter().enumerate() {
+        if new.strip != ch || !keep(i) || new.start >= end || at >= new.start.saturating_add(new.len) {
+            continue;
+        }
+        let Some(old) = twin(new, gen, was) else { continue };
+        for (f, now) in (at..end).enumerate().filter(|(_, now)| *now >= new.start) {
+            let left = was.left(at, f);
+            if left <= 0.0 {
+                break;
+            }
+            let ((ol, or), (nl, nr)) = (old.frame(now - old.start), new.frame(now - new.start));
+            for (c, d) in [(0, ol - nl), (1, or - nr)] {
+                if let Some(v) = out.get_mut(c).and_then(|dst| dst.get_mut(f)) {
+                    *v += d * left;
+                }
             }
         }
     }
@@ -11894,6 +12024,19 @@ fn render_lane(
                 desk.punch.get(ch).copied().unwrap_or(u64::MAX),
                 io.fx_in,
             );
+            if let Some(was) = &desk.takeover {
+                take_over(
+                    desk.clips.get(lane_range(desk.clip_first, ch, desk.clips.len())).unwrap_or(&[]),
+                    &|i| Schedule::<Placed>::plays(gens, base + i, plan.gen),
+                    was,
+                    plan.gen,
+                    ch,
+                    at,
+                    frames,
+                    desk.punch.get(ch).copied().unwrap_or(u64::MAX),
+                    io.fx_in,
+                );
+            }
         } else {
             for c in 0..TAP_CHANNELS {
                 if let Some(dst) = io.fx_in.get_mut(c) {
@@ -12941,8 +13084,9 @@ fn run_rack(
         // after it is taken out, faded into what it was handed, and comes in
         // the same way; at rest either way it is the wire, or the unit, to
         // the bit. A unit that keeps its delay has its own dry line and its
-        // own arm below, and a hosted plugin's block is not run past the
-        // moment it was switched out.
+        // own arm below, and of those the amp is crossed over too, to that
+        // line (`BuiltinUnit::crosses`); a hosted plugin's block is not run
+        // past the moment it was switched out.
         let to = if shared
             .seat_cell(SeatKind::Bypass, seat * INSERTS + bay)
             .is_some_and(|c| c.load(Ordering::Relaxed) != 0)
@@ -12951,7 +13095,7 @@ fn run_rack(
         } else {
             1.0
         };
-        let fades = !p.voice && matches!(&p.backend, Backend::Builtin(u) if !u.keeps_its_delay_when_bypassed());
+        let fades = !p.voice && matches!(&p.backend, Backend::Builtin(u) if u.crosses());
         let from = if fades { rack.wet[bay].unwrap_or(to) } else { to };
         let wet_at = |f: usize| {
             let gone = f as f32 / SWITCH_FRAMES;
@@ -13110,13 +13254,25 @@ fn run_rack(
             }
         } else if {
             // While its switch is moving the unit is fed less than arrived,
-            // and what arrived is kept for the crossing below.
-            let mut arrived = [[0.0f32; MAX_BLOCK as usize]; TAP_CHANNELS];
+            // and what arrived is kept for the crossing below. As long as the
+            // longest span there is, a turn of the motor's way back and not a
+            // block (`MAX_TURN`): kept a block long, the end of a longer one
+            // was fed at full and crossed from nothing.
+            let mut arrived = [[0.0f32; MAX_TURN]; TAP_CHANNELS];
             let moving = from != to;
             if moving {
-                for (keep, ch) in arrived.iter_mut().zip(planar.iter_mut()) {
-                    for (f, (k, x)) in keep.iter_mut().zip(ch[..frames].iter_mut()).enumerate() {
+                // As late as the unit's bypass will play it, for one that
+                // keeps a delay.
+                let late = match &mut p.backend {
+                    Backend::Builtin(u) => u.dry_side(planar, frames, out),
+                    _ => false,
+                };
+                for (c, (keep, ch)) in arrived.iter_mut().zip(planar.iter_mut()).enumerate() {
+                    let dry = out.get(c).filter(|_| late).unwrap_or(&*ch);
+                    for (k, x) in keep.iter_mut().zip(&dry[..frames]) {
                         *k = *x;
+                    }
+                    for (f, x) in ch[..frames].iter_mut().enumerate() {
                         *x *= switch_gains(wet_at(f + 1)).0;
                     }
                 }
@@ -13269,7 +13425,7 @@ fn run_rack(
         // tape: seven microseconds at 48 kHz, twenty-five at 192.
         if to < from && wet_at(frames) == to {
             if let Backend::Builtin(u) = &mut p.backend {
-                u.clear();
+                u.leave();
             }
         }
         // **And the dry stem, for a voice only**, taken from `planar` for the
@@ -13718,6 +13874,12 @@ struct Renderer {
     /// [`Schedule`].
     clip_gens: Vec<u32>,
     midi_gens: Vec<u32>,
+    /// The list `clips` displaced and how many frames ago, until it has faded
+    /// out ([`Takeover`]); and how long the chunk before this one was.
+    clips_was: Option<(Schedule<Placed>, usize)>,
+    clips_ran: usize,
+    /// The newest list there is, while the one before it is still taking over.
+    clips_next: Option<Schedule<Placed>>,
     /// Per-lane note scratch for one block: the live events (armed) and the
     /// clips' both, copied — the rack takes one slice.
     lane_notes: Vec<Note>,
@@ -18292,6 +18454,20 @@ impl Renderer {
                     self.spine.ext.punch_now.get(lane).copied().unwrap_or(u64::MAX),
                     &mut self.clip_room,
                 );
+                if let Some((was, gone)) = &self.clips_was {
+                    // Whatever generation: this pull asks for none either.
+                    take_over(
+                        run,
+                        &|_| true,
+                        &Takeover { clips: &was.items, gens: &[], at, gone: *gone },
+                        0,
+                        lane,
+                        at,
+                        n,
+                        self.spine.ext.punch_now.get(lane).copied().unwrap_or(u64::MAX),
+                        &mut self.clip_room,
+                    );
+                }
             }
             // **And a note held on it from an editor**, where the clip would
             // be: the lane pass has stood aside for this rack.
@@ -19783,13 +19959,45 @@ impl Renderer {
         // racks' own protocol: no room to return it, no swap this block.
         // Dropping it here would free a hundred megabytes inside the
         // callback.
-        if self.track_retiring.slots() > 0 {
-            if let Ok(next) = self.track_incoming.pop() {
+        //
+        // **While the song rolls the displaced list stays thirty
+        // milliseconds when a clip in it was rendered again** ([`Takeover`]),
+        // and the next list waits as long: the newest there is. Lists come off
+        // the ring while one waits and take its place, so a few that arrive
+        // together (several clips rendered again, one after another) are not
+        // each given thirty milliseconds before the last is heard. A list is
+        // taken only while there is a slot for every one held here to go home
+        // through, and one more for the one it displaces.
+        let heard = std::mem::replace(&mut self.clips_ran, frames);
+        if let Some((_, gone)) = &mut self.clips_was {
+            *gone += heard;
+            if !rolling || *gone >= TAKEOVER_WAITS + TAKEOVER {
+                if let Some((old, _)) = self.clips_was.take() {
+                    let _ = self.track_retiring.push(old);
+                }
+            }
+        }
+        let mut held = usize::from(self.clips_was.is_some()) + usize::from(self.clips_next.is_some());
+        while self.track_retiring.slots() > held {
+            let Ok(next) = self.track_incoming.pop() else { break };
+            match self.clips_next.replace(next) {
+                Some(stale) => {
+                    let _ = self.track_retiring.push(stale);
+                }
+                None => held += 1,
+            }
+        }
+        if self.clips_was.is_none() {
+            if let Some(next) = self.clips_next.take() {
                 let old = Schedule {
                     items: std::mem::replace(&mut self.clips, next.items),
                     gens: std::mem::replace(&mut self.clip_gens, next.gens),
                 };
-                let _ = self.track_retiring.push(old);
+                if rolling && has_twins(&self.clips, &Takeover { clips: &old.items, gens: &[], at, gone: 0 }) {
+                    self.clips_was = Some((old, 0));
+                } else {
+                    let _ = self.track_retiring.push(old);
+                }
                 lane_bounds(&self.clips, &mut self.spine.ext.clip_first);
                 // Which lanes have audio anywhere is a term of every
                 // resting lane's idleness (`has_audio`).
@@ -22629,7 +22837,7 @@ impl Renderer {
                     &ext.desk.frozen,
                     ch,
                     ext.folder_lat.get(ch).copied().unwrap_or(0),
-                    lane_pedal_latency(body, is_folder, &self.shared, &ext.desk.frozen, ch),
+                    lane_pedal_latency(body, &self.shared, &ext.desk.frozen, ch),
                     ext.sends_out.contains(ch) && !is_folder,
                     ext.send_lat.get(ch).copied().unwrap_or(0),
                     pdc_max,
@@ -23440,7 +23648,6 @@ impl Renderer {
                     lane.prep.folder_lat = self.spine.ext.folder_lat[ch];
                     lane.prep.pedal_latency = lane_pedal_latency(
                         lane,
-                        self.spine.ext.folder_is[ch],
                         &self.shared,
                         &self.spine.ext.desk.frozen,
                         ch,
@@ -24382,7 +24589,7 @@ impl Renderer {
                 let board_runs = rack_live
                     && !is_folder
                     && !room_owns
-                    && lane_board_arms(lane, is_folder)
+                    && lane_board_arms(lane)
                     && self.claim_board(ch, false);
                 lane.prep = LanePrep {
                     is_folder,
@@ -24396,7 +24603,6 @@ impl Renderer {
                     folder_lat: self.spine.ext.folder_lat[ch],
                     pedal_latency: lane_pedal_latency(
                         lane,
-                        is_folder,
                         &self.shared,
                         &self.spine.ext.desk.frozen,
                         ch,
@@ -24554,6 +24760,7 @@ impl Renderer {
                 clips_rolling: rolling,
                 punch: &self.spine.ext.punch_now,
                 clip_first: self.spine.ext.clip_first.table(),
+                takeover: self.clips_was.as_ref().map(|(was, gone)| Takeover { clips: &was.items, gens: &was.gens, at, gone: *gone }),
                 auto_params: &self.spine.ext.auto_params,
                 shared: &self.shared,
                 frozen: &self.spine.ext.desk.frozen,
@@ -24954,9 +25161,9 @@ impl Renderer {
     /// is a bus compressor, and the peak reported is the group's, so the
     /// meter finally moves.
     /// **Whether channel `ch`'s pedalboard is armed this chunk**, asked of
-    /// the racks that can hold the amp for that channel — its own, and, for
-    /// a FOLDER, the extra rack its bays 3..5 live in
-    /// (`desk_legacy::folder_extra_seat`).
+    /// the racks that can hold the amp for that channel — its own, and the
+    /// extra rack its bays 3..5 live in (`desk_legacy::folder_extra_seat`),
+    /// a folder's or a loose track's (`lane_board_arms`).
     ///
     /// One function because four places have to agree and used to be three
     /// spellings of `rack_holds_amp(&self.racks[ch])`: the lane pass, the
@@ -24971,7 +25178,7 @@ impl Renderer {
     /// hearing. Extending one site and not the other moves that error rather
     /// than removing it, which is precisely why it is one function.
     ///
-    /// A channel owns ONE board and a folder has two racks; both racks
+    /// A channel owns ONE board and has two racks; both racks
     /// therefore share it. See `desk_legacy::pedal_owner`, where that decision
     /// is written down, and `run_pedalboard`, which runs it once.
     /// **Every lane a live route lands on**, into [`Self::receives`]: a
@@ -24988,11 +25195,7 @@ impl Renderer {
     }
 
     fn amp_board_arms(&self, ch: usize) -> bool {
-        let is_folder = self.spine.ext.folder_is.get(ch).copied().unwrap_or(false);
-        self.spine.lanes
-            .get(ch)
-            .and_then(Option::as_deref)
-            .is_some_and(|l| lane_board_arms(l.peek(), is_folder))
+        self.spine.lanes.get(ch).and_then(Option::as_deref).is_some_and(|l| lane_board_arms(l.peek()))
     }
 
     /// What channel `ch`'s pedal racks add to its chain, in frames.
@@ -25015,9 +25218,8 @@ impl Renderer {
     /// which is the case they were written for. `amp_board_arms` is still
     /// the single arming question, so the two cannot drift.
     fn pedal_latency(&self, ch: usize) -> u32 {
-        let is_folder = self.spine.ext.folder_is.get(ch).copied().unwrap_or(false);
         self.spine.lanes.get(ch).and_then(Option::as_deref).map_or(0, |l| {
-            lane_pedal_latency(l.peek(), is_folder, &self.shared, &self.spine.ext.desk.frozen, ch)
+            lane_pedal_latency(l.peek(), &self.shared, &self.spine.ext.desk.frozen, ch)
         })
     }
 
@@ -25201,11 +25403,14 @@ fn lane_kit_alone(lane: &LaneBody, desk: &DeskLanes, ch: usize) -> bool {
 }
 
 /// **Whether `lane`'s pedalboard is armed this chunk**: a bay holding the
-/// amp in its own chain, or, for a FOLDER, in its extra chain too. See
-/// `Renderer::amp_board_arms`, which asks this of the lane in its slot; the
-/// decide walk asks it of the lane it is holding.
-fn lane_board_arms(lane: &LaneBody, is_folder: bool) -> bool {
-    rack_holds_amp(&lane.chains[CHAIN_OWN]) || (is_folder && rack_holds_amp(&lane.chains[CHAIN_EXTRA]))
+/// amp in either of its chains, on a folder, a bus and a loose track alike.
+/// A loose track's second chain was left out for as long as it did not run
+/// (`run_extra_rack`), and an amp there went on wearing a board, drawn and
+/// seeded, that nothing played. See `Renderer::amp_board_arms`, which asks
+/// this of the lane in its slot; the decide walk asks it of the lane it is
+/// holding.
+fn lane_board_arms(lane: &LaneBody) -> bool {
+    rack_holds_amp(&lane.chains[CHAIN_OWN]) || rack_holds_amp(&lane.chains[CHAIN_EXTRA])
 }
 
 /// What `lane`'s pedal racks add to its chain, in frames: zero when the
@@ -25213,12 +25418,11 @@ fn lane_board_arms(lane: &LaneBody, is_folder: bool) -> bool {
 /// of the board is not in this figure.
 fn lane_pedal_latency(
     lane: &LaneBody,
-    is_folder: bool,
     shared: &Shared,
     frozen: &LaneSet,
     ch: usize,
 ) -> u32 {
-    if !lane_board_arms(lane, is_folder) {
+    if !lane_board_arms(lane) {
         return 0;
     }
     (0..tangent_ui::recorder::AMP_PEDALS).fold(0u32, |acc, pedal| {
@@ -30143,7 +30347,9 @@ impl Engine {
         // The clip's pair: capacity two, one in flight plus the spare that
         // lets the swap check for room, exactly as a slot's.
         let (track_to_audio, track_incoming) = RingBuffer::<Schedule<Placed>>::new(2);
-        let (track_retiring, track_from_audio) = RingBuffer::<Schedule<Placed>>::new(2);
+        // The way back takes four: the list that is fading out, the one that
+        // waits for it, and what newer ones displace meanwhile.
+        let (track_retiring, track_from_audio) = RingBuffer::<Schedule<Placed>>::new(4);
         let (click_to_audio, click_incoming) = RingBuffer::<Click>::new(2);
         let (click_retiring, click_from_audio) = RingBuffer::<Click>::new(2);
         let (midi_to_audio, midi_incoming) = RingBuffer::<Schedule<PlacedMidi>>::new(2);
@@ -30283,6 +30489,9 @@ impl Engine {
             clips: Vec::new(),
             midi_clips: Vec::new(),
             clip_gens: Vec::new(),
+            clips_was: None,
+            clips_ran: 0,
+            clips_next: None,
             midi_gens: Vec::new(),
             lane_notes: Vec::with_capacity(MAX_EVENTS_PER_BLOCK * 2),
             // The live list plus at most three pedal moves of its own.
@@ -38126,6 +38335,9 @@ mod tests {
             clips: Vec::new(),
             midi_clips: Vec::new(),
             clip_gens: Vec::new(),
+            clips_was: None,
+            clips_ran: 0,
+            clips_next: None,
             midi_gens: Vec::new(),
             lane_notes: Vec::with_capacity(MAX_EVENTS_PER_BLOCK * 2),
             // The live list plus at most three pedal moves of its own.
@@ -47110,6 +47322,169 @@ mod tests {
                 (hi - want).abs() < 1.0e-3,
                 "{lanes} playing tracks summed to {hi}, not {want}"
             );
+        }
+    }
+
+    /// **A new render of a clip lands without a step** ([`Takeover`]), at any
+    /// buffer, on a lane that renders with the song and on one that renders
+    /// ahead of it. What a turn of Melody's dial does to a held vowel: the
+    /// same file, the same place, the same pitch, a quarter of a turn later.
+    /// The song is the old render for twenty-two milliseconds more and the new
+    /// one ten later, a lane whose clip did not change plays on to the bit all
+    /// through, the callback allocates nothing, and the displaced list goes
+    /// home. Undone (the list retired at once), the sound jumps by 0.66 where
+    /// the sine's own largest step is 0.014. Undone (a lane that is ahead of
+    /// the song not told so), by 0.031 with grains of ten milliseconds; undone
+    /// (a wait of one grain and not two), by 0.35 with the look-ahead on AUTO.
+    #[test]
+    fn a_new_render_of_a_clip_lands_without_a_step() {
+        const LEN: usize = 96_000;
+        let sine = |turn: f64, file: &str, hz: f64| Placed {
+            clip: Arc::new(tangent_record::decode::Clip {
+                samples: (0..LEN)
+                    .flat_map(|i| [(0.5 * (std::f64::consts::TAU * (hz * i as f64 / 48_000.0 + turn)).sin()) as f32; 2])
+                    .collect(),
+                rate: 48_000,
+                source: PathBuf::from(file),
+            }),
+            strip: 0,
+            start: 0,
+            offset: 0,
+            len: LEN as u64,
+            fade_in: 0,
+            fade_out: 0,
+            gain: 1.0,
+        };
+        let other = Placed { strip: 1, ..sine(0.1, "other.wav", 330.0) };
+        let (was, now) = (sine(0.0, "voice.wav", 220.0), sine(0.25, "voice.wav", 220.0));
+        for buf in [64usize, 333, 512, 1024] {
+            for grain_ms in [0.0, 10.0, -1.0] {
+                // `after`: how many buffers in the second list arrives.
+                let play = |first: Vec<Placed>, second: Option<Vec<Placed>>| -> (Vec<f32>, usize) {
+                    let mut e = Engine::offline(48_000, Timebase::new()).expect("offline");
+                    e.set_grain_ms(grain_ms);
+                    // An armed lane is kept to the song, and this would be one.
+                    e.set_armed(0);
+                    e.set_midi_off(u64::MAX);
+                    let clocked = grain_for(&e, buf.min(512)) > buf.min(512);
+                    let mut ahead = false;
+                    e.set_transport(1, 0);
+                    let mut second = second;
+                    let mut out = vec![0.0f32; buf * 2];
+                    e.set_clips(first);
+                    for _ in 0..8 {
+                        e.render_offline(&mut out);
+                    }
+                    e.set_transport(1, 0);
+                    e.set_rolling(true);
+                    let (mut heard, mut allocs) = (Vec::new(), 0);
+                    while heard.len() < 40_000 {
+                        if heard.len() > 20_000 {
+                            if let Some(list) = second.take() {
+                                e.set_clips(list);
+                            }
+                        }
+                        out.fill(0.0);
+                        let r = e.offline.as_mut().expect("a renderer");
+                        let ((), c) = crate::rt_alloc::count_allocs(|| r.render(&mut out, 0, 0));
+                        allocs += if heard.is_empty() { 0 } else { c.here };
+                        ahead |= r.spine.lanes.iter().flatten().any(|l| l.peek().len > buf.min(512));
+                        heard.extend(out.chunks_exact(2).map(|f| f[0]));
+                    }
+                    e.retire_tick();
+                    assert_eq!(ahead, clocked, "{buf} frames, grains of {grain_ms} ms: a lane ran ahead of the song");
+                    (heard, allocs)
+                };
+                let what = format!("{buf} frames, grains of {grain_ms} ms");
+                let (old, _) = play(vec![was.clone()], None);
+                let (new, _) = play(vec![now.clone()], None);
+                let (heard, allocs) = play(vec![was.clone()], Some(vec![now.clone()]));
+                let step = |x: &[f32]| x.windows(2).map(|w| (w[1] - w[0]).abs()).fold(0.0f32, f32::max);
+                assert!(step(&old[2_000..]) < 0.015, "{what}: the fixture is not a sine");
+                let jump = step(&heard[2_000..]);
+                assert!(jump < 0.02, "{what}: the sound jumps by {jump}");
+                assert_eq!(allocs, 0, "{what}: the callback allocated");
+                let apart = |a: f32, b: f32| (a - b).abs() > 1e-6;
+                let first = (0..heard.len()).find(|&i| apart(heard[i], old[i])).expect("the new render never landed");
+                let last = (0..heard.len()).rev().find(|&i| apart(heard[i], new[i])).expect("it was there all along");
+                assert!(first >= 20_000 && last > first && last - first <= TAKEOVER, "{what}: {first} to {last}");
+                assert!(heard[last + 1..] == new[last + 1..], "{what}: the new render is not left alone");
+                // The lane beside it, alone and in both lists.
+                let (alone, _) = play(vec![other.clone()], None);
+                let (beside, _) = play(vec![other.clone()], Some(vec![other.clone()]));
+                assert!(alone == beside, "{what}: a clip that did not change was crossed with itself");
+            }
+        }
+        // The displaced list is freed on this thread, once it has faded.
+        let mut e = Engine::offline(48_000, Timebase::new()).expect("offline");
+        let mut out = vec![0.0f32; 512 * 2];
+        e.set_transport(1, 0);
+        e.set_rolling(true);
+        e.set_clips(vec![was.clone()]);
+        e.render_offline(&mut out);
+        let held = Arc::strong_count(&was.clip);
+        e.set_clips(vec![now]);
+        for _ in 0..5 {
+            e.render_offline(&mut out);
+        }
+        e.retire_tick();
+        assert_eq!(Arc::strong_count(&was.clip), held - 1, "the displaced list never went home");
+    }
+
+    /// **The newest list is the one that is heard**, however many came just
+    /// before it: four renders of one clip land within thirty milliseconds,
+    /// and the last plays by itself two takeovers after it was sent, without a
+    /// step on the way, and the ones that were never heard go home. Undone (one
+    /// list off the ring at a time), it is a hundred milliseconds and more.
+    #[test]
+    fn the_newest_of_several_lists_is_heard_next() {
+        const LEN: usize = 48_000;
+        let level = |v: f32| Placed {
+            clip: Arc::new(tangent_record::decode::Clip {
+                samples: vec![v; LEN * 2],
+                rate: 48_000,
+                source: PathBuf::from("voice.wav"),
+            }),
+            strip: 0,
+            start: 0,
+            offset: 0,
+            len: LEN as u64,
+            fade_in: 0,
+            fade_out: 0,
+            gain: 1.0,
+        };
+        let renders = [0.1f32, 0.2, 0.3, 0.4, 0.5].map(level);
+        for buf in [64usize, 256, 512] {
+            let mut e = Engine::offline(48_000, Timebase::new()).expect("offline");
+            e.set_midi_off(u64::MAX);
+            let mut out = vec![0.0f32; buf * 2];
+            e.set_clips(vec![renders[0].clone()]);
+            e.set_transport(1, 0);
+            e.set_rolling(true);
+            let mut heard: Vec<f32> = Vec::new();
+            let mut sent = 0;
+            let mut last = 0;
+            while heard.len() < 24_000 {
+                // One list a third of thirty milliseconds, from the hundredth on.
+                if sent < 4 && heard.len() >= 4_800 + sent * 480 {
+                    sent += 1;
+                    last = heard.len();
+                    e.set_clips(vec![renders[sent].clone()]);
+                }
+                out.fill(0.0);
+                e.render_offline(&mut out);
+                e.retire_tick();
+                heard.extend(out.chunks_exact(2).map(|f| f[0]));
+            }
+            // What the desk makes of a level of a half, from one clip alone.
+            let whole = heard[23_999];
+            let by = (0..heard.len()).rev().find(|&i| heard[i] != whole).expect("the last list never landed") + 1 - last;
+            assert!(by <= 2 * (TAKEOVER_WAITS + TAKEOVER) + buf, "{buf} frames: the last list is heard {by} frames after it was sent");
+            let step = heard[2_400..].windows(2).map(|w| (w[1] - w[0]).abs()).fold(0.0f32, f32::max);
+            assert!(step < 0.01, "{buf} frames: the sound jumps by {step}");
+            for (i, r) in renders.iter().enumerate().take(4) {
+                assert_eq!(Arc::strong_count(&r.clip), 1, "{buf} frames: list {i} never went home");
+            }
         }
     }
 
@@ -66680,6 +67055,49 @@ mod tape_motor {
                 assert!(most > MAX_BLOCK as usize, "{lanes} lanes at {pass} frames: no lane rendered a span past a block, so nothing was proved");
                 assert_eq!(allocs, 0, "{lanes} lanes at {pass} frames: the tape's start allocated {allocs} times on the callback, the longest span {most} frames");
             }
+        }
+    }
+
+    /// **A switch thrown in a span past a block is crossed over whole.** The
+    /// way back's turns run to [`MAX_TURN`], and what a unit was handed was
+    /// kept for its crossing a block long: past that it was fed at full and
+    /// crossed from nothing, and copied as a slice it was a panic on the
+    /// callback. Every plate's switch is thrown on every pass of a tape
+    /// start, faster than the crossing takes, so every span is one of them.
+    ///
+    /// Revert check, performed: with `arrived` a block long again there is a
+    /// step of 0.17 where the desk left alone has 0.08.
+    #[test]
+    fn a_switch_thrown_in_a_span_past_a_block_is_crossed_over_whole() {
+        for (lanes, pass) in [(4usize, 333usize), (4, 480), (16, 333)] {
+            // The plates thrown every pass, and never: the same desk but for
+            // the crossing, which has no step of its own.
+            let take = |thrown: bool| {
+                let (mut e, mut t) = plates_desk(lanes, BACK_GRAIN, 48_013);
+                e.set_grain_ms(-1.0);
+                let mut out = vec![0.0f32; pass * 2];
+                for _ in 0..30 {
+                    t.push(Some(&e));
+                    e.render_offline(&mut out);
+                }
+                t.toggle_play();
+                let (mut most, mut heard) = (0usize, Vec::new());
+                for k in 0..RATE as usize / pass {
+                    if thrown {
+                        let off: Vec<(usize, usize)> = (0..lanes).filter(|_| k % 2 == 0).map(|lane| (lane, 0)).collect();
+                        e.set_insert_bypass(&off);
+                    }
+                    t.push(Some(&e));
+                    e.render_offline(&mut out);
+                    most = most.max(longest(&e));
+                    heard.extend(out.chunks_exact(2).map(|f| f[0]));
+                }
+                assert!(most > MAX_BLOCK as usize, "{lanes} lanes at {pass} frames: no lane rendered a span past a block");
+                heard
+            };
+            let step = |v: &[f32]| v.windows(2).fold(0.0f32, |m, w| m.max((w[1] - w[0]).abs()));
+            let (still, thrown) = (step(&take(false)), step(&take(true)));
+            assert!(thrown <= still * 1.1, "{lanes} lanes at {pass} frames: a step of {thrown} where the desk left alone has {still}");
         }
     }
 

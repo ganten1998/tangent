@@ -172,7 +172,11 @@ things from the top down, in the order the hand meets them:
    lamp says which, the box opens it.** An empty seat is an outline with a
    plus. Alt empties and Shift bypasses, as on every bay. A bypassed pedal's
    lamp is out and its box is quieter; its name is never struck through (the
-   owner's ruling).
+   owner's ruling). **The board goes out with the amp**: with every amp of a
+   track bypassed its pedals are out of circuit on every road
+   (`TangentApp::out_of_circuit`), no switch of theirs is moved, and the board
+   is drawn quiet with an ember in the lamp of each pedal that comes back
+   with the amp.
 
 Colour: each of our own units has one fixed hue, taken through the theme so
 it is legible on all of them; a hosted plugin's pedal is neutral. It has to
