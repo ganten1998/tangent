@@ -6922,4 +6922,6 @@ mod tests {
 
     /// An amp whose board was saved before the Verb was on it.
     mod amp_board;
+    /// Each of the amp's presets, stepped to, saved and opened again.
+    mod amp_forty;
 }

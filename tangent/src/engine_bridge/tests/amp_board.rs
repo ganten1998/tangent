@@ -35,7 +35,7 @@ fn an_amp_and_its_presets(dir: &Path) -> (TangentApp, Bridge, Engine, SeatBay, V
 }
 
 /// One of them picked in the amp's window, and landed.
-fn pick(app: &mut TangentApp, amp: SeatBay, preset: &PresetLoaded) {
+pub(super) fn pick(app: &mut TangentApp, amp: SeatBay, preset: &PresetLoaded) {
     let (unit, path) = (AMP_PATH.to_owned(), preset.path.clone());
     app.apply_dialog_action(DialogAction::FaceLoadPreset { bay: amp, unit, path });
     app.set_preset_loaded(PresetLoaded { bay: Some(amp), ..preset.clone() });
