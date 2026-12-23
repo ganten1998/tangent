@@ -186,7 +186,7 @@ impl PassFiles {
             e.drain_stems(&mut tapped);
         }
         if e.one_shots_playing() {
-            self.watch.busy_to(self.watch.at() + n as u64);
+            self.watch.plays_to(self.watch.at() + n as u64);
         }
         self.feed(e, &mut block, &tapped);
         self.block = block;
@@ -210,7 +210,7 @@ impl PassFiles {
         // Both read after the frames they speak of, and counted in them: the
         // window may come round long after a frame was played, so what plays
         // now is no word on it.
-        self.watch.busy_to(e.one_shots_to());
+        self.watch.plays_to(e.one_shots_to());
         let whole = e.stem_lost_at().unwrap_or(u64::MAX);
         let mut block = std::mem::take(&mut self.block);
         let mut rest = &tapped[..];

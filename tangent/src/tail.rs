@@ -259,9 +259,11 @@ pub struct TailWatch {
     /// One past the last frame after the END that is not silence, in any file;
     /// the END itself while there is none.
     loud_to: u64,
-    /// One past the last frame a one-shot was still playing on, silent or not
-    /// ([`busy_to`](Self::busy_to)): the silence is counted from there.
+    /// How far the pass goes on through silence ([`busy_to`](Self::busy_to)),
+    /// which is counted from there, and through a level sound
+    /// ([`plays_to`](Self::plays_to)).
     busy_to: u64,
+    plays_to: u64,
     files: Vec<Level>,
     /// The frame the fade began on, and why.
     fading: Option<(u64, Ending)>,
@@ -287,6 +289,7 @@ impl TailWatch {
             at: 0,
             loud_to: end,
             busy_to: end,
+            plays_to: end,
             files: vec![Level::default(); files],
             fading: None,
             over: None,
@@ -388,7 +391,7 @@ impl TailWatch {
         }
     }
 
-    /// How far the pass goes on whatever it sounds like ([`busy_to`](Self::busy_to)).
+    /// How far the pass goes on however silent it is.
     #[cfg(test)]
     pub fn waits_to(&self) -> u64 {
         self.busy_to
@@ -399,13 +402,20 @@ impl TailWatch {
         self.loud_to.max(self.busy_to)
     }
 
-    /// **Something is still playing up to frame `at`**, silent or not: a
-    /// recording with a hole in it is not over, however long the hole, and one
-    /// that stays level has its own end. Said before [`advance`](Self::advance)
-    /// has passed it. It holds the pass open and never makes a file longer:
-    /// only sound does.
+    /// **Something still moves up to frame `at`** that can bring back what is
+    /// silent, a fader above all. Said before [`advance`](Self::advance) has
+    /// passed it. It holds the pass open and never makes a file longer: only
+    /// sound does, and a hiss is one under a curve too.
     pub fn busy_to(&mut self, at: u64) {
         self.busy_to = self.busy_to.max(at);
+    }
+
+    /// **A recording is still playing up to frame `at`**: with a hole in it it
+    /// is not over, however long the hole ([`busy_to`](Self::busy_to)), and one
+    /// that stays level has an end of its own.
+    pub fn plays_to(&mut self, at: u64) {
+        self.busy_to(at);
+        self.plays_to = self.plays_to.max(at);
     }
 
     /// A stretch is over: how each file's level moved, and whether everything
@@ -413,7 +423,8 @@ impl TailWatch {
     /// open for the ones that do not, and so does what was still playing in the
     /// stretch: it ends by itself, however level it is.
     fn stretch_over(&mut self) -> bool {
-        let plays = self.at - self.window < self.busy_to;
+        // A frame into it is the END rounded another way.
+        let plays = self.at - self.window + self.moment < self.plays_to;
         let left_s = (self.end + self.cap - self.fade).saturating_sub(self.at) as f64 / self.rate;
         let (mut sounding, mut steady) = (0, 0);
         for l in &mut self.files {
@@ -607,7 +618,7 @@ mod tests {
                 let buf: Vec<f32> = (0..n).map(|i| if w.at() + i == knock { 0.5 } else { 0.0 }).collect();
                 w.hear(0, &buf, 1);
                 if w.at() < 13_000 {
-                    w.busy_to(w.at() + n);
+                    w.plays_to(w.at() + n);
                 }
                 w.advance(n);
             }
@@ -632,7 +643,7 @@ mod tests {
                 let buf = vec![if w.at() < to { 0.1 } else { 0.0 }; n as usize];
                 w.hear(0, &buf, 1);
                 if w.at() < to {
-                    w.busy_to(w.at() + n);
+                    w.plays_to(w.at() + n);
                 }
                 w.advance(n);
             }

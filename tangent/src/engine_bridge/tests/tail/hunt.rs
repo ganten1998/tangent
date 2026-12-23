@@ -357,6 +357,20 @@ fn a_tail_that_is_muted_and_let_back_in_is_whole() {
     assert!(watch.end() == 24 * 1024 && watch.waits_to() == watch.end(), "a level line holds the pass to {}", watch.waits_to());
 }
 
+/// **A curve left standing past the last clip does not make a hiss longer**: a
+/// song cut short leaves such things behind. Red with the hiss waited out for
+/// as long as anything moves: eighty seconds of it.
+#[test]
+fn a_curve_far_past_the_song_does_not_keep_a_hiss_going() {
+    let mut d = Desk::new("stale", 2);
+    d.clip(0, "n0.wav", 0.0, 0.5);
+    d.unit(0, TAPE_PATH, dialled(TAPE_PATH, &[]));
+    d.corpus.doc.automation = Automation::from_curves(vec![curve(1, AutoParam::Gain, &[(0.0, 0.5, Shape::Linear), (60.0, 1.0, Shape::Linear)])]);
+    let app = d.open();
+    let got = d.whole("a stale curve", &app, &float(RATE));
+    assert!(got.over.ending == Ending::Steady && got.over.tail_s < 33.0, "{:?}", got.over);
+}
+
 /// **A master that is silent does not end the stems that sound**, and every
 /// file is one length.
 #[test]
@@ -434,7 +448,7 @@ fn every_file_that_could_not_be_read_is_said() {
 /// An engine driven as the live one is, and the files of its pass.
 fn realtime(d: &Desk, app: &TangentApp, span: Option<(f64, f64)>) -> (Engine, PassFiles, PathBuf) {
     let spec = ProjectExportSpec { span, ..float(RATE) };
-    let Built { engine: mut e, bridge } = d.built(app, &spec, None);
+    let Built { engine: e, bridge } = d.built(app, &spec, None);
     let plan = PassPlan::read(app, &e, &bridge, span, 1.0);
     let path = d.dir.join("realtime.wav");
     let wav_spec = crate::desktop::export_wav_spec(&spec, RATE);

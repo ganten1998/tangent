@@ -112,15 +112,17 @@ fn cuts_the_song(app: &TangentApp, to_s: f64) -> bool {
 }
 
 /// **The frame the song stops playing on by itself**, for a pass whose END is
-/// `to_s`: the END, for a span with music after it.
+/// `to_s`, and the one its last recording ends on: the END, for a span with
+/// music after it.
 ///
 /// A span that ends with the song or later goes on through what was drawn past
 /// the last clip: a frozen track's file, which is as long as its tail, and an
 /// automation curve that still moves, which may be what takes a tail down. The
 /// files listen at least that far (`PassPlan::watch`).
-fn song_rests(app: &TangentApp, to_s: f64, rate: f64) -> u64 {
+fn song_rests(app: &TangentApp, to_s: f64, rate: f64) -> (u64, u64) {
     if cuts_the_song(app, to_s) {
-        return crate::desktop::whole_frames(to_s * rate);
+        let end = crate::desktop::whole_frames(to_s * rate);
+        return (end, end);
     }
     let frozen = app.frozen_lanes().iter().map(|z| z.len_s).fold(0.0, f64::max);
     let automation = app.engine_automation();
@@ -132,7 +134,8 @@ fn song_rests(app: &TangentApp, to_s: f64, rate: f64) -> u64 {
     // A curve rests on the last frame before this one, so what it comes to has
     // to be played: a mute that lifts there lifted nothing.
     let drawn = crate::desktop::whole_frames(drawn * rate) + 1;
-    crate::desktop::whole_frames(to_s.max(app.arr_span_s()).max(frozen) * rate).max(drawn)
+    let plays = crate::desktop::whole_frames(to_s.max(app.arr_span_s()).max(frozen) * rate);
+    (plays.max(drawn), plays)
 }
 
 /// **What a pass of `span` has to say about the frozen tracks in it**, or
@@ -167,8 +170,10 @@ pub fn frozen_word(app: &TangentApp, span: Option<(f64, f64)>) -> Option<String>
 pub struct PassPlan {
     /// The song's frame the pass begins on.
     pub first: u64,
-    /// The song's frame it comes to rest on ([`song_rests`]).
+    /// The song's frame it comes to rest on, and the one its last recording
+    /// ends on ([`song_rests`]).
     rests: u64,
+    plays: u64,
     /// The file's frames up to the END, at the varispeed's rate.
     end: u64,
     /// The longest gap the desk can leave, in seconds of the song.
@@ -186,9 +191,11 @@ impl PassPlan {
         let rate = engine.output().sample_rate;
         let (_, to_s) = crate::desktop::export_bounds(span, song);
         let (first, end) = crate::desktop::export_frames(span, song, rate, ratio);
+        let (rests, plays) = song_rests(app, to_s, f64::from(rate));
         Self {
             first,
-            rests: song_rests(app, to_s, f64::from(rate)),
+            rests,
+            plays,
             end,
             gap_s: desk_gap_s(app, engine, bridge),
             ratio,
@@ -216,11 +223,14 @@ impl PassPlan {
         engine.set_whole_tail(Some(self.heard_s() * self.ratio));
     }
 
-    /// The song is playing until it rests, silent or not: a frozen file with a
-    /// hole in it, or a fader that comes back up on what still rings.
+    /// The song goes on until it rests, silent or not: a frozen file with a
+    /// hole in it, or a fader that comes back up on what still rings. A curve
+    /// left standing far past the last clip makes a hiss no longer.
     pub fn watch(&self, files: usize) -> TailWatch {
         let mut watch = TailWatch::new(files, self.end, self.rate, self.gap_s / self.ratio);
-        watch.busy_to((self.rests.saturating_sub(self.first) as f64 / self.ratio).ceil() as u64);
+        let of_the_file = |at: u64| (at.saturating_sub(self.first) as f64 / self.ratio).ceil() as u64;
+        watch.busy_to(of_the_file(self.rests));
+        watch.plays_to(of_the_file(self.plays));
         watch
     }
 }
