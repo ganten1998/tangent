@@ -9659,10 +9659,9 @@ impl DesktopApp {
         if spec.path != crate::builtin_fx::IR_PATH {
             return false;
         }
-        let mut extra = e.builtin_extra_at(at.0, at.1).to_vec();
-        extra.retain(|(k, _)| k != "ir_path");
-        extra.push(("ir_path".to_owned(), path.to_owned()));
-        let blob = crate::builtin_fx::state_text(spec, values, &extra).into_bytes();
+        let plays = (values, e.builtin_extra_at(at.0, at.1));
+        let (extra, blob) =
+            crate::board::bind_lines(&mut self.displaced_states, sb, spec, plays, &[("ir_path", path.to_owned())]);
         self.write_bay_state(sb, spec.path, &blob);
         // **The engine's own record and the face, now**, as the sampler's
         // binder writes them. The reload is a frame away, and a preset or an
@@ -9759,12 +9758,9 @@ impl DesktopApp {
         } else {
             crate::instrument::SAMPLER_ROOT_KEY
         };
-        let mut extra = e.builtin_extra_at(at.0, at.1).to_vec();
-        extra.retain(|(k, _)| !matches!(k.as_str(), "sample_path" | "sample_name" | "root_key"));
-        extra.push(("sample_path".to_owned(), path.to_owned()));
-        extra.push(("sample_name".to_owned(), name));
-        extra.push(("root_key".to_owned(), root.to_string()));
-        let blob = crate::builtin_fx::state_text(spec, values, &extra).into_bytes();
+        let plays = (values, e.builtin_extra_at(at.0, at.1));
+        let file = [("sample_path", path.to_owned()), ("sample_name", name), ("root_key", root.to_string())];
+        let (extra, blob) = crate::board::bind_lines(&mut self.displaced_states, sb, spec, plays, &file);
         self.write_bay_state(sb, spec.path, &blob);
         // **The engine's own record, now.** See this function's head: this
         // line is the difference between a bay that plays the file and one
@@ -9819,10 +9815,8 @@ impl DesktopApp {
         if spec.path != crate::builtin_fx::IR_PATH {
             return false;
         }
-        let mut extra = e.builtin_extra_at(at.0, at.1).to_vec();
-        extra.retain(|(k, _)| k != "ir_path");
-        extra.push(("ir_path".to_owned(), String::new()));
-        let blob = crate::builtin_fx::state_text(spec, values, &extra).into_bytes();
+        let plays = (values, e.builtin_extra_at(at.0, at.1));
+        let (_, blob) = crate::board::bind_lines(&mut self.displaced_states, sb, spec, plays, &[("ir_path", String::new())]);
         self.write_bay_state(sb, spec.path, &blob);
         self.recorder.inserts_loaded.insert(at, RELOAD.to_owned());
         true

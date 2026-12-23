@@ -3,7 +3,7 @@
 //! the end of `docs/design/presets-menu.md` is what the walk prints.
 
 use super::*;
-use crate::builtin_fx::{preset_values, ANALOG_PATH, DENOISE_PATH, IR_PATH, MELODY_PATH};
+use crate::builtin_fx::{preset_values, spec_for, ANALOG_PATH, DENOISE_PATH, IR_PATH, MELODY_PATH};
 use tangent_ui::ports::PresetLoaded;
 use tangent_ui::preset::Preset;
 
@@ -193,6 +193,46 @@ fn the_irs_arrows_go_through_the_impulses_that_ship() {
         d.step(1);
         assert_eq!(d.plays(), (was.0.clone(), holds(f)));
     }
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// **A sampler's preset on the heels of another plays its own sample.** The
+/// first one's file has the bay waiting to be built again, so the second one's
+/// knobs go in through the shelf; and what the shelf holds outranks the state
+/// file, which is where the second one's sample is written.
+///
+/// The two halves of a frame are called as the host calls them. The binder
+/// itself, `bind_insert_sample`, is a method of a window no test can open.
+///
+/// Undone (`bind_lines` not asking the shelf), it plays the first one's sample
+/// at the second one's knobs.
+#[test]
+fn a_samplers_preset_on_the_heels_of_another_plays_its_own_sample() {
+    let root = scratch("heels");
+    let unit = SAMPLER_PATH;
+    let spec = spec_for(unit).expect("a sampler");
+    let mut d = Desk::new(&root, unit, true, |_| {});
+    let at = d.p.engine_bay(d.sb).expect("its bay");
+    let mut due = false;
+    for (name, knob) in [("One", 0.2_f32), ("Two", 0.7)] {
+        let (knobs, extra) = d.plays();
+        let mut values: Vec<(String, f32)> = spec.params.iter().map(|p| p.symbol.to_owned()).zip(knobs).collect();
+        values[0].1 = knob;
+        let preset = tangent_ui::ports::BaySettings { bay: d.sb, path: unit.to_owned(), values, extra };
+        let again = crate::board::land_settings(&mut d.app, &d.p, Some(&mut d.e), &mut d.displaced, |_| due, vec![preset]);
+        assert!(again.is_empty(), "fixture: no line of it has moved, so nothing is built again for it");
+        let (knobs, extra) = d.plays();
+        let file = [("sample_path", format!("media/{name}.wav")), ("sample_name", name.to_owned())];
+        let (extra, blob) = crate::board::bind_lines(&mut d.displaced, d.sb, spec, (&knobs, &extra), &file);
+        assert!(crate::shelf::write_state_in(&d.shelf, d.sb, unit, &blob));
+        d.e.set_builtin_extra_at(at.0, at.1, extra);
+        due = true;
+    }
+    let state = crate::shelf::incoming_state(&d.displaced, &(d.sb, unit.to_owned()), || crate::shelf::read_state(&d.shelf, d.sb, unit));
+    d.e.load_insert_at(at.0, at.1, Some(Path::new(unit)), state.as_deref()).expect("a sampler");
+    let (knobs, extra) = d.plays();
+    let line = |k: &str| extra.iter().find(|(l, _)| l == k).map(|(_, v)| v.as_str());
+    assert_eq!((knobs[0], line("sample_path"), line("sample_name")), (0.7, Some("media/Two.wav"), Some("Two")));
     let _ = std::fs::remove_dir_all(&root);
 }
 
