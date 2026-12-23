@@ -129,12 +129,21 @@ idle.
 | `app_controls.rs` | Where a frame's messages arrive and where a movement ends. |
 | `app_control_ports.rs` | Which devices are open for the controllers, and when the shared table is written. |
 
-**The road.** The port's callback asks the shared table whether a message is
-assigned: if so it wakes the window. The instruments and the take are not
-given it. The host hands the frame's messages to `TangentApp::hear_control`
-and then calls `TangentApp::move_controls`, which asks the brain what they
-mean and goes through the doors. The settings stay the one truth: nothing goes
-from a controller straight to the engine.
+**The road.** The port's callback (`PortEars` in `tangent/src/midi.rs`) asks
+the shared table whether a message is assigned: if so it wakes the window, and
+the instruments, the pads, the chord display and the take are not given it. It
+decides that once, before the ring to the audio thread, and the message carries
+the answer to the frame: asked again a frame later the table could say
+otherwise, and a take would hold a note nobody heard. The host hands the
+frame's messages to `TangentApp::hear_control` and then calls
+`TangentApp::move_controls`, which asks the brain what they mean and goes
+through the doors. The settings stay the one truth: nothing goes from a
+controller straight to the engine.
+
+**One drain** (`Session::pump_midi`). Every message reaches the brain once, in
+the order it came. The end of a take drains as well, in the middle of a frame,
+for the take's last notes: what it finds is kept for the next frame, or a
+button pressed in that instant would do nothing.
 
 **The ports.** `wanted_midi_ports` is what the desk wants for itself, and then
 the devices that hold an assignment, or every device while a person is
