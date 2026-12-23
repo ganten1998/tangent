@@ -7228,6 +7228,12 @@ impl DesktopApp {
                 ctx.request_repaint_after(std::time::Duration::from_millis(16));
             }
         }
+        // Where the plugins' knobs stand, before the controllers are heard.
+        if let Some(e) = self.recorder.engine.as_mut() {
+            if crate::hosted_watch::hosted_params(&mut self.app, &self.bridge, e, self.pushed_auto.as_ref()) {
+                ctx.request_repaint_after(std::time::Duration::from_millis(33));
+            }
+        }
 
         // The always-on MIDI tap, drained whether or not a take is running.
         //

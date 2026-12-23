@@ -258,6 +258,10 @@ use tangent_record::clock::Nanos;
 use tangent_ui::recorder::SLOTS;
 use rtrb::{Consumer, Producer, RingBuffer};
 
+/// A hosted plugin's own knobs, from outside its window.
+#[path = "hosted_params.rs"]
+mod hosted_params;
+
 // ───────────────────────────────────────────────────────────────────────────
 // Constants
 // ───────────────────────────────────────────────────────────────────────────
@@ -5369,9 +5373,10 @@ struct Prepared {
 enum Backend {
     Vst3 {
         inst: Instance,
-        /// Held, never read. See the note above about drop order.
+        /// Held, never read. See the note above about drop order. `None` for
+        /// a test's plugin, which is in this binary.
         #[allow(dead_code, reason = "kept alive for the instance's sake, not read")]
-        module: Arc<Module>,
+        module: Option<Arc<Module>>,
     },
     #[cfg(any(target_os = "linux", target_os = "freebsd"))]
     Lv2(tangent_host::lv2::Instance),
@@ -6958,6 +6963,9 @@ struct Lv2Bay {
     uri: String,
     /// Every control input, carrying its CURRENT value.
     params: Vec<tangent_host::lv2::ParamInfo>,
+    /// The way to the instance, and what a person did with the knobs. See
+    /// `hosted_params.rs`.
+    knobs: hosted_params::Lv2Knobs,
 }
 
 /// **One knob, by rack identity** (contract C8: `{ slot, gen, rack, bay,
@@ -6982,6 +6990,7 @@ struct UiParam {
     rack: u16,
     bay: u8,
     id: u32,
+    /// `NAN` is a wake: nothing to set, and a rack to run for it.
     value: f64,
 }
 
@@ -18890,6 +18899,12 @@ impl Renderer {
             if let Some(ch) = lane_of_seat(lane) {
                 self.spine.ext.param_lanes.insert(ch);
             }
+            // **No number is a wake and no value**: a hosted plugin has the
+            // value on a road of its own and takes it when its rack runs.
+            // See `Engine::set_hosted_param`.
+            if u.value.is_nan() {
+                continue;
+            }
             // **The LAST value for an id wins, in place.** A knob dragged
             // across three frames lands three points in one block and only
             // the last is the position the hand is in; a preset sends each
@@ -27999,6 +28014,9 @@ struct HostBay {
     /// even a plain drop releases the window and its `IPlugView` before the
     /// controller reference that made them.
     editor: Option<tangent_host::Editor>,
+    /// A test may open no window: this says that the double's is up.
+    #[cfg(test)]
+    window_stand_in: bool,
     /// The tenant's edit controller, taken in [`Engine::load_seat`] BEFORE
     /// the instance leaves for the audio thread, the one moment there is an
     /// `&Instance` on this thread. See [`Engine::open_editor`].
@@ -30752,7 +30770,7 @@ impl Engine {
         let wants_key = !voice && inst.key_input_bus().is_some();
         Ok(Prepared {
             display_name: class.name.clone(),
-            backend: Backend::Vst3 { inst, module },
+            backend: Backend::Vst3 { inst, module: Some(module) },
             voice,
             channels,
             loaded,
@@ -30853,6 +30871,7 @@ impl Engine {
         let bay = Lv2Bay {
             uri: uri.to_owned(),
             params: inst.params().to_vec(),
+            knobs: hosted_params::Lv2Knobs::new(inst.edits()),
         };
         Ok(Prepared {
             display_name: info.name.clone(),
@@ -31554,75 +31573,13 @@ impl Engine {
         // empty `Vec` without asking anything.
         #[cfg(any(target_os = "linux", target_os = "freebsd"))]
         {
-            // `(seat, bay, id, value)`: the host's records speak seats, and
-            // each becomes a `UiParam` by rack identity on its way out.
-            let mut pending: Vec<(usize, usize, u32, f64)> = Vec::new();
-            for (strip, rack) in self.host_racks.iter_mut() {
-                for (bay, record) in rack.bays.iter_mut().enumerate() {
-                    let HostBay { editor, lv2, .. } = record;
-                    let Some(editor) = editor.as_mut() else {
+            for (_, rack) in self.host_racks.iter_mut() {
+                for HostBay { editor, lv2, .. } in rack.bays.iter_mut() {
+                    let (Some(editor), Some(lv2)) = (editor.as_mut(), lv2.as_mut()) else {
                         continue;
                     };
-                    // **The bay's own port table, because the UI speaks a
-                    // different numbering.** An LV2 UI reports the ABSOLUTE
-                    // port index; `set_param` and the automation road take the
-                    // control-input POSITION. They differ for every plugin with
-                    // an audio or atom port before its first control, which is
-                    // nearly all of them, and using one where the other is
-                    // wanted moves a different knob — the sound changes, so it
-                    // looks like it worked.
-                    let table = lv2.as_ref();
-                    for (id, value) in editor.drain_edits() {
-                        let Some(index) = table.and_then(|t| {
-                            t.params
-                                .iter()
-                                .find(|p| p.port_index == id as usize)
-                                .map(|p| p.index)
-                        }) else {
-                            // A port the host has no control entry for: an
-                            // output the UI echoed, or a plugin whose UI writes
-                            // to something that is not a control input. Dropped
-                            // rather than guessed at.
-                            continue;
-                        };
-                        let id = u32::try_from(index).unwrap_or(u32::MAX);
-                        // Already the plugin's own control-port index:
-                        // `set_param` indexes those, and the port number the
-                        // spec hands the UI's write function is the same
-                        // number. No translation, and none wanted — a
-                        // mapping table here would be a second source of
-                        // truth about which knob is which.
-                        pending.push((strip, bay, id, f64::from(value)));
-                    }
-                }
-            }
-            // **The bay's record, from the same list that goes to the audio
-            // thread.** One source, so the automation lanes, the next opening of
-            // the window and the saved session cannot disagree with the sound.
-            for &(seat, bay, id, value) in &pending {
-                let Some(bay) = self.host_bay_mut(seat, bay).and_then(|b| b.lv2.as_mut()) else {
-                    continue;
-                };
-                if let Some(p) = bay.params.get_mut(id as usize) {
-                    p.value = value as f32;
-                }
-            }
-            // Dropped rather than clamped if the seat names no rack or the bay
-            // does not fit (`ui_param_at`): delivering the edit to the WRONG
-            // bay is worse than not delivering it, as the user would hear a
-            // plugin they were not touching.
-            let edits: Vec<UiParam> = pending
-                .into_iter()
-                .filter_map(|(seat, bay, id, value)| self.ui_param_at(seat, bay, id, value))
-                .collect();
-            if !edits.is_empty() {
-                if let Ok(mut tx) = self.ui_params.try_borrow_mut() {
-                    for u in edits {
-                        // A full ring drops the value rather than stalling the
-                        // UI thread. The next movement of the same knob carries
-                        // the same information, so the loss is a frame of lag
-                        // on a drag, not a control stuck at the wrong number.
-                        let _ = tx.push(u);
+                    for (port, value) in editor.drain_edits() {
+                        lv2.window_moved(port, value);
                     }
                 }
             }
@@ -32080,7 +32037,9 @@ impl Engine {
             .unwrap_or_default()
     }
 
-    /// **One knob of one built-in bay, turned live from a face.**
+    /// **One knob of one bay, turned live from outside a plugin's window**:
+    /// a built-in's from its face, as below, and anybody else's by
+    /// `hosted_params.rs`.
     ///
     /// The LV2 window's road, driven from the other end: the LEDGER is
     /// written first — the bay's `HostBay::builtin` is what its saved state is
@@ -32091,8 +32050,8 @@ impl Engine {
     /// `Backend::process_effect` before the next block. No locks anywhere on
     /// the way: an SPSC ring in, an atomic-free ledger on this thread.
     ///
-    /// `false` when nothing moved: a seat or bay out of range, a bay that is
-    /// not a built-in, an id its spec does not name (a face built against a
+    /// `false` when nothing moved: a seat or bay out of range, an empty bay,
+    /// an id its spec does not name (a face built against a
     /// newer unit must move NOTHING rather than the wrong knob), or a value
     /// that is not a number. A full ring still answers `true` — the ledger
     /// took the value, and the next movement of the same knob re-sends it,
@@ -32114,7 +32073,7 @@ impl Engine {
         }
         let value = value.clamp(0.0, 1.0);
         let Some(bay) = self.host_bay_mut(strip, slot).and_then(|b| b.builtin.as_mut()) else {
-            return false;
+            return self.set_hosted_param(strip, slot, id, value);
         };
         let Some(at) = bay.spec.params.iter().position(|p| p.id == id) else {
             return false;
