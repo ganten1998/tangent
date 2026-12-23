@@ -6881,4 +6881,21 @@ mod tests {
         unit.apply_unheard(&points);
         assert_eq!(run(&mut unit, &burst(2), frames), fresh, "it came back on its way to the dials, or still ringing");
     }
+
+    /// **Law 20, the seat's half: the face draws this unit and these dials.**
+    /// Its crate cannot see this one, so it restates the path, how many dials
+    /// there are, which of them have steps and the words on the keys. The
+    /// kernel's half, every map and noon, is `units/verb_face.rs`.
+    ///
+    /// Undone (the face's path spelled otherwise), no unit answers to it.
+    #[test]
+    fn the_verbs_face_is_of_this_unit_and_its_dials() {
+        use tangent_ui::faces_verb as face;
+        let spec = spec_for(face::VERB_PATH).expect("the face's path is a unit's");
+        assert_eq!(spec.path, VERB_PATH);
+        assert_eq!(face::ID_CEILING, spec.params.len());
+        let stepped: Vec<u32> = spec.params.iter().filter(|p| p.steps > 0).map(|p| p.id).collect();
+        assert_eq!(face::STEPPED, stepped);
+        assert_eq!(choices(VERB_PATH, 0), face::KIND_LABELS);
+    }
 }
