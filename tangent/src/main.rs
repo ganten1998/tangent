@@ -107,6 +107,12 @@ mod varispeed;
 /// ask. Inside `recorder` with the engine it is asked about.
 #[cfg(feature = "recorder")]
 mod tail;
+/// What a pass has to know about the desk to find its end.
+#[cfg(feature = "recorder")]
+mod tail_desk;
+/// The files of one pass, written and cut in one place for every road.
+#[cfg(feature = "recorder")]
+mod pass;
 /// The tape's start and stop: the motor that spins the whole desk up at Play
 /// and winds it down at Stop, through the varispeed path. Inside `recorder`
 /// with the path it drives.

@@ -70,8 +70,14 @@ use std::sync::mpsc;
 /// timeline - so the picture grows the way REAPER's does.
 #[derive(Debug, Clone, Default)]
 pub struct ExportProgress {
-    /// 0..=1.
+    /// 0..=1, and 1 from the END on: how long what rings on after it is
+    /// nobody knows until it is over.
     pub fraction: f32,
+    /// **Seconds of tail so far**, once the render is past its END: the
+    /// reverbs and echoes ringing out to digital silence. The line says these
+    /// in place of a percentage that would stand at a hundred while the wave
+    /// is still being drawn.
+    pub tail_s: Option<f64>,
     /// What is happening, in words: rendering, encoding, writing.
     pub label: String,
     pub peaks: Vec<(f32, f32)>,

@@ -615,59 +615,38 @@ struct Recorder {
     take_head_s: f64,
 }
 
-/// **Fold one block into a wave's columns**, by where the block sits in
-/// the whole render. `per` samples a frame, interleaved. Min and max rather
-/// than a mean: a peak that only exists for two samples is exactly what
-/// somebody watching an export is looking for. Written by position, so a
-/// block that spans two columns fills both and a stalled render leaves no
-/// gap.
-#[cfg(feature = "recorder")]
-fn fold_peaks(peaks: &mut [(f32, f32)], done: u64, until: u64, block: &[f32], per: usize) {
-    if until == 0 || peaks.is_empty() || per == 0 {
-        return;
-    }
-    let cols = peaks.len() as u64;
-    let last = peaks.len() - 1;
-    for (f, frame) in block.chunks_exact(per).enumerate() {
-        let at = ((done + f as u64) * cols / until) as usize;
-        let cell = &mut peaks[at.min(last)];
-        for &v in frame {
-            cell.0 = cell.0.min(v);
-            cell.1 = cell.1.max(v);
-        }
-    }
-}
-
 /// **What the export window is handed this frame.** A stems pass hands a
 /// named row per stem (and the master's at their head when it writes one);
 /// a single file and a freeze hand the one wave, as they always have.
 #[cfg(feature = "recorder")]
-fn export_progress_of(b: &OfflineBounce, fraction: f32, label: &str) -> tangent_ui::ports::ExportProgress {
+fn export_progress_of(b: &OfflineBounce, label: &str) -> tangent_ui::ports::ExportProgress {
+    let (mix, stems) = b.files.waves();
+    let (fraction, tail_s) = (b.files.fraction(), b.files.ringing_s());
     if b.stem_rows.is_empty() {
         return tangent_ui::ports::ExportProgress {
             fraction,
+            tail_s,
             label: label.to_owned(),
-            peaks: b.peaks.clone(),
+            peaks: mix,
             rows: Vec::new(),
         };
     }
-    let master = b.master.is_some().then(|| tangent_ui::ports::ExportRow {
+    let master = b.files.has_master().then(|| tangent_ui::ports::ExportRow {
         name: "Master".to_owned(),
-        peaks: b.peaks.clone(),
+        peaks: mix,
+    });
+    let stems = b.stem_rows.iter().zip(stems).map(|(name, peaks)| tangent_ui::ports::ExportRow {
+        name: name.clone(),
+        peaks,
     });
     tangent_ui::ports::ExportProgress {
         fraction,
+        tail_s,
         label: label.to_owned(),
         peaks: Vec::new(),
-        rows: master.into_iter().chain(b.stem_rows.iter().cloned()).collect(),
+        rows: master.into_iter().chain(stems).collect(),
     }
 }
-
-/// **The ring-out every export renders past its END**, in song seconds:
-/// the reverbs' and delays' tails are part of the track. Both roads add it
-/// after whatever span the TIME row chose.
-#[cfg(feature = "recorder")]
-pub(crate) const EXPORT_TAIL_S: f64 = 2.0;
 
 /// **The song seconds an export renders, before its tail**: the TIME row's
 /// span when it names one, else the whole song from 0:00. A start before
@@ -693,18 +672,40 @@ fn nothing_to_export(span: Option<(f64, f64)>) -> &'static str {
     }
 }
 
-/// **The frames a full-speed export renders**: where its transport starts
-/// (`from` at the export's rate, program time) and how many device frames
-/// it pulls, the span plus [`EXPORT_TAIL_S`], divided by the varispeed
-/// ratio because a span is PROGRAM time and the count is of DEVICE frames
-/// (at 115% the piece is over in 87% of its written length).
+/// `x` frames as whole frames, none of the sound left out: a part of a frame
+/// is a frame, and a hair over a whole one, which is only the arithmetic, is
+/// not another.
+#[cfg(feature = "recorder")]
+pub(crate) fn whole_frames(x: f64) -> u64 {
+    (x - 1.0e-6).ceil().max(0.0) as u64
+}
+
+/// **The frames an export's files hold up to the END**, and where its
+/// transport starts (`from` at the export's rate, program time): the span
+/// divided by the varispeed ratio, because a span is PROGRAM time and the
+/// files are in DEVICE frames. At 115% the piece is over in 87% of its written
+/// length, and at 85% it needs eighteen percent more. What rings on after the
+/// END is `crate::tail`'s to measure: two seconds used to be added here,
+/// whatever was still sounding.
 #[cfg(feature = "recorder")]
 pub(crate) fn export_frames(span: Option<(f64, f64)>, song_s: f64, rate: u32, ratio: f64) -> (u64, u64) {
     let (from, to) = export_bounds(span, song_s);
     let rate = f64::from(rate);
-    let first = (from * rate).round() as u64;
-    let count = if to > from { (((to - from + EXPORT_TAIL_S) / ratio) * rate).ceil() as u64 } else { 0 };
-    (first, count)
+    (((from * rate).round()) as u64, whole_frames((to - from) * rate / ratio))
+}
+
+/// What the files of an export asked for with `spec` hold, at `rate`.
+#[cfg(feature = "recorder")]
+pub(crate) fn export_wav_spec(spec: &tangent_ui::ports::ProjectExportSpec, rate: u32) -> tangent_record::wav::WavSpec {
+    tangent_record::wav::WavSpec {
+        sample_rate: rate,
+        channels: if spec.mono { 1 } else { 2 },
+        format: match spec.depth {
+            tangent_ui::ports::ExportDepth::Pcm16 => tangent_record::wav::SampleFormat::Int16,
+            tangent_ui::ports::ExportDepth::Pcm24 => tangent_record::wav::SampleFormat::Int24,
+            tangent_ui::ports::ExportDepth::Float32 => tangent_record::wav::SampleFormat::Float32,
+        },
+    }
 }
 
 /// **What the export window calls a stem's row**: its file's name without
@@ -724,22 +725,13 @@ fn export_row_name(file: &str) -> String {
 struct OfflineBounce {
     e: crate::instrument::Engine,
     spec: tangent_ui::ports::ProjectExportSpec,
-    /// Frames to render, and how many have been.
-    until: u64,
-    done: u64,
-    block: Vec<f32>,
-    master: Option<(std::path::PathBuf, tangent_record::wav::WavWriter)>,
-    stems: Vec<StemWriter>,
-    stem_scratch: Vec<f32>,
+    /// Its files, what has been rendered into them, and where they end.
+    files: crate::pass::PassFiles,
     out_dir: std::path::PathBuf,
-    /// The wave as it is heard, one (min, max) per drawn column. Written by
-    /// position rather than appended, so a block that spans two columns fills
-    /// both and a render that stalls leaves no gap.
-    peaks: Vec<(f32, f32)>,
-    /// **A wave per stem, beside `stems` and in its order** - desk order,
-    /// named for the track. Empty for a single file and for a freeze, which
-    /// draw `peaks` alone. See `ports::ExportProgress::rows`.
-    stem_rows: Vec<tangent_ui::ports::ExportRow>,
+    /// **What each stem's wave is called, in the stems' own order** - desk
+    /// order, named for the file. Empty for a single file and for a freeze,
+    /// which draw the mix's wave alone. See `ports::ExportProgress::rows`.
+    stem_rows: Vec<String>,
     /// The render is over and the FORMAT pass is what is left.
     ///
     /// A phase and not a bool anybody reads for fun: it is what keeps the
@@ -764,10 +756,6 @@ struct FreezeJob {
     lane: usize,
     /// Relative to the document, the way the app stores a clip's path.
     rel_path: String,
-    /// Frames still to drop off the front of the stem: the render's latency
-    /// lead, read once the first block has gone through. See
-    /// `Engine::offline_stem_lead`.
-    skip: Option<u64>,
 }
 
 /// **One stem being written, and whether anything has reached it yet.**
@@ -781,21 +769,32 @@ struct FreezeJob {
 /// digital zero ever arrived, and a stem that never got one is removed
 /// when the render finishes rather than shipped. See [`any_sound`].
 #[cfg(feature = "recorder")]
-struct StemWriter {
+pub(crate) struct StemWriter {
     /// The LANE whose column of the stem tap this file is cut from: the
     /// row's track's lane, bound at the press (design 7.13: "stems bind
     /// `(slot, gen)` at the press").
-    lane: usize,
-    path: std::path::PathBuf,
-    writer: tangent_record::wav::WavWriter,
-    loud: bool,
+    pub(crate) lane: usize,
+    pub(crate) path: std::path::PathBuf,
+    pub(crate) writer: tangent_record::wav::WavWriter,
+    pub(crate) loud: bool,
+}
+
+/// **What a realtime pass left behind it**, for the delivery: the master, each
+/// stem where it is now (`land_stems`), and what the receipt has to say about
+/// how the pass ended.
+#[cfg(feature = "recorder")]
+#[derive(Debug, Default, Clone, PartialEq)]
+struct Landed {
+    master: Option<std::path::PathBuf>,
+    stems: Vec<std::path::PathBuf>,
+    said: Option<String>,
 }
 
 /// Whether a block of samples carries anything at all. One sample off
 /// digital zero is enough: the question is "did this lane ever sound", and
 /// a lane that sounds for one sample is a lane with a stem. Digital silence
 /// is exactly zero, so a fade-out, a reverb tail or dither all count.
-fn any_sound(samples: &[f32]) -> bool {
+pub(crate) fn any_sound(samples: &[f32]) -> bool {
     samples.iter().any(|s| *s != 0.0)
 }
 
@@ -1157,15 +1156,14 @@ fn pass_refusal(now: Running, asked: NewPass) -> Option<&'static str> {
 
 #[cfg(feature = "recorder")]
 struct Bounce {
-    /// Stop when the playhead passes this — the span plus a tail for the
-    /// reverbs to ring out.
-    until_s: f64,
+    /// **Its files, written from the engine's own tap as it plays**, the
+    /// master and the stems in one frame (`Engine::arm_pass`), and where they
+    /// end (`crate::tail`). The pass is over when they are: a playhead two
+    /// seconds past the END ended it before, whatever was still sounding, and
+    /// the master was cut from the take, at the take's own depth and with the
+    /// take's own head and end.
+    files: crate::pass::PassFiles,
     finishing: bool,
-    /// One WAV per used lane, fed from the engine's stem tap as the pass
-    /// runs — never buffered whole: a long song is a lot of floats.
-    stem_writers: Vec<StemWriter>,
-    /// The drain buffer, reused.
-    stem_scratch: Vec<f32>,
     /// **The engine went mid-pass, and that is what ended it** - see
     /// `tick_bounce`. Filed as a failure.
     engine_lost: bool,
@@ -1178,6 +1176,9 @@ struct Bounce {
     /// made with it and handed to the finish with it, so it can neither
     /// outlive the pass nor be another pass's.
     delivery: tangent_ui::ports::ProjectExportSpec,
+    /// The varispeed at the press, held for the length of the pass: its files'
+    /// END is counted at it.
+    ratio: f32,
     /// The hardware loops' slips when the pass began (taken on its first
     /// frame), and whether the pass has already said a loop failed it. See
     /// `tick_hw_inserts`.
@@ -12101,7 +12102,7 @@ impl DesktopApp {
     /// answer would be a second thing that can disagree. The delivery copies
     /// the stems the pass landed, handed to it, never the folder's listing.
     fn start_bounce(&mut self, delivery: tangent_ui::ports::ProjectExportSpec) {
-        let (stems, stems_dry, span) = (delivery.stems, delivery.stems_dry, delivery.span);
+        let (stems_dry, span) = (delivery.stems_dry, delivery.span);
         // **A standing message stands until somebody lowers it.** The request
         // raises `EXPORT_RUNNING` before it knows whether the pass can even
         // start, which is right — the user pressed Export and deserves to see
@@ -12139,14 +12140,31 @@ impl DesktopApp {
             refuse!();
         }
         // The same span the full-speed pass renders (`export_bounds`), and
-        // the same tail after its end.
+        // the same end (`crate::tail`).
         let (from_s, to_s) = export_bounds(span, self.app.arr_span_s());
-        let until_s = to_s + EXPORT_TAIL_S;
         if to_s <= from_s {
             self.app.notify(Kind::Error, nothing_to_export(span));
             refuse!();
         }
         let root = self.app.record_root();
+        // ── the files, before anything moves ──
+        //
+        // A file that cannot be made refuses the pass: it used to leave its
+        // stem out without a word. The one door, so a scratch made real by an
+        // export keeps its kit.
+        self.app.materialize_project_dir();
+        let Some(export_dir) = self.app.project_doc().and_then(|d| d.parent().map(|p| p.join("export"))) else {
+            self.app.notify(Kind::Error, "export: no project open");
+            refuse!();
+        };
+        let made = self.realtime_files(&delivery, &export_dir);
+        let (files, stem_dir, slots, own, plan) = match made {
+            Ok(made) => made,
+            Err(why) => {
+                self.app.notify(Kind::Error, format!("export: {why}"));
+                refuse!();
+            }
+        };
         // **The selected tracks alone, before the first block rolls.** The
         // frame's push keeps this for the length of the pass (it reads the
         // pass's own spec); published here as well so the head of the take
@@ -12171,6 +12189,9 @@ impl DesktopApp {
         if let Some(e) = self.recorder.engine.as_ref() {
             e.park_tape_motor();
             e.set_live_play(false);
+            // And where the song stops by itself, before the locate that
+            // begins it.
+            plan.arm(e);
         }
         // From the span's head, rolling before the take opens — the same
         // press-order the transport itself keeps.
@@ -12187,6 +12208,9 @@ impl DesktopApp {
         // its first sample as the full-speed export plays it.
         if let Some(e) = self.recorder.engine.as_ref() {
             e.land_gains_at(self.recorder.transport.generation());
+            // **And the files' first frame is that block's first**: the tap
+            // opens on the first chunk that rolls from this locate.
+            crate::pass::arm_live(e, &slots, &own, stems_dry, self.recorder.transport.generation());
         }
         let spec = tangent_ui::recorder::ExportSpec {
             audio: true,
@@ -12199,6 +12223,7 @@ impl DesktopApp {
         // pass reports — see the contract's `notify_raise`. Pushed as an
         // event it would age out halfway through a five-minute song and leave
         // the desk looking idle while it was still rendering.
+        self.app.notify_lower(PASS_WORD);
         self.app.notify_raise(
             EXPORT_RUNNING,
             Kind::Info,
@@ -12213,162 +12238,169 @@ impl DesktopApp {
         self.recorder.session.set_take_head(0.0);
         self.recorder.session.set_take_place(from_s, true);
         self.recorder.session.toggle(&root, Some("bounce"), 0, spec);
-        // The stems: one writer per USED lane — clips on it, or a kind —
-        // fed live from the engine's tap so nothing is buffered whole.
-        let mut stem_writers = Vec::new();
-        let mut stem_dir = None;
-        if stems {
-            if let (Some(e), Some(dir)) = (
-                self.recorder.engine.as_ref(),
-                self.app
-                    .project_doc()
-                    .and_then(|d| {
-                        d.parent().map(|p| {
-                            // Named for what is in it, by the one namer the
-                            // finish's copy also calls through the spec —
-                            // see `ports::stems_folder_name`.
-                            p.join("export")
-                                .join(tangent_ui::ports::stems_folder_name(stems_dry))
-                        })
-                    }),
-            ) {
-                // The one door, so a scratch made real by an export keeps
-                // its kit - see `finish_bounce`.
-                self.app.materialize_project_dir();
-                // **Written aside, and moved in by a pass that ran whole**
-                // (`land_stems`): straight into `dir`, a pass that failed
-                // left its partial stems where the last export's had been.
-                let stage = open_stems_stage(&dir);
-                let rate = e.output().sample_rate;
-                let spec = tangent_record::wav::WavSpec {
-                    sample_rate: rate,
-                    channels: 2,
-                    format: tangent_record::wav::SampleFormat::Float32,
-                };
-                // **The same stems, under the same names, as the full-speed
-                // pass** (`engine_bridge::stem_files`): never a folder's
-                // group (a folder's own row when it has one), a bus as its
-                // own mix, only the checked tracks, each file named for its
-                // track. This road used to keep its own rule (clips, or a
-                // folder collecting children) and its own names, and wrote
-                // every folder's children twice.
-                let mut own = Vec::new();
-                for (row, file) in crate::engine_bridge::stem_files(&self.app, &delivery) {
-                    // **Bound to the row's lane at the press** (design 7.13:
-                    // stems bind `(slot, gen)` at the press): the tap's column
-                    // is the lane's, and the name is the row's as it reads now.
-                    let Some(lane) = self.bridge.lane(row).map(|l| l.slot.0 as usize) else {
-                        continue;
-                    };
-                    let path = stage.join(&file);
-                    let bext =
-                        tangent_record::wav::Bext::new(tangent_record::wav::Wallclock::now_utc(), spec);
-                    if let Ok(w) = tangent_record::wav::WavWriter::create(&path, spec, &bext) {
-                        stem_writers.push(StemWriter { lane, path: path.clone(), writer: w, loud: false });
-                        if self.app.is_folder(row) {
-                            own.push(crate::desk_plan::Slot(lane as u32));
-                        }
-                    }
-                }
-                stem_dir = Some(dir);
-                // The same door the offline twin arms its tap through, so the
-                // two passes cannot disagree about what a mode means. See
-                // `arm_stem_tap`. **For the lanes this pass writes**, and no
-                // others: the ring is built now, for them (design 7.12).
-                let slots: Vec<crate::desk_plan::Slot> = stem_writers
-                    .iter()
-                    .map(|w| crate::desk_plan::Slot(w.lane as u32))
-                    .collect();
-                arm_stem_tap_own(e, true, &slots, &own, stems_dry);
-            }
-        }
         // **The delivery is the pass's own**, made with it past the last
         // refusal above. It stood beside the pass once, set ahead of those
         // refusals, so an Export dialog pass refused behind a running one
         // replaced that pass's delivery with its own, and the running pass's
         // files went to the refused one's folder under its name.
         self.recorder.bounce = Some(Bounce {
-            // Two seconds of tail: the reverbs' ring-out is part of the
-            // track.
-            until_s,
+            files,
             finishing: false,
-            stem_writers,
-            stem_scratch: Vec::new(),
             engine_lost: false,
             stem_dir,
+            ratio: self.app.varispeed_ratio(),
             delivery,
             hw_slips: None,
             hw_flagged: false,
         });
     }
 
-    /// Feed the stem writers whatever the tap has — every frame a bounce
-    /// with stems runs, and once more at the finish.
-    fn drain_stem_tap(&mut self) {
-        let Some(b) = self.recorder.bounce.as_mut() else {
-            return;
+    /// **The files of a realtime pass**: the master in `export_dir`, under a
+    /// name nobody sees until the pass has run whole, and one stem per lane
+    /// with something to say, staged beside the stems folder; with the lanes
+    /// the tap is armed for, and the plan the pass runs to. An error leaves
+    /// nothing behind.
+    #[allow(clippy::type_complexity)]
+    fn realtime_files(
+        &self,
+        delivery: &tangent_ui::ports::ProjectExportSpec,
+        export_dir: &std::path::Path,
+    ) -> Result<
+        (
+            crate::pass::PassFiles,
+            Option<std::path::PathBuf>,
+            Vec<crate::desk_plan::Slot>,
+            Vec<crate::desk_plan::Slot>,
+            crate::tail_desk::PassPlan,
+        ),
+        String,
+    > {
+        use crate::desk_plan::Slot;
+        let e = self.recorder.engine.as_ref().ok_or("the audio path is closed")?;
+        let rate = e.output().sample_rate;
+        let spec = export_wav_spec(delivery, rate);
+        let create = |path: &std::path::Path| {
+            let bext = tangent_record::wav::Bext::new(tangent_record::wav::Wallclock::now_utc(), spec);
+            let _ = std::fs::remove_file(path);
+            tangent_record::wav::WavWriter::create(path, spec, &bext).map_err(|e| format!("{}: {e}", path.display()))
         };
-        if b.stem_writers.is_empty() {
-            return;
-        }
-        let Some(e) = self.recorder.engine.as_mut() else {
-            return;
-        };
-        b.stem_scratch.clear();
-        e.drain_stems(&mut b.stem_scratch);
-        // As wide as the engine's spine, bound when the tap was armed: see
-        // `Engine::stem_frame_width`.
-        let wide = e.stem_frame_width().max(2);
-        let frames = b.stem_scratch.len() / wide;
-        if frames == 0 {
-            return;
-        }
-        let mut lane_buf = Vec::with_capacity(frames * 2);
-        for s in &mut b.stem_writers {
-            // The lane's own column of the tap, armed for these writers.
-            let Some(col) = e.stem_column(crate::desk_plan::Slot(s.lane as u32)) else {
-                continue;
-            };
-            lane_buf.clear();
-            for f in 0..frames {
-                lane_buf.push(b.stem_scratch[f * wide + col * 2]);
-                lane_buf.push(b.stem_scratch[f * wide + col * 2 + 1]);
+        std::fs::create_dir_all(export_dir).map_err(|e| e.to_string())?;
+        let mut stem_writers: Vec<StemWriter> = Vec::new();
+        let mut own = Vec::new();
+        let mut stem_dir = None;
+        if delivery.stems {
+            // Named for what is in it, by the one namer the finish's copy
+            // also calls through the spec: see `ports::stems_folder_name`.
+            let dir = export_dir.join(tangent_ui::ports::stems_folder_name(delivery.stems_dry));
+            // **Written aside, and moved in by a pass that ran whole**
+            // (`land_stems`): straight into `dir`, a pass that failed
+            // left its partial stems where the last export's had been.
+            let stage = open_stems_stage(&dir);
+            // **The same stems, under the same names, as the full-speed
+            // pass** (`engine_bridge::stem_files`): never a folder's
+            // group (a folder's own row when it has one), a bus as its
+            // own mix, only the checked tracks, each file named for its
+            // track. This road used to keep its own rule (clips, or a
+            // folder collecting children) and its own names, and wrote
+            // every folder's children twice.
+            for (row, file) in crate::engine_bridge::stem_files(&self.app, delivery) {
+                // **Bound to the row's lane at the press** (design 7.13:
+                // stems bind `(slot, gen)` at the press): the tap's column
+                // is the lane's, and the name is the row's as it reads now.
+                let Some(lane) = self.bridge.lane(row).map(|l| l.slot.0 as usize) else {
+                    continue;
+                };
+                let path = stage.join(&file);
+                match create(&path) {
+                    Ok(writer) => stem_writers.push(StemWriter { lane, path, writer, loud: false }),
+                    Err(why) => {
+                        let _ = std::fs::remove_dir_all(&stage);
+                        return Err(why);
+                    }
+                }
+                if self.app.is_folder(row) {
+                    own.push(Slot(lane as u32));
+                }
             }
-            s.loud |= any_sound(&lane_buf);
-            let _ = s.writer.write_interleaved(&lane_buf);
+            stem_dir = Some(dir);
+        }
+        let master = if delivery.master {
+            let path = export_dir.join(".track.writing.wav");
+            match create(&path) {
+                Ok(w) => Some((path, w)),
+                Err(why) => {
+                    if let Some(dir) = &stem_dir {
+                        let _ = std::fs::remove_dir_all(stems_stage(dir));
+                    }
+                    return Err(why);
+                }
+            }
+        } else {
+            None
+        };
+        let slots = stem_writers.iter().map(|w| Slot(w.lane as u32)).collect();
+        let ratio = f64::from(self.app.varispeed_ratio()).clamp(0.5, 2.0);
+        // On the frame the transport's locate lands on, which is cut and not
+        // rounded.
+        let (from_s, _) = export_bounds(delivery.span, self.app.arr_span_s());
+        let plan = crate::tail_desk::PassPlan::read(&self.app, e, &self.bridge, delivery.span, ratio)
+            .starting_on((from_s * f64::from(rate)) as u64);
+        let watch = plan.watch(crate::pass::PassFiles::count(master.is_some(), stem_writers.len()));
+        let files = crate::pass::PassFiles::new(master, stem_writers, delivery.mono, watch);
+        Ok((files, stem_dir, slots, own, plan))
+    }
+
+    /// **A pass's receipt**, with what it has to say about how the pass ended
+    /// (`tail::Over::said`). One that has something to say stands until it is
+    /// clicked away or the next pass begins: a long export is a thing people
+    /// walk away from, and nothing may be cut without a word.
+    fn receipt(&mut self, done: String, said: Option<&str>) {
+        match said {
+            None => self.app.notify(Kind::Success, done),
+            Some(word) => {
+                self.app.notify_lower(PASS_WORD);
+                self.app.notify_raise(PASS_WORD, Kind::Success, format!("{done}. {word}"));
+            }
         }
     }
 
     /// Drive a bounce: stop at the end, wait for the files, file the WAV.
     fn tick_bounce(&mut self, ctx: &egui::Context) {
-        self.drain_stem_tap();
         let Some(b) = self.recorder.bounce.as_mut() else {
             return;
         };
+        // Write whatever the tap has, every frame the pass runs.
+        if let Some(e) = self.recorder.engine.as_mut() {
+            b.files.take_tap(e);
+        }
         if !b.finishing {
-            let rate = self
-                .recorder
-                .engine
-                .as_ref()
-                .map_or(48_000.0, |e| f64::from(e.output().sample_rate).max(1.0));
-            let pos = self
-                .recorder
-                .transport
-                .position_s(self.recorder.engine.as_ref(), rate);
-            // **An engine that goes ends the pass, as a failure.** With no
-            // engine the playhead is the last one known and never moves, so
-            // `until_s` was never reached: "Exporting..." stood until Stop,
-            // and the short or silent-tailed pass was then filed as a success.
-            let lost = self.recorder.engine.is_none();
-            // Past the end — or somebody pressed Stop, which ends the pass
-            // early and exports what there is.
-            if lost || pos >= b.until_s || !self.recorder.session.is_recording() {
+            // **An engine that goes ends the pass, as a failure**, and so does
+            // one put in its place, which has no tap for it. With no engine
+            // nothing more is ever written, so the pass was never over:
+            // "Exporting..." stood until Stop, and the short or silent-tailed
+            // pass was then filed as a success.
+            let lost = self.recorder.engine.as_ref().is_none_or(|e| e.stem_frame_width() == 0);
+            // Everything it writes is silent and has been for longer than the
+            // desk can hold a sound back (`crate::tail`), or the pass cannot
+            // be kept - or somebody pressed Stop, which ends the pass early
+            // and exports what there is.
+            if lost || b.files.done() || !self.recorder.session.is_recording() {
+                b.files.stop();
                 self.recorder.session.stop();
                 self.recorder.transport.stop();
                 // And it ends at once: held past the pass's filing.
                 self.recorder.motor_hold = true;
                 b.finishing = true;
                 b.engine_lost = lost;
+                if let Some(e) = self.recorder.engine.as_ref() {
+                    crate::pass::end_live(e);
+                }
+            } else if let Some(s) = b.files.ringing_s() {
+                self.app.notify_raise(
+                    EXPORT_RUNNING,
+                    Kind::Info,
+                    format!("Exporting: the tail is ringing out, {s:.0} s so far"),
+                );
             }
         } else if !self.recorder.session.is_recording() {
             let lost = b.engine_lost;
@@ -12380,15 +12412,15 @@ impl DesktopApp {
                 let problem = sum.problem.clone().or_else(|| {
                     lost.then(|| "the audio engine stopped during the export".to_owned())
                 });
+                let mut problem = problem.or_else(|| b.files.failed().map(str::to_owned));
+                // **The tap off, and its ring let go.** This pass ran on the
+                // LIVE engine, which outlives it: the ring held seconds of
+                // every file the pass wrote until the next export replaced
+                // it, while the desk sat idle (design 7.12). Its files were
+                // ended when it was (`PassFiles::done`), so nothing in the
+                // ring is anybody's any more.
                 if let Some(e) = self.recorder.engine.as_ref() {
                     e.set_stems(false);
-                }
-                self.drain_stem_tap();
-                // **And the ring let go, after that last drain.** This pass
-                // ran on the LIVE engine, which outlives it: the ring held
-                // four seconds of every stem the pass wrote until the next
-                // export replaced it, while the desk sat idle (design 7.12).
-                if let Some(e) = self.recorder.engine.as_ref() {
                     e.release_stems();
                 }
                 let Some(b) = self.recorder.bounce.take() else {
@@ -12396,9 +12428,22 @@ impl DesktopApp {
                 };
                 // Into place only for a pass that ran whole; a failed one
                 // takes back what it wrote and leaves the folder as it was.
+                // The master first: a pass whose master did not close did not
+                // run whole.
+                let said = b.files.over().and_then(|o| o.said());
+                let (master, stems) = b.files.into_files();
+                let master = master.and_then(|(path, w)| {
+                    if let Err(e) = w.finish() {
+                        problem.get_or_insert(e.to_string());
+                    }
+                    if problem.is_some() {
+                        let _ = std::fs::remove_file(&path);
+                    }
+                    problem.is_none().then_some(path)
+                });
                 let landed = match b.stem_dir.as_deref() {
                     Some(dir) => {
-                        let landed = land_stems(b.stem_writers, dir, problem.is_none());
+                        let landed = land_stems(stems, dir, problem.is_none());
                         if problem.is_none() {
                             tidy_stems_folder(dir, &landed, tangent_record::wav::Wallclock::now_utc());
                         }
@@ -12418,7 +12463,7 @@ impl DesktopApp {
                     Chore::FinishBounce {
                         folder,
                         problem,
-                        landed,
+                        landed: Landed { master, stems: landed, said },
                         delivery: b.delivery,
                     },
                 );
@@ -12426,7 +12471,7 @@ impl DesktopApp {
         }
     }
 
-    /// The pass is done: the take's WAV is staged as `export/track.wav`
+    /// The pass is done: its master is staged as `export/track.wav`
     /// (counted up past what exists), then delivered where and in the shapes
     /// the Export dialog asked (`spec`, the pass's own delivery), and the
     /// delivery's receipt says where.
@@ -12434,9 +12479,10 @@ impl DesktopApp {
         &mut self,
         folder: &str,
         problem: Option<String>,
-        landed: &[std::path::PathBuf],
+        landed: &Landed,
         mut spec: tangent_ui::ports::ProjectExportSpec,
     ) {
+        let Landed { master, stems: landed, said } = landed;
         // The reveal-when-done watcher must not open a Finder window for a
         // bounce — the export note says where the real file went.
         self.recorder.seen_take = Some(folder.to_owned());
@@ -12445,7 +12491,6 @@ impl DesktopApp {
             self.app.notify(Kind::Error, format!("export failed: {p}"));
             return;
         }
-        let take_dir = self.app.record_root().join(folder);
         let Some(export_dir) = self
             .app
             .project_doc()
@@ -12459,17 +12504,6 @@ impl DesktopApp {
         // The one door, so a scratch made real by an export keeps its kit.
         self.app.materialize_project_dir();
         let _ = std::fs::create_dir_all(&export_dir);
-        let wav = std::fs::read_dir(&take_dir).ok().and_then(|rd| {
-            rd.flatten()
-                .map(|e| e.path())
-                .find(|p| p.extension().is_some_and(|e| e == "wav"))
-        });
-        let Some(wav) = wav else {
-            self.app.notify_lower(EXPORT_RUNNING);
-            self.app
-                .notify(Kind::Error, "export: the take produced no audio file");
-            return;
-        };
         let mut n = 1usize;
         let name = loop {
             let cand = if n == 1 {
@@ -12490,13 +12524,13 @@ impl DesktopApp {
         // "exported  export/track.wav", an internal path nobody asked for,
         // before the delivery had written a byte of the file they did ask
         // for; a receipt is a promise that the thing is on disk.
-        if let Err(e) = std::fs::copy(&wav, export_dir.join(&name)) {
+        if let Some(Err(e)) = master.as_ref().map(|wav| std::fs::rename(wav, export_dir.join(&name))) {
             self.app.notify(Kind::Error, format!("export failed: {e}"));
             // The dialog's master is a COPY of the file that just failed to
-            // appear, so there is no master to deliver. Its stems are written
-            // straight from the take and are still worth delivering, so only
-            // the master is dropped, and the standing message stays up until
-            // the delivery reports on what is left.
+            // appear, so there is no master to deliver. The stems are files of
+            // their own and are still worth delivering, so only the master is
+            // dropped, and the standing message stays up until the delivery
+            // reports on what is left.
             spec.master = false;
         }
         // Deliver into the chosen folder in the chosen shapes. The engine's
@@ -12527,15 +12561,14 @@ impl DesktopApp {
             paths.extend(deliver_stems(landed, &out_dir.join(spec.stems_folder())));
         }
         self.app.set_export_progress(None);
-        match deliver_formats_inner(&paths, &spec, true) {
+        match deliver_formats(&paths, &spec) {
             Ok(()) => {
                 if spec.stems {
                     let folder = out_dir.join(spec.stems_folder());
                     tidy_stems_folder(&folder, &delivered_files(&paths, &spec), tangent_record::wav::Wallclock::now_utc());
                 }
                 self.app.notify_lower(EXPORT_RUNNING);
-                self.app
-                    .notify(Kind::Success, format!("Exported  {}", out_dir.display()));
+                self.receipt(format!("Exported  {}", out_dir.display()), said.as_deref());
                 // A long export is a thing people walk away from; the
                 // first thing they want on returning is the file.
                 if spec.open_when_done {
@@ -12746,20 +12779,15 @@ impl DesktopApp {
         for why in unread {
             self.app.notify(Kind::Error, format!("export: {why}"));
         }
-        let ratio = f64::from(self.app.varispeed_ratio()).clamp(0.5, 2.0);
-        let (first_frame, until) = export_frames(spec.span, self.app.arr_span_s(), rate, ratio);
-        e.set_transport(1, first_frame);
+        // A freeze is rendered at the song's own speed: its clip is varied with
+        // the song it plays in.
+        let ratio = if freeze.is_some() { 1.0 } else { f64::from(self.app.varispeed_ratio()).clamp(0.5, 2.0) };
+        let plan = crate::tail_desk::PassPlan::read(&self.app, &e, &mirror, spec.span, ratio);
+        plan.arm(&e);
+        e.set_transport(1, plan.first);
         e.set_rolling(true);
         // ── the files ──
-        let wav_spec = tangent_record::wav::WavSpec {
-            sample_rate: rate,
-            channels: if spec.mono { 1 } else { 2 },
-            format: match spec.depth {
-                tangent_ui::ports::ExportDepth::Pcm16 => tangent_record::wav::SampleFormat::Int16,
-                tangent_ui::ports::ExportDepth::Pcm24 => tangent_record::wav::SampleFormat::Int24,
-                tangent_ui::ports::ExportDepth::Float32 => tangent_record::wav::SampleFormat::Float32,
-            },
-        };
+        let wav_spec = export_wav_spec(&spec, rate);
         let bext = tangent_record::wav::Bext::new(tangent_record::wav::Wallclock::now_utc(), wav_spec);
         let stem_name = sanitize_file_stem(&spec.name);
         // **Written aside, and moved in only by a pass whose every file
@@ -12805,7 +12833,7 @@ impl DesktopApp {
                     return;
                 }
             }
-            freeze_job = Some(FreezeJob { id, lane, rel_path: format!("media/{name}"), skip: None });
+            freeze_job = Some(FreezeJob { id, lane, rel_path: format!("media/{name}") });
         } else if spec.stems {
             let dir = stage.join(spec.stems_folder());
             if let Err(e) = std::fs::create_dir_all(&dir) {
@@ -12820,30 +12848,24 @@ impl DesktopApp {
                     continue;
                 };
                 let path = dir.join(&file);
-                if let Ok(w) = tangent_record::wav::WavWriter::create(&path, wav_spec, &bext) {
-                    stems.push(StemWriter { lane, path, writer: w, loud: false });
-                    // The row says what the FILE is called, so two tracks of
-                    // one name read "Bass" and "Bass 2" here as on disk.
-                    stem_rows.push(tangent_ui::ports::ExportRow {
-                        name: export_row_name(&file),
-                        peaks: vec![(0.0, 0.0); tangent_ui::ports::EXPORT_PEAKS],
-                    });
+                match tangent_record::wav::WavWriter::create(&path, wav_spec, &bext) {
+                    Ok(w) => stems.push(StemWriter { lane, path, writer: w, loud: false }),
+                    // A stem that cannot be written fails the export: it was
+                    // left out without a word.
+                    Err(err) => {
+                        let _ = std::fs::remove_dir_all(&stage);
+                        self.app.notify(Kind::Error, format!("export: {file}: {err}"));
+                        refuse!();
+                    }
                 }
+                // The row says what the FILE is called, so two tracks of
+                // one name read "Bass" and "Bass 2" here as on disk.
+                stem_rows.push(export_row_name(&file));
             }
         }
-        // **Divided by the varispeed ratio, because `span` is PROGRAM time
-        // and this is a count of DEVICE frames.**
-        //
-        // At 115% the piece is over in 87% of its written length, and an
-        // export that still ran for the full span would end in thirteen
-        // percent silence. Slower is the worse half: at 85% the piece needs
-        // eighteen percent longer than it is written, and an export bounded
-        // by the written length would simply stop before the end of the
-        // music. Both are silent failures in a file somebody sends
-        // somewhere.
-        // (`until` is `export_frames`' count, above.)
         // The render is a condition too, and this one really does run for
         // minutes. Lowered wherever the pass ends — see `write_export`.
+        self.app.notify_lower(PASS_WORD);
         self.app.notify_raise(
             EXPORT_RUNNING,
             Kind::Info,
@@ -12852,18 +12874,15 @@ impl DesktopApp {
                 None => format!("Rendering at full speed… ({} stem writers)", stems.len()),
             },
         );
+        let watch = plan.watch(crate::pass::PassFiles::count(master.is_some(), stems.len()));
+        let files = crate::pass::PassFiles::new(master, stems, spec.mono, watch);
+        let files = if freeze_job.is_some() { files.without_lead() } else { files };
         self.recorder.offline_bounce = Some(OfflineBounce {
             e,
             spec,
-            until,
-            done: 0,
+            files,
             writing: false,
-            block: vec![0.0; 1024 * 2],
-            master,
-            stems,
-            stem_scratch: Vec::new(),
             out_dir,
-            peaks: vec![(0.0, 0.0); tangent_ui::ports::EXPORT_PEAKS],
             stem_rows,
             freeze: freeze_job,
         });
@@ -12875,20 +12894,23 @@ impl DesktopApp {
         let Some(b) = self.recorder.offline_bounce.take() else {
             return;
         };
-        let OfflineBounce { stems, freeze, spec, .. } = b;
+        let OfflineBounce { files, freeze, spec, .. } = b;
         self.app.notify_lower(EXPORT_RUNNING);
         self.app.set_export_progress(None);
         let Some(job) = freeze else {
             return;
         };
         let mut frames = None;
-        for s in stems {
+        let failed = files.failed().map(str::to_owned);
+        let said = files.over().and_then(|o| o.said());
+        for s in files.into_files().1 {
             if s.lane != job.lane {
                 let _ = s.writer.finish();
                 continue;
             }
+            // The clip is as long as its file, tail and all.
             let n = s.writer.frames();
-            match s.writer.finish() {
+            match s.writer.finish().map_err(|e| e.to_string()).and(failed.clone().map_or(Ok(()), Err)) {
                 Ok(()) => frames = Some(n),
                 Err(e) => {
                     let _ = std::fs::remove_file(&s.path);
@@ -12902,14 +12924,21 @@ impl DesktopApp {
         if let Some(n) = frames {
             let len_s = n as f64 / f64::from(spec.rate.max(1));
             match self.app.row_of(job.id) {
-                Some(row) => self.app.note_frozen(row, job.rel_path, len_s),
+                Some(row) => {
+                    self.app.note_frozen(row, job.rel_path, len_s);
+                    if said.is_some() {
+                        let name = self.app.channel_display_name(row);
+                        self.receipt(format!("Froze {name}"), said.as_deref());
+                    }
+                }
                 None => self.app.notify(Kind::Error, "freeze: the track was removed while it rendered"),
             }
         }
     }
 
     /// Drive the full-speed export: as many blocks as ~80 ms allows, every
-    /// UI frame, until the span (plus a two-second tail) has rendered.
+    /// UI frame, until the span has rendered and everything it set ringing is
+    /// digital silence (`crate::tail`).
     fn tick_offline_bounce(&mut self, ctx: &egui::Context) {
         let Some(mut b) = self.recorder.offline_bounce.take() else {
             return;
@@ -12922,90 +12951,14 @@ impl DesktopApp {
             return;
         }
         let budget = std::time::Instant::now();
-        let mut fold = Vec::new();
-        while b.done < b.until {
-            let n = 1024usize.min((b.until - b.done) as usize);
-            let out = &mut b.block[..n * 2];
-            out.fill(0.0);
-            b.e.render_offline(out);
-            // The stem tap's frame, as wide as the mirror's spine (two floats
-            // a slot) and not the desk, bound when the tap was armed and read
-            // once a block has published it: `Engine::stem_frame_width`.
-            let wide = b.e.stem_frame_width().max(2);
-            if let Some(job) = b.freeze.as_mut() {
-                if job.skip.is_none() {
-                    job.skip = Some(u64::from(b.e.offline_stem_lead(job.lane)));
-                }
-            }
-            if let Some((_, w)) = b.master.as_mut() {
-                if b.spec.mono {
-                    fold.clear();
-                    for f in 0..n {
-                        fold.push((out[f * 2] + out[f * 2 + 1]) * 0.5);
-                    }
-                    let _ = w.write_interleaved(&fold);
-                } else {
-                    let _ = w.write_interleaved(out);
-                }
-            }
-            if !b.stems.is_empty() {
-                b.stem_scratch.clear();
-                b.e.drain_stems(&mut b.stem_scratch);
-                let frames = b.stem_scratch.len() / wide;
-                for (k, s) in b.stems.iter_mut().enumerate() {
-                    // The lane's own column of the tap, which was armed for
-                    // the stems this pass writes and no others.
-                    let Some(col) = b.e.stem_column(crate::desk_plan::Slot(s.lane as u32)) else {
-                        continue;
-                    };
-                    fold.clear();
-                    for f in 0..frames {
-                        let l = b.stem_scratch[f * wide + col * 2];
-                        let r = b.stem_scratch[f * wide + col * 2 + 1];
-                        if b.spec.mono {
-                            fold.push((l + r) * 0.5);
-                        } else {
-                            fold.push(l);
-                            fold.push(r);
-                        }
-                    }
-                    s.loud |= any_sound(&fold);
-                    // This stem's own wave, bucketed exactly as the master's
-                    // below, so every row's playhead stands on the same x.
-                    if let Some(row) = b.stem_rows.get_mut(k) {
-                        fold_peaks(&mut row.peaks, b.done, b.until, &fold, if b.spec.mono { 1 } else { 2 });
-                    }
-                    // A freeze drops its latency lead off the front, once.
-                    let mut drop = 0usize;
-                    if let Some(job) = b.freeze.as_mut() {
-                        if job.lane == s.lane {
-                            let left = job.skip.unwrap_or(0);
-                            drop = usize::try_from(left).unwrap_or(usize::MAX).min(frames);
-                            job.skip = Some(left - drop as u64);
-                        }
-                    }
-                    let per = if b.spec.mono { 1 } else { 2 };
-                    let _ = s.writer.write_interleaved(&fold[drop * per..]);
-                }
-            }
-            // The wave, bucketed by where this block sits in the whole
-            // render. Min and max rather than a mean: a peak that only
-            // exists for two samples is exactly what somebody watching an
-            // export is looking for.
-            fold_peaks(&mut b.peaks, b.done, b.until, out, 2);
-            b.done += n as u64;
+        while b.files.pull(&mut b.e) {
             if budget.elapsed() > std::time::Duration::from_millis(80) {
                 break;
             }
         }
-        if b.done < b.until {
-            let fraction = (b.done as f64 / b.until as f64) as f32;
-            self.app
-                .set_export_progress(Some(export_progress_of(
-                    &b,
-                    fraction,
-                    if b.freeze.is_some() { "Freezing" } else { "Rendering" },
-                )));
+        if !b.files.done() {
+            let label = if b.freeze.is_some() { "Freezing" } else { "Rendering" };
+            self.app.set_export_progress(Some(export_progress_of(&b, label)));
             self.recorder.offline_bounce = Some(b);
             return;
         }
@@ -13024,7 +12977,7 @@ impl DesktopApp {
         // the cover as well as into the export window.
         b.writing = true;
         self.app
-            .set_export_progress(Some(export_progress_of(&b, 1.0, "Writing files")));
+            .set_export_progress(Some(tangent_ui::ports::ExportProgress { tail_s: None, ..export_progress_of(&b, "Writing files") }));
         // The second format is the slow one when there is one: a wav is
         // written as it renders, an mp3 is a whole encode after the fact.
         let detail = Some(match b.spec.secondary {
@@ -13054,11 +13007,13 @@ impl DesktopApp {
         // ── done: close the files, land them, then the format pass ──
         let OfflineBounce {
             spec,
-            master,
-            stems,
+            files,
             out_dir,
             ..
         } = b;
+        let failed = files.failed().map(str::to_owned);
+        let said = files.over().and_then(|o| o.said());
+        let (master, stems) = files.into_files();
         // **Every file closed first, and moved into place only if every one
         // did** (`land_export`): a failed pass takes back what it wrote and
         // leaves the folder as it was. A used lane that never sounded is not
@@ -13066,6 +13021,10 @@ impl DesktopApp {
         // the folder's contents and the message agree.
         let mut files: Vec<_> = master.into_iter().map(|(path, w)| (path, true, w.finish())).collect();
         files.extend(stems.into_iter().map(|s| (s.path, s.loud, s.writer.finish())));
+        // A pass with a hole in it did not close either.
+        if let (Some(why), Some(first)) = (failed, files.first_mut()) {
+            first.2 = Err(std::io::Error::other(why));
+        }
         let (paths, silent) = match land_export(&export_stage(&out_dir), &out_dir, files) {
             Ok(landed) => landed,
             Err(p) => {
@@ -13093,8 +13052,7 @@ impl DesktopApp {
             1 => "  (one silent lane skipped)".to_owned(),
             n => format!("  ({n} silent lanes skipped)"),
         };
-        self.app
-            .notify(Kind::Success, format!("Exported  {}{skipped}", out_dir.display()));
+        self.receipt(format!("Exported  {}{skipped}", out_dir.display()), said.as_deref());
         self.app.set_export_progress(None);
         if spec.open_when_done {
             reveal(&out_dir);
@@ -17917,7 +17875,9 @@ impl DesktopApp {
         // reaches the live one — the owner's words were that it "applies to
         // exports when engaged", and it does so by being one more thing the
         // desk is pushed rather than a special case anywhere.
-        e.set_varispeed(self.app.varispeed_ratio());
+        // A realtime pass holds the one it began at: its END is counted at it.
+        let dial = self.recorder.bounce.as_ref().map_or_else(|| self.app.varispeed_ratio(), |b| b.ratio);
+        e.set_varispeed(dial);
         // The setting, pushed every frame like the dial beside it, and held
         // off whenever the tape must not move (see `motor_quiet`).
         let ss = self.app.start_stop();
@@ -19785,42 +19745,10 @@ fn deliver_formats(
     paths: &[std::path::PathBuf],
     spec: &tangent_ui::ports::ProjectExportSpec,
 ) -> Result<(), String> {
-    deliver_formats_inner(paths, spec, false)
-}
-
-/// As [`deliver_formats`]; `rewrite_depth` re-encodes the WAVs at the
-/// spec's word size — the REALTIME pass records float and delivers copies,
-/// where the offline writers already wrote the asked depth directly.
-#[cfg(feature = "recorder")]
-fn deliver_formats_inner(
-    paths: &[std::path::PathBuf],
-    spec: &tangent_ui::ports::ProjectExportSpec,
-    rewrite_depth: bool,
-) -> Result<(), String> {
     use tangent_ui::ports::ExportFormat;
     let want_wav = spec.primary == ExportFormat::Wav || spec.secondary == Some(ExportFormat::Wav);
     let want_mp3 = spec.primary == ExportFormat::Mp3 || spec.secondary == Some(ExportFormat::Mp3);
     for path in paths {
-        if rewrite_depth && want_wav && spec.depth != tangent_ui::ports::ExportDepth::Float32 {
-            let decoded = tangent_record::decode::decode(path, spec.rate)
-                .map_err(|e| format!("{}: {e}", path.display()))?;
-            let wav_spec = tangent_record::wav::WavSpec {
-                sample_rate: spec.rate,
-                channels: 2,
-                format: match spec.depth {
-                    tangent_ui::ports::ExportDepth::Pcm16 => tangent_record::wav::SampleFormat::Int16,
-                    _ => tangent_record::wav::SampleFormat::Int24,
-                },
-            };
-            let bext =
-                tangent_record::wav::Bext::new(tangent_record::wav::Wallclock::now_utc(), wav_spec);
-            let tmp = path.with_extension("depth.tmp.wav");
-            let mut w = tangent_record::wav::WavWriter::create(&tmp, wav_spec, &bext)
-                .map_err(|e| format!("{}: {e}", tmp.display()))?;
-            let _ = w.write_interleaved(&decoded.samples);
-            w.finish().map_err(|e| e.to_string())?;
-            std::fs::rename(&tmp, path).map_err(|e| e.to_string())?;
-        }
         if want_mp3 {
             let decoded = tangent_record::decode::decode(path, spec.rate)
                 .map_err(|e| format!("{}: {e}", path.display()))?;
@@ -24509,12 +24437,12 @@ enum Chore {
     /// renders them first. See `normalize_clips`.
     NormalizeClips(Vec<u64>),
     /// The realtime pass landed: copy it out, run the format pass, say where.
-    /// `landed` is where each of its stems is now (`land_stems`), and
-    /// `delivery` the pass's own (`Bounce::delivery`).
+    /// `landed` is where its master and each of its stems is now
+    /// (`land_stems`), and `delivery` the pass's own (`Bounce::delivery`).
     FinishBounce {
         folder: String,
         problem: Option<String>,
-        landed: Vec<std::path::PathBuf>,
+        landed: Landed,
         delivery: tangent_ui::ports::ProjectExportSpec,
     },
 }
@@ -24993,6 +24921,11 @@ fn run_decode_job(decoder: &Decoder, job: &DecodeJob) -> Result<Decoded, String>
 /// contract's `notify_raise`.
 #[cfg(feature = "recorder")]
 const EXPORT_RUNNING: &str = "export-running";
+
+/// The key of what the last pass had to say about how it ended
+/// (`DesktopApp::receipt`): taken down when the next one begins.
+#[cfg(feature = "recorder")]
+const PASS_WORD: &str = "pass-word";
 
 /// **Something changed AFTER the frame that would have drawn it — ask for
 /// the frame that will.**
@@ -26328,11 +26261,11 @@ mod tests {
         );
     }
 
-    /// **An export whose engine goes ends, and fails.** With no engine the
-    /// playhead freezes where it stopped (`position_s` with no engine is
-    /// the last one known), so `until_s` was never reached: "Exporting..."
+    /// **An export whose engine goes ends, and fails.** With no engine
+    /// nothing more is written and the pass was never over: "Exporting..."
     /// stood until somebody pressed Stop, and the short or silent-tailed
-    /// pass was then filed as `export/track.wav` with no error. The take's
+    /// pass was then filed as `export/track.wav` with no error. An engine
+    /// built in its place has no tap for the pass, so it is gone too. The take's
     /// own report says where its writer saw the desk go
     /// (`record::tests::a_tap_that_dies_mid_take_is_reported_at_stop`).
     #[test]
@@ -26342,11 +26275,11 @@ mod tests {
         let at = src.find("fn tick_bounce(&mut self").expect("tick_bounce");
         let body = squash(&src[at..at + src[at..].find("\n    fn ").expect("its end")]);
         let lost = body
-            .find("let lost = self.recorder.engine.is_none();")
+            .find("let lost = self.recorder.engine.as_ref().is_none_or(|e| e.stem_frame_width() == 0);")
             .expect("an export never asks whether its engine is still there");
         let ends = body
-            .find("if lost || pos >= b.until_s")
-            .expect("an export whose engine went waits for a playhead that froze");
+            .find("if lost || b.files.done() || !self.recorder.session.is_recording() { b.files.stop();")
+            .expect("an export whose engine went waits for audio that never comes");
         assert!(lost < ends, "the pass ends on a loss it has not asked about yet");
         assert!(
             body.contains("b.engine_lost = lost;") && body.contains(".or_else(|| { lost.then("),
@@ -26482,7 +26415,7 @@ mod tests {
     fn the_realtime_pass_stages_its_stems_and_lands_them_only_when_it_ran_whole() {
         let whole = include_str!("desktop.rs");
         let src = &whole[..whole.find("\nmod tests {").expect("this module")];
-        let at = src.find("fn start_bounce(").expect("start_bounce");
+        let at = src.find("fn realtime_files(").expect("realtime_files");
         let start = &src[at..at + src[at..].find("\n    fn ").expect("its end")];
         assert!(
             start.contains("let stage = open_stems_stage(&dir);")
@@ -26493,28 +26426,34 @@ mod tests {
         let at = src.find("fn tick_bounce(&mut self").expect("tick_bounce");
         let tick = &src[at..at + src[at..].find("\n    fn ").expect("its end")];
         assert!(
-            tick.contains("land_stems(b.stem_writers, dir, problem.is_none())"),
+            tick.contains("land_stems(stems, dir, problem.is_none())")
+                && tick.contains("problem.or_else(|| b.files.failed().map(str::to_owned))"),
             "a pass's stems land whether or not it ran whole"
         );
     }
 
-    /// **A realtime export lets its stem ring go when it ends, after its
-    /// last drain** (design 7.12: memory sized by use). The pass runs on the
-    /// LIVE engine, which outlives it, and the ring was kept for the next
-    /// export: four seconds of every stem the pass wrote, held while the desk
-    /// sat idle. The finish disarms the tap, drains what is left, and only
-    /// then lets the ring go; what that gives back is measured by
+    /// **A realtime export lets its ring go when it ends** (design 7.12:
+    /// memory sized by use). The pass runs on the LIVE engine, which outlives
+    /// it, and the ring was kept for the next export: seconds of every file
+    /// the pass wrote, held while the desk sat idle. The tap is emptied into
+    /// the files on every frame before the pass asks whether they are done, so
+    /// at the finish it is disarmed and the ring let go; what that gives back
+    /// is measured by
     /// `instrument::memory_inputs::idle_stem_and_capture_memory_stays_flat_as_lanes_are_added`.
     #[test]
-    fn a_realtime_export_lets_its_stem_ring_go_after_its_last_drain() {
+    fn a_realtime_export_empties_its_tap_and_lets_the_ring_go() {
         let whole = include_str!("desktop.rs");
         let src = &whole[..whole.find("\nmod tests {").expect("this module")];
         let at = src.find("fn tick_bounce(&mut self").expect("tick_bounce");
         let tick = &src[at..at + src[at..].find("\n    fn ").expect("its end")];
+        let last = tick.find("b.files.take_tap(e);").expect("the pass no longer empties its tap");
+        let asks = tick.find("b.files.done()").expect("the pass no longer asks whether its files are done");
         let off = tick.find("e.set_stems(false);").expect("the finish no longer disarms the stem tap");
-        let last = off + tick[off..].find("self.drain_stem_tap();").expect("the finish no longer drains the tap's last");
         let gone = tick.find("e.release_stems();").expect("the finish keeps the stem ring for the next export");
-        assert!(last < gone, "the stem ring is let go before its last drain");
+        assert!(last < asks && asks < off && off < gone, "the stem ring is let go before its last drain");
+        // And the engine is the live desk's again, the moment the pass is over.
+        let over = tick.find("crate::pass::end_live(e);").expect("the engine keeps the pass's END");
+        assert!(asks < over && over < off, "the engine is told the pass is over somewhere else");
     }
 
     /// **The Export dialog's realtime delivery carries the stems its pass
@@ -31210,11 +31149,13 @@ mod tests {
     }
 
     /// **The span an export renders, by TIME choice, and its frames**: the
-    /// whole song from 0:00, a span from its START, both to their END plus
-    /// the tail, divided by the varispeed; an END not after its START is no
-    /// span (the whole song), and a START before 0:00 starts at 0:00.
+    /// whole song from 0:00, a span from its START, both to their END,
+    /// divided by the varispeed; an END not after its START is no
+    /// span (the whole song), and a START before 0:00 starts at 0:00. What
+    /// rings on after the END is `crate::tail`'s, and two seconds are not
+    /// added here for it any more.
     #[test]
-    fn an_export_renders_its_span_plus_the_tail_and_nothing_else() {
+    fn an_export_renders_its_span_to_the_frame_and_nothing_else() {
         assert_eq!(export_bounds(None, 30.0), (0.0, 30.0));
         assert_eq!(export_bounds(Some((4.0, 12.0)), 30.0), (4.0, 12.0));
         // An empty or backward span is an empty range, refused - never the
@@ -31223,11 +31164,14 @@ mod tests {
         assert_eq!(export_bounds(Some((-3.0, -1.0)), 30.0), (0.0, -1.0));
         assert_eq!(export_frames(Some((12.0, 4.0)), 30.0, 48_000, 1.0).1, 0);
         assert_eq!(export_bounds(Some((-1.0, 2.0)), 30.0), (0.0, 2.0));
-        assert_eq!(export_frames(None, 30.0, 48_000, 1.0), (0, 32 * 48_000));
-        assert_eq!(export_frames(Some((4.0, 12.0)), 30.0, 48_000, 1.0), (4 * 48_000, 10 * 48_000));
-        assert_eq!(export_frames(Some((1.5, 2.5)), 30.0, 44_100, 1.0), (66_150, 3 * 44_100));
+        assert_eq!(export_frames(None, 30.0, 48_000, 1.0), (0, 30 * 48_000));
+        assert_eq!(export_frames(Some((4.0, 12.0)), 30.0, 48_000, 1.0), (4 * 48_000, 8 * 48_000));
+        assert_eq!(export_frames(Some((1.5, 2.5)), 30.0, 44_100, 1.0), (66_150, 44_100));
         // At 125% the span is over in 80% of its written length.
-        assert_eq!(export_frames(Some((4.0, 12.0)), 30.0, 48_000, 1.25), (4 * 48_000, 8 * 48_000));
+        assert_eq!(export_frames(Some((4.0, 12.0)), 30.0, 48_000, 1.25), (4 * 48_000, 64 * 4_800));
+        // A part of a frame is in the file, and the arithmetic's own hair is not.
+        assert_eq!(export_frames(Some((0.0, 1.000_01)), 30.0, 48_000, 1.0).1, 48_001);
+        assert_eq!(export_frames(Some((0.1, 0.4)), 30.0, 48_000, 1.0).1, 14_400);
         // Nothing to render is nothing rendered.
         assert_eq!(export_frames(None, 0.0, 48_000, 1.0).1, 0);
     }
@@ -31235,12 +31179,14 @@ mod tests {
     /// **The realtime pass renders the same span as the full-speed one and
     /// hears the same tracks** - the road a Tangent Insert forces every
     /// export onto. A source scan, because `DesktopApp` cannot be built in
-    /// a test: `start_bounce` reads its span through `export_bounds` and
-    /// stops at its END plus `EXPORT_TAIL_S`, publishes the left-out tracks
-    /// before it rolls, and the frame's push keeps them for exactly as long
-    /// as the pass runs. What those three answer is held by
-    /// `an_export_renders_its_span_plus_the_tail_and_nothing_else` and
-    /// `engine_bridge`'s live-plan test.
+    /// a test: `start_bounce` reads its span through `export_bounds`, tells
+    /// the engine where the song ends before it moves, publishes the left-out
+    /// tracks before it rolls, and the frame's push keeps them for exactly as
+    /// long as the pass runs; its files begin with the locate it makes and it
+    /// is over when they are. What those answer is held by
+    /// `an_export_renders_its_span_to_the_frame_and_nothing_else`,
+    /// `engine_bridge`'s live-plan test and
+    /// `engine_bridge::tests::tail::a_realtime_pass_writes_the_same_files`.
     #[test]
     fn the_realtime_pass_renders_the_span_and_hears_the_tracks_the_dialog_chose() {
         let whole = include_str!("desktop.rs");
@@ -31248,7 +31194,12 @@ mod tests {
         let at = src.find("fn start_bounce(").expect("start_bounce");
         let start = &src[at..at + src[at..].find("\n    fn ").expect("its end")];
         let bounds = start.find("export_bounds(span, self.app.arr_span_s())").expect("the realtime pass reads its own span");
-        assert!(start.contains("let until_s = to_s + EXPORT_TAIL_S;"), "the realtime pass stops somewhere else");
+        let armed = start.find("plan.arm(e);").expect("the engine is not told where the song ends");
+        let moves = start.find("self.recorder.transport.locate(from_s);").expect("the pass locates");
+        let tapped = start
+            .find("crate::pass::arm_live(e, &slots, &own, stems_dry, self.recorder.transport.generation());")
+            .expect("the pass's files do not begin with its locate");
+        assert!(armed < moves && moves < tapped, "the engine learns of the pass out of order");
         let left = start.find("self.bridge.set_left_out(Some(out));").expect("the pass does not publish its left-out tracks");
         let rolls = start.find("self.recorder.transport.toggle_play();").expect("the pass rolls");
         assert!(bounds < rolls && left < rolls, "the pass rolls before its span or its tracks are set");
@@ -31259,9 +31210,12 @@ mod tests {
             start.contains("e.land_gains_at(self.recorder.transport.generation());"),
             "the realtime pass does not land its own locate"
         );
+        let at = src.find("fn realtime_files(").expect("realtime_files");
+        let files = &src[at..at + src[at..].find("\n    fn ").expect("its end")];
         assert!(
-            start.contains("crate::engine_bridge::stem_files(&self.app, &delivery)"),
-            "the realtime pass names its stems by a rule of its own"
+            files.contains("crate::engine_bridge::stem_files(&self.app, delivery)")
+                && files.contains("crate::tail_desk::PassPlan::read(&self.app, e, &self.bridge, delivery.span, ratio)"),
+            "the realtime pass names its stems, or finds its end, by a rule of its own"
         );
         assert!(
             src.contains(".and_then(|b| crate::engine_bridge::export_left_out(&self.app, &b.delivery))"),
@@ -34629,11 +34583,14 @@ mod tests {
                 "`{from}` makes its folder behind `materialize_project_dir`'s back"
             );
         }
-        let stems = between("fn start_bounce(", "let rate = e.output().sample_rate;");
-        let door = stems.find("self.app.materialize_project_dir();").expect("the stems road's door");
+        // The realtime road makes every folder and file of a pass in one place,
+        // its master's and its stems', and the door comes before it.
+        let start = between("fn start_bounce(", "\n    fn realtime_files(");
+        let door = start.find("self.app.materialize_project_dir();").expect("the realtime road's door");
+        let made = start.find("self.realtime_files(&delivery, &export_dir)").expect("the realtime road's files");
         assert!(
-            Some(door) < stems.find("let stage = open_stems_stage(&dir);"),
-            "the stems road makes its folder before the door"
+            door < made && !start.contains("create_dir") && !start.contains("open_stems_stage"),
+            "the realtime road makes its folder before the door"
         );
     }
 
@@ -35193,29 +35150,6 @@ mod tests {").expect("the tests module")];
         assert!(!camera_frames_owed(FrameWant::Every, false));
     }
 
-    /// **A block lands in the columns of the render it belongs to**, for a
-    /// stem's wave as for the master's: by position in the whole render,
-    /// min and max over every channel, mono or stereo. Each stem row's
-    /// playhead stands on the same x as the master's only because both
-    /// are bucketed by this one function.
-    #[test]
-    fn a_block_folds_into_the_columns_of_its_place_in_the_render() {
-        let mut peaks = vec![(0.0_f32, 0.0_f32); 4];
-        // Frames 4..8 of a 16-frame render: column 1 of 4, stereo.
-        let block = [0.1, -0.2, 0.3, 0.0, -0.5, 0.2, 0.0, 0.4];
-        fold_peaks(&mut peaks, 4, 16, &block, 2);
-        assert_eq!(peaks, vec![(0.0, 0.0), (-0.5, 0.4), (0.0, 0.0), (0.0, 0.0)]);
-        // Mono, straddling columns 2 and 3.
-        fold_peaks(&mut peaks, 10, 16, &[0.9, -0.1, 0.0, -0.7], 1);
-        assert_eq!(peaks[2], (-0.1, 0.9));
-        assert_eq!(peaks[3], (-0.7, 0.0));
-        // Past the end clamps to the last column; a zero-length render is a no-op.
-        fold_peaks(&mut peaks, 40, 16, &[0.95], 1);
-        assert_eq!(peaks[3], (-0.7, 0.95));
-        fold_peaks(&mut peaks, 0, 0, &[1.0], 1);
-        assert_eq!(peaks[0], (0.0, 0.0));
-    }
-
     /// **Digital silence is not a stem, and one sample off it is.** The
     /// rule the export's silent-lane skip rests on.
     #[test]
@@ -35692,7 +35626,10 @@ mod tests {").expect("the tests module")];
         assert!(!push.contains("run.take"), "a take holds the motor off again: a take films the spin");
         let borrow = push.find("let Some(e) = self.recorder.engine.as_mut() else {").expect("the engine borrow");
         assert!(quiet < borrow, "the quiet is read under the engine's borrow");
-        let dial = push.find("e.set_varispeed(self.app.varispeed_ratio());").expect("the dial's push");
+        // A realtime pass holds the dial it began at.
+        let dial = push
+            .find("map_or_else(|| self.app.varispeed_ratio(), |b| b.ratio);\n        e.set_varispeed(dial);")
+            .expect("the dial's push");
         let told = push
             .find("e.set_tape_motor(ss.on() && !motor_quiet, ss.start_s(), ss.stop_s());")
             .expect("the setting is not pushed");
@@ -35779,7 +35716,8 @@ mod tests {").expect("the tests module")];
     /// Through a Stop's coast the drawn playhead, and the automated faces
     /// beside it, follow the tape as it slows (`Transport::shown_s`), while
     /// every reading the host decides on (a record's start and end, a take's
-    /// place, an export's end, a song started on a take's downbeat) is the
+    /// place, a song started on a take's downbeat; an export's end is what its
+    /// files hold, and no reading of the playhead) is the
     /// position it asked for (`Transport::position_s`), which through that
     /// coast is the cursor. Every reader in this file is one or the other,
     /// and each is named.
@@ -35804,7 +35742,7 @@ mod tests {").expect("the tests module")];
         assert_eq!(shown, ["fill_recorder_state", "push_live_faces"], "the band draws the playhead from somewhere else");
         assert_eq!(
             asked,
-            ["finish_arr_record", "push_monitor_settings", "song_started_on_take_downbeat", "start_arr_record", "tick_bounce"],
+            ["finish_arr_record", "push_monitor_settings", "song_started_on_take_downbeat", "start_arr_record"],
             "a reader of the requested position is not one of the host's own decisions"
         );
         let fill = &src[src.find("fn fill_recorder_state(&mut self").expect("fill_recorder_state")..];
@@ -36143,9 +36081,18 @@ mod tests {").expect("the tests module")];
             body_of("fn finish_freeze(&mut self").contains("match self.app.row_of(job.id)"),
             "a freeze lands on a row rather than on its track"
         );
+        // The lead goes off in the hand that writes every pass's files.
+        assert!(
+            render.contains("if freeze_job.is_some() { files.without_lead() } else { files }"),
+            "a freeze keeps its latency lead"
+        );
+        let pass = include_str!("pass.rs");
+        assert!(
+            pass.contains("e.offline_stem_lead(s.lane)") && pass.contains("tapped.chunks_exact(wide).skip(drop)"),
+            "the lead is no longer cut"
+        );
         let tick = body_of("fn tick_offline_bounce(&mut self");
-        assert!(tick.contains("offline_stem_lead(job.lane)"), "the tick no longer reads the lead");
-        assert!(tick.contains("write_interleaved(&fold[drop * per..])"), "the lead is no longer cut");
+        assert!(tick.contains("b.files.pull(&mut b.e)"), "the tick writes its files itself again");
         assert!(tick.contains("Chore::FinishFreeze"), "a freeze ends in the export's chore");
         let bridge = include_str!("engine_bridge.rs");
         let bridge = &bridge[..bridge.find("#[cfg(test)]\nmod tests {").expect("the bridge's tests")];

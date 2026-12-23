@@ -6558,7 +6558,10 @@ fn export_line(p: &crate::ports::ExportProgress, cover: Option<&crate::busy::Bus
             Some(d) if !d.is_empty() => format!("{}  {d}", b.label),
             _ => b.label.clone(),
         },
-        None => format!("{}  {:.0}%", p.label, p.fraction * 100.0),
+        None => match p.tail_s {
+            Some(s) => format!("{}: the tail is ringing out, {s:.0} s so far", p.label),
+            None => format!("{}  {:.0}%", p.label, p.fraction * 100.0),
+        },
     }
 }
 
@@ -18832,6 +18835,33 @@ at: None,
         }
     }
 
+    /// **Past its END the window says that the tail is ringing out, and for how
+    /// long**, on one line and with no percentage, the bar full and the wave
+    /// still drawn to its right edge. Red with the line always a percentage: it
+    /// stood at a hundred while the render went on.
+    #[test]
+    fn the_export_window_says_that_the_tail_is_ringing_out() {
+        let ctx = export_ctx();
+        let p = crate::ports::ExportProgress {
+            fraction: 1.0,
+            tail_s: Some(12.4),
+            label: "Rendering".to_owned(),
+            peaks: vec![(-0.5, 0.5); crate::ports::EXPORT_PEAKS],
+            rows: Vec::new(),
+        };
+        let shapes = export_frame(&ctx, &p, None, Vec::new());
+        let window = inline_export_rect(&ctx).expect("the export window was not drawn inline");
+        let l = export_layout(window);
+        let texts = painted_texts(&shapes);
+        assert_eq!(
+            texts.iter().map(|(s, _)| s.as_str()).collect::<Vec<_>>(),
+            vec!["Rendering: the tail is ringing out, 12 s so far"],
+        );
+        // Whole: `painted_texts` cuts a line at its clip.
+        assert!(texts[0].1.right() < l.label.right() - 1.0, "the line runs out of its place: {:?}", texts[0].1);
+        assert!((l.playhead(p.fraction) - l.wave.right()).abs() < 1.5, "the playhead does not stand where the wave ends");
+    }
+
     /// **A single-file export looks as it always did**: one unnamed wave
     /// filling the area between the line and the bar.
     #[test]
@@ -18839,6 +18869,7 @@ at: None,
         let ctx = export_ctx();
         let p = crate::ports::ExportProgress {
             fraction: 0.5,
+            tail_s: None,
             label: "Rendering".to_owned(),
             peaks: vec![(-0.5, 0.5); crate::ports::EXPORT_PEAKS],
             rows: Vec::new(),
@@ -18957,6 +18988,7 @@ at: None,
     fn stems_progress(fraction: f32, label: &str, names: &[&str], silent: bool) -> crate::ports::ExportProgress {
         crate::ports::ExportProgress {
             fraction,
+            tail_s: None,
             label: label.to_owned(),
             peaks: Vec::new(),
             rows: names
@@ -19502,6 +19534,7 @@ at: None,
     fn the_busy_cover_paints_over_the_export_render_window() {
         let progress = crate::ports::ExportProgress {
             fraction: 1.0,
+            tail_s: None,
             label: "Rendering".to_owned(),
             peaks: vec![(0.0, 0.0); 8],
             rows: Vec::new(),
@@ -20758,6 +20791,7 @@ at: None,
         };
         let p = crate::ports::ExportProgress {
             fraction: 0.5,
+            tail_s: None,
             label: "Rendering".to_owned(),
             peaks: vec![(-0.4, 0.4); 16],
             rows: Vec::new(),
@@ -21405,6 +21439,7 @@ at: None,
         };
         let p = crate::ports::ExportProgress {
             fraction: 0.5,
+            tail_s: None,
             label: "Rendering".to_owned(),
             peaks: vec![(-0.5, 0.5); 32],
             rows: Vec::new(),
@@ -21502,6 +21537,7 @@ at: None,
         };
         let p = crate::ports::ExportProgress {
             fraction: 0.5,
+            tail_s: None,
             label: "Rendering".to_owned(),
             peaks: vec![(-0.4, 0.4); 16],
             rows: Vec::new(),

@@ -333,7 +333,9 @@ pub fn full_build_with(
     // reaches the live one — the owner's words were that it "applies to
     // exports when engaged", and it does so by being one more thing the
     // desk is pushed rather than a special case anywhere.
-    e.set_varispeed(app.varispeed_ratio());
+    // Not in a FREEZE: its clip is varied with the song it plays in, and
+    // rendered at the dial it would be varied twice.
+    e.set_varispeed(if freeze.is_some() { 1.0 } else { app.varispeed_ratio() });
     // **The click stays out of the file**, whatever the band says.
     e.set_metronome_enabled(false);
     e.set_tempo(app.tempo_bpm());
@@ -2325,6 +2327,9 @@ mod tests {
 
     const RATE: u32 = 48_000;
 
+    /// Where an export ends: whole passes against an endless render.
+    mod tail;
+
     /// Where the goldens live, beside the render goldens.
     fn fixture(name: &str) -> PathBuf {
         Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -2978,9 +2983,10 @@ mod tests {
         c.voices.get(patch).or_else(|| c.voices.first()).copied().unwrap_or_default()
     }
 
-    /// One export's files, rendered as `start_offline_render` names them and
-    /// `tick_offline_bounce` writes them, into `dir`: `(name, bytes,
-    /// whether any sample was non-zero)`.
+    /// One export's files, named as `start_offline_render` names them and
+    /// written by the hand that writes them there (`pass::PassFiles`, fed by
+    /// `PassPlan`), into `dir`: `(name, bytes, whether any sample was
+    /// non-zero)`.
     ///
     /// **The `bext` is pinned**: the writer stamps the wall clock and the
     /// build's version into every file, and neither is a fact about the
@@ -2993,17 +2999,104 @@ mod tests {
         freeze: Option<usize>,
         dir: &Path,
     ) -> Vec<(String, Vec<u8>, bool)> {
+        render_pass(built, app, spec, freeze, dir).0
+    }
+
+    /// [`render_files`], with how the pass came out and the frames to its END.
+    pub(crate) fn render_pass(
+        built: Built,
+        app: &TangentApp,
+        spec: &tangent_ui::ports::ProjectExportSpec,
+        freeze: Option<usize>,
+        dir: &Path,
+    ) -> (Vec<(String, Vec<u8>, bool)>, crate::tail::Over, u64) {
+        use crate::desktop::StemWriter;
+        use crate::pass::PassFiles;
+        use tangent_record::wav::{Bext, WavWriter, Wallclock};
+        // Each row's stem is cut from its track's lane in the mirror, bound
+        // here at the press as `start_offline_render` binds it.
+        let Built { engine: mut e, bridge } = built;
+        let lane = |row: usize| bridge.lane(row).map(|l| l.slot.0 as usize).expect("the row's lane");
+        let ratio = if freeze.is_some() { 1.0 } else { f64::from(app.varispeed_ratio()).clamp(0.5, 2.0) };
+        let plan = crate::tail_desk::PassPlan::read(app, &e, &bridge, spec.span, ratio);
+        plan.arm(&e);
+        e.set_transport(1, plan.first);
+        e.set_rolling(true);
+        let wav_spec = crate::desktop::export_wav_spec(spec, spec.rate);
+        let mut bext = Bext::new(Wallclock::from_unix(0, 0), wav_spec);
+        bext.originator = "Tangent golden".to_owned();
+        bext.coding_history = String::new();
+        let _ = std::fs::remove_dir_all(dir);
+        std::fs::create_dir_all(dir).expect("the export dir");
+        let create = |name: &str| {
+            let path = dir.join(name);
+            (path.clone(), WavWriter::create(&path, wav_spec, &bext).expect("a file of the pass"))
+        };
+        let (mut names, mut stems) = (Vec::new(), Vec::new());
+        let master = spec.master.then(|| {
+            names.push(format!("{}.wav", sanitize_file_stem(&spec.name)));
+            create(&names[0])
+        });
+        if let Some(row) = freeze {
+            names.push(format!("frozen-{:02}.wav", row + 1));
+            let (path, writer) = create(names.last().expect("named"));
+            stems.push(StemWriter { lane: lane(row), path, writer, loud: false });
+        } else if spec.stems {
+            std::fs::create_dir_all(dir.join(spec.stems_folder())).expect("stems dir");
+            for (row, file) in stem_files(app, spec) {
+                names.push(format!("{}/{file}", spec.stems_folder()));
+                let (path, writer) = create(names.last().expect("named"));
+                stems.push(StemWriter { lane: lane(row), path, writer, loud: false });
+            }
+        }
+        let watch = plan.watch(PassFiles::count(master.is_some(), stems.len()));
+        let end = watch.end();
+        let files = PassFiles::new(master, stems, spec.mono, watch);
+        let mut files = if freeze.is_some() { files.without_lead() } else { files };
+        while files.pull(&mut e) {}
+        assert_eq!(files.failed(), None, "the pass has a hole in it");
+        let over = files.over().expect("a pass that is not over");
+        let (master, stems) = files.into_files();
+        let closed = master
+            .into_iter()
+            .map(|(path, w)| (path, w, None))
+            .chain(stems.into_iter().map(|s| (s.path, s.writer, Some(s.loud))));
+        let files = names
+            .into_iter()
+            .zip(closed)
+            .map(|(name, (path, w, loud))| {
+                w.finish().expect("closed");
+                let bytes = std::fs::read(&path).expect("written");
+                let data = bytes.windows(4).position(|w| w == b"data").map_or(0, |at| at + 8);
+                let loud = loud.unwrap_or_else(|| bytes[data..].iter().any(|b| *b != 0));
+                (name, bytes, loud)
+            })
+            .collect();
+        (files, over, end)
+    }
+
+    /// **The render as it was before a pass had an END**: the span and two
+    /// seconds, a block at a time, the song rolling on and the lanes parked by
+    /// the live desk's rule, each file written here and not by the pass's own
+    /// hand (`pass::PassFiles`). What `golden.json` pins, so the engine under
+    /// every pass is held to the bit by hashes the rule for a tail never moved.
+    fn render_by_hand(
+        built: Built,
+        app: &TangentApp,
+        spec: &tangent_ui::ports::ProjectExportSpec,
+        freeze: Option<usize>,
+        dir: &Path,
+    ) -> Vec<(String, Vec<u8>, bool)> {
         use tangent_record::wav::{Bext, SampleFormat, WavSpec, WavWriter, Wallclock};
         // Each row's stem is cut from its track's lane in the mirror, bound
         // here at the press as `start_offline_render` binds it.
         let Built { engine: mut e, bridge } = built;
         let lane = |row: usize| bridge.lane(row).map(|l| l.slot.0 as usize).expect("the row's lane");
         let rate = spec.rate;
-        // The frames `start_offline_render` pulls, from the one function it
-        // asks: the TIME row's span (or the song) plus the tail, at the
-        // varispeed.
+        // The span and two seconds, at the varispeed.
         let ratio = f64::from(app.varispeed_ratio()).clamp(0.5, 2.0);
-        let (first, until) = crate::desktop::export_frames(spec.span, app.arr_span_s(), rate, ratio);
+        let (first, end) = crate::desktop::export_frames(spec.span, app.arr_span_s(), rate, ratio);
+        let until = end + u64::from(rate) * 2;
         e.set_transport(1, first);
         e.set_rolling(true);
         let wav_spec = WavSpec {
@@ -3132,12 +3225,30 @@ mod tests {
     /// stems, and each named freeze, keyed `desk/pass/file`. Rendered once
     /// per test binary and shared by the two tests that read it: a debug
     /// render of the corpus is most of a minute.
-    fn export_corpus() -> &'static BTreeMap<String, (String, bool)> {
-        static CORPUS: std::sync::OnceLock<BTreeMap<String, (String, bool)>> = std::sync::OnceLock::new();
-        CORPUS.get_or_init(render_corpus)
+    fn export_corpus() -> &'static BTreeMap<String, Hashed> {
+        static CORPUS: std::sync::OnceLock<BTreeMap<String, Hashed>> = std::sync::OnceLock::new();
+        CORPUS.get_or_init(|| render_corpus(render_by_hand))
     }
 
-    fn render_corpus() -> BTreeMap<String, (String, bool)> {
+    /// One file of the corpus.
+    struct Hashed {
+        /// Of its bytes, and of its sound up to the END of the song.
+        whole: String,
+        to_the_end: String,
+        loud: bool,
+    }
+
+    /// Every pass of the corpus written by `render`.
+    #[allow(clippy::type_complexity)]
+    fn render_corpus(
+        render: fn(
+            Built,
+            &TangentApp,
+            &tangent_ui::ports::ProjectExportSpec,
+            Option<usize>,
+            &Path,
+        ) -> Vec<(String, Vec<u8>, bool)>,
+    ) -> BTreeMap<String, Hashed> {
         let mut all = BTreeMap::new();
         for c in corpus() {
             let dir = scratch(c.name);
@@ -3185,8 +3296,12 @@ mod tests {
                     .expect("an offline engine");
                 assert!(ctx.refused.is_empty(), "{}: a bay refused: {:?}", c.name, ctx.refused);
                 assert!(ctx.unread.is_empty(), "{}: the corpus names a file it did not write: {:?}", c.name, ctx.unread);
-                for (name, bytes, loud) in render_files(built, &app, &spec, freeze, &dir.join("out").join(&pass)) {
-                    all.insert(format!("{}/{pass}/{name}", c.name), (fnv(&bytes), loud));
+                let frame = crate::desktop::export_wav_spec(&spec, RATE).bytes_per_frame();
+                let end = crate::desktop::export_frames(None, app.arr_span_s(), RATE, 1.0).1 * frame;
+                for (name, bytes, loud) in render(built, &app, &spec, freeze, &dir.join("out").join(&pass)) {
+                    let data = bytes.windows(4).position(|w| w == b"data").expect("its audio") + 8;
+                    let to_the_end = fnv(&bytes[data..data + end as usize]);
+                    all.insert(format!("{}/{pass}/{name}", c.name), Hashed { whole: fnv(&bytes), to_the_end, loud });
                 }
             }
             let _ = std::fs::remove_dir_all(&dir);
@@ -3206,21 +3321,46 @@ mod tests {
     )]
     fn every_corpus_export_is_the_file_it_was() {
         let got: BTreeMap<String, String> =
-            export_corpus().iter().map(|(k, (h, _))| (k.clone(), h.clone())).collect();
-        let path = fixture("golden.json");
+            export_corpus().iter().map(|(k, h)| (k.clone(), h.whole.clone())).collect();
+        is_golden("golden.json", got);
+    }
+
+    /// `got` against a golden, or written as it.
+    fn is_golden(file: &str, got: BTreeMap<String, String>) {
+        let path = fixture(file);
         if writing() {
             std::fs::write(&path, serde_json::to_string_pretty(&got).expect("json") + "\n")
                 .expect("the export golden");
             return;
         }
         let want: BTreeMap<String, String> = serde_json::from_str(
-            &std::fs::read_to_string(&path).expect("tests/fixtures/exports/golden.json"),
+            &std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("tests/fixtures/exports/{file}: {e}")),
         )
         .expect("the export golden parses");
         let names = |m: &BTreeMap<String, String>| m.keys().cloned().collect::<Vec<_>>();
         assert_eq!(names(&got), names(&want), "the export writes other files");
         let changed: Vec<&String> = want.iter().filter(|(k, v)| got.get(*k) != Some(*v)).map(|(k, _)| k).collect();
         assert!(changed.is_empty(), "these exports are not the files they were: {changed:?}");
+    }
+
+    /// **An export that rings out is the file it always was up to its END**,
+    /// bit for bit, every pass of every corpus desk: what a pass now tells the
+    /// engine, where the song stops and that no lane is parked, moves nothing
+    /// before the song has stopped. And what follows is pinned as the rest of
+    /// the file is, in a golden of its own: `golden.json` still holds the
+    /// render by hand, and not one of its hashes moved.
+    #[test]
+    #[cfg_attr(
+        not(all(target_arch = "aarch64", target_os = "macos")),
+        ignore = "the hashes are aarch64 macOS floats"
+    )]
+    fn every_corpus_export_rings_out_after_the_file_it_was() {
+        let got = render_corpus(render_files);
+        let was = export_corpus();
+        assert!(got.keys().eq(was.keys()), "the pass writes other files");
+        let moved: Vec<&String> = got.iter().filter(|(k, h)| h.to_the_end != was[*k].to_the_end).map(|(k, _)| k).collect();
+        assert!(moved.is_empty(), "these exports are not the files they were up to the END: {moved:?}");
+        is_golden("golden-ringing.json", got.into_iter().map(|(k, h)| (k, h.whole)).collect());
     }
 
     /// **An export is the same file with tape start and stop on.**
@@ -3375,11 +3515,11 @@ mod tests {
         assert!(all.len() > 30, "the corpus shrank to {} files", all.len());
         let silent: Vec<&String> = all
             .iter()
-            .filter(|(k, (_, loud))| !loud && (k.contains("/master/") || k.contains("/freeze-")))
+            .filter(|(k, h)| !h.loud && (k.contains("/master/") || k.contains("/freeze-")))
             .map(|(k, _)| k)
             .collect();
         assert!(silent.is_empty(), "silent masters or freezes: {silent:?}");
-        let stems_heard = all.iter().filter(|(k, (_, loud))| k.contains("/stems") && *loud).count();
+        let stems_heard = all.iter().filter(|(k, h)| k.contains("/stems") && h.loud).count();
         assert!(stems_heard >= 20, "only {stems_heard} stems carry sound");
     }
 
@@ -5881,13 +6021,13 @@ mod tests {
         let whole = export_of(&app, &base, &dir.join("whole"));
         let whole = wav_samples(&whole["mix.wav"].0);
         let song = app.arr_span_s();
-        assert_eq!(whole.len() / 2, (((song + crate::desktop::EXPORT_TAIL_S) * f64::from(RATE)).ceil()) as usize);
+        assert_eq!(whole.len() / 2, (song * f64::from(RATE)).ceil() as usize);
         let at = first_sound(&whole);
         assert!(at.abs_diff(3 * RATE as usize / 2) <= 1, "the whole song's clip sounds at frame {at}");
         for (span, from) in [((1.0, 2.0), 1.0), ((1.25, 4.0), 1.25)] {
             let got = export_of(&app, &ExportSpec { span: Some(span), ..base.clone() }, &dir.join("span"));
             let got = wav_samples(&got["mix.wav"].0);
-            let want = (((span.1 - span.0 + crate::desktop::EXPORT_TAIL_S) * f64::from(RATE)).ceil()) as usize;
+            let want = ((span.1 - span.0) * f64::from(RATE)).ceil() as usize;
             assert_eq!(got.len() / 2, want, "{span:?} rendered {} frames", got.len() / 2);
             let lands = ((1.5 - from) * f64::from(RATE)) as usize;
             let at = first_sound(&got);

@@ -1,0 +1,180 @@
+//! **What a pass has to know about the desk to find its end** ([`crate::tail`]
+//! is the rule): the longest gap anything on it can leave, and where the song
+//! itself comes to rest.
+//!
+//! Read once, at the press, on the main thread: a hosted plugin is asked for
+//! its tail there and nowhere else.
+
+use crate::builtin_fx as fx;
+use crate::engine_bridge::Bridge;
+use crate::instrument::{Engine, RackOwner};
+use crate::tail::{hold_s, Hop, TailWatch};
+use tangent_ui::app::TangentApp;
+use tangent_ui::desk_id::Node;
+use tangent_ui::routing::Target;
+
+/// How much a unit's own modulation can stretch the time on its dial: the
+/// echo's wow and flutter are under half a percent, and this is twice that.
+const WANDER: f64 = 1.01;
+
+/// What a box on a hardware loop is given: Tangent cannot see its dials.
+const OUTBOARD_GAP_S: f64 = 3.0;
+
+/// **The longest silence one of Tangent's own units can hold back**, in
+/// seconds: the longest its dial goes, not where it stands, because the dial
+/// may be automated. 0 for a unit that delays nothing past its own latency,
+/// which the desk's compensation counts.
+pub fn unit_gap_s(unit: &fx::BuiltinBay) -> f64 {
+    match unit.spec.path {
+        fx::ECHO_PATH => f64::from(crate::units::echo::ECHO_TIME_S.1) * WANDER,
+        // The pre-delay, and the first pass through the tank.
+        fx::PLATE_PATH => plate_gap_s(),
+        // An impulse can hold any silence it was recorded with, so its whole
+        // length is what it is given.
+        fx::IR_PATH => unit
+            .extra
+            .iter()
+            .find(|(symbol, _)| symbol == "ir_path")
+            .and_then(|(_, path)| crate::wavread::read(std::path::Path::new(path)).ok())
+            .map_or(0.0, |wav| {
+                wav.channels.iter().map(Vec::len).max().unwrap_or(0) as f64 / f64::from(wav.rate.max(1))
+            }),
+        fx::HWINSERT_PATH => OUTBOARD_GAP_S,
+        _ => 0.0,
+    }
+}
+
+fn plate_gap_s() -> f64 {
+    f64::from(crate::effects::PLATE_PREDELAY_MS.1) / 1_000.0 + 0.25
+}
+
+/// **The longest silence the desk can leave before it sounds again**, in
+/// seconds of the song: the longest road through it, a track's rack, the
+/// folders, buses and routes it goes through, the effects bus and the master's
+/// two racks, with the delay compensation on top.
+///
+/// `engine` is the one that will render the pass and `bridge` the one that
+/// built it.
+pub fn desk_gap_s(app: &TangentApp, engine: &Engine, bridge: &Bridge) -> f64 {
+    let ids = app.track_ids();
+    let mut own = vec![0.0f64; ids.len()];
+    // The drums' bare bus, the click, the effects return and the master are
+    // one road out, last for everything.
+    let mut out = 0.0f64;
+    for (owner, gap) in engine.rack_gaps(&unit_gap_s) {
+        match owner {
+            RackOwner::Lane(slot) => {
+                if let Some(at) = (0..ids.len()).find(|&row| bridge.lane(row).is_some_and(|l| l.slot == slot)) {
+                    own[at] += gap;
+                }
+            }
+            _ => out += gap,
+        }
+    }
+    let [reverb, delay, ..] = app.effect_sends();
+    if delay > 0.0 {
+        // The tape loop is this long, and no head reads further back.
+        out += f64::from(crate::effects::MAX_TAPE_SECS);
+    }
+    if reverb > 0.0 {
+        out += plate_gap_s();
+    }
+    let row_of = |node: Node| node.track().and_then(|id| app.row_of(id));
+    let mut lanes: Vec<Hop> = (0..ids.len())
+        .map(|row| {
+            let mut into = vec![ids.len()];
+            into.extend(app.folder_of(row));
+            into.extend(app.strip_sends(tangent_ui::recorder::StripRef::Row(row)).iter().filter_map(|s| row_of(s.to)));
+            into.extend(app.routes().0.iter().filter(|r| row_of(r.from) == Some(row)).filter_map(|r| match r.target {
+                Target::Node(to) => row_of(to),
+                Target::Hardware { .. } => None,
+            }));
+            Hop { gap_s: own[row], into }
+        })
+        .collect();
+    lanes.push(Hop { gap_s: out, into: Vec::new() });
+    let latency = f64::from(engine.latency_frames().1) / f64::from(engine.output().sample_rate.max(1));
+    crate::tail::longest_gap_s(&lanes) + latency
+}
+
+/// **Where the song stops playing by itself**, in seconds, for a pass whose
+/// END is `to_s`: the END, for a span with music after it. A span that ends
+/// with the song or later goes on through what was drawn past the last clip: a
+/// frozen track's file, which is as long as its tail, and an automation curve,
+/// which may be what takes a tail down.
+pub fn song_rests_s(app: &TangentApp, to_s: f64) -> f64 {
+    let song = app.arr_span_s();
+    if to_s < song {
+        return to_s;
+    }
+    let frozen = app.frozen_lanes().iter().map(|z| z.len_s).fold(0.0, f64::max);
+    let drawn = app
+        .engine_automation()
+        .curves()
+        .iter()
+        .filter_map(|c| c.points().last().map(|p| p.at_s))
+        .fold(0.0, f64::max);
+    to_s.max(frozen).max(drawn)
+}
+
+/// **Where one pass begins, where it ends, and how long it listens after
+/// that**, for an engine about to render it. Every road reads it here and hands
+/// it to the engine ([`arm`](Self::arm)) and to the files' watch
+/// ([`watch`](Self::watch)).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PassPlan {
+    /// The song's frame the pass begins on.
+    pub first: u64,
+    /// The song's frame it comes to rest on ([`song_rests_s`]).
+    rests: u64,
+    /// The file's frames up to the END, at the varispeed's rate.
+    end: u64,
+    /// The longest gap the desk can leave, in seconds of the song.
+    gap_s: f64,
+    ratio: f64,
+    rate: f64,
+}
+
+impl PassPlan {
+    /// `span` as the TIME row has it, `ratio` the varispeed the pass is
+    /// rendered at (a freeze's is 1: its clip is varied with the song it plays
+    /// in, and not twice).
+    pub fn read(app: &TangentApp, engine: &Engine, bridge: &Bridge, span: Option<(f64, f64)>, ratio: f64) -> Self {
+        let song = app.arr_span_s();
+        let rate = engine.output().sample_rate;
+        let (from_s, to_s) = crate::desktop::export_bounds(span, song);
+        let (first, end) = crate::desktop::export_frames(span, song, rate, ratio);
+        let on = (song_rests_s(app, to_s) - from_s) * f64::from(rate);
+        Self {
+            first,
+            rests: first + crate::desktop::whole_frames(on),
+            end,
+            gap_s: desk_gap_s(app, engine, bridge),
+            ratio,
+            rate: f64::from(rate),
+        }
+    }
+
+    /// The same plan begun on another frame: the transport's locate cuts a
+    /// second into frames where this rounds.
+    pub fn starting_on(self, first: u64) -> Self {
+        Self { first, rests: first + (self.rests - self.first), ..self }
+    }
+
+    /// The silence the files are heard for, in seconds of the file.
+    fn heard_s(&self) -> f64 {
+        hold_s(self.gap_s / self.ratio)
+    }
+
+    /// Said to the engine before the pass's first locate: where the song stops
+    /// by itself, and that no lane stands down before the files have been heard
+    /// out.
+    pub fn arm(&self, engine: &Engine) {
+        engine.set_song_end(Some(self.rests));
+        engine.set_whole_tail(Some(self.heard_s() * self.ratio));
+    }
+
+    pub fn watch(&self, files: usize) -> TailWatch {
+        TailWatch::new(files, self.end, self.rate, self.gap_s / self.ratio)
+    }
+}

@@ -69018,6 +69018,7 @@ mod tests {
         let (ctx, mut app) = headless_with_band(Caps::NONE);
         app.set_export_progress(Some(crate::ports::ExportProgress {
             fraction: 0.4,
+            tail_s: None,
             label: "Rendering".to_owned(),
             peaks: vec![(0.5, -0.5); 64],
             rows: Vec::new(),
