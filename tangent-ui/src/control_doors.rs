@@ -150,6 +150,24 @@ fn pad_words(knob: PadKnob) -> &'static str {
     }
 }
 
+/// The band's own button for an action, if it has one: what is pressed, and
+/// what is seen to go down (`show_key_press`).
+pub(super) fn band_button(action: Action) -> Option<BandHit> {
+    match action {
+        Action::Play => Some(BandHit::Play),
+        Action::Stop => Some(BandHit::Stop),
+        Action::Pause => Some(BandHit::Pause),
+        Action::Record => Some(BandHit::Record),
+        Action::Tap => Some(BandHit::TapTempo),
+        Action::Metronome
+        | Action::MarkerNext
+        | Action::MarkerPrev
+        | Action::TransposeUp
+        | Action::TransposeDown
+        | Action::Snap => None,
+    }
+}
+
 impl TangentApp {
     /// **Where the control stands**, 0 to 1 on its own travel: a fader by its
     /// position, a pan with its centre at 0.5, the tempo as its knob shows it,
@@ -176,7 +194,7 @@ impl TangentApp {
             ControlName::Strip(node, control) => self.strip_read(node, control),
             ControlName::Send { from, to } => self.named_send(from, to).map(|(_, level)| level),
             ControlName::Route { from, to } => self.named_route(from, to).map(|(_, level)| level),
-            ControlName::Param { bay, id } => self.unit_param(bay, id).map(|p| p.value),
+            ControlName::Param { bay, id } => self.param_read(bay, id),
             ControlName::Bypass(bay) => self.bay_filled(bay).then(|| throw(self.bay_bypassed(bay))),
             ControlName::PresetNext(_) | ControlName::PresetPrev(_) => None,
             ControlName::Keys { track, sound, knob } => {
@@ -204,7 +222,8 @@ impl TangentApp {
     /// `false`, without a word: it is not there, a frozen track holds it (what
     /// is in the rack, for the desk of a frozen track is live), its tempo is
     /// held (`band_refuses`), a curve has it (`face_param_automated`, and with
-    /// no window open the document's own) or it is an action, which is only
+    /// no window open the document's own), a plugin of somebody else's has no
+    /// place left for it (`hosted_param_set`) or it is an action, which is only
     /// ever pressed. A sweep would say a refusal a hundred times. An armed
     /// automation row is written, as a header's dial writes it. A window that
     /// shows the control follows.
@@ -336,10 +355,9 @@ impl TangentApp {
 
     fn action_press(&mut self, action: Action) -> bool {
         match action {
-            Action::Play => self.transport_press(BandHit::Play),
-            Action::Stop => self.transport_press(BandHit::Stop),
-            Action::Pause => self.transport_press(BandHit::Pause),
-            Action::Record => self.transport_press(BandHit::Record),
+            Action::Play | Action::Stop | Action::Pause | Action::Record => {
+                band_button(action).is_some_and(|hit| self.transport_press(hit))
+            }
             Action::Tap => {
                 if self.band_refuses(BandHit::TapTempo) {
                     return false;
@@ -653,13 +671,31 @@ impl TangentApp {
     /// the host pushes for every loaded unit. Only while the face is the one
     /// of the unit in the bay, for they arrive a frame apart.
     ///
-    /// A plugin from somebody else has no face here, so its parameters answer
-    /// that they are not there. The host is what can move one; its road joins
-    /// here and in [`TangentApp::param_set`].
+    /// A plugin from somebody else has no face here: its parameters are the
+    /// host's to read and to move (`app_hosted.rs`).
     fn unit_param(&self, bay: SeatBay, id: u32) -> Option<&BuiltinFaceParam> {
         let unit = self.plugin(bay).filter(|_| self.bay_on_desk(bay))?;
         let face = self.bay_face(bay).filter(|f| f.path == unit)?;
         face.params.iter().find(|p| p.id == id)
+    }
+
+    fn param_read(&self, bay: SeatBay, id: u32) -> Option<f32> {
+        if self.is_hosted_bay(bay) {
+            self.hosted_param_read(bay, id)
+        } else {
+            self.unit_param(bay, id).map(|p| p.value)
+        }
+    }
+
+    /// How many positions the knob has, whoever made the plugin, as the faces
+    /// count them: 2 is a switch, and fewer is a knob without steps. A
+    /// plugin's own list counts the steps between them.
+    pub(super) fn param_positions(&self, bay: SeatBay, id: u32) -> i32 {
+        if let Some(p) = self.unit_param(bay, id) {
+            return p.steps;
+        }
+        let listed = self.bay_fx_params(bay).and_then(|fx| fx.params.iter().find(|p| p.id == id));
+        listed.map_or(0, |p| if p.step_count > 0 { p.step_count.saturating_add(1) } else { 0 })
     }
 
     /// Whether a curve plays this knob. An open window's face says so
@@ -675,17 +711,16 @@ impl TangentApp {
     }
 
     /// The automation row a knob has, if its bay is one a curve can drive.
-    fn param_row(&self, bay: SeatBay, id: u32) -> Option<(AutoLane, AutoParam)> {
+    pub(super) fn param_row(&self, bay: SeatBay, id: u32) -> Option<(AutoLane, AutoParam)> {
         let (lane, bay) = self.auto_address(bay)?;
         Some((lane, AutoParam::Plugin { bay, id }))
     }
 
-    /// `set_bay_param`, which also moves the open window, since a face is
-    /// drawn from the values this mirrors into.
+    /// One of this app's own goes by `set_bay_param`, which also moves the
+    /// open window, since a face is drawn from the values this mirrors into.
+    /// Somebody else's goes by `hosted_param_set`, which tells the plugin's
+    /// window too.
     fn param_set(&mut self, bay: SeatBay, id: u32, v: f32) -> bool {
-        let Some((steps, now)) = self.unit_param(bay, id).map(|p| (p.steps, p.value)) else {
-            return false;
-        };
         if self.bay_frozen(bay) {
             return false;
         }
@@ -693,13 +728,24 @@ impl TangentApp {
         // A row that is being written is not one that overrules the writer:
         // its first point would refuse every one after it.
         let writing = row.is_some_and(|(lane, param)| self.auto_writes_now(lane, param));
-        if !writing && self.curve_has(bay, id) {
-            return false;
-        }
-        let v = on_a_step(v, steps);
-        if v != now {
-            self.set_bay_param(bay, id, v);
-        }
+        let v = if self.is_hosted_bay(bay) {
+            if !self.hosted_param_set(bay, id, v) {
+                return false;
+            }
+            v
+        } else {
+            let Some((steps, now)) = self.unit_param(bay, id).map(|p| (p.steps, p.value)) else {
+                return false;
+            };
+            if !writing && self.curve_has(bay, id) {
+                return false;
+            }
+            let v = on_a_step(v, steps);
+            if v != now {
+                self.set_bay_param(bay, id, v);
+            }
+            v
+        };
         if let Some((lane, param)) = row.filter(|_| writing) {
             self.write_armed(lane, param, v);
         }
@@ -709,12 +755,10 @@ impl TangentApp {
     /// One step on, and round from the last to the first, as a click on the
     /// face's own stepped row goes. A knob without steps is a level.
     fn param_press(&mut self, bay: SeatBay, id: u32) -> bool {
-        let Some((steps, now)) = self.unit_param(bay, id).map(|p| (p.steps, p.value)) else {
+        let steps = self.param_positions(bay, id);
+        let Some(now) = self.param_read(bay, id).filter(|_| steps >= 2) else {
             return false;
         };
-        if steps < 2 {
-            return false;
-        }
         let last = (steps - 1) as f32;
         let at = (now.clamp(0.0, 1.0) * last).round();
         let next = if at >= last { 0.0 } else { at + 1.0 };

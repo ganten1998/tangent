@@ -7,6 +7,7 @@
 //! message the ports gave it, then [`TangentApp::move_controls`]. So a knob is
 //! heard in the frame it arrives in, and drawn in the next one.
 
+use super::control_doors::{band_button, Owed};
 use super::TangentApp;
 use crate::control_brain::{is_of, way_for, Assigning, ControlBrain, Deed, Heard, Learnt, Sort};
 use crate::control_map::{ControlList, ControlMap, ControlTable};
@@ -39,11 +40,12 @@ pub(super) struct Controls {
     /// [`TangentApp::move_controls`] takes them.
     heard: Vec<Heard>,
     /// What the movement in hand has put off, which `settle_controls` pays.
-    pub(super) owed: super::control_doors::Owed,
+    pub(super) owed: Owed,
     /// The device in each slot when the table was last written.
     slots: Vec<String>,
-    /// What a controller has in hand.
-    movement: Option<Movement>,
+    /// **One movement of a controller**, from the first value it sets until it
+    /// has rested for [`REST`]: when the last one was, while it goes on.
+    moved_at: Option<Instant>,
     /// While a person is assigning: what they have picked and turned.
     assigning: Option<Assigning>,
     /// An assignment was made and may still be made better by the same knob:
@@ -51,15 +53,6 @@ pub(super) struct Controls {
     owes_step: bool,
     /// The controls a hand moved in a plugin's window, and when.
     hands: Vec<(ControlName, Instant)>,
-}
-
-/// **One movement of a controller**, from the first value it sets until it
-/// has rested for [`REST`].
-#[derive(Debug, Clone, Copy)]
-struct Movement {
-    last: Instant,
-    /// The tempo is part of it, so the timeline is owed its save.
-    tempo: bool,
 }
 
 impl Controls {
@@ -70,7 +63,7 @@ impl Controls {
     /// as for any drag, or a key pressed meanwhile would keep the half-way
     /// state as a step of its own.
     pub(super) fn moving(&self) -> bool {
-        self.movement.is_some()
+        self.moved_at.is_some()
     }
 
     /// **Whether what it has in hand is the tempo**, for which
@@ -78,23 +71,9 @@ impl Controls {
     /// sweep would be a save and an undo step a value. The door raises it
     /// before the first value, and `settle_controls` takes it down.
     pub(super) fn moves_tempo(&self) -> bool {
-        self.owed.tempo || self.movement.is_some_and(|m| m.tempo)
+        self.owed.tempo
     }
 }
-
-/// **The three doors of `control_doors.rs`**, as one thing that is handed
-/// in, so that what happens between a message and a door can be tested with
-/// others in their place.
-#[derive(Clone, Copy)]
-struct Doors {
-    read: fn(&TangentApp, &ControlName) -> Option<f32>,
-    set: fn(&mut TangentApp, &ControlName, f32) -> bool,
-    press: fn(&mut TangentApp, &ControlName) -> bool,
-}
-
-/// The app's own.
-const DOORS: Doors =
-    Doors { read: TangentApp::control_read, set: TangentApp::control_set, press: TangentApp::control_press };
 
 // ── From the port to the doors ──────────────────────────────────────────────
 
@@ -119,17 +98,24 @@ impl TangentApp {
     /// of them.
     ///
     /// * While a person is assigning they say which knob is meant, and move
-    ///   nothing.
+    ///   nothing. A knob taken in a plugin's own window is a control picked,
+    ///   since no click in this app's windows can reach it.
     /// * While a question is on screen a press does nothing: Stop and Record
     ///   are not to be had behind "Save before closing?" with a key either.
     /// * What a hand holds goes on being the hand's.
     /// * What is set is one movement ([`Controls::moving`]) and is drawn by
     ///   the next frame, which this asks for.
     pub fn move_controls(&mut self, ctx: &egui::Context) {
-        self.move_controls_through(ctx, DOORS, Instant::now());
+        self.move_controls_at(ctx, Instant::now());
     }
 
-    fn move_controls_through(&mut self, ctx: &egui::Context, doors: Doors, now: Instant) {
+    fn move_controls_at(&mut self, ctx: &egui::Context, now: Instant) {
+        if self.controls.assigning.is_some() {
+            if let Some(touched) = self.take_touched_param() {
+                self.pick_control(touched);
+                ctx.request_repaint();
+            }
+        }
         if self.controls.heard.is_empty() {
             return;
         }
@@ -148,9 +134,9 @@ impl TangentApp {
             return;
         }
         let assigned: Vec<&Assignment> = self.controls.map.iter().filter(|a| self.tenant_is_in(a)).collect();
-        let deeds = brain.frame(&assigned, &self.controls.slots, &heard, &|c| (doors.read)(self, c));
+        let deeds = brain.frame(&assigned, &self.controls.slots, &heard, &|c| self.control_read(c));
         self.controls.brain = brain;
-        self.do_deeds(deeds, doors, now);
+        self.do_deeds(ctx, deeds, now);
     }
 
     /// **The deeds of one frame**, as one movement and one held batch: no
@@ -159,35 +145,33 @@ impl TangentApp {
     /// Not `begin_one_moment`, whose release commits: the movement goes on
     /// after this frame and only [`Self::rest_controls`] ends it. The hold is
     /// taken off again here, on the one way out.
-    fn do_deeds(&mut self, deeds: Vec<Deed>, doors: Doors, now: Instant) {
-        let before = self.controls.movement;
-        if deeds.iter().any(|d| matches!(d, Deed::Set(ControlName::Tempo, _))) {
-            // Before the door is asked: it is `retime_arrangement`, inside
-            // it, that wants to know.
-            self.controls.movement = Some(Movement { last: now, tempo: true });
-        }
+    fn do_deeds(&mut self, ctx: &egui::Context, deeds: Vec<Deed>, now: Instant) {
         let asked = self.question_up();
-        let (mut moved, mut tempo, mut pressed) = (false, false, false);
+        let mut pressed = false;
         self.undo_hold = self.undo_hold.saturating_add(1);
         for deed in deeds {
             match deed {
                 Deed::Set(c, v) => {
-                    let done = !self.hand_is_on(&c, now) && (doors.set)(self, &c, v);
-                    let stands = if done { (doors.read)(self, &c) } else { None };
+                    let done = !self.hand_is_on(&c, now) && self.control_set(&c, v);
+                    let stands = if done { self.control_read(&c) } else { None };
                     self.controls.brain.landed(&c, stands);
-                    moved |= done;
-                    tempo |= done && c == ControlName::Tempo;
+                    if done {
+                        self.controls.moved_at = Some(now);
+                    }
                 }
                 Deed::Press(_) if asked => {}
-                Deed::Press(c) => pressed |= (doors.press)(self, &c),
+                Deed::Press(c) => {
+                    // Seen to go down as well, as under a key.
+                    if let ControlName::Do(action) = c {
+                        if let Some(button) = band_button(action) {
+                            self.show_key_press(ctx, button);
+                        }
+                    }
+                    pressed |= self.control_press(&c);
+                }
             }
         }
         self.undo_hold = self.undo_hold.saturating_sub(1);
-        self.controls.movement = if moved {
-            Some(Movement { last: now, tempo: tempo || before.is_some_and(|m| m.tempo) })
-        } else {
-            before
-        };
         // A press is a step of its own, unless something is in the middle of
         // one: then it is part of that, as a key pressed during a drag is.
         if pressed && !self.controls.moving() && !self.hand_carries() {
@@ -212,10 +196,10 @@ impl TangentApp {
     }
 
     fn rest_controls_at(&mut self, ctx: &egui::Context, now: Instant) {
-        let Some(m) = self.controls.movement else {
+        let Some(last) = self.controls.moved_at else {
             return;
         };
-        let left = REST.saturating_sub(now.saturating_duration_since(m.last));
+        let left = REST.saturating_sub(now.saturating_duration_since(last));
         if left.is_zero() && !self.hand_carries() {
             self.end_movement();
             return;
@@ -228,12 +212,10 @@ impl TangentApp {
     /// **What the controller has in hand becomes one undo step**, now. For
     /// whatever cannot wait until it rests: an undo, another assignment.
     pub(super) fn end_movement(&mut self) {
-        let Some(m) = self.controls.movement.take() else {
-            return;
-        };
-        self.controls.owed.tempo |= m.tempo;
-        self.settle_controls();
-        self.save_settings_soon();
+        if self.controls.moved_at.take().is_some() {
+            self.settle_controls();
+            self.save_settings_soon();
+        }
     }
 }
 
@@ -374,8 +356,8 @@ impl TangentApp {
     /// of anything in it, what a knob did to the last one is no step of this
     /// one's, and nothing in it is picked.
     pub(super) fn forget_controls(&mut self) {
-        self.controls.movement = None;
-        self.controls.owed = Default::default();
+        self.controls.moved_at = None;
+        self.controls.owed = Owed::default();
         self.controls.owes_step = false;
         self.controls.heard.clear();
         self.controls.hands.clear();
@@ -569,8 +551,7 @@ impl TangentApp {
                 | StripControl::Folder => Sort::Switch,
             },
             ControlName::Param { bay, id } => {
-                let param = self.builtin_faces.get(bay).and_then(|f| f.params.iter().find(|p| p.id == *id));
-                if param.is_some_and(|p| p.steps == 2) {
+                if self.param_positions(*bay, *id) == 2 {
                     Sort::Switch
                 } else {
                     Sort::Level

@@ -11,7 +11,7 @@ use std::sync::Arc;
 
 use serde_json::Value;
 
-use crate::control_name::{Assignment, ControlName, Home, Source};
+use crate::control_name::{Assignment, ControlName, Source};
 use crate::desk_id::{BayRelabel, SeatBay};
 use crate::recorder::MIDI_SOURCES;
 
@@ -157,9 +157,9 @@ impl ControlList {
 /// `TangentApp::adopt_controls` is the one road from there to here.
 #[derive(Debug, Default)]
 pub struct ControlMap {
-    /// Kept in the settings: the things every song has ([`Home::App`]).
+    /// Kept in the settings: the things every song has (`Home::App`).
     pub app: ControlList,
-    /// Kept in the project ([`Home::Project`]). Replaced whole when another
+    /// Kept in the project (`Home::Project`). Replaced whole when another
     /// document opens, with none when it has none.
     pub project: ControlList,
     table: Arc<ControlTable>,
@@ -359,7 +359,7 @@ fn row_of(slot: u8, channel: u8) -> Option<usize> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::control_name::{Action, Way};
+    use crate::control_name::{Action, Home, Way};
     use crate::recorder::MIDI_SRC_APP;
     use serde_json::json;
 

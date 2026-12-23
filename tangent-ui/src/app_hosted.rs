@@ -73,7 +73,8 @@ impl TangentApp {
 
     /// **Put the parameter at `v`**, 0 to 1 and clamped to that. `false`,
     /// without a word, when it was not allowed: it is not there, a curve plays
-    /// it, its track is frozen, or the plugin is full.
+    /// it, its track is frozen, or the plugin is full. A curve whose row is
+    /// being written refuses nothing: this is what writes it.
     ///
     /// No undo step, as for a built-in's knob: the plugin keeps its own value
     /// and saves it.
@@ -86,10 +87,11 @@ impl TangentApp {
             return false;
         }
         let v = v.clamp(0.0, 1.0);
+        let writing = self.param_row(sb, id).is_some_and(|(lane, param)| self.auto_writes_now(lane, param));
         match self.hosted.readings.get_mut(&(sb, id)) {
             // Kept here as well, so that the next message of this same frame
             // reads what this one did.
-            Some(r) if r.hold == HostedHold::Free => r.value = v,
+            Some(r) if r.hold == HostedHold::Free || (writing && r.hold == HostedHold::Curve) => r.value = v,
             _ => return false,
         }
         self.request_recorder(RecorderRequest::SetInsertParam { bay: sb, id, value: v });

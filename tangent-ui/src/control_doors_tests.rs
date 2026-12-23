@@ -668,6 +668,66 @@ fn an_armed_row_is_written() {
     assert_eq!(app.hist_at, at + 1, "the three are not one step");
 }
 
+/// **A plugin of somebody else's goes by the same doors**: a level is set and
+/// not pressed, a switch is thrown and steps go round by the plugin's own
+/// count, and a row that is being written is not refused by its own curve.
+///
+/// Bites, each undone alone: with only the faces asked, none of them was
+/// there; with the plugin's count taken for a face's, the switch had one
+/// position; with the curve's hold not lifted for its writer, the second
+/// value was refused.
+#[test]
+fn somebody_elses_plugin_moves_by_the_same_doors() {
+    use crate::ports::{FxParam, FxParams, HostedHold, HostedReading};
+    let (_ctx, mut app) = desk("doors-hosted");
+    let bay = SeatBay::new(Node::Track(GUITAR), Rack::Chain(0), 2);
+    app.settings.plugins.insert(bay, "/room.vst3".to_owned());
+    let param = |id, step_count| FxParam {
+        id,
+        title: format!("P{id}"),
+        units: String::new(),
+        default_normalised: 0.0,
+        step_count,
+    };
+    let mut bays: [FxParams; recorder::INSERTS] = Default::default();
+    bays[2].params = vec![param(7, 0), param(8, 1), param(9, 2)];
+    app.set_rack_fx_params(bay.seat, bays);
+    let c = |id| ControlName::Param { bay, id };
+    let stand = |app: &mut TangentApp, value, hold| {
+        app.set_hosted_readings([7, 8, 9].map(|id| (bay, id, HostedReading { value, hold })).to_vec());
+    };
+    assert_eq!(app.control_read(&c(7)), None, "the host has not said yet");
+    stand(&mut app, 0.0, HostedHold::Free);
+    while app.take_recorder_request().is_some() {}
+    assert!(app.control_set(&c(7), 0.6));
+    assert_eq!(app.control_read(&c(7)), Some(0.6));
+    let asked = app.take_recorder_request();
+    assert!(
+        matches!(asked, Some(RecorderRequest::SetInsertParam { bay: b, id: 7, value }) if b == bay && value == 0.6),
+        "{asked:?}"
+    );
+    assert!(!app.control_press(&c(7)), "a level was pressed");
+    for (id, stands) in [(8, [1.0, 0.0, 1.0]), (9, [0.5, 1.0, 0.0])] {
+        for v in stands {
+            assert!(app.control_press(&c(id)), "{id}");
+            assert_eq!(app.control_read(&c(id)), Some(v), "{id}");
+        }
+    }
+
+    // A curve on it holds it, but not from the hand that writes the curve.
+    stand(&mut app, 0.0, HostedHold::Curve);
+    assert!(!app.control_set(&c(7), 0.3));
+    let (lane, param) = app.param_row(bay, 7).expect("a row");
+    let row = app.auto_row(lane, param).expect("a row");
+    app.arr_auto_armed.insert(row);
+    app.recorder.playing = true;
+    for k in 1..=3 {
+        app.recorder.position_s = f64::from(k);
+        assert!(app.control_set(&c(7), 0.2 * k as f32), "value {k} was refused");
+    }
+    assert_eq!(app.arrangement.automation.get(lane, param).map_or(0, |c| c.points().len()), 3);
+}
+
 /// **A base node follows the fader it is the level of**, the master's too.
 ///
 /// Bites: with the band's own `SetMaster` for the master, its node stayed and

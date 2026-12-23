@@ -1,86 +1,32 @@
 //! **A controller, from its message to the undo step it leaves**, and the
 //! lists of what is assigned, through the app's own gestures. A child of
-//! `app_controls`, so it can put other doors in the place of the app's
-//! (`Doors`) and say what time it is.
+//! `app_controls`, so it can say what time it is.
 //!
-//! The doors here are the plainest that will do: a track's fader and mute,
-//! the tempo through `retime_arrangement`, and a bay's bypass. What each of
-//! the real ones does is `control_doors.rs`'s to prove.
+//! What the doors do to each kind of control is `control_doors.rs`'s to
+//! prove, and what the sound makes of it the host's (`midi_road_tests.rs`).
 //!
 //! No test opens a port, a device or a window, and none reaches a real home.
 
 use super::super::tests::project_scratch;
 use super::super::*;
-use super::{Doors, HAND, REST};
+use super::{HAND, REST};
 use crate::control_brain::Learnt;
 use crate::control_map::{ControlList, Entry};
-use crate::control_name::{Action, Assignment, ControlName, Encoder, Source, StripControl, Way};
+use crate::control_name::{Assignment, ControlName, Encoder, Source, Way};
 use crate::desk_id::{Node, Rack, SeatBay, TrackId};
 use crate::desk_model::{RowKind, TrackRow};
 use crate::recorder::Column;
 use crate::settings::ResetScope;
-use std::cell::Cell;
 use std::time::{Duration, Instant};
 
 /// The desktop's capabilities without the settings file.
 const QUIET: Caps = Caps { persist_global_settings: false, ..Caps::DESKTOP };
 
-thread_local! {
-    /// How often Play was pressed in this test.
-    static PLAYED: Cell<u32> = const { Cell::new(0) };
-}
-
-const DOORS: Doors = Doors { read, set, press };
-
-fn read(app: &TangentApp, c: &ControlName) -> Option<f32> {
-    let row = |node: Node| app.row(app.row_of(node.track()?)?);
-    match *c {
-        ControlName::Tempo => Some(((app.settings.record_export.tempo_bpm - 60.0) / 120.0) as f32),
-        ControlName::Strip(node, StripControl::Gain) => Some(recorder::gain_to_fader(row(node)?.gain as f32)),
-        ControlName::Strip(node, StripControl::Mute) => Some(f32::from(u8::from(row(node)?.mute))),
-        ControlName::Bypass(bay) => app.plugin(bay).map(|_| f32::from(u8::from(app.settings.bypass.contains(&bay)))),
-        _ => None,
-    }
-}
-
-fn set(app: &mut TangentApp, c: &ControlName, v: f32) -> bool {
-    match *c {
-        ControlName::Tempo => {
-            let old = app.settings.record_export.tempo_bpm;
-            let new = 60.0 + 120.0 * f64::from(v);
-            app.settings.record_export.tempo_bpm = new;
-            app.retime_arrangement(old, new);
-        }
-        ControlName::Strip(Node::Track(id), StripControl::Gain) => {
-            let Some(row) = app.row_of(id).and_then(|n| app.row_mut(n)) else { return false };
-            row.gain = f64::from(recorder::fader_to_gain(v));
-        }
-        _ => return false,
-    }
-    app.save_settings_soon();
-    true
-}
-
-/// A door that commits on the way, as a panel's own would.
-fn press(app: &mut TangentApp, c: &ControlName) -> bool {
-    match *c {
-        ControlName::Do(Action::Play) => PLAYED.with(|n| n.set(n.get() + 1)),
-        ControlName::Strip(Node::Track(id), StripControl::Mute) => {
-            let Some(row) = app.row_of(id).and_then(|n| app.row_mut(n)) else { return false };
-            row.mute = !row.mute;
-            app.undo_commit();
-            if let Some(row) = app.row_of(id).and_then(|n| app.row_mut(n)) {
-                row.theory = !row.theory;
-            }
-            app.undo_commit();
-        }
-        ControlName::Bypass(bay) if app.plugin(bay).is_some() => {
-            let on = app.settings.bypass.contains(&bay);
-            app.set_bay_bypass(bay, !on);
-        }
-        _ => return false,
-    }
-    true
+/// How often Play was asked of the host since the last look.
+fn plays(app: &mut TangentApp) -> usize {
+    std::iter::from_fn(|| app.take_recorder_request())
+        .filter(|r| matches!(r, recorder::RecorderRequest::Play))
+        .count()
 }
 
 /// Two controllers that are plugged in, and no port behind them.
@@ -135,6 +81,7 @@ fn app_with(tag: &str, list: Vec<Assignment>) -> (egui::Context, TangentApp) {
     let mut app = TangentApp::with_license(&ctx, s, QUIET, tiers::free(tag));
     app.dialog = None;
     app.set_ports(Some(Box::new(Ports)));
+    app.note_the_slots();
     app.arrangement.add_clip(crate::arrangement::ArrClip {
         kind: crate::arrangement::ClipKind::Midi,
         lane: 0,
@@ -145,7 +92,6 @@ fn app_with(tag: &str, list: Vec<Assignment>) -> (egui::Context, TangentApp) {
     for a in list {
         app.assign_control(a);
     }
-    app.control_table().fill(app.controls.map.iter().map(|a| (0, a.channel, a.source)).collect::<Vec<_>>());
     app.commit_view_change();
     app.undo_reset();
     (ctx, app)
@@ -156,7 +102,7 @@ fn frame(ctx: &egui::Context, app: &mut TangentApp, bytes: &[[u8; 3]], now: Inst
     for b in bytes {
         app.hear_control(0, 1, b);
     }
-    app.move_controls_through(ctx, DOORS, now);
+    app.move_controls_at(ctx, now);
 }
 
 const fn cc(n: u8, v: u8) -> [u8; 3] {
@@ -187,7 +133,7 @@ fn a_sweep_is_one_undo_step_and_so_is_the_tempos() {
     for target in ["t500:gain", "band:tempo"] {
         let (ctx, mut app) = app_with("controls-sweep", vec![knob(21, target, "", Way::Jump)]);
         let c = name(target);
-        let (before, at) = (read(&app, &c), app.hist_at);
+        let (before, at) = (app.control_read(&c), app.hist_at);
         // The whole desk copied into the document, which the tempo's save
         // does: due once, when the movement is over.
         let written = |app: &TangentApp| app.arrangement.desk.as_ref().map(|d| d.tempo_bpm);
@@ -204,7 +150,7 @@ fn a_sweep_is_one_undo_step_and_so_is_the_tempos() {
             assert!(app.controls.moving(), "{target}: it was over at {v}");
             assert_eq!(written(&app), was_written, "{target}: value {v} was saved by itself");
         }
-        assert_eq!(read(&app, &c).map(|v| (v * 1000.0).round()), Some(1000.0), "{target}: it did not get there");
+        assert_eq!(app.control_read(&c).map(|v| (v * 1000.0).round()), Some(1000.0), "{target}: it did not get there");
         assert!(app.project_dirty(), "{target}: a sweep left the project unchanged");
         app.rest_controls_at(&ctx, last + REST - ms(1));
         assert_eq!((app.hist_at, app.controls.moving()), (at, true), "{target}: over too soon");
@@ -218,10 +164,10 @@ fn a_sweep_is_one_undo_step_and_so_is_the_tempos() {
         }
 
         app.undo();
-        assert_eq!((app.hist_at, read(&app, &c)), (at, before), "{target}: one step back is not the start");
+        assert_eq!((app.hist_at, app.control_read(&c)), (at, before), "{target}: one step back is not the start");
         assert!((app.arrangement.clips[0].start_s - 4.0).abs() < 1.0e-9, "{target}: the clip stayed where the tempo put it");
         app.redo();
-        assert_eq!(read(&app, &c).map(|v| (v * 1000.0).round()), Some(1000.0), "{target}: the way forward");
+        assert_eq!(app.control_read(&c).map(|v| (v * 1000.0).round()), Some(1000.0), "{target}: the way forward");
     }
 }
 
@@ -230,7 +176,7 @@ fn a_sweep_is_one_undo_step_and_so_is_the_tempos() {
 ///
 /// Bites: without the `request_repaint_after` in `rest_controls_at` nothing
 /// was asked for at all; without the `request_repaint` in
-/// `move_controls_through` the second half found the same.
+/// `move_controls_at` the second half found the same.
 #[test]
 fn the_frame_in_which_a_movement_ends_is_asked_for() {
     let (ctx, mut app) = app_with("controls-frame", vec![knob(21, "t500:gain", "", Way::Jump)]);
@@ -253,6 +199,8 @@ fn the_frame_in_which_a_movement_ends_is_asked_for() {
     app.rest_controls_at(&ctx, t0 + REST);
     settle(&ctx);
     assert_eq!(wait(&ctx, &mut |ctx| app.rest_controls_at(ctx, t0 + REST)), Duration::MAX, "it goes on asking");
+    // A wheel somebody plays is nobody's control, and draws nothing.
+    assert_eq!(wait(&ctx, &mut |ctx| frame(ctx, &mut app, &[cc(1, 40)], t0)), Duration::MAX);
 }
 
 /// Bites: without `controls.moving()` in `commit_view_change`, the grid's
@@ -291,20 +239,20 @@ fn what_else_changes_during_a_movement_waits_for_it() {
 fn undo_during_a_sweep_takes_the_sweep_back() {
     let (ctx, mut app) = app_with("controls-undo", vec![knob(21, "t500:gain", "", Way::Pickup)]);
     let c = name("t500:gain");
-    let (before, at) = (read(&app, &c).expect("a fader"), app.hist_at);
+    let (before, at) = (app.control_read(&c).expect("a fader"), app.hist_at);
     let from = (before * 127.0).round() as u8;
     let t0 = Instant::now();
     let down = |ctx: &egui::Context, app: &mut TangentApp, to: u8| {
         for v in (to..=from).rev() {
             frame(ctx, app, &[cc(21, v)], t0);
         }
-        assert!(read(app, &c).is_some_and(|v| v < 0.25), "fixture: the knob did not take hold");
+        assert!(app.control_read(&c).is_some_and(|v| v < 0.25), "fixture: the knob did not take hold");
     };
     down(&ctx, &mut app, 30);
     app.undo();
-    assert_eq!((app.hist_at, read(&app, &c), app.controls.moving()), (at, Some(before), false));
+    assert_eq!((app.hist_at, app.control_read(&c), app.controls.moving()), (at, Some(before), false));
     frame(&ctx, &mut app, &[cc(21, 29)], t0 + ms(20));
-    assert_eq!(read(&app, &c), Some(before), "the knob took the control back after the undo");
+    assert_eq!(app.control_read(&c), Some(before), "the knob took the control back after the undo");
     assert!(app.control_waiting(&c).is_some_and(|v| v < 0.25), "nothing says where the knob is");
     app.rest_controls_at(&ctx, t0 + ms(5000));
     assert_eq!(app.history.len(), at + 2);
@@ -312,9 +260,9 @@ fn undo_during_a_sweep_takes_the_sweep_back() {
     // A step lies ahead. A new sweep takes its place, as any edit does.
     frame(&ctx, &mut app, &[cc(21, from)], t0);
     down(&ctx, &mut app, 10);
-    let swept = read(&app, &c);
+    let swept = app.control_read(&c);
     app.redo();
-    assert_eq!((app.hist_at, read(&app, &c)), (at + 1, swept), "redo threw a sweep away");
+    assert_eq!((app.hist_at, app.control_read(&c)), (at + 1, swept), "redo threw a sweep away");
 }
 
 /// Bites, each undone alone: without `hand_is_on` in `do_deeds`, the
@@ -325,7 +273,7 @@ fn a_hand_on_a_control_keeps_it() {
     let list = vec![knob(21, "t500:gain", "", Way::Jump), knob(22, "band:tempo", "", Way::Jump)];
     let (ctx, mut app) = app_with("controls-hand", list);
     let t0 = Instant::now();
-    let stands = |app: &TangentApp| (read(app, &name("t500:gain")), read(app, &name("band:tempo")));
+    let stands = |app: &TangentApp| (app.control_read(&name("t500:gain")), app.control_read(&name("band:tempo")));
     let before = stands(&app);
     let both = |ctx: &egui::Context, app: &mut TangentApp| frame(ctx, app, &[cc(21, 9), cc(22, 9)], t0);
     app.mixer_grab = Some(MixerGrab {
@@ -378,20 +326,21 @@ fn a_knob_that_was_not_listened_to_has_no_place() {
     let a = knob(21, "t500:gain", "", Way::Pickup);
     let (ctx, mut app) = app_with("controls-deaf", vec![a.clone()]);
     let c = name("t500:gain");
-    let before = read(&app, &c);
+    let before = app.control_read(&c);
     frame(&ctx, &mut app, &[cc(21, 0)], Instant::now());
     assert!(app.unassign_control(&a));
     app.assign_control(a);
     frame(&ctx, &mut app, &[cc(21, 127)], Instant::now());
-    assert_eq!(read(&app, &c), before);
+    assert_eq!(app.control_read(&c), before);
     // From here on it has one.
     frame(&ctx, &mut app, &[cc(21, 0)], Instant::now());
-    assert_eq!(read(&app, &c), Some(0.0));
+    assert_eq!(app.control_read(&c), Some(0.0));
 }
 
-/// Bites, each undone alone: with no hold raised in `do_deeds` the mute was
-/// two steps; without the commit at its end it was none; without the question
-/// asked, Play was pressed behind the window.
+/// Bites, each undone alone: with no hold raised in `do_deeds` each press of
+/// the second frame was a step; without the commit at its end none was;
+/// without the question asked, Play was pressed behind the window; without
+/// `show_key_press` nothing on the band went down.
 #[test]
 fn a_press_is_a_step_and_none_is_pressed_behind_a_question() {
     let list = vec![
@@ -405,7 +354,11 @@ fn a_press_is_a_step_and_none_is_pressed_behind_a_question() {
     frame(&ctx, &mut app, &[cc(21, 127)], t0);
     assert_eq!((mute(&app), app.hist_at, app.undo_hold), (true, at + 1, 0));
     frame(&ctx, &mut app, &[cc(21, 0), cc(21, 127), cc(21, 0), cc(21, 127), cc(22, 127), cc(22, 0), cc(22, 127)], t0);
-    assert_eq!((mute(&app), PLAYED.get()), (true, 2), "a press inside one frame was lost");
+    assert_eq!((mute(&app), plays(&mut app)), (true, 2), "a press inside one frame was lost");
+    assert_eq!(app.hist_at, at + 1, "a frame that ends where it began is a step");
+    app.sense_row(&ctx);
+    let seen = app.row_hand.touch.is_some_and(|t| t.down && t.on == recorder_panel::Hit::Play);
+    assert!(seen, "Play is not seen to go down");
     app.undo();
     assert!(!mute(&app));
 
@@ -420,10 +373,104 @@ fn a_press_is_a_step_and_none_is_pressed_behind_a_question() {
 
     app.dialog = Some(Dialog::Cheated);
     assert!(app.question_up(), "fixture: this asks nothing");
-    let gain = read(&app, &name("t500:gain"));
+    let gain = app.control_read(&name("t500:gain"));
     frame(&ctx, &mut app, &[cc(22, 0), cc(22, 127), cc(21, 0), cc(21, 127), cc(23, 10)], t0 + REST);
-    assert_eq!((mute(&app), PLAYED.get()), (true, 2), "a button worked behind a question");
-    assert_ne!(read(&app, &name("t500:gain")), gain, "a fader is no answer to a question");
+    assert_eq!((mute(&app), plays(&mut app)), (true, 0), "a button worked behind a question");
+    assert_ne!(app.control_read(&name("t500:gain")), gain, "a fader is no answer to a question");
+}
+
+/// **A knob on a switch says where it stands and does not throw it**: any
+/// number of 127s and 0s end where the last one is, in one frame or in many,
+/// and are one step.
+///
+/// Bites: with the switch pressed for each of them it ended muted.
+#[test]
+fn a_switch_that_follows_ends_where_the_last_value_says() {
+    let (ctx, mut app) = app_with("controls-follow", vec![knob(21, "t500:mute", "", Way::Follow)]);
+    let mute = |app: &TangentApp| app.settings.rows[0].mute;
+    let (at, t0) = (app.hist_at, Instant::now());
+    frame(&ctx, &mut app, &[cc(21, 127), cc(21, 0), cc(21, 127), cc(21, 0)], t0);
+    assert!(!mute(&app), "in one frame");
+    for v in [127, 0, 127, 0] {
+        frame(&ctx, &mut app, &[cc(21, v)], t0);
+        assert_eq!(mute(&app), v == 127, "{v} in a frame of its own");
+    }
+    frame(&ctx, &mut app, &[cc(21, 127), cc(21, 127)], t0);
+    assert!(mute(&app), "the same value again threw it");
+    app.rest_controls_at(&ctx, t0 + REST);
+    assert_eq!(app.hist_at, at + 1);
+}
+
+/// **A tap is a step, and part of a movement it falls into**, and in neither
+/// is the tempo owed anything afterwards.
+///
+/// Bites: with a value counted as a movement only at the frame's end, a tap
+/// in the same frame wrote its tempo down in the middle of the sweep.
+#[test]
+fn a_tap_is_a_step_of_its_own_or_of_the_movement_it_falls_into() {
+    let list = vec![knob(21, "do:tap", "", Way::Press), knob(22, "t500:gain", "", Way::Jump)];
+    let (ctx, mut app) = app_with("controls-tap", list);
+    let (at, t0) = (app.hist_at, Instant::now());
+    let tap = |app: &mut TangentApp, with: &[[u8; 3]]| {
+        let before = app.tempo_bpm();
+        frame(&ctx, app, with, t0);
+        frame(&ctx, app, &[cc(21, 0)], t0);
+        app.tempo_bpm() != before
+    };
+    assert!(!tap(&mut app, &[cc(21, 127)]), "one tap is no tempo");
+    assert!(tap(&mut app, &[cc(21, 127)]), "two taps set nothing");
+    assert_eq!((app.hist_at, app.controls.moves_tempo()), (at + 1, false));
+    // The tempo is at its limit now, whatever a third tap says.
+    app.settings.record_export.tempo_bpm = 90.0;
+    app.undo_reset();
+    let at = app.hist_at;
+    assert!(tap(&mut app, &[cc(22, 30), cc(21, 127)]));
+    assert_eq!((app.hist_at, app.controls.moves_tempo()), (at, true), "the tap cut the movement in two");
+    app.rest_controls_at(&ctx, t0 + REST);
+    assert_eq!((app.hist_at, app.controls.moves_tempo()), (at + 1, false));
+}
+
+/// **An encoder leaves a place that holds on.** The varispeed keeps to its
+/// centre, and one step is less than the way out.
+///
+/// Bites: without `landed` told where the control came to stand, every step
+/// began at the centre again.
+#[test]
+fn an_encoder_leaves_the_varispeeds_centre() {
+    let list = vec![knob(21, "band:pitch", "", Way::Relative(Encoder::Twos))];
+    let (ctx, mut app) = app_with("controls-centre", list);
+    let c = name("band:pitch");
+    let centre = app.control_read(&c).expect("a dial");
+    let t0 = Instant::now();
+    frame(&ctx, &mut app, &[cc(21, 1)], t0);
+    assert_eq!(app.control_read(&c), Some(centre), "fixture: one step is enough to leave");
+    for _ in 0..60 {
+        frame(&ctx, &mut app, &[cc(21, 1)], t0);
+    }
+    assert!(app.control_read(&c).is_some_and(|v| v > centre + 0.1), "it is held at {:?}", app.control_read(&c));
+}
+
+/// **A pad's knob is in the kits' own file once it rests**, and one step.
+///
+/// Bites: with `end_movement` committing and not settling, there was no file.
+#[test]
+fn a_pads_knob_is_kept_when_it_rests() {
+    let (ctx, mut app) = app_with("controls-pad", vec![knob(21, "t500:pad:36:pan", "", Way::Jump)]);
+    let track = TrackId(500);
+    app.settings.plugins.insert(SeatBay::new(Node::Track(track), Rack::Chain(0), 0), dialogs::DRUMPAD_PATH.to_owned());
+    app.drumpad_kits.entry(track).or_default().pads[36].path = "media/kick.wav".to_owned();
+    app.project_doc = project_scratch("controls-pad").join("project.tan");
+    app.undo_reset();
+    let file = crate::drumpad::DrumpadDoc::sidecar(&app.project_doc);
+    let (at, t0) = (app.hist_at, Instant::now());
+    for v in [20, 60, 100] {
+        frame(&ctx, &mut app, &[cc(21, v)], t0);
+    }
+    assert!(app.control_read(&name("t500:pad:36:pan")).is_some_and(|v| v > 0.7), "fixture: the pad has no knob");
+    assert!(!file.exists(), "the kits are written for every value");
+    app.rest_controls_at(&ctx, t0 + REST);
+    assert!(file.exists(), "the movement is over and the kits are not written");
+    assert_eq!(app.hist_at, at + 1);
 }
 
 // ── The lists follow ────────────────────────────────────────────────────────
@@ -610,7 +657,6 @@ fn a_project_opens_with_its_own_assignments_and_no_others() {
         assert!(!app.project_dirty(), "a project was changed by being opened");
         app.controls_sentinel();
         // A knob that has hold of something in it.
-        app.control_table().fill([(0, 0, Source::Cc(21))]);
         frame(&ctx, &mut app, &[cc(21, 40)], Instant::now());
         app.open_project(other);
         assert!(app.settings.desk_midi_controls.is_empty(), "{}: the last project's", other.display());
@@ -666,7 +712,7 @@ fn a_reset_takes_the_list_that_belongs_to_it() {
 fn a_person_assigns_by_picking_and_turning_in_either_order() {
     let (ctx, mut app) = app_with("controls-assign", vec![knob(21, "t500:gain", "", Way::Jump)]);
     let (at, t0) = (app.hist_at, Instant::now());
-    let gain = read(&app, &name("t500:gain"));
+    let gain = app.control_read(&name("t500:gain"));
     let turn = |app: &mut TangentApp, n: u8, values: &[u8]| {
         for v in values {
             frame(&ctx, app, &[cc(n, *v)], t0);
@@ -690,7 +736,7 @@ fn a_person_assigns_by_picking_and_turning_in_either_order() {
     assert_eq!(on(&app, "t502:pan"), [(Source::Cc(21), Way::Pickup)]);
     app.stop_assigning();
     assert_eq!(app.hist_at, at + 3);
-    assert_eq!(read(&app, &name("t500:gain")), gain, "a knob moved something while it was being assigned");
+    assert_eq!(app.control_read(&name("t500:gain")), gain, "a knob moved something while it was being assigned");
     assert!(app.assigning().is_none());
     for left in [3, 2, 1] {
         assert_eq!(app.settings.desk_midi_controls.iter().count(), left + 1);
@@ -747,4 +793,39 @@ fn a_knob_that_cannot_work_a_control_is_not_put_on_it() {
     assert!(app.unassign_control(&last) && !app.unassign_control(&last));
     assert_eq!(app.settings.desk_midi_controls, ControlList::default());
     app.stop_assigning();
+}
+
+/// **A knob touched in a plugin's own window is picked**, and what is turned
+/// next goes on it, by what the plugin says it is: a switch, here, which a
+/// knob follows.
+///
+/// Bites, each undone alone: without `take_touched_param` in
+/// `move_controls_at` nothing was picked; with the built-ins' faces asked how
+/// many positions it has, it was a level.
+#[test]
+fn a_knob_touched_in_a_plugins_window_is_picked() {
+    let (ctx, mut app) = app_with("controls-touch", Vec::new());
+    let bay: SeatBay = "t500-c0-b1".parse().expect("a bay");
+    app.settings.plugins.insert(bay, "/room.vst3".into());
+    let mut bays: [crate::ports::FxParams; recorder::INSERTS] = Default::default();
+    bays[1].params.push(crate::ports::FxParam {
+        id: 3,
+        title: "Freeze".into(),
+        units: String::new(),
+        default_normalised: 0.0,
+        step_count: 1,
+    });
+    app.set_rack_fx_params(bay.seat, bays);
+    app.start_assigning();
+    assert!(app.param_touched(bay, 3));
+    frame(&ctx, &mut app, &[], Instant::now());
+    let c = ControlName::Param { bay, id: 3 };
+    assert_eq!(app.assigning().and_then(|a| a.picked()), Some(c));
+    for v in [10, 20, 30] {
+        frame(&ctx, &mut app, &[cc(40, v)], Instant::now());
+    }
+    let made: Vec<(Source, Way, &str)> =
+        app.controls_on(&c).iter().map(|a| (a.source, a.way, a.tenant.as_str())).collect();
+    assert_eq!(made, [(Source::Cc(40), Way::Follow, "/room.vst3")]);
+    assert_eq!(app.hosted_params_watched(), [(bay, 3)], "the host is not asked where it stands");
 }
