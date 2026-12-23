@@ -190,6 +190,20 @@ Versions 1.x are the original Python/Qt app; 2.x is the Rust rewrite.
   holds one gets Clear Pitch Bend in its right-click menu, one undo step.
   A song with no wheel in it sounds and saves exactly as before.
 
+- **Arrows on the FM instrument, the drumpad and the IR.** Two small arrows
+  go to the next one and the one before, and round again at both ends. On the
+  FM instrument they step the patches the filter shows and pass over the
+  blank places of a bank; in the patch editor they open the editor on the
+  next patch, and an edit you had not saved goes into the staged bank. On the
+  drumpad they stand beside LOAD and step the kits in its preset folder by
+  name, with the name of the kit on the pads after the panel's own. On the IR
+  they step the impulses of the folder its browser stands in. However many
+  times you press, one undo takes you back to where you began; rest for two
+  seconds and the next press begins anew. The samples of the kits you passed
+  in one go of presses are taken out of your project again, and only those,
+  never a file of yours. A kit you rested on keeps its samples there, because
+  an undo can take you back to it.
+
 ### Fixed
 
 - **A preset is one step back on every effect and instrument of ours.** It
@@ -201,6 +215,17 @@ Versions 1.x are the original Python/Qt app; 2.x is the Rust rewrite.
   the plugin you asked for it on, and no other: with two amps open on two
   tracks it could land on the wrong one, and with the window shut by then it
   landed nowhere.
+- **The Done button of the FM instrument's patch window is whole.** It ran over
+  the window's right edge.
+- **An undone patch is an undone sound.** Undo after choosing a patch on the
+  FM instrument put the setting back and went on playing the patch you had
+  undone. It plays the one it says now.
+- **A Tangent Denoise preset brings back what it had learned.** The levels
+  were saved with it and lost when it was loaded. A preset saved before
+  anything was learned leaves the track's own levels alone.
+- **The Sampler says which preset it is on**, as the other panels do, for as
+  long as it plays that preset's file. The copy a load brings into your
+  project counts as the file it was made from.
 - **The reed pianos' Reed knob does something.** On Reed 200 and Reed Amp it
   could be turned from end to end and hardly be heard. Turned down, the note
   is now round and hollow, close to a bare fundamental; turned up, you hear

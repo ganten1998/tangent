@@ -16,6 +16,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use super::board::SettingsMove;
+use super::preset_files::levels_stand;
 use super::{ClosedRows, TangentApp};
 use crate::desk_id::{BayRelabel, SeatBay};
 use crate::ports::{BaySettings, PresetLoaded};
@@ -138,11 +139,21 @@ impl TangentApp {
     /// It only says where to go: the row lands at the start of the next frame
     /// (`land_presets`), once however many steps were pressed before it. A
     /// caller outside a frame has to ask for one.
+    ///
+    /// On the IR it is the impulse before or after the one that plays, which
+    /// has a run of its own (`impulse_step`).
     pub fn preset_step(&mut self, bay: SeatBay, by: i32) {
         let Some(unit) = self.preset_unit(bay).filter(|_| by != 0) else {
             return;
         };
         self.presets_woken = true;
+        // **What a hand steps through on the IR is impulses**, in the folder
+        // its browser stands in: few of its settings are ever saved, and a
+        // folder of rooms is what somebody goes through by ear.
+        if unit == super::step::IR_PATH {
+            self.impulse_step(bay, by);
+            return;
+        }
         if self.preset_sounds.contains_key(&unit) {
             let to = self.row_after(bay, &unit, by);
             if to.is_some() {
@@ -346,6 +357,13 @@ impl TangentApp {
         let want = |symbol: &str| loaded.values.iter().find(|(s, v)| s == symbol && v.is_finite()).map(|(_, v)| *v as f32);
         let values = stands.values.iter().map(|(s, v)| (s.clone(), want(s).unwrap_or(*v))).collect();
         let mut now = BaySettings { values, ..stands.clone() };
+        // What a denoiser had learned goes with the knobs, in the same moment:
+        // it is read as the unit is built, and an undo has to know it moved.
+        // Levels that stand already are left as the unit spells them, because
+        // the same ones spelled another way would have it built again.
+        if !levels_stand(&stands, loaded) {
+            now.extra.clone_from(&loaded.extra);
+        }
         self.send_settings(now.clone());
         // What the bay holds that is no knob, as the host will have it once
         // the file is bound, so an undo knows it has one to put back.
@@ -417,6 +435,9 @@ impl TangentApp {
             );
             return false;
         }
+        // A run of impulse steps is over, and the face says this one as soon as
+        // the host does: a file asked for by name is a pick like any other.
+        self.steps.picked(bay);
         self.request_recorder(RecorderRequest::SetInsertIr { bay, path: loaded.impulse.clone() });
         true
     }
@@ -467,6 +488,7 @@ impl TangentApp {
     pub(super) fn carry_presets(&mut self, set: &[BayRelabel]) {
         let to = |bay: SeatBay| set.iter().find(|r| r.from == bay).map_or(bay, |r| r.to);
         self.rekey_presets(to);
+        self.steps.carry(to);
     }
 
     /// Every bay the presets' own state names, renamed by `to`.

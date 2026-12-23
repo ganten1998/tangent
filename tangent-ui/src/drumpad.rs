@@ -1784,26 +1784,7 @@ impl KitPreset {
             .map_err(|_| "the kit's manifest is not text".to_owned())?;
         let mut out = Self::from_json(manifest);
         // The blob table, then the bytes it describes.
-        let table: Vec<(String, usize)> = serde_json::from_str::<Value>(manifest)
-            .ok()
-            .and_then(|v| v.get("blobs").cloned())
-            .and_then(|v| match v {
-                Value::Array(a) => Some(a),
-                _ => None,
-            })
-            .unwrap_or_default()
-            .iter()
-            .filter_map(|b| {
-                let o = b.as_object()?;
-                Some((
-                    o.get("name")
-                        .and_then(Value::as_str)
-                        .unwrap_or("sample.wav")
-                        .to_owned(),
-                    o.get("len").and_then(Value::as_u64)? as usize,
-                ))
-            })
-            .collect();
+        let table = blob_table(manifest);
         let mut at = len;
         for (name, blen) in table {
             let end = at.saturating_add(blen);
@@ -1871,9 +1852,170 @@ impl KitPreset {
     }
 }
 
+/// The samples a kit file carries, by its manifest: what each is called and how
+/// many bytes it is, in the order they stand after it.
+fn blob_table(manifest: &str) -> Vec<(String, usize)> {
+    serde_json::from_str::<Value>(manifest)
+        .ok()
+        .and_then(|v| v.get("blobs").cloned())
+        .and_then(|v| match v {
+            Value::Array(a) => Some(a),
+            _ => None,
+        })
+        .unwrap_or_default()
+        .iter()
+        .filter_map(|b| {
+            let o = b.as_object()?;
+            Some((
+                o.get("name")
+                    .and_then(Value::as_str)
+                    .unwrap_or("sample.wav")
+                    .to_owned(),
+                o.get("len").and_then(Value::as_u64)? as usize,
+            ))
+        })
+        .collect()
+}
+
+/// **What a kit file puts on which pad, without its samples**: the text at the
+/// head of the file, which is a few kilobytes of what can be a hundred
+/// megabytes. Enough to tell whether a kit is the one on the pads.
+pub struct KitLayout {
+    kit: KitPreset,
+    /// The samples it carries, by the name each travels under and how long it
+    /// is.
+    samples: Vec<(String, u64)>,
+}
+
+/// Whether the file a pad names is what a load makes of a sample called
+/// `name`: a file of that name, or that name and a number where another
+/// sample had it already.
+fn brought_as(file: &str, name: &str) -> bool {
+    let parts = |path: &str| {
+        let leaf = path.rsplit(['/', '\\']).next().unwrap_or(path).to_lowercase();
+        match leaf.rsplit_once('.') {
+            Some((stem, ext)) => (stem.to_owned(), ext.to_owned()),
+            None => (leaf, String::new()),
+        }
+    };
+    let ((stem, ext), (name, its)) = (parts(file), parts(name));
+    let number = |n: &str| n.strip_prefix(' ').is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()));
+    ext == its && stem.strip_prefix(&name).is_some_and(|rest| rest.is_empty() || number(rest))
+}
+
+impl KitPreset {
+    /// The layout of the kit in `path`, or nothing for a file that is no kit
+    /// or holds none.
+    pub fn layout(path: &std::path::Path) -> Option<KitLayout> {
+        use std::io::{BufRead as _, Read as _};
+        let mut file = std::io::BufReader::new(std::fs::File::open(path).ok()?);
+        let mut magic = [0u8; MAGIC.len()];
+        file.read_exact(&mut magic).ok()?;
+        let manifest = if magic == *MAGIC {
+            let mut line = Vec::new();
+            file.by_ref().take(32).read_until(b'\n', &mut line).ok()?;
+            let len: u64 = std::str::from_utf8(&line).ok()?.trim().parse().ok()?;
+            let mut text = String::new();
+            file.take(len).read_to_string(&mut text).ok()?;
+            text
+        } else {
+            // A kit from before the samples travelled in it: all of it is the
+            // text. A megabyte is thirty times the longest one there can be.
+            let mut text = magic.to_vec();
+            file.take(1 << 20).read_to_end(&mut text).ok()?;
+            String::from_utf8(text).ok()?
+        };
+        let kit = Self::from_json(&manifest);
+        let samples = blob_table(&manifest).into_iter().map(|(name, len)| (name, len as u64)).collect();
+        (!kit.pads.is_empty()).then_some(KitLayout { kit, samples })
+    }
+}
+
+impl KitLayout {
+    /// Whether loading this kit onto `on` would leave it as it is: the same
+    /// pads filled, with the same names, knobs and fader, and on each a sample
+    /// of the same name and length (of the same name alone, for a kit that
+    /// carries none). `size` answers how long the file a pad names is.
+    pub fn is_on(&self, on: &DrumpadDoc, size: impl Fn(&str) -> u64) -> bool {
+        let filled = on.pads.iter().filter(|p| !p.path.is_empty()).count();
+        filled == self.kit.pads.len()
+            && on.master == self.kit.master
+            && self.kit.pads.iter().all(|pad| {
+                on.pads.get(pad.key).filter(|slot| !slot.path.is_empty()).is_some_and(|slot| {
+                    slot.name == pad.name
+                        && slot.params == pad.params
+                        && match pad.blob.and_then(|b| self.samples.get(b)) {
+                            Some((name, len)) => brought_as(&slot.path, name) && size(&slot.path) == *len,
+                            None => brought_as(&slot.path, &pad.file.to_string_lossy()),
+                        }
+                })
+            })
+    }
+}
+
 #[cfg(test)]
 mod preset_tests {
     use super::*;
+
+    /// **A kit is recognised on the pads by the text at its head**: the pads
+    /// it fills, their knobs and names, and samples of its names and lengths,
+    /// the number a second file of one name is given aside. One thing turned
+    /// and it is a kit of somebody's own.
+    ///
+    /// Undone (the names not looked at), two kits whose samples are as long as
+    /// each other's are one kit, and a reopened project steps from the wrong
+    /// one.
+    #[test]
+    fn a_kit_is_recognised_on_the_pads() {
+        let pad = |key: usize, blob: usize| KitPad {
+            key,
+            file: "/shelf/x.wav".into(),
+            name: "Hit".to_owned(),
+            params: DrumPadParams { gain: 0.3, ..Default::default() },
+            blob: Some(blob),
+        };
+        let kit = KitPreset {
+            name: "Dust".to_owned(),
+            master: 0.7,
+            pads: vec![pad(36, 0), pad(40, 1)],
+            media: vec![
+                KitBlob { name: "Kick.wav".to_owned(), bytes: vec![1; 500] },
+                KitBlob { name: "Snare 2.wav".to_owned(), bytes: vec![2; 70] },
+            ],
+        };
+        let at = std::env::temp_dir().join(format!("tangent-kitlayout-{}.kit", std::process::id()));
+        kit.save(&at).expect("a kit");
+        let layout = KitPreset::layout(&at).expect("its layout");
+        let size = |path: &str| if path.to_lowercase().contains("kick") { 500 } else { 70 };
+        let mut on = DrumpadDoc { master: 0.7, ..Default::default() };
+        for (key, path) in [(36, "media/Kick.wav"), (40, "media/Snare 2.wav")] {
+            on.pads[key].path = path.to_owned();
+            on.pads[key].name = "Hit".to_owned();
+            on.pads[key].params.gain = 0.3;
+        }
+        assert!(layout.is_on(&on, size), "a kit just loaded is not known");
+        on.pads[36].path = "media/kick 14.wav".to_owned();
+        assert!(layout.is_on(&on, size), "a kick beside another kick is not known");
+        type Turn = fn(&mut DrumpadDoc);
+        let turns: [(&str, Turn); 7] = [
+            ("another sample", |on| on.pads[36].path = "media/Kickdrum.wav".to_owned()),
+            ("a sample of a longer name", |on| on.pads[36].path = "media/Kick 2b.wav".to_owned()),
+            ("a knob", |on| on.pads[40].params.gain = 0.31),
+            ("a name", |on| on.pads[40].name = "Clap".to_owned()),
+            ("the fader", |on| on.master = 0.71),
+            ("a pad more", |on| on.pads[41].path = "media/Kick.wav".to_owned()),
+            ("a pad less", |on| on.pads[40].path.clear()),
+        ];
+        for (what, turn) in turns {
+            let mut other = on.clone();
+            turn(&mut other);
+            assert!(!layout.is_on(&other, size), "{what} changed, and it is still that kit");
+        }
+        assert!(!layout.is_on(&on, |_| 71), "samples of another length are taken for the kit's");
+        std::fs::write(&at, "TGKIT2\nno number\n").expect("a broken kit");
+        assert!(KitPreset::layout(&at).is_none());
+        let _ = std::fs::remove_file(&at);
+    }
 
     fn tmp(name: &str) -> std::path::PathBuf {
         let d = std::env::temp_dir().join(format!("tangent-kit-{name}"));

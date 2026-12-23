@@ -870,6 +870,9 @@ pub struct PatchEdit {
     /// Where a Save would write, for the editor to say so. Empty until the
     /// host knows.
     pub bank_path: String,
+    /// It has been changed, it came from no staged slot, and the staged bank
+    /// is full: going to another patch would have nowhere to put it.
+    pub stuck: bool,
 }
 
 /// What the host found in a DX7 cartridge, for the picker to show.
@@ -901,6 +904,12 @@ pub struct CartridgeInfo {
     /// of the firewall. It was called `factory` until the shelf existed; the
     /// old name became a lie the moment a user's own file could be the answer.
     pub on_default: bool,
+    /// **The places that hold nobody's patch**, in cartridge order: the sound
+    /// an instrument starts from, under whatever name, or no sound at all.
+    /// The arrows pass over them. By the voice and not by its name, which
+    /// only the host can say: a patch somebody made and never named is still
+    /// a patch. Appended at the END, append-only.
+    pub blank: Vec<usize>,
 }
 
 /// Why a file is being asked for.
@@ -1254,6 +1263,12 @@ pub struct PresetLoaded {
     /// preset the host was asked to read, the host has said it. Appended at
     /// the END, this struct's law.
     pub missing: String,
+    /// **What the unit keeps that is no knob, sample or impulse**: a
+    /// denoiser's learned levels, by their own symbols, as they are to be
+    /// heard. Empty for every other unit, and for a preset saved before
+    /// anything was learned, which leaves the bay's own alone. Appended at the
+    /// END, this struct's law.
+    pub extra: Vec<(String, String)>,
 }
 
 /// **Where every one of a unit's presets stands**, pushed with its rows, for

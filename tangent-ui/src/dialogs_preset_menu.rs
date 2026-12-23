@@ -286,6 +286,7 @@ fn an_arrow_in_the_keys_window_steps_its_strip() {
         params: [0.25; KEYS_PARAMS],
         preset_rows: few_rows(),
         preset_name: String::new(),
+        preset_on: Default::default(),
     };
     let mut w = Window::new(fonts::FontChoice::default(), &set, dialog, KEYS_SIZE.1);
     w.settle();
@@ -404,7 +405,7 @@ fn keys_pictures(font: fonts::FontChoice, set: &crate::settings::Settings, title
         };
         let out = ctx.run(input, |ctx| {
             egui::CentralPanel::default().frame(egui::Frame::NONE).show(ctx, |ui| {
-                let _ = keys_panel(ui, face, 0, &mut selected, &mut params, rows, &mut name);
+                let _ = keys_panel(ui, face, 0, &mut selected, &mut params, rows, &mut name, &Default::default());
             });
         });
         film.soak(&out.textures_delta);

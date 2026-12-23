@@ -1,7 +1,7 @@
 //! **Presets by the bay** (`app_presets.rs`): which bay a load lands on, where
 //! a step goes, and what one Cmd+Z takes back.
 
-use super::tests::{headless, preset_answered};
+use super::tests::{headless, preset_answered, project_scratch};
 use super::*;
 use crate::desk_id::SeatBay;
 use crate::faces_amp::AMP_PATH;
@@ -655,7 +655,8 @@ fn an_undo_leaves_a_file_picked_since_the_preset() {
         app.set_bay_face(ir, BuiltinFace { extra: holds(path), ..stands });
     };
     plays(&mut app, "/IRs/Hall.wav");
-    app.preset_step(ir, 1);
+    let list = sounds(IR, 2).saved;
+    preset_answered(&mut app, ir, list[0].clone());
     let sent = turn(&ctx, &mut app);
     assert_eq!(sent[0].extra, holds("/IRs/Hall.wav"), "a preset with no impulse is a rebuild");
     plays(&mut app, "/IRs/Room.wav");
@@ -684,10 +685,7 @@ fn an_undo_leaves_a_file_picked_since_the_preset() {
     let _ = (host(&mut app), asked(&mut app));
 
     // Pressed and undone before the host has bound it: it is not bound after.
-    let mut list = sounds(IR, 1);
-    list.saved[0].impulse.clone_from(&plate);
-    app.set_preset_sounds(IR.to_owned(), list);
-    app.preset_step(ir, 1);
+    preset_answered(&mut app, ir, PresetLoaded { impulse: plate.clone(), ..list[0].clone() });
     app.undo();
     let _ = std::fs::remove_dir_all(&root);
     let binds = |r: &R| matches!(r, R::SetInsertIr { .. });
@@ -695,4 +693,129 @@ fn an_undo_leaves_a_file_picked_since_the_preset() {
     assert_eq!(host(&mut app)[0].extra, holds("/IRs/Room.wav"));
     app.redo();
     assert_eq!(host(&mut app)[0].extra, holds(&plate), "and the redo has lost it");
+}
+
+/// **What an arrow of any strip asks for is done**, on the bay its window is
+/// on: a unit's own window, a pedal's on the amp's board (which steps the
+/// pedal's presets and leaves the amp where it is), and the Keys window, which
+/// names its strip and not a bay. And each window says the preset it is on
+/// now, by its name and by its file, which its menu marks the row by: two
+/// files here wear one name.
+///
+/// Undone (the two arms of `apply_dialog_action` left empty, as they were
+/// until the lanes met), the first window stays where it was; the file left
+/// out of `refreshed_face`, the menu is told no row.
+#[test]
+fn the_strips_arrows_step_the_plugin_their_window_is_on() {
+    let window = |bay| Some(Dialog::InsertFace { bay, live: Box::default() });
+    let says = |app: &TangentApp| match &app.dialog {
+        Some(Dialog::InsertFace { live, .. }) => (live.preset_on.clone(), live.preset_at.clone()),
+        Some(Dialog::KeysPatch { preset_on, .. }) => preset_on.clone(),
+        _ => panic!("the window closed"),
+    };
+    let twins = |unit: &str| {
+        let mut list = sounds(unit, 4);
+        "Number 1".clone_into(&mut list.saved[2].name);
+        list
+    };
+    let on = |n: usize, name: &str| (name.to_owned(), file(n));
+
+    let (ctx, mut app, eq) = one(EQ, 4);
+    app.set_preset_sounds(EQ.to_owned(), twins(EQ));
+    app.dialog = window(eq);
+    for (by, (n, name)) in [(1, (0, "Number 0")), (1, (1, "Number 1")), (1, (2, "Number 1")), (-1, (1, "Number 1"))] {
+        app.apply_dialog_action(DialogAction::FaceStepPreset { bay: eq, by });
+        let _ = turn(&ctx, &mut app);
+        assert_eq!((at(&app, eq).0, says(&app)), (n as f32 / 100.0, on(n, name)));
+    }
+
+    let (ctx, mut app, amp) = one(AMP_PATH, 4);
+    let pedal = pedal_bay(pedal_board_of(amp).expect("a board"), 0).expect("a first pedal");
+    app.set_plugin(pedal, Some(COMP));
+    app.set_bay_face(pedal, face(COMP, 0.6, 0.4));
+    app.set_preset_sounds(COMP.to_owned(), twins(COMP));
+    app.dialog = window(pedal);
+    app.apply_dialog_action(DialogAction::FaceStepPreset { bay: pedal, by: -1 });
+    let _ = turn(&ctx, &mut app);
+    assert_eq!((at(&app, pedal), at(&app, amp)), ((0.03, 0.9), (0.7, 0.2)), "the pedal's arrow turned the amp");
+    assert_eq!(says(&app), on(3, "Number 3"));
+
+    let (ctx, mut app) = headless(Caps::DESKTOP);
+    let keys = app.strip_slot_bay(StripRef::Row(2), 0).expect("a bay");
+    app.set_plugin(keys, Some(dialogs::KEYS_PATH));
+    app.set_keys_patch_of(2, 1);
+    let unit = crate::preset::keys_unit(1);
+    let mut list = twins(&unit);
+    for (n, p) in list.saved.iter_mut().enumerate() {
+        p.values = vec![(crate::preset::keys_symbol(0), n as f64 / 10.0)];
+    }
+    app.set_preset_sounds(unit, list);
+    app.open_keys_picker(2);
+    let _ = turn(&ctx, &mut app);
+    assert_eq!(says(&app), Default::default(), "a sound nobody has loaded a preset on is on one");
+    for (by, (n, name)) in [(2, (1, "Number 1")), (1, (2, "Number 1")), (-3, (3, "Number 3"))] {
+        app.apply_dialog_action(DialogAction::StepKeysPreset { slot: 2, by });
+        let _ = turn(&ctx, &mut app);
+        assert_eq!((app.keys_params_of(2)[0], says(&app)), (n as f32 / 10.0, on(n, name)));
+    }
+}
+
+/// **The IR's arrows step its impulses, by the one road every step takes**: a
+/// controller and a key get what the strip does, with the window shut as well.
+/// More than one at once goes that far, and round; and a preset that is saved
+/// for it is a row of the menu and never a step.
+///
+/// Undone (the IR left out of `preset_step`), the arrow lands the first of its
+/// presets and turns the knobs.
+#[test]
+fn the_irs_arrows_step_impulses_on_the_same_road() {
+    let root = project_scratch("irroad");
+    for name in ["a.wav", "b.wav", "c.wav", "d.wav"] {
+        std::fs::write(root.join(name), "impulse").expect("a file");
+    }
+    let holds = |name: &str| vec![("ir_path".to_owned(), root.join(name).to_string_lossy().into_owned())];
+    let (ctx, mut app, ir) = one(IR, 3);
+    app.set_bay_face(ir, BuiltinFace { extra: holds("a.wav"), ..face(IR, 0.7, 0.2) });
+    let moments = app.history.len();
+    for (by, want) in [(1, "b.wav"), (2, "d.wav"), (1, "a.wav"), (-1, "d.wav"), (-6, "b.wav"), (4, "b.wav")] {
+        app.apply_dialog_action(DialogAction::FaceStepPreset { bay: ir, by });
+        let _ = turn(&ctx, &mut app);
+        let face = app.bay_face(ir).expect("a face");
+        assert_eq!((&face.extra, at(&app, ir)), (&holds(want), (0.7, 0.2)), "{by} on");
+    }
+    assert_eq!(app.history.len(), moments + 1, "a run of impulses is not one moment");
+    app.undo();
+    let _ = host(&mut app);
+    assert_eq!(app.bay_face(ir).expect("a face").extra, holds("a.wav"));
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// **An impulse on its way goes where its plugin goes.** Until the host has it
+/// the bay says what was asked for over what the host still pushes; dragged to
+/// another bay meanwhile, the plugin takes that along, and the IR that took
+/// its place says what the host says of it.
+///
+/// Undone (`Steps::carry` left out of `carry_presets`), the plugin's new bay
+/// goes back to the impulse before the step.
+#[test]
+fn a_dragged_ir_takes_the_impulse_it_was_asked_for_along() {
+    let root = project_scratch("ircarry");
+    for name in ["a.wav", "b.wav"] {
+        std::fs::write(root.join(name), "impulse").expect("a file");
+    }
+    let holds = |name: &str| vec![("ir_path".to_owned(), root.join(name).to_string_lossy().into_owned())];
+    let (_, mut app, ir) = one(IR, 0);
+    let says = |app: &mut TangentApp, bay: SeatBay, name: &str| {
+        app.set_bay_face(bay, BuiltinFace { extra: holds(name), ..face(IR, 0.7, 0.2) });
+        app.bay_face(bay).expect("a face").extra.clone()
+    };
+    let _ = says(&mut app, ir, "a.wav");
+    app.preset_step(ir, 1);
+    let next = app.strip_slot_bay(StripRef::Row(0), 1).expect("the next bay");
+    app.set_plugin(next, Some(IR));
+    let _ = says(&mut app, next, "a.wav");
+    app.trade_bays(ir, next);
+    assert_eq!(says(&mut app, next, "a.wav"), holds("b.wav"), "the step was lost on the way");
+    assert_eq!(says(&mut app, ir, "a.wav"), holds("a.wav"), "the other IR says an impulse nobody asked it for");
+    let _ = std::fs::remove_dir_all(&root);
 }

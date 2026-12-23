@@ -8,6 +8,7 @@
 //! knobs as well, because the moment's own words name every plugin on the
 //! desk and none of its settings.
 
+use super::preset_files::levels_stand;
 use super::{pedal_bay, pedal_board_of, TangentApp};
 use crate::desk_id::SeatBay;
 use crate::recorder::RecorderRequest;
@@ -46,6 +47,20 @@ impl SettingsMove {
         was.extend(found);
         now.extend(left);
         SettingsMove { was, now }
+    }
+}
+
+impl SettingsMove {
+    /// One bay's settings, or nothing where they did not move.
+    pub(super) fn of_one(was: BaySettings, now: BaySettings) -> Option<Self> {
+        let moved = was.values != now.values || was.extra != now.extra;
+        moved.then(|| Self { was: vec![was], now: vec![now] })
+    }
+
+    /// What is not a knob, of every bay on either side of it: the files an
+    /// undo or a redo of it would ask for.
+    pub(super) fn extras(&self) -> impl Iterator<Item = &[(String, String)]> {
+        self.was.iter().chain(&self.now).map(|s| s.extra.as_slice())
     }
 }
 
@@ -117,6 +132,10 @@ impl TangentApp {
                     p.value = v.clamp(0.0, 1.0);
                     self.pending_inserts.insert((s.bay, p.id), (p.value, 30));
                 }
+            }
+            if face.extra != s.extra {
+                let stood = std::mem::replace(&mut face.extra, s.extra.clone());
+                self.steps.hold_extra(s.bay, stood, &s.extra);
             }
         } else {
             // Another plugin's knobs held against the pushes this one brings
@@ -231,10 +250,9 @@ impl TangentApp {
     }
 
     /// Whether landing `p` on the unit standing at `stands` would change
-    /// nothing: its knobs, the impulse it names, and an amp's pedals, those
-    /// that are out of circuit too, because a load puts them back as well. A
-    /// sampler's preset brings a file into the project each time it lands and
-    /// is never one the panel is on.
+    /// nothing: its knobs, the impulse it names, the levels a denoiser had
+    /// learned, the file a sampler plays, and an amp's pedals, those that are
+    /// out of circuit too, because a load puts them back as well.
     fn stands_on(&self, stands: &BaySettings, p: &PresetLoaded) -> bool {
         let knobs = |stands: &BaySettings, wants: &[(String, f64)]| {
             stands.values.iter().all(|(symbol, v)| {
@@ -258,7 +276,7 @@ impl TangentApp {
             _ => true,
         };
         let impulse = || p.impulse.is_empty() || stands.extra.iter().any(|(k, v)| k == "ir_path" && *v == p.impulse);
-        p.sample.is_empty() && knobs(stands, &p.values) && impulse() && board
+        knobs(stands, &p.values) && impulse() && board && levels_stand(stands, p) && self.sample_stands(stands, p)
     }
 
     /// **Init on a unit that opens on a preset**: that preset landed as a

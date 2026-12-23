@@ -161,6 +161,8 @@ pub fn to_edit(v: &Voice, bank_path: &str) -> PatchEdit {
         feedback_op: super::algorithms::FEEDBACK_OP[algorithm],
         groups,
         bank_path: bank_path.to_owned(),
+        // The host's to say, which has the bank and knows what was touched.
+        stuck: false,
     }
 }
 
