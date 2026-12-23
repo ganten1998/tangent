@@ -279,6 +279,14 @@ Versions 1.x are the original Python/Qt app; 2.x is the Rust rewrite.
   with an accent in it. Such a strike is now as loud as it is on its own, or
   as what was ringing, and speaks as fast. A note struck when nothing is
   ringing sounds exactly as it did.
+- **Nor does a soft note on EP Mk.1.** It had the same fault in the middle of
+  the keyboard: a note played softly, and struck hard while it still rang,
+  came out as much as 12 dB louder than either, most of all on the C above
+  middle C, and a quick trill with an accent in it cracked. Such a strike now
+  comes in at its own loudness, speaks as fast, and what was ringing rings on
+  under it. The same strike made twice can still come out a little louder
+  than one, as it did. A note struck when nothing is ringing sounds exactly
+  as it did, and EP Suitcase, which hardly had the fault, is untouched.
 - **A plugin's window drags as smoothly as Melody's, on macOS.** Most plugin
   windows lagged behind a drag. Each was tied to the main window, so that it
   stays in front of it, and watched, so that macOS could not move it between
