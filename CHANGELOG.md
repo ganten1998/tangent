@@ -149,6 +149,18 @@ Versions 1.x are the original Python/Qt app; 2.x is the Rust rewrite.
   The eighteen there were sound exactly as they did, and the new ones arrive
   once in a preset folder you already have.
 
+- **The EQ, the Imager, the Tape, the Comp, the Denoise and the Drive come
+  with presets.** Five or six each, named by the job: a vocal made even, a
+  bass and a guitar given their seat, drums crushed onto tape, a lead that
+  stays put, the lows of a mix kept in the middle, a mix folded to one
+  speaker to check it. The line under each says where it goes, on a track or
+  over a mix, and they come out about as loud as what went in, so what you
+  hear is the preset and not the level; Push the Amp is the one that is meant
+  to be louder. Those of the Denoise know how much to take off and how fast,
+  and not what: play it a second of the room and press Learn first. A new one
+  of any of them opens as it always has, with no preset on it, and a preset
+  of your own with one of these names stays yours.
+
 - **Several plugins open at once.** Tangent's own plugins each open in a
   window of their own, and opening a second no longer closes the first, so
   you can turn an equaliser and a compressor side by side. Every open window
