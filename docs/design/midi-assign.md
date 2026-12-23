@@ -118,15 +118,31 @@ stays on its assignment. An entry this build cannot read (a target, a source
 or a behaviour from a later build) is kept whole, in its place, and stands
 idle.
 
+**Where the lists are.** The app's is `midi_controls` in the settings file.
+The project's is `midi_controls` on the document's desk, and `desk_midi_controls`
+in the settings file, which is the open project's live desk. None of them is
+written when it is empty, so a file of somebody without a controller keeps its
+bytes. The project's list is part of the undo history and of what makes a
+project changed; the app's is neither. A build from before the lists drops the
+document's when it saves the song, as it does every desk key it does not know.
+
+**The same knob on the same control is there once**, and a control of a plugin
+is that plugin's: what waits for the unit that stood in a bay before is
+another entry than what is made for the one that stands there now.
+
+A drum pad's knob is its number's. When two pads trade places, controller 30
+goes on being pad 3, as it is on the controller; what is on the pad's plugins
+goes with the plugins.
+
 ## The shape of the code
 
 | File in `tangent-ui/src` | What it is |
 |---|---|
 | `control_name.rs` | The names and the assignment, with their texts. |
 | `control_map.rs` | The two lists, the app's and the project's, and the shared table of what is assigned. |
-| `control_brain.rs` | What a frame's messages mean: pickup, encoders, pairs, presses. Pure. |
+| `control_brain.rs` | What a frame's messages mean: pickup, encoders, pairs, presses, and which knob a person means while assigning. Pure. |
 | `control_doors.rs` | Reading, setting, pressing and naming one control. |
-| `app_controls.rs` | Where a frame's messages arrive and where a movement ends. |
+| `app_controls.rs` | Where a frame's messages arrive and where a movement ends, the hand that wins, the one road that changes a list, and assigning. |
 
 **The road.** The port's callback asks the shared table whether a message is
 assigned: if so it wakes the window. The instruments and the take are not
@@ -134,6 +150,19 @@ given it. The host hands the frame's messages to `TangentApp::hear_control`
 and then calls `TangentApp::move_controls`, which asks the brain what they
 mean and goes through the doors. The settings stay the one truth: nothing goes
 from a controller straight to the engine.
+
+**The lists have one owner**, the settings: that is what a file is read into,
+what a document's desk lands on and what an undo puts back. `ControlMap` holds
+a copy, and `TangentApp::adopt_controls` is the only road from the one to the
+other. Change a list through `assign_control`, `unassign_control` or
+`pick_control`, never in the map.
+
+**While a person is assigning** the messages go to the brain's `learn` and move
+nothing. `start_assigning`, `pick_control(target)` and `stop_assigning` are the
+whole of it; `assigning()` says what is picked, what was turned and what was
+made of it. A knob shows what it is as it is turned, so an assignment is made
+at the first turn and made better by the next ones, and it is one undo step
+when the next control is picked or the mode is left.
 
 **The shared table** is atomics only, because the callback and the audio
 thread both read it. A device is its slot there, which is good for one session
