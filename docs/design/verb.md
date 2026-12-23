@@ -780,7 +780,7 @@ As it opens on a 14 inch laptop, about 640 by 580, with "Slack Water Pier" in it
 ||     ROOM     |    HALL    |    DOME     ||    PLATE   |  [SPRING]   ||    GATED  |   REVERSE   ||
 |+------------------------------------------------------------------------------------------------+|
 |+------------------------------------------------------------------------------------------------+|
-|| !                                                                          2.64 s after 0.0 ms ||
+|| !                                                                                       2.64 s ||
 || !#####|##===|=                                                                                 ||
 || !#####|#####|##|==|=|==|                                                                       ||
 || !#####|#####|##|##|=|==|======                                                                 ||
@@ -826,21 +826,26 @@ u = clamp((B - 313) / 140, 0, 1), t = clamp((B - 453) / 124, 0, 1).
 
 - *Keys:* a rail in `well` with a 3 point margin, seven equal keys, 8 points more
   after DOME and after SPRING: places, metal, time. The chosen key is on `raised` in
-  `ink`, the rest engraved in `faint`, words at 11 points through `fitted_word`. From
-  a height of 44 each has its drawing over its word, 22 by 14 points, one line of 1.2:
-  ROOM a box; HALL a low wide box with a step at one end; DOME a half circle on a
-  line; PLATE a sheet on two hooks; SPRING five turns of a sine; GATED a block that
-  drops; REVERSE x cubed up to a drop. Gestures and names for a screen reader are
-  `face::segments`' (`face.rs:1205`), an alt-click home included; the arrows walk it
-  as one stop (`focused_gesture`, `:969`).
+  `ink`, the rest engraved in the quiet ink held to the rail they are on
+  (`quiet_ink`), words at 11 points through `fitted_word`. From a height of 44 each has
+  its drawing over its word, 22 by 14 points, one line of 1.2: ROOM a room seen from
+  its door; HALL a hall cut down its length, the seats going up in steps; DOME a half
+  circle on a line; PLATE a sheet hung by two hooks from its frame; SPRING five turns
+  of a sine; GATED a block that drops; REVERSE x cubed up to a drop. (HALL was to be
+  a box with a step in it and PLATE a sheet with two hooks alone: at 22 points those
+  are a flag and a plug.) Gestures and names for a screen reader are
+  `face::segments`', an alt-click home included; the arrows walk it as one stop
+  (`focused_gesture`), the key that is down, and Home and End go to its ends.
 - *Large row:* TIME, TONE, MIX in three equal cells over the first 0.66 of W, a groove
   at 0.68, the category's own dials in two cells of 0.15 W after it, the first always
   in the first place: DISTANCE; DISTANCE, ECHO in the Dome; CHIRP; SHAPE, EDGE. All
-  through `face::dial` (`:998`); the own dials with `share` 0.56, the others 0.74,
-  every one with `typed: true`.
+  through `face::dial`; the own dials with `share` 0.72, the others 0.92, the small
+  row's 0.88, every one with `typed: true`. (0.56 and 0.74 were the plan, and left the
+  dials floating between their words.)
 - *Small row:* PRE-DELAY, LOW CUT, DRIVE | SIZE, BASS, MOTION | WIDTH, seven equal
   cells and two grooves of 12 points: the order the sound goes. Captions GOING IN, THE
-  TAIL, OUT.
+  TAIL, OUT. In Gated and Reverse MOTION is a dead dial that reads "still", and says
+  why to a hand and to a screen reader.
 - No dial is ever dropped. What gives, in order: the glass down to 70, the drawings
   and the captions, the size of the dials.
 
@@ -852,11 +857,17 @@ pitches come apart on their way"; SHAPE "which way it leans while it is open", i
 Reverse "how far it rises"; EDGE "how long it takes to shut"; MOTION "a slow drift in
 the tail, still at 0"; DRIVE "how hard the reverb is hit, its loudness held"; and the
 REVERSE key "the swell starts with the note: to lead into a word, put a copy of it
-TIME earlier with MIX at 100%".
+TIME earlier with MIX at 100%". Every other dial and key has a line of its own in the
+same voice (`tip_of` and `PLACES` in `faces_verb.rs`), and one that means something
+else in another category says so there.
 
 **The glass** (`lcd_glass`) is the tail as the settings make it. Across, time on a
-square root, fixed for each category so that TIME is seen to move it; up, 60 dB, the
-top being the dry sound. The host works it out with the kernel's maps and pushes it in
+square root, fixed for each category so that TIME is seen to move it; up, from 60 dB
+under the level the tail starts at to the dry sound at the top, or to 4 dB over a gate
+that leans past it. The bottom follows the tail so that its foot stands at the seconds
+TIME reads, whatever MIX is: over a fixed 60 dB a Room at rest ran into the floor at
+0.52 s where PRE-DELAY and TIME come to 0.71. The host works it out with the kernel's
+maps and pushes it in
 `BuiltinFace::curve_db`, the road the EQ's curve has: `units::verb::picture(&VerbParams)`,
 a list of 3 + 3 x 96 + 3 n numbers:
 
@@ -884,18 +895,33 @@ a list of 3 + 3 x 96 + 3 n numbers:
 The list is not cut to the glass: a line that has died reads as low as -120 dB, a gate
 that leans can stand over 0, and both are for the glass to cut.
 
-The face fills 125 Hz in the `Label` ink, 4 kHz over the middle, the middle in
-`Primary` at 0.35 and 4 kHz in `Primary`, so that they differ in lightness and not in
-hue; the dry is one stroke at the left edge; the strokes 1.2 points. Middle against
-glass at least 3:1. In the corner, `lcd_text`: "700 ms after 8.0 ms". Under it the
-seconds, in `Secondary`: Room 10 ms 100 ms 300 ms 700 ms 1.5 s; Hall, Plate, Spring 20
-ms 200 ms 1 s 2 s 4 s 8 s; Dome 100 ms 1 s 5 s 10 s 20 s; Gated 10 ms 50 ms 100 ms 250
-ms 500 ms 1 s; Reverse 10 ms 100 ms 250 ms 500 ms 1 s 2 s; one that would touch its
-neighbour is left out. A list of any other length draws the empty glass.
+The three parts are one hue at three strengths, so that they differ in lightness and not
+in hue: 125 Hz, the middle and 4 kHz filled at 0.13, 0.27 and 0.49 of the way from the
+glass to its `Primary` ink, which on every theme is a step of 1.12:1 or more from the
+glass to the first, 1.15 to the second and 1.25 to the third, and round them the
+middle's own line in `Primary` (3.9:1 against the glass at the least) and 125 Hz's in
+`Label`. At 0.17, 0.38 and 0.66 the tail was a slab, and hid the strokes. The dry is one stroke at the left edge; the strokes 1.2
+points, with half a point of glass either side; two that stand closer than 3 points are
+drawn as the louder. What shuts is drawn as the line and the squared cosine it is, not
+as its columns, which are two for an edge of 18 ms and make two bends; a test holds it to
+within 0.5 dB of every column.
+
+Over the plot, on a line of its own 18 points high, `lcd_text`: "700 ms after 8.0 ms",
+or "700 ms" alone when nothing waits. Under it, 19 points for the seconds, in
+`Secondary`: Room 10 ms 100 ms 300 ms 700 ms 1.5 s; Hall, Plate, Spring 20 ms 200 ms 1 s
+2 s 4 s 8 s; Dome 100 ms 1 s 5 s 10 s 20 s; Gated 10 ms 50 ms 100 ms 250 ms 500 ms 1 s;
+Reverse 10 ms 100 ms 250 ms 500 ms 1 s 2 s; one that would touch its neighbour is left
+out. Both have their own room because the TIME ring stands on the bottom at the very
+time that is printed under it in every category at rest, and a long gate at full MIX
+runs to the corner the reading is in. A list of any other length draws the empty glass,
+and so does MIX at 0, but for the dry stroke.
 
 **What is live in it.** Two handles on the glass, 10 points about each: the start of the
 tail drags PRE-DELAY, its foot (Gated and Reverse: its corner) drags TIME, through the
-inverse of the two laws. Everything else is the dials. The picture follows a turned dial
+inverse of the two laws; past the end of the travel the ring stops and is met again
+where it was left, shift is fine, and a double or an alt-click goes home. They are a
+second way to turn two dials that are there already, so Tab passes them by. Everything
+else is the dials. The picture follows a turned dial
 one push later, and a curve on any of them while it plays (`live_face`). WIDTH, DRIVE
 and MOTION are not drawn: a picture that pretended to show them would be wrong. It is
 no meter and does not move by itself, so an open window asks for no frames, and a

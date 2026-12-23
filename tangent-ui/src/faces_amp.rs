@@ -369,6 +369,7 @@ pub fn hue_of(path: &str) -> Option<Color32> {
         "@tangent-trem" => rgb(0xd0, 0x95, 0x22),
         "@tangent-echo" => rgb(0xb8, 0x4a, 0x3a),
         "@tangent-plate" => rgb(0xb8, 0x5c, 0x90),
+        "@tangent-verb" => rgb(0x7f, 0x9a, 0x1e),
         "@tangent-eq" => rgb(0x55, 0x60, 0xc0),
         "@tangent-imager" => rgb(0x4a, 0xa0, 0xd0),
         "@tangent-tape" => rgb(0x9c, 0x62, 0x38),
@@ -1146,6 +1147,10 @@ fn marks_of(path: &str) -> Vec<Vec<(f32, f32)>> {
             let side = if (x * 22.0).round() as i32 % 2 == 0 { 1.0 } else { -1.0 };
             side * (-2.6 * x).exp()
         })],
+        // The tail on both sides of its middle, where the plate has a string.
+        "@tangent-verb" => {
+            vec![trace(24, &|x| 0.9 * (-2.2 * x).exp()), trace(24, &|x| -0.9 * (-2.2 * x).exp())]
+        }
         _ => Vec::new(),
     }
 }
