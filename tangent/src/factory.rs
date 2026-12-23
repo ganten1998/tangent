@@ -3,7 +3,8 @@
 //!
 //! A unit's sounds are written in the source, beside the unit, in the words
 //! of its own panel (`keys::presets`, `analog::presets`,
-//! `units::amp_presets`). This is the one place that turns them into what a preset is everywhere else: an ordinary
+//! `units::amp_presets`, `units::verb_presets`). This is the one place that
+//! turns them into what a preset is everywhere else: an ordinary
 //! `.tangentpreset` file with every knob in it, a `factory` line so a reader
 //! can tell it from the user's own, and the `about` line the menu shows.
 //! Once it has landed it is the user's, to rename, delete or save over.
@@ -127,6 +128,14 @@ pub const TABLES: &[Table] = &[
         start: Some(crate::units::amp_presets::START),
         categories: &crate::units::amp_presets::CATEGORIES,
         sounds: amp_sounds,
+    },
+    // The panel's own seven keys, in their order.
+    Table {
+        owns: |unit| unit == crate::builtin_fx::VERB_PATH,
+        before_the_stamp: &[],
+        start: Some(crate::units::verb_presets::START),
+        categories: &crate::units::verb::KIND_LABELS,
+        sounds: verb_sounds,
     },
 ];
 
@@ -255,6 +264,25 @@ pub(crate) fn amp_sounds() -> Vec<Sound> {
         .collect()
 }
 
+/// The Verb's: sixteen dials each, all of them said, so that a preset is
+/// what it was the day it shipped whatever a later build adds.
+fn verb_sounds() -> Vec<Sound> {
+    use crate::units::verb_presets::{FACTORY, START};
+    let dials = crate::builtin_fx::spec_for(crate::builtin_fx::VERB_PATH).map_or(&[][..], |spec| spec.params);
+    FACTORY
+        .iter()
+        .map(|f| Sound {
+            unit: crate::builtin_fx::VERB_PATH.to_owned(),
+            name: f.name,
+            category: f.category(),
+            about: f.about,
+            values: dials.iter().zip(f.set).map(|(p, v)| (p.symbol.to_owned(), f64::from(v))).collect(),
+            state: Vec::new(),
+            start: f.name == START,
+        })
+        .collect()
+}
+
 /// **Hand `unit`'s folder `dir` the factory presets it has never had.**
 /// Answers how many were written: none for a unit that ships none, and none,
 /// quietly, for a folder that cannot be written, which the menu then shows
@@ -295,6 +323,7 @@ mod tests {
 
     const ANALOG: &str = crate::builtin_fx::ANALOG_PATH;
     const AMP: &str = crate::builtin_fx::AMP_PATH;
+    const VERB: &str = crate::builtin_fx::VERB_PATH;
 
     /// The amp's first seventeen, in the order their table had them.
     const FIRST: [&str; 17] = [
@@ -347,7 +376,7 @@ mod tests {
     /// nothing; and a unit that ships none has no folder made for it.
     #[test]
     fn a_fresh_folder_gets_every_preset_whole_and_once() {
-        for unit in [ANALOG, AMP, "keys:3"] {
+        for unit in [ANALOG, AMP, VERB, "keys:3"] {
             let dir = scratch(&format!("fresh-{}", unit.trim_start_matches('@').replace(':', "-")));
             let ships = all(unit);
             assert_eq!(seed(unit, &dir), ships.len());

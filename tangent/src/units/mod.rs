@@ -41,10 +41,10 @@ pub mod sweep;
 pub mod tape;
 pub mod trem;
 pub(crate) mod valve;
-/// Finished and tested, and not yet in the table of units: `allow` goes when
-/// it is.
-#[allow(dead_code)]
 pub mod verb;
+/// The Verb's factory presets, as data; `crate::factory` writes them out.
+#[cfg(feature = "recorder")]
+pub mod verb_presets;
 pub mod wah;
 /// Not an insert: the pitch wheel the three built-in instruments share.
 pub mod wheel;

@@ -110,6 +110,7 @@ impl VerbParams {
 
     /// From dial positions in the order of the ids; what a short list leaves
     /// out stands where a fresh bay has it.
+    #[cfg_attr(not(feature = "recorder"), allow(dead_code))]
     pub fn from_values(values: &[f32]) -> Self {
         let mut p = Self::default();
         for (id, v) in values.iter().enumerate() {
@@ -2754,6 +2755,7 @@ impl Verb {
     }
 
     /// What it holds, bytes.
+    #[cfg(test)]
     pub fn bytes(&self) -> usize {
         let e = &self.engine;
         let two = |v: &[Vec<f32>; 2]| 4 * (v[0].len() + v[1].len());
@@ -2793,6 +2795,7 @@ const PICTURE_FLOOR: f64 = -120.0;
 /// `span x ((i + 0.5) / 96)^2`. Then `n` strokes, three numbers each: the
 /// time of the foot in seconds, the level in dB, the time of the head. 0 dB
 /// is the dry sound; what lies under -60 or over 0 is for the glass to cut.
+#[cfg_attr(not(feature = "recorder"), allow(dead_code))]
 pub fn picture(p: &VerbParams) -> Vec<f32> {
     let p = &p.washed();
     let k = kind_of(p.kind);
