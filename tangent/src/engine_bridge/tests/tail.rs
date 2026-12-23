@@ -15,6 +15,7 @@ use crate::tail_desk::PassPlan;
 use tangent_ui::ports::{ExportDepth, ProjectExportSpec};
 
 mod hunt;
+mod thaw;
 
 const FS: f64 = RATE as f64;
 
@@ -61,6 +62,10 @@ fn hall(s: f64, t60: f64) -> Vec<f32> {
 /// folder of its own.
 struct Desk {
     corpus: Corpus,
+    /// The units in the bays the legacy desk had no seat for.
+    more: Vec<(SeatBay, &'static str, Vec<u8>)>,
+    /// What a file of its media holds in place of the corpus's own.
+    media: Vec<(String, Vec<f32>)>,
     dir: PathBuf,
 }
 
@@ -72,7 +77,7 @@ impl Desk {
         kind(&mut s, &(0..tracks).collect::<Vec<_>>(), ChannelKind::Audio);
         let doc = Arrangement::default();
         let corpus = Corpus { name: "tail", settings: s, doc, live: vec![], kits: vec![], freeze: vec![] };
-        Self { corpus, dir: scratch(tag) }
+        Self { corpus, more: vec![], media: vec![], dir: scratch(tag) }
     }
 
     fn unit(&mut self, track: usize, path: &'static str, state: Vec<u8>) {
@@ -119,15 +124,31 @@ impl Desk {
 
     /// The engine that renders a pass of `app`, and its bridge.
     fn built(&self, app: &TangentApp, spec: &ProjectExportSpec, freeze: Option<usize>) -> Built {
-        let (live, live_bridge) = live_engine(&self.corpus, app);
+        let (built, said) = self.build(app, spec, freeze);
+        assert!(said.refused.is_empty() && said.unread.is_empty(), "{:?} {:?}", said.refused, said.unread);
+        built
+    }
+
+    /// The desk's live engine, every unit of it loaded.
+    fn live(&self, app: &TangentApp) -> (Engine, Bridge) {
+        let (mut live, bridge) = live_engine(&self.corpus, app);
+        for (sb, unit, state) in &self.more {
+            let at = bridge.engine_bay(*sb).expect("the bay's lane");
+            live.load_insert_at(at.0, at.1, Some(Path::new(unit)), Some(state)).expect("it loads").expect("its bay");
+        }
+        (live, bridge)
+    }
+
+    /// [`Desk::built`], with what the build says of it.
+    fn build(&self, app: &TangentApp, spec: &ProjectExportSpec, freeze: Option<usize>) -> (Built, Said) {
+        let (live, live_bridge) = self.live(app);
         let build = match freeze {
             Some(row) => BuildFor::Freeze(app.track_ids()[row]),
             None => BuildFor::Export(spec.clone()),
         };
         let mut ctx = Furnish { live: Some((&live, &live_bridge)), ..Furnish::default() };
         let built = full_build_with(app, spec.rate, Timebase::new(), build, &mut ctx).expect("an offline engine");
-        assert!(ctx.refused.is_empty() && ctx.unread.is_empty(), "{:?} {:?}", ctx.refused, ctx.unread);
-        built
+        (built, Said { refused: ctx.refused, unread: ctx.unread, thaw: ctx.thaw })
     }
 
     fn pass(&self, app: &TangentApp, spec: &ProjectExportSpec, freeze: Option<usize>) -> Took {
@@ -166,6 +187,13 @@ impl Drop for Desk {
 /// A WAV's samples as they stand in it, no rate and no channel changed.
 fn read(path: &Path) -> Vec<Vec<f32>> {
     crate::wavread::read(path).expect("a wav").channels
+}
+
+/// What a build says is missing from it, and the frozen tracks it plays live.
+struct Said {
+    refused: Vec<String>,
+    unread: Vec<String>,
+    thaw: Thaw,
 }
 
 /// What a pass wrote.

@@ -92,7 +92,9 @@ same reason. So does the Undo a reset's box offers, whatever the scope,
 since it puts every setting back, the tempo included; the box comes back
 with its Undo, so it can be pressed once the hold ends. A frozen track
 stays frozen under a realtime export (`freezes_held`): a thaw puts the lane
-back on its clips and rack in place of the file the export is playing.
+back on its clips and rack in place of the file the export is playing. The
+export itself may be playing some of them live, which it settles at its start
+and which leaves the desk's rows alone (`thaw.rs`, below).
 Routes are not added or removed, and no bay's sidechain is re-keyed,
 under one either (`routes_held`): each moves a lane's signal onto another
 destination partway through the file, as a folder's bus does; a route's
@@ -134,8 +136,21 @@ falls). No pass starts while the song's files are still being read: a clip
 nobody has measured has no END. **What a pass could not have is on its
 receipt**: a plugin that would not load, a clip's, a pad's or a sample's file
 that could not be read, a file that could not be put in its place, and a
-frozen track in a span with music after it, whose file holds its own ring and
-the next bar in one and stops with the span. A realtime pass writes from a tap
+frozen track that had to play its file in a span with music after it. **A frozen
+track there is played live** (`thaw.rs` is the one place that decides it): its
+file holds its own ring and the next bar in one and could only stop with the
+span, so for that pass its lane is planned, and its clips laid, as if it had
+been unfrozen by hand, wherever its file goes on past the END and it has
+anything in its racks. The desk's rows are never written: the set
+(`thaw::Thaw`) sits on the pass's own bridge, the export's or, in a realtime
+pass, the desk's, where the frame's push takes it from the pass every frame and
+drops it with the pass, whatever ends it (`thaw::standing`). A track that lacks
+something it is heard through (a plugin, a file, an impulse, a cartridge, a loop
+that is down, any loop at full speed) plays its file, whole, and the receipt
+names it and why. Everywhere else a frozen lane plays its file. A realtime pass
+wakes the lanes before anything of it is armed, empties their racks of what they
+held since they were frozen (`Engine::hush_lane`), and empties them again when
+it lays them back. A realtime pass writes from a tap
 of its own, the mix and the stems in one frame (`Engine::arm_pass`), opened by
 the first chunk that rolls from the pass's locate and stopped by the same
 rule. The window empties the tap long after it was filled, so what it asks the

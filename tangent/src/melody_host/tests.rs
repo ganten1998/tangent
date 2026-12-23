@@ -1376,6 +1376,23 @@ fn a_device_that_reopens_at_the_same_rate_is_not_heard() {
     }
 }
 
+/// **A frozen track's clip still at work is owed to a pass that plays it**
+/// (`thaw::Thaw`), and to nobody else: playback and every other export have the
+/// track's file. Red with the frozen lanes left out of what is asked for by
+/// name.
+#[test]
+fn a_frozen_clip_at_work_is_owed_to_a_pass_that_plays_it_live() {
+    let mut desk = Desk::new("thawed", vec![on_take(0.0)]);
+    let id = desk.id();
+    desk.rest();
+    desk.edit(id, |e| assert!(e.shift(&[1], 100)));
+    desk.freeze(true);
+    desk.frame();
+    assert!(!desk.host.owes() && desk.host.owes_any(&[id]), "the clip is said to be ready");
+    desk.rest();
+    assert!(!desk.host.owes_any(&[id]), "the clip is owed for good");
+}
+
 /// **A song's first save is not heard**: its folder is moved to where it was
 /// asked for, every file in it has another path, and a tuned clip goes on with
 /// the render it has, a stretched one too, which is seconds to make again. A

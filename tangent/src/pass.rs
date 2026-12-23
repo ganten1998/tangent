@@ -122,6 +122,8 @@ pub struct PassFiles {
     failed: Option<String>,
     /// What the pass has to say whatever becomes of its tail.
     word: Option<String>,
+    /// What it has to say if the audio was more than the computer could do.
+    too_much: Option<String>,
 }
 
 impl PassFiles {
@@ -148,12 +150,20 @@ impl PassFiles {
             tapped: Vec::new(),
             failed: None,
             word: None,
+            too_much: None,
         }
     }
 
     /// With something to say when it is over ([`said`](Self::said)).
     pub fn with_word(mut self, word: Option<String>) -> Self {
         self.word = word;
+        self
+    }
+
+    /// With what to say besides when audio was lost, if there is a reason the
+    /// desk's own playback does not have (`thaw::Thaw::too_much`).
+    pub fn with_limit(mut self, too_much: Option<String>) -> Self {
+        self.too_much = too_much;
         self
     }
 
@@ -229,7 +239,8 @@ impl PassFiles {
         self.block = block;
         self.tapped = tapped;
         if !self.done() && self.watch.at() >= whole {
-            self.fail("the export could not keep up with the audio, and some of it is missing");
+            let lost = "the export could not keep up with the audio, and some of it is missing";
+            self.fail(self.too_much.as_ref().map_or_else(|| lost.to_owned(), |why| format!("{lost}. {why}.")));
         }
     }
 

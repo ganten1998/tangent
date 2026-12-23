@@ -309,7 +309,7 @@ Versions 1.x are the original Python/Qt app; 2.x is the Rust rewrite.
   long hall, a dome or a slow echo was cut off in the file. Now it goes on
   until everything it writes is digital silence, what a 24-bit file holds as
   zero, and stops there: the mix and every stem, wet or dry, at full speed and
-  in realtime, and a frozen track, whose clip is as long as its tail. A pause
+  in realtime, and a track you freeze, whose file is as long as its tail. A pause
   in what rings is not taken for the end: a repeat that comes back after
   seconds of nothing is in the file, and a drum sample with a hole in it plays
   to its own end. A song that is dry when it ends now ends right there,
@@ -320,9 +320,26 @@ Versions 1.x are the original Python/Qt app; 2.x is the Rust rewrite.
   the next bars. Nothing after the end is played now: the clips stop there
   without a click, held notes are let go, the automation rests where it stood
   and the effects ring out. The bar you chose has all of its own notes and none
-  of the next bar's, at every tempo. A frozen track holds its own reverb in one
-  file with the bars after it, so there it stops with the range, and the
-  export tells you; unfreeze it to hear it ring.
+  of the next bar's, at every tempo.
+- **A frozen track rings out in an exported part of a song too.** Its file holds
+  its own reverb and the bars after it in one, so it would have to stop dead
+  where the part ends. Export a part with music after it and Tangent plays the
+  track itself for that export, its clips, its notes and its plugins, as if you
+  had unfrozen it first, at full speed and in realtime, in the mix and in every
+  stem. The track stays frozen on the desk the whole time, there is nothing to
+  undo and nothing to save. If it cannot be played, because a plugin or a
+  sample it needs is missing or its Tangent Insert would need your outboard
+  gear at full speed, its frozen file plays as before, and the message that says
+  where your files are says which track and why. If playing it live is more than
+  the computer can do in realtime, the message that says so names the track. An
+  export of the whole song plays the frozen file, as it always has.
+- **A frozen drum track plays.** With a drum kit and no other instrument on it,
+  it was silent from the moment it was frozen, on the desk and in every export
+  and stem. It plays its frozen file now.
+- **A frozen track's Tangent Insert no longer holds an export to realtime.** The
+  track plays its file and nothing goes out to the gear, so the export runs at
+  full speed. Nor is a plugin or a sample that only a frozen track would have
+  used listed as missing from the files.
 - **What never gets quiet is faded out, and you are told.** Tape hiss, a hum
   or an echo that feeds itself has no end to wait for, so when it has stopped
   falling the export fades it out over two seconds, about half a minute after

@@ -12830,7 +12830,10 @@ impl TangentApp {
     /// it froze to, and the live engine takes that on the next frame (the
     /// frozen mask, `reload_clips`), so under a realtime export the file
     /// changed sound partway through, with the undo that could freeze it
-    /// again refused until the export ends - `tracks_held`'s shape. A freeze
+    /// again refused until the export ends - `tracks_held`'s shape. An export
+    /// that plays some of them live itself, for the tails its range would cut
+    /// (the host's `thaw::Thaw`), settled which at its start and leaves the
+    /// desk's rows as they are, so the answer is the same for those. A freeze
     /// is a render of its own and the host refuses it while any pass runs
     /// (`pass_refusal`). A full-speed export or a freeze reads the frozen
     /// state once, at its start, and needs no hold; an arrangement record
@@ -12841,7 +12844,7 @@ impl TangentApp {
         if self.recorder.exporting {
             self.notify(
                 crate::notify::Kind::Info,
-                "A frozen track stays frozen while an export runs - it is playing the frozen file.",
+                "A frozen track stays frozen while an export runs. Unfreeze it when the export is done.",
             );
         }
         self.recorder.exporting
