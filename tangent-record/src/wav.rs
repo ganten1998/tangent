@@ -621,6 +621,33 @@ impl WavWriter {
         Ok(())
     }
 
+    /// **Keep the first `keep` frames and make the file `len` frames long**,
+    /// true zeros from the one to the other.
+    ///
+    /// For a pass that has to write past its last sound to learn that it was
+    /// the last: the silence it waited through goes again. The header is
+    /// patched before the bytes go, so a process killed between the two leaves
+    /// a file whose sizes describe audio that is there. A `keep` past what was
+    /// written keeps all of it, and a `len` under `keep` is `keep`.
+    pub fn cut(&mut self, keep: u64, len: u64) -> io::Result<()> {
+        let keep = keep.min(self.frames);
+        self.frames = keep;
+        self.data_bytes = keep * self.spec.bytes_per_frame();
+        self.patch_sizes()?;
+        self.file.set_len(self.total_bytes())?;
+        let channels = self.spec.channels as usize;
+        let mut left = len.saturating_sub(keep);
+        // In blocks: a tail's zeros are a few milliseconds, but a stem that
+        // never got its audio may be owed the whole pass.
+        let zeros = vec![0.0f32; channels * left.min(65_536) as usize];
+        while left > 0 {
+            let n = left.min(65_536);
+            self.write_interleaved(&zeros[..n as usize * channels])?;
+            left -= n;
+        }
+        Ok(())
+    }
+
     fn patch_u32(&mut self, at: u64, value: u32) -> io::Result<()> {
         self.file.seek(SeekFrom::Start(at))?;
         self.file.write_all(&value.to_le_bytes())
@@ -1036,6 +1063,42 @@ mod tests {
 
     fn le16(bytes: &[u8], at: usize) -> u16 {
         u16::from_le_bytes(bytes[at..at + 2].try_into().unwrap())
+    }
+
+    /// **`cut` keeps what it is told to and nothing after it**, at every word
+    /// size: the frames kept are the ones written, the rest are zeros, and the
+    /// header says so. What is written next lands after the zeros. Red with the
+    /// file's length left alone (the old audio is read back past the cut).
+    #[test]
+    fn a_cut_file_holds_what_was_kept_and_true_zeros_after_it() {
+        for format in [SampleFormat::Int16, SampleFormat::Int24, SampleFormat::Int32, SampleFormat::Float32] {
+            let file = scratch("cut");
+            let path = file.0.clone();
+            let spec = WavSpec { channels: 2, sample_rate: 48_000, format };
+            let mut w = WavWriter::create(&path, spec, &Bext::new(wallclock(), spec)).expect("create");
+            let sound: Vec<f32> = (0..2_000).map(|i| 0.25 + (i % 7) as f32 / 16.0).collect();
+            w.write_interleaved(&sound).expect("write");
+            w.cut(301, 321).expect("cut");
+            assert_eq!(w.frames(), 321);
+            w.write_interleaved(&[0.5, -0.5]).expect("write after the cut");
+            w.finish().expect("finish");
+            let bytes = std::fs::read(&path).expect("read");
+            let (_, got) = read_pcm(&bytes).expect("a file that reads");
+            assert_eq!(got.len(), 322 * 2, "{format:?}");
+            assert!(got[..602].iter().zip(&sound).all(|(a, b)| (a - b).abs() < 1.0e-4), "{format:?}");
+            assert!(got[602..642].iter().all(|s| *s == 0.0), "{format:?}: the cut audio came back");
+            assert!(got[642] > 0.49 && got[643] < -0.49, "{format:?}");
+            assert!((bytes.len() as u64) < 322 * spec.bytes_per_frame() + 1_200, "{format:?}: the file kept its old length");
+        }
+        // A cut past the end keeps everything and pads.
+        let file = scratch("cut-pad");
+        let path = file.0.clone();
+        let spec = WavSpec { channels: 1, sample_rate: 48_000, format: SampleFormat::Int24 };
+        let mut w = WavWriter::create(&path, spec, &Bext::new(wallclock(), spec)).expect("create");
+        w.write_interleaved(&[0.5; 10]).expect("write");
+        w.cut(400, 100_000).expect("cut");
+        assert_eq!(w.frames(), 100_000);
+        w.finish().expect("finish");
     }
 
     #[test]
