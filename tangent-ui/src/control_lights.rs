@@ -289,7 +289,7 @@ pub(crate) fn keys_track(ctx: &egui::Context) -> Option<TrackId> {
 /// How much of the ground is taken from what is not lit. On a light theme a
 /// little darkness goes a long way: the same amount as on a dark one turned
 /// the sheet music grey.
-fn veil(look: &Look) -> Color32 {
+pub(crate) fn veil(look: &Look) -> Color32 {
     let light = luminance(look.tag.bar) > 0.18;
     Color32::from_black_alpha(if light { 60 } else { 104 })
 }
@@ -325,12 +325,14 @@ fn draw(painter: &Painter, whole: Rect, spots: &[Spot], hover: Option<Pos2>, she
 
 /// **The hair round a control that can be assigned**: a light line inside a
 /// dark one, both thin and half there. One of the two shows on any ground.
+pub(crate) fn hair_lines() -> [Color32; 2] {
+    [INK_LIGHT.gamma_multiply(0.55), INK_DARK.gamma_multiply(0.55)]
+}
+
 fn hair(painter: &Painter, r: Rect) {
-    let line = |by: f32, c: Color32, a: f32| {
-        painter.rect_stroke(r.expand(by), 2.0, Stroke::new(1.0_f32, c.gamma_multiply(a)), StrokeKind::Middle);
-    };
-    line(0.5, INK_LIGHT, 0.55);
-    line(1.5, INK_DARK, 0.55);
+    for (line, by) in hair_lines().into_iter().zip([0.5, 1.5]) {
+        painter.rect_stroke(r.expand(by), 2.0, Stroke::new(1.0_f32, line), StrokeKind::Middle);
+    }
 }
 
 /// **`whole` in one colour but for the holes.**

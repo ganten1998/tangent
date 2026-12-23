@@ -311,10 +311,12 @@ pub(super) fn bay(s: &str) -> crate::desk_id::SeatBay {
     s.parse().expect("a bay")
 }
 
-/// Everything a press could have changed, in words.
+/// Everything a press could have changed, in words. Not where the window is,
+/// which is noted by the clock.
 fn all_of_it(rig: &mut Rig) -> String {
     let asked: Vec<String> = std::iter::from_fn(|| rig.app.take_recorder_request()).map(|r| format!("{r:?}")).collect();
-    format!("{asked:?} {:?}", rig.app.settings)
+    let s = Settings { window_x: None, window_y: None, window_w: None, window_h: None, ..rig.app.settings.clone() };
+    format!("{asked:?} {s:?}")
 }
 
 fn rig() -> Rig {
@@ -335,9 +337,9 @@ fn assigning() -> Rig {
 /// Not Record, not the take button, not a door, not a bay, not a name. Nothing
 /// is asked of the host and no setting is another one after it.
 ///
-/// Bites, each undone alone: with `Lights::input_hook` keeping every event, the
-/// transport was asked to play at the first press; with `Means::Shut` answered
-/// for lit controls only, the settings popup opened.
+/// Bites, each undone alone: with `Lights::input_hook` keeping every event, a
+/// press opened what it opens; with a press on what is not lit let through,
+/// nobody said that nothing is there.
 #[test]
 fn a_press_while_assigning_picks_and_does_nothing_else() {
     let mut rig = assigning();
@@ -459,8 +461,9 @@ fn window_spots_of(rig: &Rig, title: &str) -> Vec<Spot> {
 /// **Pick and turn, or turn and pick**: the word is on the control, and the
 /// small window says what it has. Nothing moves.
 ///
-/// Bites: with the words of `Sheet` left out the first found no word drawn;
-/// with `pick_control` left out of `do_what_was_pressed` nothing was assigned.
+/// Bites, each undone alone: with the words of `Sheet` left out the control
+/// wore none; with `pick_control` left out of `do_what_was_pressed` nothing was
+/// picked.
 #[test]
 fn a_click_and_a_turn_assign_in_either_order() {
     let mut rig = assigning();
@@ -505,8 +508,9 @@ fn texts(shapes: &[ClippedShape]) -> Vec<String> {
 /// is opened while assigning is a menu.
 ///
 /// Bites, each undone alone: with the press of the other button taken for
-/// nothing no menu opened; with the canvas left shut under it the press on its
-/// row was a press on the canvas; with the repeats of a held key let through,
+/// nothing no menu opened; with the canvas shut while a menu is open, a press
+/// beside the menu picked and left it there; with a reader's node pressed by
+/// the mouse too, the press that put the menu away picked; with the repeats of a held key let through,
 /// the Escape that ended the mode closed the plugin's window; with the key
 /// read from `key_pressed`, holding it began the mode and ended it.
 #[test]
@@ -521,18 +525,32 @@ fn the_mode_is_entered_and_left_by_the_row_the_key_and_escape() {
     assert!(rig.app.assigning().is_none(), "nor end it");
     assert!(!rig.has_window("Assign MIDI"));
 
-    rig.app.apply_menu_action(&ctx, MenuAction::AssignMidi);
+    // The menu in a window of its own, and drawn in the canvas as it is with a
+    // screen reader.
+    for inline in [false, true] {
+        if inline {
+            rig.app.apply_menu_action(&ctx, MenuAction::ToggleScreenReaderMode);
+        }
+        rig.app.apply_menu_action(&ctx, MenuAction::AssignMidi);
+        rig.frames(2);
+        assert!(rig.app.assigning().is_some());
+        rig.press_with(None, rig.at("t500:gain"), PointerButton::Secondary);
+        assert!(rig.app.menu_state.is_some(), "no menu, and the row to leave is in it");
+        assert_eq!(rig.picked(), None);
+        rig.frames(20);
+        rig.press(None, rig.at("band:fx:reverb"));
+        assert!(rig.app.menu_state.is_none(), "inline {inline}: a press beside the menu leaves it there");
+        assert_eq!(rig.picked(), None, "inline {inline}: the press that puts a menu away picked something");
+        rig.press_with(None, rig.at("t500:gain"), PointerButton::Secondary);
+        rig.frames(20);
+        let (window, at) = rig.word("Stop Assigning MIDI");
+        assert_eq!(window.is_none(), inline);
+        rig.press(window.as_deref(), at);
+        assert!(rig.app.assigning().is_none(), "inline {inline}: the row in the menu is dead");
+        assert_eq!(rig.picked(), None);
+    }
+    rig.app.apply_menu_action(&ctx, MenuAction::ToggleScreenReaderMode);
     rig.frames(2);
-    assert!(rig.app.assigning().is_some());
-    let picked = rig.picked();
-    rig.press_with(None, rig.at("t500:gain"), PointerButton::Secondary);
-    assert!(rig.app.menu_state.is_some(), "no menu, and the row to leave is in it");
-    assert_eq!(rig.picked(), picked);
-    rig.frames(20);
-    let (window, at) = rig.word("Stop Assigning MIDI");
-    rig.press(window.as_deref(), at);
-    assert!(rig.app.assigning().is_none(), "the row in the menu is dead");
-    assert_eq!(rig.app.controls.map.iter().count(), 0);
 
     // Escape ends the mode, wherever the keyboard is, and nothing else: the
     // plugin's window, which closes on that key, is still there while it is
@@ -561,9 +579,8 @@ fn the_mode_is_entered_and_left_by_the_row_the_key_and_escape() {
 /// also where it is drawn in the canvas over what is lit, and Escape answers
 /// the question and leaves the mode on.
 ///
-/// Bites, each undone alone: with the parts that a surface lays open left out,
-/// a press on the question drawn in the canvas picked what lay under it, and
-/// its Escape ended the mode.
+/// Bites: with the part that a surface lays open left out, the Escape of the
+/// question drawn in the canvas ended the mode.
 #[test]
 fn a_question_that_comes_up_while_assigning_can_be_answered() {
     for inline in [false, true] {
@@ -698,8 +715,9 @@ fn a_picked_control_shows_what_it_has_and_remove() {
 /// here, the box that is not plugged in, and what a later version wrote. What
 /// works says nothing.
 ///
-/// Bites, each undone alone: with `rests` asking no tenant the first two were
-/// silent; without `midi_ports_seen` the old box looked plugged in.
+/// Bites, each undone alone: with `rests` asking no tenant nothing was said of
+/// the amp whose place another unit has; without `midi_ports_seen` the old box
+/// looked plugged in.
 #[test]
 fn the_list_says_why_an_assignment_rests() {
     let mut rig = rig();
@@ -794,7 +812,7 @@ fn a_line_from_a_later_version_can_be_removed() {
 /// **The screen says how a hosted plugin is reached**, when there is one on
 /// the desk, and a knob touched in its window is the one that is picked.
 ///
-/// Bites: with `hint` never given the first line was not drawn.
+/// Bites: with `hint` never given nothing said so.
 #[test]
 fn a_hosted_plugins_knob_is_reached_by_touching_it() {
     let mut rig = assigning();
@@ -980,8 +998,8 @@ fn it_is_there_at_every_size() {
 /// small window is no wider than the smallest canvas and takes its own
 /// presses: Done works, and what lies under it is not picked.
 ///
-/// Bites: without `lights::open` in `shell::surface` Done picked the fader
-/// under it.
+/// Bites: with nothing laid open for it (`shell::surface` and `show_status`
+/// both do) a press on it was a press on the canvas.
 #[test]
 fn drawn_in_the_canvas_the_small_window_takes_its_own_presses() {
     let mut rig = a_song(egui::Context::default(), crate::settings::MIN_WINDOW);
@@ -999,11 +1017,13 @@ fn drawn_in_the_canvas_the_small_window_takes_its_own_presses() {
     assert!(rig.app.assigning().is_none(), "Done is dead");
 }
 
-/// **On every theme, light and dark, the words can be read** and what is not
-/// lit is darker than what is, without going out.
+/// **On every theme, light and dark, the words can be read**, one of the two
+/// lines round a control shows on the ground it stands on, dimmed or not, and
+/// what is dimmed can still be read.
 ///
-/// Bites: with the words in the accent on the bar eleven themes were under
-/// 4.5 to 1.
+/// Bites, each undone alone: with the words in the accent twenty-eight themes
+/// were under 4.5 to 1; without the dark line four pale grounds had no line;
+/// with twice the veil the words on the dimmed ground went out on every one.
 #[test]
 fn the_words_read_on_every_theme() {
     use crate::recorder_panel::contrast_ratio;
@@ -1016,7 +1036,19 @@ fn the_words_read_on_every_theme() {
             let look = rig.app.sheet(true, Vec::new()).look;
             let ratio = contrast_ratio(look.tag.ink, look.tag.bar);
             if ratio < 4.5 {
-                bad.push(format!("{} dark {dark}: {ratio:.1}", t.name));
+                bad.push(format!("{} dark {dark}: the word {ratio:.1}", t.name));
+            }
+            let veil = lights::veil(&look);
+            let face = rig.app.panel_face();
+            for ground in [face, face.blend(veil)] {
+                let line = lights::hair_lines().into_iter().map(|l| contrast_ratio(ground.blend(l), ground)).fold(0.0, f32::max);
+                if line < 1.6 {
+                    bad.push(format!("{} dark {dark}: the line {line:.1}", t.name));
+                }
+            }
+            let ratio = contrast_ratio(look.tag.ink.blend(veil), look.tag.bar.blend(veil));
+            if ratio < 3.0 {
+                bad.push(format!("{} dark {dark}: dimmed {ratio:.1}", t.name));
             }
         }
     }

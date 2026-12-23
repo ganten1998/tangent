@@ -14,8 +14,8 @@ fn name(n: u32) -> ControlName {
 /// **Everything but the lit controls is dimmed, and once.** Holes that touch,
 /// overlap, hang over the edge or fill a whole row, and none at all.
 ///
-/// Bites: with `x` set to the hole's end instead of the farther of the two, a
-/// hole inside another was dimmed twice beside it.
+/// Bites: with `x` set to the hole's end instead of the farther of the two,
+/// a control with another inside it was dimmed beside that one.
 #[test]
 fn the_shade_covers_all_but_the_controls_and_covers_it_once() {
     let whole = at_xywh(10.0, 10.0, 200.0, 100.0);

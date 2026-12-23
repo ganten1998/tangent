@@ -66,7 +66,7 @@ fn a_line(a: Assignment, sort: Sort) -> Line {
 /// **A range is dragged in one step**: nothing is asked while the hand is on
 /// it, the number under the hand follows, and the end of the drag asks once.
 ///
-/// Bites: with `done` true on every change, the drag asked eleven times.
+/// Bites: with `done` true on every change, it asked while the hand was on it.
 #[test]
 fn a_range_is_changed_once_when_it_is_let_go() {
     let a = an_assignment(Source::Cc(21), "t500:gain", Way::Pickup);
@@ -135,7 +135,7 @@ fn a_behaviour_is_chosen_with_a_press() {
 /// everything the small window can say at once, Done and the list are whole
 /// inside it.
 ///
-/// Bites: with the foot laid out last it was under the window's edge.
+/// Bites: with the foot laid out last there was no Done to be seen.
 #[test]
 fn the_way_out_is_always_in_the_small_window() {
     let knobs = (0..6).map(|n| an_assignment(Source::Cc(n), "t500:gain", Way::Pickup)).collect();

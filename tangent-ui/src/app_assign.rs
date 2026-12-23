@@ -327,7 +327,9 @@ impl TangentApp {
             if node.has_focus() {
                 focus = Some(c);
             }
-            if node.clicked() {
+            // A reader's own press. The mouse's never comes to a node but as
+            // the one that puts a menu away, and that picks nothing.
+            if node.clicked() && !node.clicked_by(egui::PointerButton::Primary) {
                 press = Some(c);
             }
         }
