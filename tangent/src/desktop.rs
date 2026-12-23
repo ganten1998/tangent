@@ -6487,11 +6487,11 @@ impl DesktopApp {
                 || self.recorder.arr_rec_wait
                 || self.recorder.take_count_pending,
         );
-        let path_changed = self.recorder.buffer_open != want_buffer
+        let path_changed = open_again
+            || self.recorder.buffer_open != want_buffer
             || self.recorder.rate_open != want_rate
             || self.recorder.system_open != want_system
-            || self.recorder.output_open != want_output
-            || open_again;
+            || self.recorder.output_open != want_output;
         if path_changed && !self.recorder.session.is_recording() {
             // Any reopening answers a press that was waiting.
             self.recorder.open_asks_seen = asks;

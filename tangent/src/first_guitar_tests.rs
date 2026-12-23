@@ -43,7 +43,7 @@ fn a_press_on_the_chosen_system_opens_the_audio_once() {
         fill,
         &[
             "let open_again = opens_again(",
-            "|| open_again;",
+            "let path_changed = open_again\n",
             "if path_changed && !self.recorder.session.is_recording() {",
             "self.recorder.open_asks_seen = asks;",
             "if open_again {",
