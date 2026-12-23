@@ -100,6 +100,52 @@ gain is a fader and still rides. And Settings > Reset > The Desk, which
 empties every channel in place, waits as Remove Track does, under an
 export or an arrangement record.
 
+**Where a render ends** (`tail.rs` is the rule, `tail_desk.rs` reads the desk
+for it, `pass.rs` writes the files). Every road, the full-speed export, the
+realtime one and a track's freeze, renders its span to the END and then goes
+on until every file it writes, the mix and each stem, has been under 2^-24 of
+full scale for longer than the longest gap the desk can leave: the longest
+road through it, each unit's own longest delay and each hosted plugin's
+reported tail added up, a sidechain's road among them, with a quarter on top
+and never under three seconds. A pad or a sampler that is still playing on a
+track somebody hears, a frozen file and an automation curve that still moves
+are waited for however silent they are, and what plays a recording is not
+taken for a hiss however level (a one-shot over a loop never ends, and is).
+What was rendered to wait for that is cut off again (`WavWriter::cut`), so a
+file is as long as its span or as its last sound and five milliseconds of
+zeros. On the END itself the engine stops the song (`Engine::set_song_end`):
+clips fade over 256 frames, notes are let go, automation and tempo rest on the
+last frame that played, and nothing after it is read. A bar is not whole
+frames at most tempos, and a note's place is its clip's start and its own
+rounded apart, so it can stand a frame off its bar line: a note a frame before
+the END is the next bar's and is not struck, a note a frame before the start
+is the span's own and is, and a clip that ends a frame past the END ends on
+it, without the fade. A span that ends within a millisecond of the song ends
+with the song. For as long as a pass runs no lane is parked before its rack
+has put out nothing at all for that long (`Engine::set_whole_tail`); the live
+desk parks at -80 dBFS and eight seconds, which cut every long tail of its own
+accord. A sound that never gets quiet is faded over two seconds and the
+receipt says so, and so is a tail at ten minutes: one that twice running was
+not a decibel lower than the ten seconds before, neither as a whole nor in its
+loudest hundredth of a second (a short echo over a hiss), and would not be
+silent within the ten minutes at the rate it does fall; or one that has not
+been quieter than ever before for three minutes (a hiss that swells and
+falls). No pass starts while the song's files are still being read: a clip
+nobody has measured has no END. **What a pass could not have is on its
+receipt**: a plugin that would not load, a clip's, a pad's or a sample's file
+that could not be read, a file that could not be put in its place, and a
+frozen track in a span with music after it, whose file holds its own ring and
+the next bar in one and stops with the span. A realtime pass writes from a tap
+of its own, the mix and the stems in one frame (`Engine::arm_pass`), opened by
+the first chunk that rolls from the pass's locate and stopped by the same
+rule. The window empties the tap long after it was filled, so what it asks the
+engine beside the samples (is a one-shot still playing, was a frame lost) is
+counted in the tap's own frames. A pass at another rate than the desk's reads
+each impulse response at the rate that keeps its length and its pitch
+(`Engine::set_desk_rate`, `BuiltinUnit::settle_for_a_pass`): the convolver
+plays one sample for sample. **A glue is not a pass**: it welds clips and
+renders no rack, so it has no tail and its length is its clips'.
+
 **Clip operations, v1, with their gestures (all owner-specified):**
 
 - **Move** — mouse-drag the clip body along its lane.

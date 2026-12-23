@@ -1584,7 +1584,7 @@ const TAPE_FEEDBACK: (f32, f32) = (0.0, 1.25);
 
 /// Longest the line can hold, in seconds. Three heads means the last one wants
 /// nearly three times the first, so this is what bounds head one's time.
-const MAX_TAPE_SECS: f32 = 6.0;
+pub(crate) const MAX_TAPE_SECS: f32 = 6.0;
 
 /// How fast the transport reaches a new speed, as a fraction per sample.
 ///

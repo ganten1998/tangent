@@ -38587,7 +38587,7 @@ fn matches_stock(d: &crate::arrangement::DeskSnap, shipped: &[(usize, &str)]) ->
     }
 
     /// The plugin in [`Self::row_bay`], if any.
-    fn row_plugin(&self, n: usize, bay: usize) -> Option<&str> {
+    pub fn row_plugin(&self, n: usize, bay: usize) -> Option<&str> {
         self.plugin(self.row_bay(n, bay)?)
     }
 
@@ -69196,6 +69196,7 @@ mod tests {
         let (ctx, mut app) = headless_with_band(Caps::NONE);
         app.set_export_progress(Some(crate::ports::ExportProgress {
             fraction: 0.4,
+            tail_s: None,
             label: "Rendering".to_owned(),
             peaks: vec![(0.5, -0.5); 64],
             rows: Vec::new(),

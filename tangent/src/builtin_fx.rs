@@ -1889,6 +1889,35 @@ impl BuiltinUnit {
         }
     }
 
+    /// **A unit made ready for a pass**, an export's or a freeze's, which
+    /// stands in for a desk running at `desk` Hz and has a rate of its own.
+    /// `extra` is what [`BuiltinUnit::apply_extra_state`] was given and `said`
+    /// what it answered; what a pass has to say comes back in its place.
+    ///
+    /// Only the convolver has anything to settle, and it has two things. Its
+    /// kernel plays an impulse sample for sample, so an export at 96 kHz of a
+    /// song heard at 48 had every such reverb at half its length and an octave
+    /// up: here the file is read at the rate at which it sounds as it does on
+    /// the desk. And an impulse that lands on a running desk fades up over its
+    /// first partitions, which in a file was the attack of whatever stood on
+    /// the first frame: a pass begins with it all the way up.
+    pub fn settle_for_a_pass(
+        &mut self,
+        extra: &[(String, String)],
+        desk: Option<u32>,
+        said: Option<String>,
+    ) -> Option<String> {
+        let BuiltinUnit::Ir(u) = self else { return said };
+        let path = extra.iter().find(|(s, _)| s == "ir_path").map(|(_, v)| std::path::Path::new(v));
+        let again = path.zip(desk).and_then(|(path, desk)| u.load_ir_as_heard(path, desk));
+        u.kernel.clear();
+        u.dry.clear();
+        match again {
+            None => said,
+            Some(read) => read.err(),
+        }
+    }
+
     /// How hard a unit's gain element has been working since this was last
     /// asked, in positive dB of reduction — `Some` only for a unit that HAS
     /// one. Read-and-reset, like the meter it feeds: the engine drains it
@@ -3463,6 +3492,36 @@ impl IrUnit {
         None
     }
 
+    /// The impulse of `path` as a desk at `desk` Hz plays it, in a kernel at
+    /// this unit's own rate: see [`BuiltinUnit::settle_for_a_pass`]. `None`
+    /// where the one it holds is that already, or where it holds none.
+    fn load_ir_as_heard(&mut self, path: &std::path::Path, desk: u32) -> Option<Result<(), String>> {
+        let engine = self.sample_rate.round() as u32;
+        if !self.has_ir || desk == engine || desk == 0 {
+            return None;
+        }
+        // The desk's samples go by at `desk` whatever the file was captured
+        // at, so it is read as much faster or slower as the pass is.
+        let file = crate::wavread::read(path).ok()?.rate;
+        let rate = (f64::from(file) * f64::from(engine) / f64::from(desk)).round() as u32;
+        let read = match tangent_record::decode::decode(path, rate) {
+            Ok(read) if read.rate == rate => read,
+            Ok(read) => {
+                let why = format!("its impulse response came back at {} Hz and not {rate}, so it plays shifted", read.rate);
+                return Some(Err(why));
+            }
+            Err(why) => {
+                let why = format!("its impulse response could not be read at {rate} Hz, so it plays shifted: {why}");
+                return Some(Err(why));
+            }
+        };
+        // A sum over more samples is louder by as many.
+        let level = file as f32 / rate as f32;
+        let side = |c: usize| read.samples.iter().skip(c).step_by(2).map(|s| s * level).collect();
+        let landed = self.load_ir(&crate::wavread::WavData { rate: engine, channels: vec![side(0), side(1)] });
+        Some(landed.map_or(Ok(()), Err))
+    }
+
     fn set_param(&mut self, id: u32, value: f32) {
         let Some(spec) = IR_FACE_PARAMS.get(id as usize) else {
             return;
@@ -3750,6 +3809,12 @@ pub struct SamplerUnit {
 }
 
 impl SamplerUnit {
+    /// Whether a voice of it is still playing the sample and will come to the
+    /// end of it. One that loops for ever is waited for like any other hum.
+    pub(crate) fn playing(&self) -> bool {
+        self.kernel.ending()
+    }
+
     fn new(sample_rate: f32) -> Self {
         Self {
             kernel: crate::units::sampler::Sampler::new(sample_rate),
