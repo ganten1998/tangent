@@ -169,8 +169,8 @@ how to let Tangent use several cores.
 **FreeBSD:** `pkg` spells this version 5.4.0.b1. With a network, run
 `pkg install ./tangent-5.4.0.b1-freebsd-FreeBSD-15-amd64.pkg`. Without one,
 run `sh install.sh` from a bundle (`desktop` if the machine already runs a
-desktop, `complete` if it has only Xorg). If Tangent is already installed, run
-`pkg delete tangent` before a bundle; your settings stay.
+desktop, `complete` if it has only Xorg). Both go over an older Tangent, and
+your settings stay.
 
 **Licences:** Tangent is MIT. The Windows and Linux downloads carry a GPL
 build of ffmpeg 8.1.4 as `tangent-ffmpeg` (on Linux one we build from pinned
