@@ -40,6 +40,7 @@ pub mod faces_amp;
 pub mod faces_analog;
 pub mod faces_bitcrush;
 pub mod faces_hwinsert;
+pub mod faces_phaser;
 pub mod faces_sampler;
 pub mod faces_tape;
 /// The drumpad's document: the kit, saved beside the arrangement.

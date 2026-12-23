@@ -3,12 +3,12 @@
 //!
 //! A unit's sounds are written in the source, beside the unit, in the words
 //! of its own panel (`keys::presets`, `analog::presets`,
-//! `units::amp_presets`, and `units::unit_presets_a` and `_b` for the effects
-//! with a handful each). This is the one place that turns them into what a
-//! preset is everywhere else: an ordinary `.tangentpreset` file with every
-//! knob in it, a `factory` line so a reader can tell it from the user's own,
-//! and the `about` line the menu shows. Once it has landed it is the user's,
-//! to rename, delete or save over.
+//! `units::amp_presets`, `units::phaser_presets`, and `units::unit_presets_a`
+//! and `_b` for the effects with a handful each). This is the one place that
+//! turns them into what a preset is everywhere else: an ordinary
+//! `.tangentpreset` file with every knob in it, a `factory` line so a reader
+//! can tell it from the user's own, and the `about` line the menu shows. Once
+//! it has landed it is the user's, to rename, delete or save over.
 //!
 //! **Once each, by name.** The folder's ledger (`shipped::Ledger`) holds what
 //! it has been handed, so a preset an update adds arrives in a folder that
@@ -153,6 +153,13 @@ pub const TABLES: &[Table] = &[
         categories: &crate::units::amp_presets::CATEGORIES,
         sounds: amp_sounds,
     },
+    Table {
+        owns: |unit| unit == crate::builtin_fx::PHASER_PATH,
+        before_the_stamp: &[],
+        start: Some(crate::units::phaser_presets::START),
+        categories: &crate::units::phaser_presets::CATEGORIES,
+        sounds: phaser_sounds,
+    },
 ];
 
 /// The preset a fresh `unit` opens on, as its file ships, or nothing for a
@@ -242,6 +249,26 @@ fn analog_sounds() -> Vec<Sound> {
         .collect()
 }
 
+fn phaser_sounds() -> Vec<Sound> {
+    let spec = crate::builtin_fx::spec_for(crate::builtin_fx::PHASER_PATH).map_or(&[][..], |spec| spec.params);
+    crate::units::phaser_presets::FACTORY
+        .iter()
+        .map(|f| {
+            let d = &f.dials;
+            let dials = [d.rate, d.depth, d.feedback, d.stages, d.stereo, d.mix];
+            Sound {
+                unit: crate::builtin_fx::PHASER_PATH.to_owned(),
+                name: f.name,
+                category: f.category,
+                about: f.about,
+                values: spec.iter().zip(dials).map(|(p, v)| (p.symbol.to_owned(), f64::from(v))).collect(),
+                state: Vec::new(),
+                start: f.name == crate::units::phaser_presets::START,
+            }
+        })
+        .collect()
+}
+
 /// The amp's, with the board in front of each. Every knob of the amp and of
 /// every pedal is written, the ones at rest too: a preset is what it was the
 /// day it shipped, whatever a later build makes a knob's default. A pedal's
@@ -320,6 +347,7 @@ mod tests {
 
     const ANALOG: &str = crate::builtin_fx::ANALOG_PATH;
     const AMP: &str = crate::builtin_fx::AMP_PATH;
+    const PHASER: &str = crate::builtin_fx::PHASER_PATH;
 
     /// The amp's first seventeen, in the order their table had them.
     const FIRST: [&str; 17] = [
@@ -383,7 +411,7 @@ mod tests {
     #[test]
     fn a_fresh_folder_gets_every_preset_whole_and_once() {
         let (some, none) = by_whether_it_ships();
-        assert!(some.contains(&ANALOG) && some.contains(&AMP), "{some:?}");
+        assert!([ANALOG, AMP, PHASER].iter().all(|unit| some.contains(unit)), "{some:?}");
         for unit in some.into_iter().chain(["keys:3"]) {
             let dir = scratch(&format!("fresh-{}", unit.trim_start_matches('@').replace(':', "-")));
             let ships = all(unit);
@@ -427,8 +455,8 @@ mod tests {
     /// every one of the unit's defaults, and an amp's board is the seven
     /// pedals a new amp arrives with, each as it ships and none in circuit
     /// (`recorder::AMP_DEFAULT_BOARD`, `TangentApp::seed_amp_board`). Any
-    /// unit given a start is held to it here, and the amp is the only one
-    /// there is: every other opens on its own defaults, a flat EQ among them,
+    /// unit given a start is held to it here, and there are two, the amp and
+    /// the phaser: every other opens on its own defaults, a flat EQ among them,
     /// whether it ships presets or not, and none of their presets says in its
     /// file that it is a start, which would put it over every category.
     ///
@@ -469,7 +497,7 @@ mod tests {
         }
         assert!(held > 0, "no unit opens on a preset");
         let opens_on_one: Vec<&str> = crate::builtin_fx::UNITS.iter().map(|u| u.path).filter(|u| start(u).is_some()).collect();
-        assert_eq!(opens_on_one, [AMP]);
+        assert_eq!(opens_on_one, [AMP, PHASER]);
     }
 
     /// **A folder that has the seventeen gets the new one, once**, at the top
