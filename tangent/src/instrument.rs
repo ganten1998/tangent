@@ -25594,10 +25594,15 @@ fn lane_waits(
 /// anything else is poured into the lane's own chain and line
 /// (`Renderer::pour_kits`). The decide walk's own test, lifted so the live
 /// lane's planning asks it the same way.
+///
+/// **And never while the lane is frozen**: what it plays then is its file, a
+/// clip like any audio track's. Read as a kit alone the lane stopped before its
+/// clips, and a frozen drum track was silent wherever it played.
 fn lane_kit_alone(lane: &LaneBody, desk: &DeskLanes, ch: usize) -> bool {
     let is_builtin = desk.builtins.contains(ch) && lane.dx7.is_some();
     let is_keys = desk.keys.contains(ch) && lane.keys.is_some();
-    !is_builtin && !is_keys && !lane.chains[CHAIN_OWN].holds_a_voice() && !lane.chains[CHAIN_EXTRA].holds_a_voice()
+    let on_file = desk.frozen.contains(ch);
+    !on_file && !is_builtin && !is_keys && !lane.chains[CHAIN_OWN].holds_a_voice() && !lane.chains[CHAIN_EXTRA].holds_a_voice()
 }
 
 /// **Whether `lane`'s pedalboard is armed this chunk**: a bay holding the

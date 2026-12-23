@@ -225,6 +225,9 @@ Versions 1.x are the original Python/Qt app; 2.x is the Rust rewrite.
   of the next bar's, at every tempo. A frozen track holds its own reverb in one
   file with the bars after it, so there it stops with the range, and the
   export tells you; unfreeze it to hear it ring.
+- **A frozen drum track plays.** With a drum kit and no other instrument on it,
+  it was silent from the moment it was frozen, on the desk and in every export
+  and stem. It plays its frozen file now.
 - **What never gets quiet is faded out, and you are told.** Tape hiss, a hum
   or an echo that feeds itself has no end to wait for, so when it has stopped
   falling the export fades it out over two seconds, about half a minute after
