@@ -1,6 +1,5 @@
 //! **The devices the controllers need**: which ports are open for them beside
-//! the desk's own, and the table the port's callback and the engine read
-//! (`docs/design/midi-assign.md`).
+//! the desk's own (`docs/design/midi-assign.md`).
 //!
 //! The desk's own are what they always were: with a MIDI track, the devices
 //! the tracks name; with none, the one keyboard the chord display listens
@@ -111,13 +110,6 @@ impl TangentApp {
         };
         Some(format!("Could not open the MIDI device \u{201c}{name}\u{201d}: {why}. {what}"))
     }
-
-    /// **The lists, into the table**, once a frame and after the ports, which
-    /// may just have been given their slots. See `ControlMap::publish`.
-    pub(super) fn publish_controls(&self) {
-        let slots = self.ports.as_ref().map(|p| p.source_slots()).unwrap_or_default();
-        self.controls.map.publish(&slots);
-    }
 }
 
 #[cfg(test)]
@@ -215,7 +207,7 @@ mod tests {
     #[test]
     fn an_assigned_device_opens_and_closes_beside_the_keyboard() {
         let (_ctx, mut app, ports) = audio_desk();
-        app.controls.map.app.add(on("Knobs"));
+        app.assign_control(on("Knobs"));
         app.reconcile_midi_ports();
         assert_eq!(ports.open_ports(), names(&["Keys", "Knobs"]));
         assert!(app.control_table().holds(1, &[0xB0, 21, 5]), "the table does not know the device it opened");
@@ -224,7 +216,7 @@ mod tests {
             app.reconcile_midi_ports();
         }
 
-        app.controls.map.app.remove(&on("Knobs"));
+        app.unassign_control(&on("Knobs"));
         app.reconcile_midi_ports();
         assert_eq!(ports.open_ports(), names(&["Keys"]), "the last assignment went and its device stayed open");
         assert!(!app.control_table().holds(1, &[0xB0, 21, 5]));
@@ -238,9 +230,9 @@ mod tests {
     #[test]
     fn removing_an_assignment_on_the_keyboard_leaves_the_keyboard_open() {
         let (_ctx, mut app, ports) = audio_desk();
-        app.controls.map.app.add(on("Keys"));
+        app.assign_control(on("Keys"));
         app.reconcile_midi_ports();
-        app.controls.map.app.remove(&on("Keys"));
+        app.unassign_control(&on("Keys"));
         app.reconcile_midi_ports();
         assert_eq!(ports.open_ports(), names(&["Keys"]));
         assert!(ports.0.lock().unwrap().opened.is_empty(), "the keyboard was closed and opened again");
@@ -253,11 +245,11 @@ mod tests {
     #[test]
     fn every_device_is_open_while_a_person_is_assigning() {
         let (_ctx, mut app, ports) = audio_desk();
-        app.control_table().set_learning(true);
+        app.start_assigning();
         app.reconcile_midi_ports();
         assert_eq!(ports.open_ports(), names(&["Keys", "Faders", "Knobs"]));
-        app.controls.map.app.add(on("Faders"));
-        app.control_table().set_learning(false);
+        app.assign_control(on("Faders"));
+        app.stop_assigning();
         app.reconcile_midi_ports();
         assert_eq!(ports.open_ports(), names(&["Keys", "Faders"]));
     }
@@ -271,12 +263,12 @@ mod tests {
         let (_ctx, mut app, ports) = audio_desk();
         app.set_channel_input_spec(1, "midi:all");
         app.set_channel_midi_sel(1, MidiInputSel { devices: names(&["Keys"]), channel: None });
-        app.controls.map.app.add(on("Knobs"));
+        app.assign_control(on("Knobs"));
         app.reconcile_midi_ports();
         assert_eq!(ports.open_ports(), names(&["Keys", "Knobs"]));
         // The track gone, the desk keeps its keyboard and only that.
         app.set_channel_input_spec(1, "");
-        app.controls.map.app.remove(&on("Knobs"));
+        app.unassign_control(&on("Knobs"));
         app.reconcile_midi_ports();
         assert_eq!(ports.open_ports(), names(&["Keys"]));
     }
@@ -288,8 +280,8 @@ mod tests {
     #[test]
     fn an_assigned_device_that_was_unplugged_is_opened_again() {
         let (_ctx, mut app, ports) = audio_desk();
-        app.controls.map.app.add(on("Knobs"));
-        app.controls.map.app.add(on("Keys"));
+        app.assign_control(on("Knobs"));
+        app.assign_control(on("Keys"));
         app.reconcile_midi_ports();
 
         app.midi_ports_seen = names(&["Faders"]);
@@ -303,7 +295,8 @@ mod tests {
         assert_eq!(ports.open_ports(), names(&["Keys", "Knobs"]));
         assert_eq!(ports.source_slots(), names(&["Keys", "Knobs"]), "a slot moved");
         // And the keyboard is still the desk's own.
-        app.controls.map.app = Default::default();
+        app.unassign_control(&on("Knobs"));
+        app.unassign_control(&on("Keys"));
         app.reconcile_midi_ports();
         assert_eq!(ports.open_ports(), names(&["Keys"]));
     }
@@ -319,11 +312,11 @@ mod tests {
         let said = |app: &TangentApp| {
             app.said().notes().iter().filter(|n| !n.leaving()).map(|n| n.text.clone()).collect::<Vec<_>>().join("\n")
         };
-        app.control_table().set_learning(true);
+        app.start_assigning();
         app.reconcile_midi_ports();
         assert!(!said(&app).contains("Faders"), "nobody asked for that one: {}", said(&app));
-        app.control_table().set_learning(false);
-        app.controls.map.app.add(on("Faders"));
+        app.stop_assigning();
+        app.assign_control(on("Faders"));
         app.reconcile_midi_ports();
         assert!(said(&app).contains("What is assigned to it does nothing"), "{}", said(&app));
     }

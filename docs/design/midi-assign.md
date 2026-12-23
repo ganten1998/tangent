@@ -118,18 +118,34 @@ stays on its assignment. An entry this build cannot read (a target, a source
 or a behaviour from a later build) is kept whole, in its place, and stands
 idle.
 
+**Where the lists are.** The app's is `midi_controls` in the settings file.
+The project's is `midi_controls` on the document's desk, and `desk_midi_controls`
+in the settings file, which is the open project's live desk. None of them is
+written when it is empty, so a file of somebody without a controller keeps its
+bytes. The project's list is part of the undo history and of what makes a
+project changed; the app's is neither. A build from before the lists drops the
+document's when it saves the song, as it does every desk key it does not know.
+
+**The same knob on the same control is there once**, and a control of a plugin
+is that plugin's: what waits for the unit that stood in a bay before is
+another entry than what is made for the one that stands there now.
+
+A drum pad's knob is its number's. When two pads trade places, controller 30
+goes on being pad 3, as it is on the controller; what is on the pad's plugins
+goes with the plugins.
+
 ## The shape of the code
 
 | File in `tangent-ui/src` | What it is |
 |---|---|
 | `control_name.rs` | The names and the assignment, with their texts. |
 | `control_map.rs` | The two lists, the app's and the project's, and the shared table of what is assigned. |
-| `control_brain.rs` | What a frame's messages mean: pickup, encoders, pairs, presses. Pure. |
+| `control_brain.rs` | What a frame's messages mean: pickup, encoders, pairs, presses, and which knob a person means while assigning. Pure. |
 | `control_doors.rs` | Reading, setting, pressing and naming one control. |
 | `control_tables.rs` | Which control a place on a panel is, and every control a surface shows. |
 | `control_report.rs` | What a plugin's window drew, control by control, while somebody asks. |
-| `app_controls.rs` | Where a frame's messages arrive and where a movement ends. |
-| `app_control_ports.rs` | Which devices are open for the controllers, and when the shared table is written. |
+| `app_controls.rs` | Where a frame's messages arrive and where a movement ends, the hand that wins, the one road that changes a list, and assigning. |
+| `app_control_ports.rs` | Which devices are open for the controllers. |
 
 **The road.** The port's callback (`PortEars` in `tangent/src/midi.rs`) asks
 the shared table whether a message is assigned: if so it wakes the window, and
@@ -156,9 +172,10 @@ is unplugged is closed, though a desk with no MIDI track otherwise never lets
 go of one, because it has to be opened again when it returns. `-p NAME` still
 overrides the lot: with it, only that one device is open.
 
-**The table is written every frame** (`TangentApp::publish_controls`), after
-the ports, from the lists as they are. So whoever changes a list has nothing
-to remember, and a frame in which nothing changed costs a comparison.
+**The table is written when something it says has changed**: a list
+(`TangentApp::adopt_controls`), or the slots, which are looked at once a frame
+after the ports (`TangentApp::note_the_slots`), since a device has none until
+it has been opened.
 
 **The knobs walk** (`tangent/src/knob_walk.rs`). Pan, the sends, a route's
 level and the master fader go to a new value in a straight line of 10 ms and
@@ -168,6 +185,19 @@ the number it always did, and no pinned render moved. What is not walked: a
 value a drawn curve drives, the master's mute, a route to the jacks, a pad's
 own pan, and a strip that was silent the block before. A band of the EQ fades
 from its old section to its new one over the same 10 ms (`units/eq.rs`).
+
+**The lists have one owner**, the settings: that is what a file is read into,
+what a document's desk lands on and what an undo puts back. `ControlMap` holds
+a copy, and `TangentApp::adopt_controls` is the only road from the one to the
+other. Change a list through `assign_control`, `unassign_control` or
+`pick_control`, never in the map.
+
+**While a person is assigning** the messages go to the brain's `learn` and move
+nothing. `start_assigning`, `pick_control(target)` and `stop_assigning` are the
+whole of it; `assigning()` says what is picked, what was turned and what was
+made of it. A knob shows what it is as it is turned, so an assignment is made
+at the first turn and made better by the next ones, and it is one undo step
+when the next control is picked or the mode is left.
 
 **The shared table** is atomics only, because the callback and the audio
 thread both read it. A device is its slot there, which is good for one session
