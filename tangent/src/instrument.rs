@@ -11823,7 +11823,8 @@ pub(crate) fn pull_lane_clips(
 /// **How long a clip takes to stop at a pass's END**, in frames: a clip that
 /// runs on past it is brought down to nothing over this many, ending on the
 /// END, so the stop is no click. A clip that ends there by itself is not
-/// touched.
+/// touched, and it may be a frame out: its start and its length are each
+/// rounded to a frame, and the END is rounded once.
 const CLIP_STOP_FADE: u64 = 256;
 
 /// [`pull_lane_clips`], playing only the entries `keep` answers for by
@@ -11887,7 +11888,7 @@ fn pull_clips_kept(
             }
             // Cut short by the pass's END, and brought down to it.
             let short = stop - now;
-            if own_end > stop && short <= CLIP_STOP_FADE {
+            if own_end > stop.saturating_add(1) && short <= CLIP_STOP_FADE {
                 env *= (short - 1) as f32 / CLIP_STOP_FADE as f32;
             }
             if let Some(dst) = out.first_mut() {
@@ -19832,6 +19833,14 @@ impl Renderer {
                 l.body_mut().grain.clear();
             }
         }
+        // **A pass's first bar begins with its own first note**, which may
+        // stand a frame before it by the same rounding that puts the next
+        // bar's a frame before the END (`mix_channels`' walk): owed, as a
+        // loop's head is owed the lap that wrapped.
+        let wrap_from = match (rolling && !self.was_rolling && self.song_end != u64::MAX, self.pos) {
+            (true, at) if at > 0 => Some(wrap_from.map_or(at - 1, |a| a.min(at - 1))),
+            _ => wrap_from,
+        };
         // **Past the END the automation and the tempo rest where they stood**
         // on the last frame that played: a curve that steps on the END belongs
         // to the bar that is not played, and a mute there would have cut the
@@ -23856,7 +23865,11 @@ impl Renderer {
                             while cur < mc.notes.len() {
                                 let nt = mc.notes[cur];
                                 let on_f = mc.start.saturating_add(nt.at);
-                                if on_f >= end {
+                                // **Nor the next bar's**: a note on a pass's END
+                                // is not in it, and it may stand a frame before
+                                // it, its clip's start and its own place each
+                                // rounded to a frame where the END is rounded once.
+                                if on_f >= end || on_f.saturating_add(1) >= self.song_end {
                                     break;
                                 }
                                 // Past the clip's trimmed end, or inside the region a
