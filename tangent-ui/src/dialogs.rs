@@ -8435,7 +8435,11 @@ fn keys_panel(
             let rows = KEYS_PATCH_NAMES.len().div_ceil(cols);
             for row in 0..rows {
                 ui.horizontal(|ui| {
-                    let w = (ui.available_width() - 6.0) / cols as f32;
+                    // Less the air `horizontal` puts between them, by its
+                    // own count: a row wider than the panel makes the next
+                    // one wider still, and everything under the grid too.
+                    let air = ui.spacing().item_spacing.x * (cols - 1) as f32;
+                    let w = (ui.available_width() - air) / cols as f32;
                     for col in 0..cols {
                         let i = row * cols + col;
                         let Some((name, about)) =
@@ -25745,6 +25749,33 @@ mod keys_window_tests {
             }
         }
         assert!(bad.is_empty(), "the Keys window does not hold a sound whole:\n  {}", bad.join("\n  "));
+    }
+
+    /// **The sounds stand in two straight columns, and what is under them ends
+    /// at the panel's margin**, on every font at the smallest window and at the
+    /// one it opens at.
+    ///
+    /// Undone (the grid's rows two points wider than the panel, as they were),
+    /// each row is wider than the last: the right column leans four points to
+    /// the right, and Initialise and Save end two points off the edge.
+    #[test]
+    fn the_keys_windows_columns_are_straight_and_its_margin_is_kept() {
+        for font in crate::face::fit::FONTS {
+            let ctx = crate::face::fit::a_ctx(font);
+            for body in [KEYS_MIN, keys_window_size(None)] {
+                let words = keys_words(&ctx, body, 1, &two_rows());
+                let of = |text: &str| words.iter().find(|w| w.text == text).unwrap_or_else(|| panic!("{text:?}")).rect;
+                let at = format!("{}, {body:?}", font.key());
+                for col in 0..2 {
+                    let left: Vec<f32> = KEYS_PATCH_NAMES.iter().skip(col).step_by(2).map(|(n, _)| of(n).left()).collect();
+                    assert!(left.iter().all(|x| (x - left[0]).abs() < 0.6), "{at}: column {col} stands at {left:?}");
+                }
+                let edge = body.x - f32::from(PLUGIN_MARGIN);
+                for word in ["Initialise", "Save"] {
+                    assert!(of(word).right() < edge, "{at}: {word} ends at {:.1}, over the margin at {edge}", of(word).right());
+                }
+            }
+        }
     }
 
     /// **Dragged to its smallest, the window still has its grid, its SOUND

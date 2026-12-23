@@ -1351,18 +1351,10 @@ pub(crate) mod tests_support {
     use super::*;
 
     /// The style a real window wears for these settings: the face the app
-    /// hands `dialogs::show`, derived as `TangentApp::panel_face` derives it.
+    /// hands `dialogs::show`.
     pub fn style_of(set: &crate::settings::Settings) -> FaceStyle {
-        let face = if set.dark_mode {
-            set.dark_role("fx_strip").map_or_else(
-                || crate::mixer_panel::shade_face(set.fx_strip_color.to_color32(), 0.88),
-                |c| c.to_color32(),
-            )
-        } else {
-            set.fx_strip_color.to_color32()
-        };
         let p = crate::recorder_panel::palette(set);
-        FaceStyle::new(face, p.lcd, p.lcd_face)
+        FaceStyle::new(crate::recorder_panel::panel_face(set), p.lcd, p.lcd_face)
     }
 
     /// The first `n` rows of the whole table, as the contract gives them,

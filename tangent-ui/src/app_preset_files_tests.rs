@@ -159,3 +159,97 @@ fn a_denoise_preset_brings_its_levels_back() {
     }
     assert_eq!(app.history.len(), moments + 1, "a load that changed nothing is a moment");
 }
+
+/// **A room's own levels are nearer to it than a preset that names none.** A
+/// shipped preset with a room learned over it, saved, was read as the shipped
+/// one for ever: its knobs are the same and it says nothing of levels. In a
+/// song just opened, with nothing to go by, the panel is on the one that has
+/// them; and an arrow meets the two as two, both ways.
+///
+/// Undone (`first` the first that stands, whatever it says), the panel says
+/// Hiss Light when the song is opened.
+#[test]
+fn a_room_learned_on_a_shipped_preset_is_its_own_preset() {
+    let (ctx, mut app) = headless(Caps::DESKTOP);
+    let levels = [("t0", "-48.25"), ("k0", "0.5")];
+    let bay = a_unit(&mut app, DENOISE, &levels);
+    let named = |n: usize, name: &str, a: f64, extra: &[(&str, &str)]| {
+        PresetLoaded { path: format!("/Presets/{n}"), extra: lines(extra), ..preset(DENOISE, name, a) }
+    };
+    let list = vec![
+        named(0, "Hiss Light", 0.5, &[]),
+        named(1, "Room Quiet", 0.25, &[]),
+        named(2, "My Room", 0.5, &levels),
+        named(3, "Other", 0.75, &[]),
+    ];
+    push(&mut app, DENOISE, list);
+    assert_eq!(app.preset_standing(bay).as_deref(), Some("My Room"));
+    let mut met = Vec::new();
+    for by in [1, 1, 1, 1, 1, -1, -1, -1, -1] {
+        app.preset_step(bay, by);
+        let _ = ctx.run(egui::RawInput::default(), |ctx| app.frame(ctx));
+        for s in app.take_bay_settings() {
+            let mut face = app.bay_face(bay).expect("a face").clone();
+            (face.params[0].value, face.extra) = (s.values[0].1, s.extra);
+            app.set_bay_face(bay, face);
+        }
+        met.push(app.preset_standing(bay).expect("it stands on one"));
+    }
+    let want = ["Other", "Hiss Light", "Room Quiet", "My Room", "Other", "My Room", "Room Quiet", "Hiss Light", "Other"];
+    assert_eq!(met, want);
+}
+
+/// **A sampler's preset landed where it stands is no moment.** The host keeps
+/// the bay's lines in one order and the landing had them in another, so the same
+/// settings counted as a change: Cmd+Z after it did nothing anybody could see,
+/// and had to be pressed again. A run through two and back leaves none either;
+/// another file is one, and goes back.
+///
+/// Undone (the lines taken out and put at the end in `turn_unit`, and compared
+/// in their order), landing it again is a moment.
+#[test]
+fn a_sampler_preset_landed_where_it_stands_is_no_moment() {
+    let root = project_scratch("sampleragain");
+    let media = root.join("song").join("media");
+    std::fs::create_dir_all(&media).expect("media");
+    let doc = crate::arrangement::doc_in(&root.join("song"));
+    crate::arrangement::Arrangement::default().save_to(&doc);
+    let (ctx, mut app) = headless(Caps::DESKTOP);
+    app.open_project(&doc);
+    let own = |name: &str| {
+        let at = root.join(name);
+        std::fs::write(&at, format!("RIFF {name}")).expect("a sample");
+        std::fs::copy(&at, media.join(name)).expect("the project's copy");
+        at.to_string_lossy().into_owned()
+    };
+    let bell = PresetLoaded { sample: own("Bell.wav"), path: "/Presets/a".to_owned(), ..preset(SAMPLER_PATH, "Bell", 0.5) };
+    let drum = PresetLoaded { sample: own("Drum.wav"), path: "/Presets/b".to_owned(), ..preset(SAMPLER_PATH, "Drum", 0.5) };
+    let holds = |name: &str| {
+        lines(&[("sample_path", &format!("media/{name}")), ("sample_name", name), ("root_key", "60")])
+    };
+    let stands = [("sample_path", "media/Bell.wav"), ("sample_name", "Bell.wav"), ("root_key", "60")];
+    let bay = a_unit(&mut app, SAMPLER_PATH, &stands);
+    let step = |app: &mut TangentApp, by: i32| {
+        app.preset_step(bay, by);
+        let _ = ctx.run(egui::RawInput::default(), |ctx| app.frame(ctx));
+        let bound = app.take_sampler_load().map(|(_, path)| path.to_string_lossy().into_owned());
+        let _ = app.take_bay_settings();
+        bound
+    };
+    push(&mut app, SAMPLER_PATH, vec![bell.clone()]);
+    let moments = app.history.len();
+    assert_eq!(step(&mut app, 1).as_deref(), Some("media/Bell.wav"), "fixture: the step landed nothing");
+    assert_eq!(app.bay_face(bay).expect("a face").extra, holds("Bell.wav"));
+    assert_eq!(app.history.len(), moments, "the preset it stood on is a moment");
+
+    push(&mut app, SAMPLER_PATH, vec![bell, drum]);
+    let _ = step(&mut app, 1);
+    let lands = app.history.get(app.hist_at).and_then(|m| m.settings.clone()).expect("the settings of the step");
+    assert_eq!((&lands.was[0].extra, &lands.now[0].extra), (&holds("Bell.wav"), &holds("Drum.wav")));
+    let drum = holds("Drum.wav");
+    says(&mut app, bay, SAMPLER_PATH, &drum.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect::<Vec<_>>());
+    assert_eq!(app.history.len(), moments + 1, "another file is no moment");
+    let _ = step(&mut app, -1);
+    assert_eq!(app.history.len(), moments, "a run that came back is a moment");
+    let _ = std::fs::remove_dir_all(&root);
+}

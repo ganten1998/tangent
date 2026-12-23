@@ -2326,6 +2326,9 @@ mod tests {
     use crate::builtin_fx::{CHORUS_PATH, COMP_PATH, EQ_PATH, PLATE_PATH, SAMPLER_PATH, TRIM_PATH};
     use crate::desktop::sanitize_file_stem;
 
+    /// Every plugin of ours stepped through its presets, with the engine.
+    mod preset_walk;
+
     const RATE: u32 = 48_000;
 
     /// Where the goldens live, beside the render goldens.

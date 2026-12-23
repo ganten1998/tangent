@@ -8,7 +8,7 @@
 //! knobs as well, because the moment's own words name every plugin on the
 //! desk and none of its settings.
 
-use super::preset_files::levels_stand;
+use super::preset_files::{levels_stand, same_lines};
 use super::{pedal_bay, pedal_board_of, TangentApp};
 use crate::desk_id::SeatBay;
 use crate::recorder::RecorderRequest;
@@ -53,7 +53,7 @@ impl SettingsMove {
 impl SettingsMove {
     /// One bay's settings, or nothing where they did not move.
     pub(super) fn of_one(was: BaySettings, now: BaySettings) -> Option<Self> {
-        let moved = was.values != now.values || was.extra != now.extra;
+        let moved = was.values != now.values || !same_lines(&was.extra, &now.extra);
         moved.then(|| Self { was: vec![was], now: vec![now] })
     }
 
@@ -156,9 +156,10 @@ impl TangentApp {
     /// (`set_plugin`) and comes up on them. A preset that says nothing about
     /// the board leaves the board alone, and so does any preset on an amp
     /// that has none. A frozen track, an automated knob and a running take
-    /// are what they are to every other unit's preset: the settings land, a
-    /// curve goes on playing over the knob it holds, and a pedal that is
-    /// replaced takes its curves with it, back at the undo.
+    /// are what they are to every other unit's preset: the settings land, and a
+    /// curve goes on playing over the knob of the amp it holds. A pedal that is
+    /// replaced takes no curve with it, because none can be drawn on one
+    /// (`desk_id::auto_bay` has no number for it).
     pub(super) fn turn_amp(&mut self, amp: SeatBay, loaded: &PresetLoaded) -> SettingsMove {
         let owner = pedal_board_of(amp).filter(|_| loaded.board.is_some());
         let pedals = owner.into_iter().flat_map(|o| (0..AMP_PEDALS).filter_map(move |n| pedal_bay(o, n)));
@@ -195,7 +196,7 @@ impl TangentApp {
     /// and one that did not move is no work to take back.
     pub(super) fn settings_moved(&self, moved: &SettingsMove) -> bool {
         moved.now.iter().any(|n| match moved.was.iter().find(|w| w.bay == n.bay && w.path == n.path) {
-            Some(w) => w.extra != n.extra || self.settings_now(n.bay).is_some_and(|after| after.values != w.values),
+            Some(w) => !same_lines(&w.extra, &n.extra) || self.settings_now(n.bay).is_some_and(|after| after.values != w.values),
             None => true,
         })
     }
@@ -214,11 +215,17 @@ impl TangentApp {
     /// copy and reopening that puts it back; and a fresh unit is on its
     /// preset with nothing loaded at all.
     ///
-    /// The one a fresh unit opens on is said first where two agree. It is
-    /// said without a file too, unless the user has a preset of that name
-    /// that is something else; and a file they gave a name of their own is
-    /// said by that name. A Keys sound's are its own: the track's knobs
-    /// against the presets of the sound it has chosen.
+    /// **Where two agree it is the one the bay was last put on**, by a load, a
+    /// step or a save. Any other rule would have an arrow stuck: it lands the
+    /// second of the two, the panel is said to be on the first, and the next
+    /// press lands the second again. With nothing to go by, as in a song just
+    /// opened, the one a fresh unit opens on is said first, without a file
+    /// too, unless the user has a preset of that name that is something else;
+    /// a file they gave a name of their own is said by that name. Then the one
+    /// that says the most, for a room's own levels are nearer to it than a
+    /// preset that names none; then the first in the menu. A Keys sound's are
+    /// its own: the track's knobs against the presets of the sound it has
+    /// chosen.
     pub fn preset_standing(&self, bay: SeatBay) -> Option<String> {
         self.standing_preset(bay).map(|(name, _)| name)
     }
@@ -226,7 +233,8 @@ impl TangentApp {
     /// The preset [`Self::preset_standing`] names, and the file its row on
     /// the menu is, which is empty for a start preset that has no file.
     pub(super) fn standing_preset(&self, bay: SeatBay) -> Option<(String, String)> {
-        let sounds = self.preset_sounds.get(&self.preset_unit(bay)?)?;
+        let unit = self.preset_unit(bay)?;
+        let sounds = self.preset_sounds.get(&unit)?;
         let on: Box<dyn Fn(&PresetLoaded) -> bool> = if self.plugin(bay) == Some(crate::dialogs::KEYS_PATH) {
             Box::new(|p| self.keys_stand_on(bay, p))
         } else {
@@ -234,11 +242,19 @@ impl TangentApp {
             Box::new(move |p| self.stands_on(&stands, p))
         };
         let row = |p: &PresetLoaded| (p.name.clone(), p.path.clone());
+        let last = self.preset_last(bay, &unit).and_then(|path| sounds.saved.iter().find(|p| p.path == path));
+        if let Some(last) = last.filter(|p| on(p)) {
+            return Some(row(last));
+        }
         let start = sounds.start.as_ref().filter(|p| on(p));
-        let mut saved = sounds.saved.iter().filter(|p| on(p)).peekable();
-        let first = saved.peek().copied().map(row);
+        let stand: Vec<&PresetLoaded> = sounds.saved.iter().filter(|p| on(p)).collect();
+        let says = |p: &PresetLoaded| {
+            [p.board.is_some(), !p.extra.is_empty(), !p.sample.is_empty(), !p.impulse.is_empty()].iter().filter(|s| **s).count()
+        };
+        let most = stand.iter().map(|p| says(p)).max();
+        let first = stand.iter().find(|p| Some(says(p)) == most).map(|p| row(p));
         match start {
-            Some(s) => match saved.find(|p| p.name == s.name) {
+            Some(s) => match stand.iter().find(|p| p.name == s.name) {
                 Some(its) => Some(row(its)),
                 None if first.is_none() && sounds.saved.iter().all(|p| p.name != s.name) => {
                     Some((s.name.clone(), String::new()))
@@ -266,7 +282,7 @@ impl TangentApp {
             }
             let there = self.plugin(cell) == Some(seat.path.as_str()) && self.bay_bypassed(cell) != seat.on;
             // A hosted plugin's knobs are its own and no preset holds them.
-            let turned = || self.settings_now(cell).is_some_and(|s| knobs(&s, &seat.values) && s.extra == seat.extra);
+            let turned = || self.settings_now(cell).is_some_and(|s| knobs(&s, &seat.values) && same_lines(&s.extra, &seat.extra));
             there && (seat.values.is_empty() || turned())
         };
         let board = match (&p.board, pedal_board_of(stands.bay)) {
@@ -286,7 +302,9 @@ impl TangentApp {
         let Some(start) = self.plugin(bay).and_then(|unit| self.preset_start(unit)).cloned() else {
             return;
         };
+        let (unit, name) = (start.unit.clone(), start.name.clone());
         self.land_preset(bay, start, false);
+        self.preset_put_on(bay, &unit, &name);
     }
 
     /// Take back a file on its way to `bay` that the host has not taken yet.
@@ -320,7 +338,7 @@ impl TangentApp {
                 if unbound {
                     stands.extra.clone_from(&s.extra);
                 }
-                for other in sent.iter_mut().filter(|o| o.bay == s.bay && o.path == s.path && o.extra == s.extra) {
+                for other in sent.iter_mut().filter(|o| o.bay == s.bay && o.path == s.path && same_lines(&o.extra, &s.extra)) {
                     other.extra.clone_from(&stands.extra);
                 }
                 *s = stands;

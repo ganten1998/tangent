@@ -31,7 +31,7 @@ fn a_ctx(set: &crate::settings::Settings) -> egui::Context {
 
 impl Window {
     fn new(set: &crate::settings::Settings, dialog: Dialog, size: Vec2) -> Self {
-        let (ctx, face) = (a_ctx(set), crate::recorder_panel::palette(set).bg);
+        let (ctx, face) = (a_ctx(set), crate::recorder_panel::panel_face(set));
         let mut w = Window { ctx, dialog: Some(dialog), face, size, clock: 0.0, shapes: Vec::new() };
         for _ in 0..3 {
             w.frame(Vec::new());
@@ -243,14 +243,14 @@ fn the_row_stepped_to_is_shown() {
     assert!(seen(&w, "TIMPANI"), "the row stepped to is off the list");
 }
 
-/// **The pictures**: each window at its usual size and at its smallest, in two
-/// dark themes and two pale ones. Drawn only where `TANGENT_SHOT_DIR` says to
+/// **The pictures**: each window at its usual size and at its smallest, on two
+/// themes whose windows are pale and two whose windows are dark. Drawn only where `TANGENT_SHOT_DIR` says to
 /// put them.
 #[test]
 fn the_arrows_pictures() {
     let Ok(dir) = std::env::var("TANGENT_SHOT_DIR") else { return };
     let ir = face_window_size("@tangent-ir", None);
-    for theme in ["Default", "Urushi", "Stillwater", "Squall"] {
+    for theme in ["Default", "Sandstone", "Urushi", "Stillwater"] {
         let set = settings_of(theme);
         let shots: [(&str, Dialog, Vec2); 7] = [
             ("fm-picker", a_picker(), Vec2::new(PATCH_DIALOG_W, PATCH_DIALOG_H)),
@@ -264,7 +264,7 @@ fn the_arrows_pictures() {
         for (name, dialog, size) in shots {
             // A context of its own: the picture is made of what the fonts'
             // atlas is sent on its first two frames.
-            let (ctx, face) = (a_ctx(&set), crate::recorder_panel::palette(&set).bg);
+            let (ctx, face) = (a_ctx(&set), crate::recorder_panel::panel_face(&set));
             // The window's panel lies over the picture's own, by the same id.
             ctx.options_mut(|o| o.warn_on_id_clash = false);
             let mut dialog = Some(dialog);

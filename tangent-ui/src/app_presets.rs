@@ -16,7 +16,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use super::board::SettingsMove;
-use super::preset_files::levels_stand;
+use super::preset_files::{levels_stand, put_line};
 use super::{ClosedRows, TangentApp};
 use crate::desk_id::{BayRelabel, SeatBay};
 use crate::ports::{BaySettings, PresetLoaded};
@@ -46,9 +46,12 @@ enum Coming {
 pub(super) struct PresetPlace {
     /// The unit all of this is about: a plugin's path, or one Keys sound.
     unit: String,
-    /// The row last loaded or stepped to, by its file. Where a step starts
-    /// from once a hand has turned a knob and the panel is on no preset.
+    /// The row last loaded, stepped to or saved, by its file. Which of two
+    /// presets with the same settings the panel is on (`standing_preset`), and
+    /// where a step starts from once a hand has turned a knob and it is on none.
     last: Option<String>,
+    /// The name just saved under, until the list that holds its file is here.
+    kept: Option<String>,
     coming: Option<Coming>,
 }
 
@@ -113,6 +116,38 @@ impl TangentApp {
         self.preset_place(bay, unit).coming = Some(Coming::Asked { path: path.clone(), by: bay });
         self.presets_woken = true;
         self.request_recorder(RecorderRequest::LoadPreset { bay, unit: unit.to_owned(), path });
+    }
+
+    /// **The panel in `bay` was saved as `name`**, so that is the preset it is
+    /// on, whichever other has the same settings. The file is known once the
+    /// host has written it and read the folder again (`find_kept_presets`).
+    pub(super) fn preset_saved_as(&mut self, bay: SeatBay, unit: &str, name: &str) {
+        self.preset_place(bay, unit).kept = Some(name.trim().to_owned());
+    }
+
+    /// The list of `unit`'s presets is here: the ones just saved have a file in
+    /// it. A save the disk refused is in no list, and leaves the bay where it
+    /// was.
+    pub(super) fn find_kept_presets(&mut self, unit: &str) {
+        let Some(sounds) = self.preset_sounds.get(unit) else { return };
+        for place in self.preset_places.values_mut().filter(|p| p.unit == unit) {
+            let file = place.kept.as_ref().and_then(|name| sounds.saved.iter().find(|p| p.name == *name));
+            if let Some(file) = file {
+                (place.last, place.kept) = (Some(file.path.clone()), None);
+            }
+        }
+    }
+
+    /// `bay` is on the preset called `name`, which came without its file: Init
+    /// lands the build's own, and its row on the menu is the one of that name.
+    pub(super) fn preset_put_on(&mut self, bay: SeatBay, unit: &str, name: &str) {
+        let file = self.preset_sounds.get(unit).and_then(|s| s.saved.iter().find(|p| p.name == name)).map(|p| p.path.clone());
+        self.preset_place(bay, unit).last = file;
+    }
+
+    /// The row `bay` was last put on, by its file.
+    pub(super) fn preset_last(&self, bay: SeatBay, unit: &str) -> Option<&str> {
+        self.preset_places.get(&bay).filter(|p| p.unit == unit)?.last.as_deref()
     }
 
     /// **The host could not read what `bay` asked for**, and has said why.
@@ -272,7 +307,7 @@ impl TangentApp {
     /// the one the step before it made, and goes back to where the run began.
     pub(super) fn land_preset(&mut self, bay: SeatBay, loaded: PresetLoaded, step: bool) {
         let place = self.preset_place(bay, &loaded.unit);
-        place.coming = None;
+        (place.coming, place.kept) = (None, None);
         if !loaded.path.is_empty() {
             place.last = Some(loaded.path.clone());
         }
@@ -369,12 +404,11 @@ impl TangentApp {
         // the file is bound, so an undo knows it has one to put back.
         if let Some(stored) = self.bring_preset_sample(bay, loaded) {
             let name = stored.rsplit('/').next().unwrap_or(&stored).to_owned();
-            now.extra.retain(|(k, _)| k != "sample_path" && k != "sample_name");
-            now.extra.extend([("sample_path".to_owned(), stored), ("sample_name".to_owned(), name)]);
+            put_line(&mut now.extra, "sample_path", stored);
+            put_line(&mut now.extra, "sample_name", name);
         }
         if self.bind_preset_impulse(bay, loaded) {
-            now.extra.retain(|(k, _)| k != "ir_path");
-            now.extra.push(("ir_path".to_owned(), loaded.impulse.clone()));
+            put_line(&mut now.extra, "ir_path", loaded.impulse.clone());
         }
         SettingsMove { was: vec![stands], now: vec![now] }
     }

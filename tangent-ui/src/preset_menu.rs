@@ -11,6 +11,7 @@
 
 use crate::ports::PresetRow;
 use crate::preset::YOURS;
+use crate::preset_way::{Way, REST};
 use crate::recorder_panel::Surface;
 use egui::{Align2, Color32, FontId, Id, Key, Popup, Pos2, Rect, Response, Sense, Shape, Stroke, StrokeKind, Vec2};
 use std::ops::Range;
@@ -40,7 +41,6 @@ pub(crate) struct Steps<'a> {
 ///
 /// The colours are the surface's, so a panel need not have dressed its `Ui`
 /// first.
-#[allow(dead_code)] // worn by the panels that have no preset strip, on lane/presets-odd
 pub(crate) fn arrows(ui: &mut egui::Ui, s: &Surface, height: f32, steps: &Steps<'_>) -> Option<i32> {
     arrows_round(ui, s, height, 0.0, steps, |_, _| {})
 }
@@ -167,6 +167,12 @@ pub(crate) struct Menu<'a> {
     pub says: &'a str,
     /// What it prints where that does not fit. Empty: it is cut.
     pub short: &'a str,
+    /// **What it prints in its place, and the line under that on hover**, where
+    /// the arrows step something that is no preset and the panel is on none:
+    /// the impulse that plays. What stands between two arrows is what they
+    /// step. A reader hears it from the arrows, and from the menu that there is
+    /// no preset.
+    pub plays: Option<(&'a str, &'a str)>,
     /// The name of the one a fresh unit opens on, or nothing.
     pub start: &'a str,
     /// Whether the lit row offers a Delete.
@@ -202,9 +208,6 @@ const RULE_H: f32 = 7.0;
 const LIP: f32 = 4.0;
 /// How near the list comes to its window's edge.
 const EDGE: f32 = 4.0;
-/// How long the pointer rests on a category, on its way to a preset, before
-/// it is taken to mean it. In seconds.
-const REST: f32 = 0.12;
 
 fn bold(size: f32) -> FontId {
     FontId::new(size, crate::fonts::courier_bold())
@@ -378,9 +381,9 @@ struct Open {
     /// The category whose presets are on the right.
     group: usize,
     lit: Lit,
-    /// Where the pointer last was on the lit category: where a slant to the
-    /// presets sets out from.
-    from: Option<Pos2>,
+    /// Which way the pointer has been going, for the categories it crosses on
+    /// its way to a preset.
+    way: Way,
     /// When the pointer last moved. egui keeps such a time too, but counts a
     /// pointer as moving for up to a tenth of a second after it has stopped,
     /// which would nearly double [`REST`].
@@ -389,6 +392,8 @@ struct Open {
     rolls: u8,
     /// Bring the lit row into the right column's view this frame.
     reveal: bool,
+    /// Whether the list hangs down from its strip this frame.
+    hangs: bool,
 }
 
 impl Open {
@@ -398,10 +403,13 @@ impl Open {
             group: m.on.map_or(0, |i| shelf.group_of(i)),
             lit: m.on.map_or(Lit::Nothing, Lit::Row),
             shelf,
-            from: None,
+            // From where it opened the list, which is on the closed menu: the
+            // way in goes over the categories too.
+            way: Way::from(ui.input(|i| i.pointer.hover_pos())),
             moved: 0.0,
             rolls: 0,
             reveal: true,
+            hangs: false,
         }
     }
 
@@ -430,7 +438,7 @@ impl Open {
     /// pointer left resting on a category is not on its way anywhere.
     fn by_hand(&mut self) {
         self.reveal = true;
-        self.from = None;
+        self.way = Way::default();
     }
 
     /// Left to the category, right to its presets.
@@ -468,19 +476,6 @@ impl Open {
             Lit::Row(i) => rows.get(i).map(|r| r.name.as_str()),
         }
     }
-}
-
-/// **Whether a pointer at `at`, come from `from` on the lit category, is on
-/// its way to the presets**: going right, not mostly up or down, and along a
-/// line that meets their column. The categories it crosses on such a way are
-/// not what the hand means.
-fn on_the_way(from: Pos2, at: Pos2, column: Rect) -> bool {
-    let d = at - from;
-    if d.x <= 0.0 || d.y.abs() > d.x * 2.0 {
-        return false;
-    }
-    let meets = from.y + d.y * (column.left() - from.x) / d.x;
-    column.y_range().contains(meets)
 }
 
 /// **The preset menu: the arrows, the closed menu between them, and its
@@ -574,6 +569,13 @@ fn keys(ui: &mut egui::Ui, m: &Menu<'_>, open: Option<&mut Open>, focused: bool)
     for _ in 0..down.abs() {
         open.walk(down.signum());
     }
+    // The lit row's Delete, which Tab does not go to: it leaves the list. The
+    // question is still asked in front of it.
+    if m.delete && hit(Key::Delete) + hit(Key::Backspace) > 0 {
+        if let Lit::Row(i) = open.lit {
+            return m.rows.get(i).map(|r| Asked::Delete(r.path.clone()));
+        }
+    }
     // Taken here, before egui reads it as a press on the closed menu, which
     // has the focus and would shut the list. Space too, but only while it has:
     // a list opened with the pointer leaves Space to the transport, so what is
@@ -597,14 +599,15 @@ fn closed_menu(ui: &mut egui::Ui, s: &Surface, rect: Rect, id: Id, m: &Menu<'_>,
     painter.rect_filled(rect, 0.0, if lit { s.hover } else { s.raised });
     let (room, icon) = closed_room(m.width);
     let fits = |words: &str| wide(ui, words, 10.0) <= room + 0.01;
-    let prints = if fits(m.says) {
-        m.says.to_owned()
-    } else if !m.short.is_empty() && fits(m.short) {
-        m.short.to_owned()
+    let (says, short) = m.plays.map_or((m.says, m.short), |(what, _)| (what, ""));
+    let prints = if fits(says) {
+        says.to_owned()
+    } else if !short.is_empty() && fits(short) {
+        short.to_owned()
     } else {
-        crate::drumpad_panel::cut_text(painter, room, m.says, &bold(10.0))
+        crate::drumpad_panel::cut_text(painter, room, says, &bold(10.0))
     };
-    let whole = prints == m.says;
+    let whole = prints == says && m.plays.is_none();
     painter.text(rect.left_center() + Vec2::new(PAD, 0.0), Align2::LEFT_CENTER, prints, bold(10.0), s.ink);
     if icon {
         let c = Pos2::new(rect.right() - PAD - ICON_W * 0.5, rect.center().y);
@@ -637,16 +640,26 @@ fn closed_menu(ui: &mut egui::Ui, s: &Surface, rect: Rect, id: Id, m: &Menu<'_>,
         info
     });
     // Not over its own list, which says it too.
-    if whole || open.is_some() { hit } else { hit.on_hover_text(m.says) }
+    if whole || open.is_some() {
+        return hit;
+    }
+    hit.on_hover_ui(|ui| {
+        ui.label(says);
+        if let Some((_, note)) = m.plays {
+            ui.label(note);
+        }
+    })
 }
 
-/// Where the list goes: along the control's left edge, over it where there is
-/// room and under it where there is more, inside the window, and never over
-/// the control itself.
+/// Where the list goes: along the control's left edge, on the side of it with
+/// more room, inside the window, and never over the control itself. A strip at
+/// the foot of its window has its list over it. One in the middle, under the
+/// few knobs of a Trem, has it underneath, or the list would hide the knobs,
+/// and the window's own bar, with nothing at all below it.
 fn place(window: Rect, control: Rect, want: Vec2) -> Rect {
     let above = control.top() - window.top() - EDGE;
     let below = window.bottom() - control.bottom() - EDGE;
-    let up = above >= want.y || above >= below;
+    let up = above >= below;
     // A line's width over the control, so the two share one.
     let h = want.y.min(window.height() - 24.0).min(1.0 + if up { above } else { below }).max(0.0).floor();
     let x = control.left().min(window.right() - EDGE - want.x).max(window.left() + EDGE);
@@ -662,6 +675,7 @@ fn list(ui: &egui::Ui, s: &Surface, m: &Menu<'_>, id: Id, control: Rect, open: &
         open.shelf = Arc::new(open.shelf.flattened());
         at = place(ctx.content_rect(), control, open.shelf.want());
     }
+    open.hangs = at.top() > control.top();
     // **The list wears the strip's own style**, the one its window dressed it
     // in. egui builds a popup from the CONTEXT's style, which this app never
     // themes, so without it the scroll bar and everything else egui draws in
@@ -748,6 +762,9 @@ fn columns(ui: &mut egui::Ui, s: &Surface, m: &Menu<'_>, id: Id, rect: Rect, ope
     });
     if moved {
         open.moved = now;
+        if let Some(at) = at {
+            open.way.to(at);
+        }
     }
     let since = (now - open.moved) as f32;
     let top = rect.top() + LIP;
@@ -774,17 +791,15 @@ fn columns(ui: &mut egui::Ui, s: &Surface, m: &Menu<'_>, id: Id, rect: Rect, ope
             let r = Rect::from_min_size(Pos2::new(body.left(), y), Vec2::new(shelf.left, h));
             y += h;
             let hit = ui.interact(own(r), id.with(("group", c)), Sense::CLICK);
-            let over = at.filter(|_| hit.contains_pointer());
+            let over = hit.contains_pointer();
             // A pointer that crosses this one on its way to the presets is held
             // off it until it rests, and then this is the one it means.
-            let slant = c != open.group
-                && matches!((open.from, over), (Some(from), Some(at)) if on_the_way(from, at, right));
-            let rests = open.from.is_some() && c != open.group && since >= REST;
-            if hit.clicked() || over.is_some() && (rests || moved && !slant) {
+            let slant = c != open.group && open.way.is_to(right);
+            let rests = c != open.group && open.way.rests(since);
+            if hit.clicked() || over && (rests || moved && !slant) {
                 open.lit = Lit::Group(c);
                 open.group = c;
-                open.from = over;
-            } else if over.is_some() && slant {
+            } else if over && slant {
                 ui.ctx().request_repaint_after(std::time::Duration::from_secs_f32((REST - since).max(0.0)));
             }
             let ground = if open.lit == Lit::Group(c) {
@@ -799,13 +814,10 @@ fn columns(ui: &mut egui::Ui, s: &Surface, m: &Menu<'_>, id: Id, rect: Rect, ope
                 egui::WidgetInfo::selected(egui::WidgetType::SelectableLabel, true, open.group == c, &g.name)
             });
             if !whole {
-                beside(&hit, rect, |ui| {
+                beside(&hit, rect, open.hangs, |ui| {
                     ui.label(&g.name);
                 });
             }
-        }
-        if at.is_some_and(|p| right.contains(p)) {
-            open.from = None;
         }
     }
 
@@ -893,7 +905,7 @@ fn preset(
     if let Some(r) = delete {
         let hit = ui
             .interact(r, id.with(("delete", i)), Sense::CLICK)
-            .on_hover_text("asks first, then deletes this preset's file from the Presets folder");
+            .on_hover_text("asks first, then deletes this preset's file from the Presets folder. The Delete key does the same");
         on_delete = hit.contains_pointer();
         let ground = if hit.is_pointer_button_down_on() { s.well } else { s.raised };
         ui.painter().rect(r, 0.0, ground, Stroke::new(1.0_f32, s.edge), StrokeKind::Inside);
@@ -911,7 +923,7 @@ fn preset(
     // **What the preset is, on hover**, when its file says, and the whole of a
     // name that was cut.
     if !on_delete && !(whole && row_.about.is_empty()) {
-        beside(&hit, list, |ui| {
+        beside(&hit, list, open.hangs, |ui| {
             if !whole {
                 ui.label(&row_.name);
             }
@@ -927,12 +939,16 @@ fn preset(
 /// under the row**, which is where the next one to read is: over the list, or
 /// under it where it hangs down from its strip. In one place for every row, so
 /// they are read like a line above it as the pointer goes down.
-fn beside(hit: &Response, list: Rect, words: impl FnOnce(&mut egui::Ui)) {
+fn beside(hit: &Response, list: Rect, hangs: bool, words: impl FnOnce(&mut egui::Ui)) {
     use egui::RectAlign;
-    const PLACES: [RectAlign; 4] =
-        [RectAlign::TOP_START, RectAlign::BOTTOM_START, RectAlign::RIGHT_START, RectAlign::LEFT_START];
+    let (first, other) = if hangs {
+        (RectAlign::BOTTOM_START, RectAlign::TOP_START)
+    } else {
+        (RectAlign::TOP_START, RectAlign::BOTTOM_START)
+    };
+    let others = [other, RectAlign::RIGHT_START, RectAlign::LEFT_START];
     let mut tip = egui::Tooltip::for_enabled(hit);
-    tip.popup = tip.popup.anchor(list).align(PLACES[0]).align_alternatives(&PLACES[1..]);
+    tip.popup = tip.popup.anchor(list).align(first).align_alternatives(&others);
     let margin = hit.ctx.style().spacing.menu_margin.sum().x + 2.0;
     tip.show(|ui| {
         ui.set_max_width(list.width() - margin);
@@ -1094,6 +1110,7 @@ mod tests {
                 on,
                 says: on.map_or("load\u{2026}", |i| &self.rows[i].name),
                 short: "",
+                plays: None,
                 start: self.start,
                 delete: self.delete,
                 width: self.width,
@@ -1346,10 +1363,8 @@ mod tests {
     /// The slant's fifth step is on the very line Clean and Driven share.
     ///
     /// Undone (`slant` taken for false), Driven lights under the slant at step
-    /// 5; with a row answering on the line it shares with the next
-    /// (`own` handing the whole row back) it does too, because the pointer sets
-    /// out afresh from there. With egui's own time since the last movement,
-    /// the pointer has not rested when it has.
+    /// 5. With egui's own time since the last movement, the pointer has not
+    /// rested when it has.
     #[test]
     fn a_slant_to_the_presets_keeps_its_category() {
         let mut h = Hand::new();
@@ -1384,6 +1399,40 @@ mod tests {
         h.after(0.08, Vec::new());
         h.go(Vec::new());
         assert_eq!(shows(&h), "Gravel Turnout", "it rested, and nothing lit");
+    }
+
+    /// **The way in from the closed menu lights nothing either.** The list
+    /// opens on the category of the preset the panel is on, and a hand that
+    /// goes from the name it pressed straight to one of its presets crosses the
+    /// categories nearest the menu first: the last ones of a list over it, the
+    /// first ones of a list that hangs down. From five places on the name to
+    /// every preset of the lit category, at two speeds, in whole points.
+    ///
+    /// Undone (`slant` taken for false), another category's presets stand there
+    /// by the time the pointer is at Gravel Turnout.
+    #[test]
+    fn the_way_in_from_the_closed_menu_keeps_the_category() {
+        for (top, frames) in [(386.0, 12), (386.0, 40), (60.0, 12), (60.0, 40)] {
+            for x in [32.0, 45.0, 60.0, 80.0, 100.0] {
+                for to in ["Gravel Turnout", "Hillside Drive", "Long Shadows", "Standing Room"] {
+                    let mut h = Hand::new();
+                    (h.top, h.on) = (top, Some(5));
+                    h.go(Vec::new());
+                    let from = Pos2::new(12.0 + x, h.control().center().y);
+                    h.click(from);
+                    assert!(h.is_open());
+                    let end = h.at_word(to);
+                    for k in 1..=frames {
+                        let t = k as f32 / frames as f32;
+                        h.moves((from + (end - from) * (t * t * (3.0 - 2.0 * t))).round());
+                    }
+                    h.go(Vec::new());
+                    assert_eq!(h.presets()[1..], ["Gravel Turnout", "Hillside Drive", "Long Shadows", "Standing Room"],
+                        "from {x} on a menu at {top} to {to} in {frames} frames");
+                    assert_eq!(h.key(Key::Enter), Some(Asked::Load(format!("/p/{to}"))));
+                }
+            }
+        }
     }
 
     /// **The whole menu from the keyboard.** Shut, left and right step; down
@@ -1496,7 +1545,7 @@ mod tests {
     /// **A pointer left lying on a category does not fight the keyboard**: the
     /// keys walk away from it and it lights nothing until it moves.
     ///
-    /// Undone (`from` kept in `by_hand`), a moment later the pointer has
+    /// Undone (`way` kept in `by_hand`), a moment later the pointer has
     /// "rested" and its category is lit again.
     #[test]
     fn a_pointer_left_lying_does_not_fight_the_keys() {
@@ -1584,8 +1633,7 @@ mod tests {
     }
 
     /// **The list is inside its window and off its control, at every size a
-    /// face can be dragged to**, wherever the strip stands in it: over the
-    /// control where there is room and under it where there is more. It is
+    /// face can be dragged to**, wherever the strip stands in it. It is
     /// never taller than the window less 24, and what does not fit scrolls: the
     /// lit preset is in view.
     ///
@@ -1636,7 +1684,11 @@ mod tests {
     /// in both modes and in all three fonts: the names, the categories, the
     /// Delete, with a row lit and with a category lit, and the closed menu and
     /// its arrows under the pointer and pressed. Nothing on it is cut off by
-    /// what holds it.
+    /// what holds it, and an arrow under the pointer does not look like one at
+    /// rest. On the colour a plugin's window has, which is not the band's.
+    ///
+    /// Undone (`surface_of` holding the raised and the lit colour to the ink
+    /// alone), a lit arrow is 1.00:1 from one at rest on Stillwater.
     #[test]
     fn every_ink_in_the_menu_reads_on_its_own_ground() {
         let mut bad: Vec<String> = Vec::new();
@@ -1645,8 +1697,7 @@ mod tests {
                 let mut set = crate::settings::Settings::default();
                 theme.apply(&mut set);
                 set.dark_mode = dark;
-                let p = crate::recorder_panel::palette(&set);
-                let s = crate::face::FaceStyle::new(p.bg, p.lcd, p.lcd_face).s;
+                let s = surface_of(crate::recorder_panel::panel_face(&set));
                 // The triangles, the marks and every word are the one ink, and
                 // these are the grounds they land on.
                 for (what, ground) in [("at rest", s.raised), ("lit", s.hover), ("pressed", s.well), ("shut", s.bg)] {
@@ -1654,6 +1705,12 @@ mod tests {
                     if r < 4.5 {
                         bad.push(format!("{} {dark}: {what} {r:.2}:1", theme.name));
                     }
+                }
+                // Under the pointer, with the focus, or open: only the ground
+                // says so.
+                let lit = contrast_ratio(s.hover, s.raised);
+                if lit < 1.14 {
+                    bad.push(format!("{} {dark}: a lit arrow is {lit:.2}:1 from one at rest", theme.name));
                 }
                 for font in fit::FONTS {
                     let mut h = Hand::at(font, s, Vec2::new(340.0, 420.0));
@@ -1712,6 +1769,88 @@ mod tests {
         h.moves(at);
         h.go(Vec::new());
         assert!(h.word("Delete").is_none());
+        assert_eq!(h.key(Key::Delete), None, "a menu that offers no delete has a key for one");
+    }
+
+    /// **The Delete is reached without a pointer, and by touch.** The Delete
+    /// key and Backspace ask for the row the keys have lit; over a category
+    /// they ask for nothing. A finger held on a row lights it without loading
+    /// it, and leaves the list open with the row's Delete there to tap.
+    ///
+    /// Undone (the two keys left out of `keys`), the list stands open with
+    /// nothing asked.
+    #[test]
+    fn the_delete_is_reached_by_key_and_by_touch() {
+        for key in [Key::Delete, Key::Backspace] {
+            let mut h = Hand::new();
+            (h.on, h.delete) = (Some(3), true);
+            h.go(Vec::new());
+            h.key(Key::Tab);
+            h.key(Key::Tab);
+            h.key(Key::ArrowDown);
+            h.key(Key::ArrowLeft);
+            assert_eq!(h.key(key), None, "a category was asked to be deleted");
+            h.key(Key::ArrowRight);
+            h.key(Key::ArrowDown);
+            assert_eq!(h.key(key), Some(Asked::Delete("/p/Gravel Turnout".to_owned())));
+            assert!(!h.is_open(), "the list stands in front of the question");
+        }
+
+        let mut h = Hand::new();
+        (h.on, h.delete) = (Some(4), true);
+        h.open();
+        let touch = |pos: Pos2, phase: egui::TouchPhase| {
+            let (device_id, id) = (egui::TouchDeviceId(0), egui::TouchId(1));
+            let mut events = vec![egui::Event::Touch { device_id, id, phase, pos, force: None }];
+            match phase {
+                egui::TouchPhase::Start => events.extend(button(pos, true)),
+                egui::TouchPhase::End => {
+                    events.extend(button(pos, false));
+                    events.push(egui::Event::PointerGone);
+                }
+                _ => {}
+            }
+            events
+        };
+        let at = h.at_word("Long Shadows");
+        assert_eq!(h.go(touch(at, egui::TouchPhase::Start)), None);
+        for _ in 0..12 {
+            assert_eq!(h.after(0.1, Vec::new()), None);
+        }
+        assert_eq!(h.go(touch(at, egui::TouchPhase::End)), None, "a held row was loaded");
+        h.go(Vec::new());
+        assert!(h.is_open());
+        let delete = h.at_word("Delete");
+        assert!((delete.y - at.y).abs() < 2.0, "the Delete is on another row");
+        let asked = [egui::TouchPhase::Start, egui::TouchPhase::End].map(|phase| h.go(touch(delete, phase)));
+        assert_eq!(asked, [None, Some(Asked::Delete("/p/Long Shadows".to_owned()))]);
+    }
+
+    /// **The list opens where there is more room, and the words about a preset
+    /// stand at its far end from the strip**: a strip in the middle of its
+    /// window has the list hanging down and the words under it, so neither
+    /// the knobs over the strip nor the strip itself is covered; one at the
+    /// foot has both over it.
+    ///
+    /// Undone (`place` putting the list over the strip wherever it fits), it
+    /// covers the knobs; with `beside` trying over the list first, the words
+    /// about a hanging one stand on the strip.
+    #[test]
+    fn the_list_hangs_down_from_a_strip_with_room_under_it() {
+        for (top, hangs) in [(200.0, true), (446.0, false)] {
+            let mut h = Hand::at(FontChoice::default(), bone(), Vec2::new(400.0, 480.0));
+            (h.top, h.on) = (top, Some(0));
+            h.rows.truncate(8);
+            h.open();
+            let at = h.at_word("Long Shadows");
+            for _ in 0..4 {
+                h.moves(at);
+            }
+            let (list, strip) = (h.list(), h.control().shrink(1.5));
+            let about = h.word("what Long Shadows is").unwrap_or_else(|| panic!("{:?}", h.texts())).at;
+            let order = if hangs { [strip, list, about] } else { [about, list, strip] };
+            assert!(order.windows(2).all(|p| p[0].bottom() <= p[1].top()), "strip at {top}: {order:?} from the top");
+        }
     }
 
     /// **What a preset is, on hover, inside a category too**; and of a name
