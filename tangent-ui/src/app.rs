@@ -97154,3 +97154,8 @@ mod board_tests;
 #[cfg(test)]
 #[path = "app_windrag_tests.rs"]
 mod windrag_tests;
+
+/// **Tangent Verb, from the picker to its window**, wherever a bay can be.
+#[cfg(test)]
+#[path = "app_verb_tests.rs"]
+mod verb_tests;
