@@ -570,6 +570,21 @@ mod tests {
         assert_eq!(crate::keys::presets::CATEGORIES, crate::units::amp_presets::CATEGORIES);
     }
 
+    /// **The strip keeps room for the longest name that ships**, and that is the
+    /// name it says it is: a longer one would be cut in a window dragged small,
+    /// under a hand that is stepping through them.
+    ///
+    /// Undone (the strip asking for the room "One Microphone Wide" takes), it
+    /// names the amp's.
+    #[test]
+    fn the_strip_has_room_for_the_longest_name_that_ships() {
+        let longest = tangent_ui::faces::LONGEST_SHIPPED;
+        let names: Vec<_> = TABLES.iter().flat_map(|t| (t.sounds)()).map(|s| s.name).collect();
+        let over: Vec<_> = names.iter().filter(|n| n.chars().count() > longest.chars().count()).collect();
+        assert!(over.is_empty(), "longer than {longest:?}: {over:?}");
+        assert!(names.iter().any(|n| *n == longest), "{longest:?} does not ship");
+    }
+
     /// **A menu's order is the unit's categories, then a stranger's, then the
     /// user's own**, and a file from before there were categories stands where
     /// its table has it without being written.

@@ -121,7 +121,8 @@ impl Window {
         self.settle();
     }
 
-    /// The left and right arrow of the strip: the two sideways triangles.
+    /// The left and right arrow of the strip: the two sideways triangles of
+    /// the size `paint_arrow` draws, wherever on the panel its strip lies.
     fn arrows(&self) -> [Pos2; 2] {
         let mut at: Vec<Pos2> = self
             .shapes
@@ -129,13 +130,22 @@ impl Window {
             .filter_map(|cs| match &cs.shape {
                 egui::Shape::Path(p) if p.closed && p.points.len() == 3 => {
                     let r = p.visual_bounding_rect();
-                    (r.height() > r.width() + 2.0 && r.top() > self.size.y * 0.5).then(|| r.center())
+                    (r.size() - Vec2::new(5.5, 9.0)).abs().max_elem().lt(&0.1).then(|| r.center())
                 }
                 _ => None,
             })
             .collect();
         at.sort_by(|a, b| a.x.total_cmp(&b.x));
+        assert!(at.len() > 1, "there is no pair of arrows on the window");
         [at[0], at[at.len() - 1]]
+    }
+
+    /// Open the list from between the arrows, whatever the closed menu says,
+    /// and take the pointer off it.
+    fn opens(&mut self) {
+        let [back, on] = self.arrows();
+        let _ = self.click(back + (on - back) / 2.0);
+        self.moves(Pos2::new(self.size.x - 2.0, 40.0));
     }
 
     fn shoot(&mut self, name: &str) {
@@ -162,41 +172,16 @@ fn shelf(groups: &[(&str, &[&str])]) -> Vec<PresetRow> {
     groups.iter().flat_map(|(c, names)| names.iter().map(move |n| row(n, c, about))).collect()
 }
 
-/// The amp's, as they are planned: the start above the categories, six of the
-/// owner's, and somebody's own.
-fn amp_rows() -> Vec<PresetRow> {
-    shelf(&[
-        ("Clean", &["Front Door", "Morning Downbeat", "Parking Level Two", "Room Twelve", "Ticket Gate"]),
-        ("Driven", &["Gravel Turnout", "Hillside Drive", "Long Shadows", "Standing Room"]),
-        ("Warm/Classic", &["Afternoon Shade", "Downstairs Bar", "Saturday Market"]),
-        ("Ambient", &["Cabin Lights", "Dry Lake", "Outer Loop"]),
-        ("Modulated", &["Ceiling Fan", "Seventeenth Floor"]),
-        ("Experimental", &["Arcade Floor"]),
-        ("", &["My lead", "The one from the second evening, with the window open"]),
-    ])
-}
-
-/// The amp's with thirty of somebody's own, which is more than the list is
-/// tall.
-fn many_rows() -> Vec<PresetRow> {
-    let mut rows = amp_rows();
-    rows.extend((1..=30).map(|i| row(&format!("Take {i:02}"), "", "")));
-    rows
-}
-
-fn analog_rows() -> Vec<PresetRow> {
-    shelf(&[
-        (
-            "Leads",
-            &["Breath Lead", "Coast Road Lead", "Fat Unison", "First Lead", "Paper Flute", "Pulse Lead", "Sync Lead", "Whistle"],
-        ),
-        ("Basses", &["Acid Bass", "Model Bass", "Pedal Bass", "Pluck Bass", "Round Bass", "Sub Bass", "Thumb Bass"]),
-        ("Brass", &["Brass Stab", "Poly Brass", "SEM Brass", "Skyline Brass", "Velvet Brass"]),
-        ("Pads", &["Dark Pad", "Glass Pad", "Hollow Pad", "Sea Air Pad", "Slow Dusk Pad", "Warm Pad"]),
-        ("Strings", &["Ensemble Strings", "Rooftop Strings", "Strings"]),
-        ("Plucks and Bells", &["Clav Pluck", "Harp", "Muted Double", "Pluck", "Poolside Bell", "Soft Mallet"]),
-        ("Arps", &["Arp Bass Line", "Arp Pluck"]),
-    ])
+/// **The menus as they ship**, by unit, with the preset each opens on: out of
+/// the file `TANGENT_SHOT_ROWS` names, which the binary writes
+/// (`every_menu_written_out`), because the presets are its own and this crate
+/// has never seen one.
+fn shipped(unit: &str) -> (String, Vec<PresetRow>) {
+    let file = std::env::var("TANGENT_SHOT_ROWS").expect("TANGENT_SHOT_ROWS names no file of rows");
+    let text = std::fs::read_to_string(&file).unwrap_or_else(|e| panic!("{file}: {e}"));
+    let lines: Vec<Vec<&str>> = text.lines().map(|l| l.split('\t').collect()).filter(|l: &Vec<&str>| l[0] == unit).collect();
+    let start = lines.first().map_or("", |l| l[1]);
+    (start.to_owned(), lines.iter().map(|l| row(l[2], l[3], l[4])).collect())
 }
 
 fn few_rows() -> Vec<PresetRow> {
@@ -276,6 +261,59 @@ fn an_arrow_steps_the_bay_its_window_is_on() {
     }
 }
 
+/// **Every plugin of ours wears the arrows, and both of them ask**, at the
+/// smallest its window can be dragged to and in all three fonts: the sixteen of
+/// the picker's shelf but Melody, whose window has no presets to name, and the
+/// two voices. On the IR they say it is an impulse they step.
+///
+/// Undone (the arrows left out of `preset_menu`), the first of them has none.
+#[test]
+fn every_plugin_of_ours_wears_the_arrows() {
+    let set = crate::settings::Settings::default();
+    let shelf = crate::faces::SUITE_UNITS.iter().map(|(p, ..)| *p).filter(|p| *p != crate::melody::UNIT);
+    let units: Vec<&str> = shelf.chain([crate::faces_analog::ANALOG_PATH, crate::faces_sampler::SAMPLER_PATH]).collect();
+    assert_eq!(units.len(), 17);
+    for font in fit::FONTS {
+        for &unit in &units {
+            let mut w = face_window(font, &set, unit, few_rows());
+            let [back, on] = w.arrows();
+            assert!(back.x > 0.0 && on.x < w.size.x && on.y < w.size.y, "{unit}: an arrow is off the window");
+            let what = if unit == "@tangent-ir" { "impulse" } else { "preset" };
+            for (pos, way, says) in [(back, -1, "previous"), (on, 1, "next")] {
+                let asked = matches!(w.click(pos), Some(DialogAction::FaceStepPreset { by, .. }) if by == way);
+                assert!(asked, "{unit} in {}: the arrow at {pos:?} is no step {way}", font.key());
+                w.moves(pos);
+                let _ = w.at(&format!("{says} {what}"));
+            }
+        }
+    }
+}
+
+/// **The names that ship are read whole in the smallest windows there are**, in
+/// all three fonts: what a hand on an arrow reads is the name it has landed
+/// on. Fifteen letters fit a window of 400 points, and the longest there is
+/// fits the Imager's 340, whose strip has two lines, and the amp's 600.
+///
+/// Undone (the menu left its share of the row and no more), the Comp's
+/// "Parallel Smash" is cut.
+#[test]
+fn the_names_that_ship_are_whole_in_the_smallest_windows() {
+    let set = crate::settings::Settings::default();
+    for font in fit::FONTS {
+        for (path, name) in [
+            ("@tangent-comp", "Parallel Smash"),
+            ("@tangent-tape", "Clean Transfer"),
+            ("@tangent-denoise", "While Recording"),
+            ("@tangent-imager", "One Microphone Wide"),
+            (crate::faces_amp::AMP_PATH, crate::faces::LONGEST_SHIPPED),
+        ] {
+            let mut w = face_window(font, &set, path, vec![row(name, "", "")]);
+            stand(&mut w, name, "");
+            let _ = w.at(name);
+        }
+    }
+}
+
 /// **The Keys window's arrows step its own sound's presets**, by its strip.
 #[test]
 fn an_arrow_in_the_keys_window_steps_its_strip() {
@@ -315,12 +353,15 @@ fn escape_shuts_the_list_before_the_window() {
     assert!(w.dialog.is_none(), "the second Escape did not shut the window");
 }
 
-/// The menu's pictures: every window named in the plan, shut, open, with a
-/// category lit and a preset under the pointer, and over an empty folder, on
-/// two themes with a dark panel and two with a pale one. (A panel is the
-/// theme's one colour in light mode and in dark.)
+/// The menu's pictures, with the presets that ship in it: the amp, the Comp at
+/// its narrowest, the Imager, the Analog and the Keys, each shut, open, with a
+/// category lit, a preset and an arrow under the pointer, and over an empty
+/// folder; with somebody's own among them; and every other window shut and
+/// open. On two themes with a dark panel and two with a pale one. (A panel is
+/// the theme's one colour in light mode and in dark.)
 ///
-///     TANGENT_SHOT_DIR=<folder> cargo test -p tangent-ui \
+///     TANGENT_ROWS_OUT=<file> cargo test -p tangent every_menu_written_out -- --ignored
+///     TANGENT_SHOT_ROWS=<file> TANGENT_SHOT_DIR=<folder> cargo test -p tangent-ui \
 ///         the_preset_menus_pictures -- --ignored
 ///
 /// `TANGENT_SHOT_ONLY=<part of a name>` draws fewer, `TANGENT_SHOT_THEMES` is a
@@ -332,27 +373,33 @@ fn the_preset_menus_pictures() {
     let only = var("ONLY").unwrap_or_default();
     let themes = var("THEMES").unwrap_or_else(|| "Default,Urushi,Stillwater,Squall".to_owned());
     let font = var("FONT").and_then(|k| fit::FONTS.into_iter().find(|f| f.key() == k)).unwrap_or_default();
+    // Somebody's own: as short as a name gets and longer than the menu is wide.
+    let few = ["Kick", "My bus", "The one from the second evening, with the window open"].map(str::to_owned).to_vec();
+    let many = few.iter().cloned().chain((1..=30).map(|i| format!("Take {i:02}"))).collect::<Vec<_>>();
+    let none = Vec::new();
+    let (amp, comp, imager) = (crate::faces_amp::AMP_PATH, "@tangent-comp", "@tangent-imager");
     for theme in themes.split(',') {
         let set = settings_of(theme);
         let dress = theme.to_lowercase();
-        for (name, path, rows, on, start, group, over) in [
-            ("amp-600", crate::faces_amp::AMP_PATH, amp_rows(), "Hillside Drive", "Front Door", "Ambient", "Dry Lake"),
-            ("amp-600-many", crate::faces_amp::AMP_PATH, many_rows(), "Take 12", "Front Door", "Modulated", "Ceiling Fan"),
-            ("comp-400", "@tangent-comp", few_rows(), "Drum Snap", "", "", "Peak Catcher"),
-            ("comp-400-full", "@tangent-comp", analog_rows(), "Warm Pad", "", "Brass", "Velvet Brass"),
-            ("imager-340", "@tangent-imager", amp_rows(), "Front Door", "Front Door", "Yours", "My lead"),
-            ("analog-900", crate::faces_analog::ANALOG_PATH, analog_rows(), "Glass Pad", "", "Plucks and Bells", "Soft Mallet"),
+        for (name, path, own, on, group, over) in [
+            ("amp-600", amp, &none, "Hillside Drive", "Ambient", "Far Platform"),
+            ("amp-600-many", amp, &many, "Take 12", "Experimental", "Culvert After Rain"),
+            ("comp-400", comp, &none, "Parallel Smash", "", "Peak Catcher"),
+            ("comp-400-own", comp, &few, "My bus", "On a mix", "Bus Glue"),
+            ("imager-340", imager, &none, "One Microphone Wide", "", "Lows in the Middle"),
+            ("imager-340-own", imager, &few, "One Microphone Wide", "Yours", "Kick"),
+            ("analog-900", crate::faces_analog::ANALOG_PATH, &none, "Glass Pad", "Plucks and Bells", "Soft Mallet"),
         ] {
             let title = format!("{name}-{dress}");
             if !title.contains(&only) {
                 continue;
             }
+            let (start, mut rows) = shipped(path);
+            rows.extend(own.iter().map(|n| row(n, "", "")));
             let mut w = face_window(font, &set, path, rows);
-            stand(&mut w, on, start);
+            stand(&mut w, on, &start);
             w.shoot(&format!("{title}-1-shut"));
-            let at = w.at(on);
-            w.click(at);
-            w.moves(Pos2::new(w.size.x - 2.0, 40.0));
+            w.opens();
             w.shoot(&format!("{title}-2-open"));
             if !group.is_empty() {
                 let at = w.at(group);
@@ -373,6 +420,22 @@ fn the_preset_menus_pictures() {
             w.moves(Pos2::new(w.size.x - 2.0, 40.0));
             w.shoot(&format!("{title}-6-empty"));
         }
+        // The rest of the shelf, each on the longest name it ships.
+        for &(path, ..) in fit::FACES.iter().filter(|(p, ..)| ![amp, comp, imager, crate::faces_analog::ANALOG_PATH].contains(p)) {
+            let title = format!("rest-{}-{dress}", path.trim_start_matches("@tangent-"));
+            if !title.contains(&only) {
+                continue;
+            }
+            let (start, rows) = shipped(path);
+            let on = rows.iter().max_by_key(|r| r.name.len()).map(|r| r.name.clone()).unwrap_or_default();
+            let mut w = face_window(font, &set, path, rows);
+            stand(&mut w, &on, &start);
+            w.shoot(&format!("{title}-1-shut"));
+            if !on.is_empty() {
+                w.opens();
+                w.shoot(&format!("{title}-2-open"));
+            }
+        }
         let title = format!("keys-360-{dress}");
         if title.contains(&only) {
             keys_pictures(font, &set, &title);
@@ -390,9 +453,12 @@ fn keys_pictures(font: fonts::FontChoice, set: &crate::settings::Settings, title
     ctx.style_mut(|s| s.animation_time = 0.0);
     ctx.set_pixels_per_point(fit::SHOT_SCALE);
     let face = crate::recorder_panel::palette(set).bg;
-    let rows = shelf(&[("", &["Corner Piano", "Dry Room", "Evening Rain", "Sunday Veranda"])]);
-    let (mut selected, mut name) = (0usize, String::new());
-    let mut params: [f32; KEYS_PARAMS] = std::array::from_fn(|k| KEYS_PARAM_SPECS[0][k].2);
+    // The electric piano, which has the most of any of the ten.
+    let sound = 1;
+    let (_, rows) = shipped(&crate::preset::keys_unit(sound));
+    let on = |rows: &[PresetRow]| rows.get(1).map_or_else(Default::default, |r| (r.name.clone(), r.path.clone()));
+    let (mut selected, mut name) = (sound, String::new());
+    let mut params: [f32; KEYS_PARAMS] = std::array::from_fn(|k| KEYS_PARAM_SPECS[sound][k].2);
     let mut film = fit::Film::default();
     let mut clock = 0.0;
     let mut frame = |rows: &[PresetRow], events: Vec<egui::Event>| {
@@ -405,7 +471,7 @@ fn keys_pictures(font: fonts::FontChoice, set: &crate::settings::Settings, title
         };
         let out = ctx.run(input, |ctx| {
             egui::CentralPanel::default().frame(egui::Frame::NONE).show(ctx, |ui| {
-                let _ = keys_panel(ui, face, 0, &mut selected, &mut params, rows, &mut name, &Default::default());
+                let _ = keys_panel(ui, face, 0, &mut selected, &mut params, rows, &mut name, &on(rows));
             });
         });
         film.soak(&out.textures_delta);
@@ -425,15 +491,16 @@ fn keys_pictures(font: fonts::FontChoice, set: &crate::settings::Settings, title
     };
     let _ = frame(&rows, Vec::new());
     let shut = frame(&rows, Vec::new());
-    let menu = find(&shut, "load\u{2026}").expect("the Keys strip has no menu");
+    // The closed menu is the last thing drawn that is as low as its strip.
+    let menu = Pos2::new(120.0, KEYS_MIN.y - 24.0);
     let _ = frame(&rows, press(menu, true));
     let _ = frame(&rows, press(menu, false));
     let _ = frame(&rows, Vec::new());
     let open = frame(&rows, Vec::new());
-    let over = find(&open, "Evening Rain").expect("the list did not open");
+    let over = find(&open, &rows[3].name).expect("the list did not open");
     let _ = frame(&rows, vec![egui::Event::PointerMoved(over)]);
     let lit = frame(&rows, Vec::new());
-    // Nothing of the owner's saved: the arrows are there and do not press.
+    // Nothing saved: the arrows are there and do not press.
     let _ = frame(&[], vec![egui::Event::PointerMoved(Pos2::new(4.0, 4.0))]);
     let empty = frame(&[], Vec::new());
     for (state, shapes) in [("1-shut", shut), ("2-open", open), ("4-preset", lit), ("6-empty", empty)] {

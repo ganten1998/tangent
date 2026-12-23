@@ -704,7 +704,7 @@ pub(crate) enum PresetAsk {
     Step(i32),
 }
 
-/// The preset strip as a face wears it at its foot: [`preset_bar`] with
+/// The preset strip as a face wears it at its foot: [`preset_bar_on`] with
 /// [`FACE_VERBS`], its asks turned into the face's own.
 fn preset_strip(ui: &mut egui::Ui, st: &FaceStyle, live: &mut FaceLive) -> Option<FaceAction> {
     let note = if live.on_board { PEDAL_NOTE } else { "" };
@@ -762,44 +762,6 @@ fn preset_strip(ui: &mut egui::Ui, st: &FaceStyle, live: &mut FaceLive) -> Optio
 /// an amp that has presets of its own, and a step here is not one of those.
 const PEDAL_NOTE: &str = "steps this pedal's own presets";
 
-/// The preset strip: the saved sounds, a name to save under, and the
-/// buttons. The host scans the folder and pushes the rows; sharing a preset
-/// IS sharing the file, which is the point. Every face wears it at its foot
-/// ([`preset_strip`]), and so does the Keys window, each with the
-/// [`StripVerbs`] it needs.
-///
-/// **Every width here is a SHARE of the row, and the row wraps.** This strip
-/// used to be four fixed numbers — a caption, a 120-point menu, a 110-point
-/// field and a button — which add up to about three hundred and thirty
-/// points however narrow the panel is. The Imager's own window is 340 wide
-/// and the plugin margin takes twenty-four of those, so the Save button has
-/// sat off the right-hand edge of that panel since the day it shipped, and
-/// every other face loses it the moment the window is dragged in past ~354.
-/// That is the "menus cut off on the right" the owner reported, and it was
-/// never about the Imager or the Amp in particular: it was about the strip
-/// they both wear.
-///
-/// Two things fix it and both are needed. The shares — [`preset_parts`],
-/// which is where they live now — keep the strip on ONE line at every width
-/// a face is opened at, and `horizontal_wrapped` makes the failure mode at
-/// any width below that a SECOND LINE rather than a part that is simply not
-/// there: an item that will not fit the rest of the row starts a new one
-/// instead of running off the end. A layout that cannot overflow is worth
-/// more than a layout whose arithmetic happens to be right today.
-///
-/// The shares moved out of this function so the one panel that has to
-/// RESERVE room for the strip can ask the same arithmetic how tall it is
-/// going to be rather than guessing. See [`preset_foot_height`].
-pub(crate) fn preset_bar(
-    ui: &mut egui::Ui,
-    s: &crate::recorder_panel::Surface,
-    rows: &[PresetRow],
-    name: &mut String,
-    verbs: StripVerbs,
-) -> Option<PresetAsk> {
-    preset_bar_on(ui, s, rows, name, verbs, Standing::default())
-}
-
 /// Where the panel over a strip stands, as far as the strip says it.
 #[derive(Clone, Copy, Default)]
 pub(crate) struct Standing<'a> {
@@ -829,11 +791,39 @@ impl Standing<'_> {
     }
 }
 
-/// [`preset_bar`], saying which preset the panel is on where it said "load…".
+/// The preset strip: the saved sounds, a name to save under, and the
+/// buttons. The host scans the folder and pushes the rows; sharing a preset
+/// IS sharing the file, which is the point. Every face wears it at its foot
+/// ([`preset_strip`]), and so does the Keys window, each with the
+/// [`StripVerbs`] it needs.
 ///
-/// The menu and the arrows either side of it are [`crate::preset_menu`]'s; the
-/// strip puts them on a row with the name to save under, Save and Init, all of
-/// one height and along one line.
+/// **Every width here is a SHARE of the row, and the row wraps.** This strip
+/// used to be four fixed numbers — a caption, a 120-point menu, a 110-point
+/// field and a button — which add up to about three hundred and thirty
+/// points however narrow the panel is. The Imager's own window is 340 wide
+/// and the plugin margin takes twenty-four of those, so the Save button has
+/// sat off the right-hand edge of that panel since the day it shipped, and
+/// every other face loses it the moment the window is dragged in past ~354.
+/// That is the "menus cut off on the right" the owner reported, and it was
+/// never about the Imager or the Amp in particular: it was about the strip
+/// they both wear.
+///
+/// Two things fix it and both are needed. The shares — [`preset_parts`],
+/// which is where they live now — keep the strip on ONE line at every width
+/// a face is opened at, and `horizontal_wrapped` makes the failure mode at
+/// any width below that a SECOND LINE rather than a part that is simply not
+/// there: an item that will not fit the rest of the row starts a new one
+/// instead of running off the end. A layout that cannot overflow is worth
+/// more than a layout whose arithmetic happens to be right today.
+///
+/// The shares moved out of this function so the one panel that has to
+/// RESERVE room for the strip can ask the same arithmetic how tall it is
+/// going to be rather than guessing. See [`preset_foot_height`].
+///
+/// Its menu says which preset the panel is on ([`Standing`]), and "load…"
+/// while it is on none. The menu and the arrows either side of it are
+/// [`crate::preset_menu`]'s; the strip puts them on a row with the name to
+/// save under, Save and Init, all of one height and along one line.
 pub(crate) fn preset_bar_on(
     ui: &mut egui::Ui,
     s: &crate::recorder_panel::Surface,
@@ -953,6 +943,16 @@ const PRESET_MIN_NAME: f32 = 38.0;
 /// The widest it is worth.
 const PRESET_MOST_NAME: f32 = 160.0;
 
+/// And what it gives way to for a name in the menu: six letters, in a strip
+/// too narrow for both. A name is stepped to again and again and has to be
+/// read at once; one that is typed slides along under the hand.
+const PRESET_TIGHT_NAME: f32 = 48.0;
+
+/// **The longest name that ships.** The menu asks for the room this one takes,
+/// whatever name it says, so that its arrows stay where they are.
+/// `factory::tests` has the names and holds this to them.
+pub const LONGEST_SHIPPED: &str = "Lost Property Office";
+
 /// What the menu takes of the room the two of them share. More than half: it
 /// is the part of the strip that is read and pressed most, and the field is
 /// typed into once for every preset that is kept.
@@ -1045,7 +1045,9 @@ fn preset_parts(ui: &egui::Ui, w: f32, verbs: StripVerbs) -> PresetParts {
     // hundred points wide is not more useful than one that holds the longest
     // name, and the empty run to its right is what tells the eye the strip is
     // a footer rather than the panel's subject.
+    let whole = crate::preset_menu::least_width(ui, LONGEST_SHIPPED).min(free - PRESET_TIGHT_NAME);
     let menu_w = (free * PRESET_MENU_SHARE)
+        .max(whole)
         .floor()
         .clamp(menu_least, crate::preset_menu::MOST_W)
         .min(w.floor());
@@ -4756,7 +4758,7 @@ mod tests {
                                         let gap = ui.spacing().item_spacing.y;
                                         let drew = ui
                                             .scope(|ui| {
-                                                let _ = preset_bar(ui, &st.s, &rows, &mut name, verbs);
+                                                let _ = preset_bar_on(ui, &st.s, &rows, &mut name, verbs, Standing::default());
                                             })
                                             .response
                                             .rect;
@@ -5264,7 +5266,7 @@ mod tests {
                                     face::fit::dress(ui.style_mut(), &s);
                                     ui.painter().rect_filled(ui.max_rect(), 0.0, s.bg);
                                     ui.push_id(case, |ui| {
-                                        let _ = preset_bar(ui, &s, &rows, &mut name, verbs);
+                                        let _ = preset_bar_on(ui, &s, &rows, &mut name, verbs, Standing::default());
                                     });
                                 });
                             },
@@ -5377,7 +5379,7 @@ mod tests {
                     },
                     |ctx| {
                         egui::CentralPanel::default().frame(egui::Frame::NONE).show(ctx, |ui| {
-                            ask = preset_bar(ui, &st.s, &rows, &mut name, verbs);
+                            ask = preset_bar_on(ui, &st.s, &rows, &mut name, verbs, Standing::default());
                         });
                     },
                 );
