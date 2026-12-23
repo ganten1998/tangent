@@ -360,9 +360,9 @@ Versions 1.x are the original Python/Qt app; 2.x is the Rust rewrite.
   where your files are says which track and why. If playing it live is more than
   the computer can do in realtime, the message that says so names the track. An
   export of the whole song plays the frozen file, as it always has.
-- **A frozen drum track plays.** With a drum kit and no other instrument on it,
-  it was silent from the moment it was frozen, on the desk and in every export
-  and stem. It plays its frozen file now.
+- **A frozen drum track plays.** With a drum kit on it, alone or beside Tangent
+  Keys or the DX7, it was silent from the moment it was frozen, on the desk and
+  in every export and stem. It plays its frozen file now.
 - **A frozen track's Tangent Insert no longer holds an export to realtime.** The
   track plays its file and nothing goes out to the gear, so the export runs at
   full speed. Nor is a plugin or a sample that only a frozen track would have
