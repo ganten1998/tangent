@@ -6,6 +6,7 @@
 //! shadow of them for the two threads that may not wait for it: it says
 //! whether a message is assigned, never to what.
 
+use std::cell::RefCell;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 
@@ -97,6 +98,9 @@ pub struct ControlMap {
     /// document opens, with none when it has none.
     pub project: ControlList,
     table: Arc<ControlTable>,
+    /// What [`Self::publish`] wrote last, so that a frame in which nothing
+    /// was assigned and nothing was plugged in writes nothing.
+    published: RefCell<Vec<(u8, u8, Source)>>,
 }
 
 impl ControlMap {
@@ -126,25 +130,46 @@ impl ControlMap {
         Arc::clone(&self.table)
     }
 
-    /// **The devices that hold an assignment**, by port name, each once: what
-    /// `wanted_midi_ports` opens beside the tracks' own.
+    /// **The devices that hold an assignment**, by port name, each once, in
+    /// the order they are first named: what `wanted_midi_ports` opens beside
+    /// the tracks' own.
     ///
-    /// Not built yet: names none.
+    /// One whose plugin is away is named too. Its knob is still assigned, and
+    /// a device that closed and opened as plugins come and go would be deaf
+    /// for the moment that takes.
     pub fn devices(&self) -> Vec<String> {
-        Vec::new()
+        let mut names: Vec<String> = Vec::new();
+        for a in self.iter() {
+            if !names.contains(&a.device) {
+                names.push(a.device.clone());
+            }
+        }
+        names
     }
 
     /// **Write the lists into the table**, with `slots` saying which device
     /// is in which slot (`MidiPorts::source_slots`).
     ///
-    /// To be called whenever a list or the slots have changed, and after a
-    /// project opens. A device without a slot is not in the table. An
+    /// Asked every frame (`TangentApp::publish_controls`), so a list that was
+    /// changed is in the table by the next one whoever changed it, and one
+    /// that did not costs a comparison. Whoever cannot wait for the next
+    /// frame may ask as well. A device without a slot is not in the table. An
     /// assignment whose plugin is away still is: its knob goes on doing
     /// nothing else while it waits.
-    ///
-    /// Not built yet: writes nothing, so nothing is assigned as far as the
-    /// other threads know.
-    pub fn publish(&self, _slots: &[String]) {}
+    pub fn publish(&self, slots: &[String]) {
+        let now: Vec<(u8, u8, Source)> = self
+            .iter()
+            .filter_map(|a| {
+                let slot = slots.iter().position(|s| *s == a.device)?;
+                Some((u8::try_from(slot).ok()?, a.channel, a.source))
+            })
+            .collect();
+        let mut last = self.published.borrow_mut();
+        if *last != now {
+            self.table.fill(now.iter().copied());
+            *last = now;
+        }
+    }
 
     /// **Plugins moved from bay to bay**: their assignments go with them.
     /// The set is applied together, as `BayRelabel` says, so a swap is a
@@ -280,6 +305,12 @@ impl ControlTable {
     pub fn set_learning(&self, on: bool) {
         self.learning.store(on, Ordering::Relaxed);
     }
+
+    /// Whether a person is assigning, for `wanted_midi_ports`: every device
+    /// is open meanwhile, since any of them may be the one they turn.
+    pub fn is_learning(&self) -> bool {
+        self.learning.load(Ordering::Relaxed)
+    }
 }
 
 /// Where a channel of a device is in the table, or `None` past its end.
@@ -352,6 +383,37 @@ mod tests {
         assert_eq!(on("master:gain"), [Source::Cc(1)]);
         assert_eq!(on("t1:gain"), [Source::Cc(2), Source::Cc(3)]);
         assert!(map.on(&ControlName::Do(Action::Play)).next().is_none());
+    }
+
+    /// The table says what the lists say, by the slots of this session, and a
+    /// pedal that got into a file by hand is not withheld from the piano.
+    ///
+    /// Bites: with every device given slot 0, slot 1 held nothing.
+    #[test]
+    fn the_lists_reach_the_table_by_the_slots_of_this_session() {
+        let on = |device: &str, n: u8, target: &str| Assignment { device: device.into(), ..knob(n, target) };
+        let mut map = ControlMap::default();
+        map.app.add(on("Knobs", 21, "band:master"));
+        map.project.add(on("Pads", 5, "t1:gain"));
+        map.project.add(on("Knobs", 22, "t1:pan"));
+        map.project.add(on("Knobs", 64, "t2:pan"));
+        assert_eq!(map.devices(), ["Knobs", "Pads"]);
+
+        let table = map.table();
+        let slots = |names: &[&str]| names.iter().map(|n| (*n).to_owned()).collect::<Vec<_>>();
+        map.publish(&slots(&["Keys", "Knobs"]));
+        assert!(table.holds(1, &[0xB0, 21, 1]) && table.holds(1, &[0xB0, 22, 1]));
+        assert!(!table.holds(0, &[0xB0, 21, 1]), "the keyboard's own controller 21 was taken");
+        assert!(!table.withholds(1, &[0xB0, 64, 127]), "a pedal was withheld");
+        assert!((0..=u8::MAX).all(|s| !table.holds(s, &[0xB0, 5, 1])), "a device that was never opened has a slot");
+
+        // Plugged in later, and then the last assignment on the first gone.
+        map.publish(&slots(&["Keys", "Knobs", "Pads"]));
+        assert!(table.holds(2, &[0xB0, 5, 1]));
+        map.app.remove(&on("Knobs", 21, "band:master"));
+        map.publish(&slots(&["Keys", "Knobs", "Pads"]));
+        assert!(!table.holds(1, &[0xB0, 21, 1]), "a knob that was given back is still withheld");
+        assert!(table.holds(1, &[0xB0, 22, 1]));
     }
 
     /// Bites: with a pair taken for its upper half, controller 39 was free.

@@ -127,6 +127,7 @@ idle.
 | `control_brain.rs` | What a frame's messages mean: pickup, encoders, pairs, presses. Pure. |
 | `control_doors.rs` | Reading, setting, pressing and naming one control. |
 | `app_controls.rs` | Where a frame's messages arrive and where a movement ends. |
+| `app_control_ports.rs` | Which devices are open for the controllers, and when the shared table is written. |
 
 **The road.** The port's callback asks the shared table whether a message is
 assigned: if so it wakes the window. The instruments and the take are not
@@ -134,6 +135,19 @@ given it. The host hands the frame's messages to `TangentApp::hear_control`
 and then calls `TangentApp::move_controls`, which asks the brain what they
 mean and goes through the doors. The settings stay the one truth: nothing goes
 from a controller straight to the engine.
+
+**The ports.** `wanted_midi_ports` is what the desk wants for itself, and then
+the devices that hold an assignment, or every device while a person is
+assigning. A desk with no MIDI track wants whatever keyboard is open, so which
+ports are open for the controllers only is remembered (`Lent`): removing the
+last assignment closes the box of knobs and never the keyboard. A device that
+is unplugged is closed, though a desk with no MIDI track otherwise never lets
+go of one, because it has to be opened again when it returns. `-p NAME` still
+overrides the lot: with it, only that one device is open.
+
+**The table is written every frame** (`TangentApp::publish_controls`), after
+the ports, from the lists as they are. So whoever changes a list has nothing
+to remember, and a frame in which nothing changed costs a comparison.
 
 **The shared table** is atomics only, because the callback and the audio
 thread both read it. A device is its slot there, which is good for one session
@@ -164,8 +178,6 @@ for ever, and a release of a note that is not down does nothing.
 
 ## What the rest has to do
 
-- **Ports.** The devices that hold assignments are opened too, without closing
-  the keyboard the chord display uses.
 - **Every press counts, and only the last value of a knob.** A press and its
   release inside one frame are still a press.
 - **A movement that is not over** holds back the frame's own commit

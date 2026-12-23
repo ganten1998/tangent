@@ -5196,7 +5196,9 @@ impl TangentApp {
         }
     }
 
-    /// **Every MIDI device the desk wants open right now.**
+    /// **Every MIDI device the desk wants for itself right now**, the
+    /// controllers' apart (`wanted_midi_ports`, in `app_control_ports.rs`,
+    /// adds those).
     ///
     /// The union of what the tracks ask for, resolved against the ports that
     /// are actually there. A track listening to every device (the default)
@@ -5208,21 +5210,12 @@ impl TangentApp {
     /// single priority-chain pick is already standing and still feeds the
     /// chord display, and widening that to every port on a desk nobody has
     /// asked anything of would be a change nobody wanted.
-    ///
-    /// `-p NAME` overrides the lot — see `connect_midi_named`.
-    pub fn wanted_midi_ports(&self) -> Vec<String> {
-        if let Some(one) = self.midi_port_override.as_ref() {
-            return vec![one.clone()];
-        }
+    fn ports_the_desk_wants(&self) -> Vec<String> {
         let kinds: Vec<_> = (0..self.desk_extent())
             .map(|ch| self.channel_kind(ch))
             .collect();
         if !kinds.iter().any(|k| *k == Some(recorder::ChannelKind::Midi)) {
-            return self
-                .ports
-                .as_ref()
-                .map(|p| p.open_ports())
-                .unwrap_or_default();
+            return self.ports_kept_open();
         }
         self.midi_ports_seen
             .iter()
@@ -5252,6 +5245,12 @@ impl TangentApp {
     /// rather than being a box somebody clicks away that says nothing about
     /// whether the next attempt worked.
     pub fn reconcile_midi_ports(&mut self) {
+        self.open_wanted_midi_ports();
+        // After the ports, which may just have been given their slots.
+        self.publish_controls();
+    }
+
+    fn open_wanted_midi_ports(&mut self) {
         // **Nothing until the ports have been asked once.** Before
         // `midi_auto_connect` runs, `midi_ports_seen` is empty because it has
         // not been READ, not because nothing is plugged in — and acting on
@@ -5261,6 +5260,11 @@ impl TangentApp {
             return;
         }
         let want = self.wanted_midi_ports();
+        // Whose each one is, kept from the same readings `want` was made of
+        // and before any of it is opened or closed.
+        let midi_desk =
+            (0..self.desk_extent()).any(|ch| self.channel_kind(ch) == Some(recorder::ChannelKind::Midi));
+        self.note_lent_ports(midi_desk);
         // **Compared against what was ASKED FOR, not against what is open.**
         //
         // A device that will not open is never in `open_ports`, so comparing
@@ -5299,21 +5303,15 @@ impl TangentApp {
     /// remembered answer, so it can be said every frame without re-opening
     /// anything. See `reconcile_midi_ports`.
     fn say_midi_open_failure(&mut self) {
-        let failed = self.midi_open_failed.clone();
-        match failed.first() {
+        // The first one somebody needs: see `midi_open_failure_text`.
+        let text = self.midi_open_failed.iter().find_map(|(name, why)| self.midi_open_failure_text(name, why));
+        match text {
             None => self.notify_lower(MIDI_PORT_KEY),
             // `notify_raise` and not `insist`: this is a per-frame re-check,
             // so a dismissal has to stick — the refusal is never silence,
             // because the next frame says it again. See `notify_insist` for
             // which callers want the other door.
-            Some((name, why)) => self.notify_raise(
-                MIDI_PORT_KEY,
-                crate::notify::Kind::Error,
-                format!(
-                    "Could not open the MIDI device \u{201c}{name}\u{201d}: {why}. \
-                     Its track hears nothing until it comes back."
-                ),
-            ),
+            Some(text) => self.notify_raise(MIDI_PORT_KEY, crate::notify::Kind::Error, text),
         }
     }
 
@@ -97144,6 +97142,11 @@ mod app_touch;
 /// and a movement ends.
 #[path = "app_controls.rs"]
 mod app_controls;
+
+/// The devices those controllers are on: opened beside the desk's own, and
+/// told to the threads that may not wait for the window.
+#[path = "app_control_ports.rs"]
+mod app_control_ports;
 
 /// One control by its name: read, set, pressed and said from outside the
 /// hand.

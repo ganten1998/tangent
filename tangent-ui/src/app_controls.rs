@@ -20,6 +20,9 @@ pub(super) struct Controls {
     /// other threads read.
     pub(super) map: ControlMap,
     pub(super) brain: ControlBrain,
+    /// Which open ports are the controllers' and not the desk's
+    /// (`app_control_ports.rs`).
+    pub(super) ports: super::app_control_ports::Lent,
     /// The frame's messages, from [`TangentApp::hear_control`] until
     /// [`TangentApp::move_controls`] takes them.
     heard: Vec<Heard>,
