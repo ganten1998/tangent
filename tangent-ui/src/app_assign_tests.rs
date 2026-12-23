@@ -13,6 +13,7 @@ use crate::face::fit::Atlas;
 use egui::epaint::ClippedShape;
 use egui::{Event, Key, Modifiers, PointerButton, ViewportInfo};
 use std::cell::RefCell;
+use std::collections::BTreeSet;
 use std::rc::Rc;
 
 /// The desktop's capabilities without the settings file.
@@ -1005,6 +1006,66 @@ fn it_is_there_at_every_size() {
             assert!(rig.app.assigning().is_none(), "{size:?}: Done is not where it is drawn");
         }
     }
+}
+
+/// **No word of a knob lies on something that is written there**, on the desk
+/// and on the timeline, at the least size and at a usual one, with a knob on
+/// every other control.
+///
+/// Bites, each undone alone: with the texts left out of `cost` a word lay on TAP
+/// and one on SEND; without the short words three lay on what a pan says; with
+/// the empty texts counted, which say that they are everywhere, five lay on
+/// labels.
+#[test]
+fn no_word_lies_on_a_label() {
+    let sizes = [crate::settings::MIN_WINDOW, Vec2::new(1300.0, 860.0)];
+    for (size, timeline) in sizes.into_iter().flat_map(|s| [(s, false), (s, true)]) {
+        let mut rig = a_song(crate::face::fit::a_ctx(crate::fonts::FontChoice::Courier), size);
+        if timeline {
+            rig.app.open_arrangement_for_shot();
+        }
+        rig.frames(3);
+        let before = text_rects(&rig.shapes);
+        let names: BTreeSet<ControlName> = rig.canvas().into_iter().map(|(_, c)| c).collect();
+        // One knob on every other control: as full as a desk can be and still
+        // be read, and numbers that nothing else on it shows.
+        for (n, c) in names.iter().filter(|c| !matches!(c, ControlName::Bypass(_))).step_by(2).enumerate() {
+            rig.app.assign_control(on(&c.to_string(), 70 + (n % 50) as u8));
+        }
+        rig.app.start_assigning();
+        rig.frames(3);
+        let is_word = |t: &str| t.trim_start_matches("CC ").parse::<u8>().is_ok_and(|n| (70..120).contains(&n));
+        let after = text_rects(&rig.shapes);
+        // The words are drawn last.
+        let words = &after[before.len()..];
+        assert!(words.len() > 10 && words.iter().all(|(t, _)| is_word(t)), "{size:?} {timeline}: {words:?}");
+        let mut on_text = Vec::new();
+        for (word, at) in words {
+            for (text, r) in before.iter().filter(|(_, r)| r.shrink(1.0).intersects(*at)) {
+                on_text.push(format!("{word} at {at:?} on {text:?} at {r:?}"));
+            }
+        }
+        assert!(on_text.is_empty(), "{size:?} timeline {timeline}: {} of {}: {on_text:#?}", on_text.len(), words.len());
+    }
+}
+
+/// Every text of a window, in the order it was drawn, where it shows.
+fn text_rects(shapes: &[ClippedShape]) -> Vec<(String, Rect)> {
+    fn walk(s: &egui::Shape, clip: Rect, out: &mut Vec<(String, Rect)>) {
+        match s {
+            egui::Shape::Text(t) if !t.galley.text().trim().is_empty() => {
+                let r = t.visual_bounding_rect().intersect(clip);
+                if r.is_positive() {
+                    out.push((t.galley.text().to_owned(), r));
+                }
+            }
+            egui::Shape::Vec(v) => v.iter().for_each(|s| walk(s, clip, out)),
+            _ => {}
+        }
+    }
+    let mut out = Vec::new();
+    shapes.iter().for_each(|s| walk(&s.shape, s.clip_rect, &mut out));
+    out
 }
 
 /// **Drawn in the canvas**, as with a screen reader and in full screen, the

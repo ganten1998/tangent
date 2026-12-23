@@ -93,6 +93,50 @@ fn a_control_that_something_lies_over_is_lit_where_it_shows() {
     assert_eq!(uncovered(r, at_xywh(-5.0, -5.0, 50.0, 200.0)), None);
 }
 
+/// **A word goes where nothing is written**, and is shortened where only the
+/// control itself has room. Knobs as a header has them: a value over each and
+/// a name under it, and boxes that are not lit.
+///
+/// Bites, each undone alone: with no texts read, and without the short words,
+/// "CC 23 +" was written whole over what stands there; with no boxes read a word
+/// lay on the button.
+#[test]
+fn a_word_keeps_off_what_is_written() {
+    let ctx = crate::face::fit::a_ctx(fonts::FontChoice::Courier);
+    let whole = at_xywh(0.0, 0.0, 300.0, 200.0);
+    let knob = |i: u8| at_xywh(40.0 + f32::from(i) * 18.0, 60.0, 16.0, 16.0);
+    let mut spots: Vec<Spot> = (0..3u8).map(|i| (knob(i), name(u32::from(i)))).collect();
+    // Alone, with a button that is not lit under it.
+    let alone = at_xywh(200.0, 60.0, 16.0, 16.0);
+    let button = at_xywh(180.0, 78.0, 60.0, 14.0);
+    spots.push((alone, name(9)));
+    let words = vec![
+        (name(0), "CC 22".to_owned()),
+        (name(1), "CC 23 +".to_owned()),
+        (name(2), "Note 40".to_owned()),
+        (name(9), "CC 24".to_owned()),
+    ];
+    let (mut placed, mut texts) = (Vec::new(), Vec::new());
+    let _ = ctx.run(egui::RawInput { screen_rect: Some(whole), ..Default::default() }, |ctx| {
+        let painter = ctx.debug_painter();
+        texts.clear();
+        for i in 0..3 {
+            for (at, word) in [(knob(i).center_top() - Vec2::new(0.0, 6.0), "+0.0"), (knob(i).center_bottom() + Vec2::new(0.0, 6.0), "PAN")] {
+                texts.push(painter.text(at, Align2::CENTER_CENTER, word, FontId::new(8.0, fonts::courier_bold()), INK_DARK));
+            }
+        }
+        painter.rect_filled(button, 2.0, INK_DARK);
+        placed = tags(&painter, whole, &spots, &words);
+    });
+    let said: Vec<&str> = placed.iter().map(|(_, w)| w.as_str()).collect();
+    assert_eq!(said, ["CC 22", "23+", "Note 40", "CC 24"]);
+    assert_eq!(["CC 7", "Note 40", "Bend", "Bend +"].map(short), ["7", "n40", "B", "B+"]);
+    for (r, word) in &placed {
+        assert!(!texts.iter().any(|t| t.shrink(1.0).intersects(*r)), "{word} at {r:?} lies on a text");
+        assert!(!button.shrink(1.0).intersects(*r), "{word} at {r:?} lies on a button");
+    }
+}
+
 fn a_sheet() -> Sheet {
     Sheet {
         on: true,
