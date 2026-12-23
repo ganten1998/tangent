@@ -612,12 +612,11 @@ mod tests {
     /// count leaves out or counts shorter than egui lays it out fails here
     /// rather than as a strip pushed down by points nobody had. **And the
     /// preset strip is one line there**, with a preset saved and with an
-    /// empty folder, whose closed menu says "none saved yet", the widest
-    /// thing it says. The strip clears its wrap at this width by under half
-    /// a point on two of the three fonts (it holds one line at 375.75 points
-    /// of content and wraps at 375.5), and a wrap adds a whole line the
-    /// floor would pay for out of the air, so a strip that grows a part
-    /// fails here by name rather than as air quietly lost.
+    /// empty folder. A wrap adds a whole line the floor would pay for out of
+    /// the air, so a strip that grows a part too many fails here by name
+    /// rather than as air quietly lost. (It clears its wrap at this width by
+    /// forty points:
+    /// `faces::tests::the_strip_is_on_the_lines_it_was_planned_on`.)
     ///
     /// **And the floor is held at the densities a desk is scaled to**, 125
     /// and 175 percent, the steps a display offers between whole pixels,

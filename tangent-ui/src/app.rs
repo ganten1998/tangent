@@ -41439,6 +41439,10 @@ fn matches_stock(d: &crate::arrangement::DeskSnap, shipped: &[(usize, &str)]) ->
                 self.type_bay_param(bay, id, text);
             }
             DialogAction::FaceStart { bay } => self.back_to_start(bay),
+            // The strip's arrows. What answers them is the one road every step
+            // takes, from here, the keyboard or a controller (`preset_step`,
+            // lane/presets); the two are tied where the lanes join.
+            DialogAction::FaceStepPreset { .. } | DialogAction::StepKeysPreset { .. } => {}
             // Both, in the order they were asked for, through the one road a
             // single one takes — so a pair is exactly two of the same thing
             // and not a second way to set a parameter.

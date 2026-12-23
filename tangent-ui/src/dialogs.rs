@@ -2349,6 +2349,14 @@ pub enum DialogAction {
     /// **A unit back onto the preset a fresh one opens on.** Appended at the
     /// END, this enum's law. See [`crate::faces::FaceAction::Start`].
     FaceStart { bay: crate::desk_id::SeatBay },
+    /// **One preset on, 1, or one back, -1, in the bay the window is on.**
+    /// Appended at the END, this enum's law. The bay and not the unit, so of
+    /// two amps the one whose arrow was pressed is the one that steps. See
+    /// [`crate::faces::FaceAction::StepPreset`].
+    FaceStepPreset { bay: crate::desk_id::SeatBay, by: i32 },
+    /// The same for the presets of `slot`'s chosen sound, from the Keys
+    /// window's strip. Appended at the END, this enum's law.
+    StepKeysPreset { slot: usize, by: i32 },
 }
 
 /// **The `path` that means "raise the file chooser for this bay" rather
@@ -8600,6 +8608,9 @@ fn keys_panel(
                 Some(PresetAsk::Delete(path)) => {
                     action = Some(DialogAction::DeleteKeysPreset { slot, path });
                 }
+                Some(PresetAsk::Step(by)) => {
+                    action = Some(DialogAction::StepKeysPreset { slot, by });
+                }
                 // Not a verb this strip wears.
                 Some(PresetAsk::Init) | None => {}
             }
@@ -8988,6 +8999,9 @@ fn show_on(
             let (lcd, lcd_glass) = live_lcd(ctx);
             let st = crate::face::FaceStyle::new(face, lcd, lcd_glass);
             let bay = *bay;
+            // The strip says whose presets its arrows step where that is not
+            // plain: see `faces::FaceLive::on_board`.
+            live.on_board = matches!(bay.seat.rack, crate::desk_id::Rack::Pedal(_));
             let unit = live.face.path.clone();
             // **The clipboard is pushed, like everything else the face
             // reads.** It lives in this file (see `ir_clip`) rather than on
@@ -9089,6 +9103,9 @@ fn show_on(
                                             unit: unit.clone(),
                                             path,
                                         })
+                                    }
+                                    crate::faces::FaceAction::StepPreset { by } => {
+                                        Some(DialogAction::FaceStepPreset { bay, by })
                                     }
                                     crate::faces::FaceAction::OpenPedal { pedal } => {
                                         Some(DialogAction::OpenPedalPicker { bay, pedal })
@@ -24141,12 +24158,15 @@ at: None,
             let mut slot = Slot::new(keys());
             // Open the menu, and press the Delete on the first row's line.
             let _ = slot.click("load\u{2026}");
-            let words = slot.settle();
-            let first = words
+            let first = slot
+                .settle()
                 .iter()
                 .find(|(_, _, w)| w == "Warm Felt")
                 .expect("the menu did not open")
                 .0;
+            // It stands on the row the pointer is on.
+            let _ = slot.frame(vec![egui::Event::PointerMoved(first.center())]);
+            let words = slot.settle();
             let delete = words
                 .iter()
                 .filter(|(_, _, w)| w == "Delete")
@@ -25737,7 +25757,7 @@ mod keys_window_tests {
     /// **The strip's three asks come back as the window's own, for its
     /// strip.** A typed name and Save is `SaveKeysPreset` with the name as
     /// typed; a row of the menu is `LoadKeysPreset` with that row's file;
-    /// the Delete beside a row is `DeleteKeysPreset` with that row's file and
+    /// the Delete on the lit row is `DeleteKeysPreset` with that row's file and
     /// no other's, which the window turns into a question before anything
     /// is deleted (`a_keys_preset_is_deleted_only_once_the_question_is_answered`).
     /// And Save with nothing typed asks nothing.
@@ -25810,10 +25830,14 @@ mod keys_window_tests {
             _ => panic!("a row of the menu asked for {}", say(&asked)),
         }
 
-        // Open it again, and press the Delete on the FIRST row's line.
+        // Open it again, and press the Delete on the FIRST row's line, which
+        // stands there while the pointer is on that row.
         let menu = at(&frame(Vec::new()).1, "load\u{2026}");
         let (_, words) = click(&mut frame, menu);
+        assert!(!words.iter().any(|w| w.text == "Delete"), "a Delete stands on a row nobody is on");
         let first = words.iter().find(|w| w.text == "Warm Felt").expect("the first row").rect;
+        let _ = frame(vec![egui::Event::PointerMoved(first.center())]);
+        let words = frame(Vec::new()).1;
         let delete = words
             .iter()
             .filter(|w| w.text == "Delete")
@@ -25829,3 +25853,9 @@ mod keys_window_tests {
         }
     }
 }
+
+/// The preset menu in the windows that wear it: what it asks of them, and its
+/// pictures.
+#[cfg(test)]
+#[path = "dialogs_preset_menu.rs"]
+mod preset_menu_in_windows;

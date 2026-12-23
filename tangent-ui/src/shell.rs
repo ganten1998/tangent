@@ -848,6 +848,10 @@ pub fn surface(
 
         ctx.show_viewport_immediate(viewport_id(spec.id), builder, |vp, _class| {
             viewport_ui(vp, |ui| {
+                // **Escape shuts the innermost thing first**: with a list or a
+                // menu open in this window the key is that one's, and the next
+                // Escape is the window's.
+                let list_open = egui::Popup::is_any_open(ui.ctx());
                 let (close_req, esc, focused, pointer_over) = ui.input(|i| {
                     (
                         i.viewport().close_requested(),
@@ -858,7 +862,7 @@ pub fn surface(
                 });
                 report.focused = focused;
                 report.pointer_over = Some(pointer_over);
-                report.close |= close_req || (esc && spec.escape_closes);
+                report.close |= close_req || (esc && spec.escape_closes && !list_open);
                 // **The LEVEL is asked for on the reveal, and it is not a focus
                 // matter.**
                 //
@@ -1049,7 +1053,9 @@ pub fn surface(
             // a surface is; see it, and `dialogs::pointer_over_dialog`.
             ui.allocate_rect(rect, egui::Sense::click_and_drag());
             ui.scope_builder(egui::UiBuilder::new().max_rect(rect), |ui| {
-                if spec.escape_closes && ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                // As above: an open list has the key first.
+                let list_open = egui::Popup::is_any_open(ui.ctx());
+                if spec.escape_closes && !list_open && ui.input(|i| i.key_pressed(egui::Key::Escape)) {
                     report.close = true;
                 }
                 // The body, into whatever rect is its own. SCROLL rather than
