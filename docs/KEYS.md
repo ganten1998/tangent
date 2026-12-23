@@ -186,6 +186,29 @@ and, with the knobs as they ship, a key from C2 to B4 struck again while it is
 held (but for 3 of 4,800 random ones, very soft on soft). It costs one more
 read of the plate for the half to one and a half milliseconds of the contact.
 
+**So does a strike on an EP Mk.1 tine that still rings** (`Under` in
+`tine.rs`). The fault was the same one: the dry harp's gain per gap is 18 dB
+higher for a C5 at v40 than at v110, it went from the one to the other in 10
+ms, and the hammer has the new swing in the tine in one to three. The hard
+strike peaked up to 12.1 dB over the louder of the two. Now the strike's gain,
+the coil's memory and the rest position start part of the way down that glide,
+and what was ringing runs beside it on its own for as long as the hammer is on
+the tine: it is read as it was heard and as the new read hears it, and the
+difference is added back, less by the share of the pulse the hammer has given.
+How far down the glide starts is what the strike would stand over the louder of
+the two, on the coil's rms, less 2 dB (`TineBase::landing_over`), so a strike
+just over the line moves by next to nothing and there is no edge between keys
+or velocities. Of 1,848 strikes on all 88 keys (seven pairs of velocities, 30
+ms to 1.5 s apart) 554 peaked over 1.5 dB and 216 do now. 188 of those are what
+they were, and not the glide's doing: mended whole, 186 of them still stand
+there. Of the rest 22 are no more than 1.5 dB over the two sounds added up, and
+6, at D2 and from A#2 to F3, are neither (3.9 dB at the most, 4.0 before). It is
+a rule of thumb and not a measurement of the peak: 43 strikes that were no
+spike lost more than 0.4 dB, 1.8 at the most. Every strike from silence is what it
+was, to the bit, and so is every strike on EP Suitcase, whose gain rises with
+velocity. A held note costs about 1 % more, and so do fast repeats
+(instructions, one voice).
+
 ## Why a model and not a recording
 
 The same argument the DX7 makes, one size larger. A convincing sampled piano
@@ -617,12 +640,17 @@ the lane reports in the study folder have the tables.
     stay muted until the choked voices finish (up to 1.7 s on the electric
     grand), until a key is struck; and keys outside A0..C8 are silent on
     the two pianos and the electric grand.
-16. **A hard strike on a soft tine that still rings** jumps on EP Mk.1, as it
-    did on the reeds until 2026-12-22. At v110 on v40 the peak is 12.1 dB over
-    the louder of the two at C5, 9.9 at D5, 8.9 at A4 and 4 to 8 from A3 to
-    G5, whether the note is 30 ms old or 1.5 s; the first 60 ms are 4.8 dB
-    louder at the most. Measured with the reeds and left alone. The Suitcase
-    does not (2.5 dB at the most), nor does the guitar (1.9). The grands read
+16. **Two strikes of a size on a tine can stand over one**, as they always
+    did; the jump of a hard strike on a soft note on EP Mk.1 went on
+    2026-12-22 (see "So does a strike on an EP Mk.1 tine"). The most is the
+    same strike twice, 30 ms apart: 5.4 dB at D2 on EP Mk.1 (v110) and 4.5 at
+    E4 on EP Suitcase. In the bass that is more than the two sounds added up
+    come to, and it is not the glide. Knobs turned between two strikes on one
+    key can leave more on EP Mk.1: 7 of 3,000 random ones stood over 6 dB, 89
+    before. On EP Suitcase a very soft strike (v18 or less) on what the damper
+    has left of a loud bass note can stand up to 9 dB over it, at 45 to 60 dB
+    under full scale. Measured and left alone, as are the others. The guitar
+    reads 1.9. The grands read
     up to 4.3, the electric grand 4.6 and the clav 3.8, nearly all of it the
     same strike repeated, or a soft one on a loud note, where two sounds of a
     size add up. The wah reads 6.8, its filter opening on the second strike.
