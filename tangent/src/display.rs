@@ -83,6 +83,42 @@ pub fn usable_height_fraction() -> Option<f32> {
     None
 }
 
+/// **Whether a panel may stand in an ordinary window beside the main one**
+/// (`tangent_ui::host::Caps::panel_windows`): everywhere but on Wayland.
+///
+/// eframe paints and shows every window on the one interface thread, with the
+/// display's vsync, and it paints a child window on every pass of the main one
+/// whether or not anybody can see it. On Wayland showing a frame waits until
+/// the compositor has asked for the next one, and a compositor need not ask
+/// for a window that is covered (glutin says so at `SwapInterval`; Mesa's
+/// `dri2_wl_swap_buffers` waits with no limit). So one press on the main
+/// window that brings it over a panel's window can stop the whole interface
+/// until that window is seen again.
+///
+/// **Asked by `main` before the event loop is made, and once**: connecting to
+/// the compositor takes `WAYLAND_SOCKET` out of the environment
+/// (`wayland-client`, `Connection::connect_to_env`), so the same question
+/// asked later can have another answer.
+pub fn panel_windows() -> bool {
+    let var = |name| std::env::var(name).ok();
+    panel_windows_with(
+        cfg!(any(target_os = "linux", target_os = "freebsd")),
+        var("WAYLAND_DISPLAY").as_deref(),
+        var("WAYLAND_SOCKET").as_deref(),
+    )
+}
+
+/// [`panel_windows`] with every fact handed in.
+///
+/// The two names and the reading of them are winit's own, which takes Wayland
+/// where either is set and not empty, before it looks for X11 at all
+/// (`vendor/winit/src/platform_impl/linux/mod.rs`, `EventLoop::new`). They say
+/// nothing on a system where winit has no Wayland to choose.
+fn panel_windows_with(may_be_wayland: bool, display: Option<&str>, socket: Option<&str>) -> bool {
+    let wayland = [display, socket].into_iter().flatten().any(|v| !v.is_empty());
+    !(may_be_wayland && wayland)
+}
+
 /// The shared sanity check: a share of the screen, or nothing.
 ///
 /// Clamped at both ends. A fraction over 1 means the work area is somehow
@@ -120,6 +156,63 @@ mod tests {
         assert_eq!(fraction(1040.0, 0.0), None);
         assert_eq!(fraction(f32::NAN, 1080.0), None);
         assert_eq!(fraction(1040.0, f32::INFINITY), None);
+    }
+
+    /// **No panel windows where winit will choose Wayland, and only there.**
+    /// An empty variable is one that is not set, as winit reads it, and the
+    /// socket counts with no display beside it. Off Linux and FreeBSD the
+    /// variables mean nothing.
+    ///
+    /// And winit still chooses by these two: its own lines are read, so one
+    /// that asks something else fails here and not on somebody's desktop.
+    ///
+    /// Revert check, performed: with the answer always yes the first row of
+    /// Wayland failed; with an empty variable taken for a set one, the empty
+    /// rows did.
+    #[test]
+    fn a_panel_has_no_window_where_winit_chooses_wayland() {
+        use super::panel_windows_with as may;
+        for (display, socket, wayland) in [
+            (None, None, false),
+            (Some(""), None, false),
+            (None, Some(""), false),
+            (Some(""), Some(""), false),
+            (Some("wayland-0"), None, true),
+            (None, Some("7"), true),
+            (Some(""), Some("7"), true),
+            (Some("wayland-0"), Some(""), true),
+            (Some("wayland-0"), Some("7"), true),
+        ] {
+            assert_eq!(may(true, display, socket), !wayland, "display {display:?}, socket {socket:?}");
+            assert!(may(false, display, socket), "a system with no Wayland: display {display:?}, socket {socket:?}");
+        }
+        let winit = include_str!("../vendor/winit/src/platform_impl/linux/mod.rs");
+        let from = winit.find("let backend = match (").expect("winit chooses its backend somewhere else");
+        let to = from + winit[from..].find("env::var(\"DISPLAY\")").expect("winit no longer looks for X11 after Wayland");
+        let asked: String = winit[from..to].split_whitespace().collect();
+        assert!(
+            asked.contains(
+                "env::var(\"WAYLAND_DISPLAY\").ok().filter(|var|!var.is_empty())\
+                 .or_else(||env::var(\"WAYLAND_SOCKET\").ok()).filter(|var|!var.is_empty()).is_some()"
+            ),
+            "winit asks something else now: {asked}"
+        );
+    }
+
+    /// **Asked before the event loop is made**, while `WAYLAND_SOCKET` is
+    /// still there to be read, and handed to the app as what the host permits.
+    ///
+    /// Revert check, performed: with the call moved into the closure that
+    /// makes the app, which runs after the connection, this failed.
+    #[test]
+    fn the_question_is_asked_before_the_connection_takes_the_answer_away() {
+        let main = include_str!("main.rs");
+        let asked = main.find("let panel_windows = display::panel_windows();").expect("main does not ask");
+        let run = main.find("eframe::run_native(").expect("main runs the app");
+        assert!(asked < run, "asked after the connection is made");
+        assert!(main[run..].contains("DesktopApp::new(cc, settings, port, panel_windows)"), "the app is not told");
+        let app = include_str!("desktop.rs");
+        assert!(app.contains("let caps = Caps { panel_windows, ..Caps::DESKTOP };"), "the app does not pass it on");
     }
 
     /// Every platform answers the question without panicking, whatever it

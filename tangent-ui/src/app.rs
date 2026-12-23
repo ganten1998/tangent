@@ -4922,7 +4922,7 @@ impl TangentApp {
             drumpad_windowed: false,
             // Before the first frame has asked about fullscreen, the host's
             // own answer (a screen reader has already taken `child_windows`).
-            drumpad_window_allowed: caps.child_windows,
+            drumpad_window_allowed: crate::detached::allowed_when(caps, false, false),
             drumpad_was_windowed: None,
             drumpad_window_rect: None,
             drumpad_click_anchor: None,
@@ -8588,6 +8588,27 @@ impl TangentApp {
         (self.main_origin_known || !self.caps.child_windows)
             .then(|| self.last_drawn.translate(origin))
             .filter(|r: &Rect| r.is_positive())
+    }
+
+    /// **`placement` for a surface that may have no window of its own**, a
+    /// plugin's face or a controllers' window: as it came, but where the
+    /// dialogs are windows and a panel may not be one (`Caps::panel_windows`).
+    /// There it is drawn in the canvas, and placed by the canvas and not by
+    /// the display: see [`Self::surface_frame`].
+    ///
+    /// Asked after [`Self::settle_parked_faces`], which settles the answer for
+    /// the frame. In fullscreen and in reader mode every dialog is in the
+    /// canvas already, so nothing changes there.
+    fn panel_placement(&self, placement: dialogs::Placement) -> dialogs::Placement {
+        if self.face_windows_allowed || !placement.caps.child_windows {
+            return placement;
+        }
+        dialogs::Placement {
+            caps: Caps { child_windows: false, ..placement.caps },
+            parent: Some(self.last_drawn).filter(|r: &Rect| r.is_positive()),
+            monitor: Some(self.last_pane).filter(|p| p.x > 0.0 && p.y > 0.0),
+            ..placement
+        }
     }
 
     fn open_global_menu_at(&mut self, ctx: &egui::Context, at: Pos2) {
@@ -47866,6 +47887,9 @@ impl TangentApp {
             .slot_face()
             .filter(|_| self.face_windows_allowed)
             .map(|sb| self.face_window(sb, false));
+        // And in the canvas where it may not have one, though the dialogs do.
+        let slot_placement =
+            if self.slot_face().is_some() { self.panel_placement(placement) } else { placement };
         if let Some(action) =
             {
                 // Read BEFORE the dialog is borrowed mutably.
@@ -47904,7 +47928,7 @@ impl TangentApp {
                         }
                     }
                 }
-                dialogs::show(&ctx, &mut self.dialog, face, dialogs::Placement { own, ..placement })
+                dialogs::show(&ctx, &mut self.dialog, face, dialogs::Placement { own, ..slot_placement })
             }
         {
             // The theme key from a plugin window: the desk and the bar both
@@ -47931,6 +47955,7 @@ impl TangentApp {
         if let Some(mut st) = self.pedal_stack.take() {
             let face = self.panel_face();
             let own = self.face_windows_allowed.then(|| self.face_window(st.pedal, false));
+            let placement = self.panel_placement(placement);
             let action =
                 dialogs::show_stacked(&ctx, &mut st.dialog, face, dialogs::Placement { own, ..placement });
             if esc_for_stack {
@@ -47970,7 +47995,7 @@ impl TangentApp {
             }
         }
         self.show_parked_faces(&ctx, placement, &mut key_forwarded);
-        self.show_assign_windows(&ctx, placement);
+        self.show_assign_windows(&ctx, self.panel_placement(placement));
         // **After EVERY window has drawn, and after each has had its say.**
         //
         // The DX7 picker's press-and-hold audition is reconciled from the

@@ -14,9 +14,10 @@
 //!
 //! * **Whether a window is allowed right now** ([`allowed`]): not in
 //!   fullscreen, not in screen-reader mode, not under a host without child
-//!   windows. A client asks this and nothing else, and draws its panel in
-//!   the canvas when the answer is no. There is no layer fallback here: the
-//!   panel's own canvas home is the fallback.
+//!   windows, and not where a window that is covered can stop the app
+//!   (`Caps::panel_windows`: Wayland). A client asks this and nothing else,
+//!   and draws its panel in the canvas when the answer is no. There is no
+//!   layer fallback here: the panel's own canvas home is the fallback.
 //! * **Its own id**, made from the client's name so it cannot be a dialog's,
 //!   the stacked window's or the export window's (two immediate viewports
 //!   under one id in one frame are one window).
@@ -66,9 +67,11 @@ pub fn main_fills_the_screen(ctx: &egui::Context) -> bool {
 pub fn allowed_when(caps: Caps, reader_mode: bool, fullscreen: bool) -> bool {
     // A fullscreen surface out-ranks any window the OS could give us: i3 and
     // Windows 11 both put a child behind the fullscreen draw. A screen reader
-    // reads the root viewport only. And a host without child windows has
-    // none to give, whatever turned them off.
-    caps.child_windows && !reader_mode && !fullscreen
+    // reads the root viewport only. A host without child windows has none to
+    // give, whatever turned them off. And where a covered window holds up the
+    // thread that paints them all, one press on the main window would freeze
+    // the app.
+    caps.child_windows && caps.panel_windows && !reader_mode && !fullscreen
 }
 
 /// **Whether a panel may have a window of its own right now.**
@@ -565,18 +568,21 @@ mod tests {
     }
 
     /// **A window where the dialogs get one, and nowhere else.** The host's
-    /// child windows, less fullscreen and less a screen reader, every
-    /// combination; and the context's fullscreen read off the main window's
-    /// own viewport, which is where the dialogs' placement reads it.
+    /// child windows, less fullscreen, less a screen reader and less a host
+    /// where a covered window stops the app, every combination; and the
+    /// context's fullscreen read off the main window's own viewport, which is
+    /// where the dialogs' placement reads it.
     ///
     /// Revert-check performed: with `!fullscreen` dropped from
-    /// `allowed_when`, the fullscreen rows failed.
+    /// `allowed_when`, the fullscreen rows failed. With `caps.panel_windows`
+    /// dropped, the row of a host that has dialogs and no panel windows did.
     #[test]
     fn windows_are_allowed_only_where_the_dialogs_get_them() {
-        for caps in [Caps::DESKTOP, Caps::MINIMAL, Caps::NONE] {
+        let covered = Caps { panel_windows: false, ..Caps::DESKTOP };
+        for (caps, gives) in [(Caps::DESKTOP, true), (Caps::MINIMAL, true), (covered, false), (Caps::NONE, false)] {
             for reader in [false, true] {
                 for full in [false, true] {
-                    let want = caps.child_windows && !reader && !full;
+                    let want = gives && !reader && !full;
                     assert_eq!(
                         allowed_when(caps, reader, full),
                         want,

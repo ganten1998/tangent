@@ -156,8 +156,8 @@ kit, page, selection and open menu stay as they were.
   typed (`drumpad_commits_typing_elsewhere`), as a press outside the panel
   does on the canvas, and the keys are the main window's again on that same
   frame. The pad menu, which holds no keys, stays up.
-- **Where a window is not allowed** (fullscreen, screen-reader mode, a host
-  without child windows) the chip is not there and the pads are in the
+- **Where a window is not allowed** (fullscreen, screen-reader mode, Wayland,
+  a host without child windows) the chip is not there and the pads are in the
   canvas, whatever the setting says. Going fullscreen with the window up
   brings them into the canvas on that frame, and back out when fullscreen
   ends; a gesture in flight is let go as closing the drumpad lets it go:
