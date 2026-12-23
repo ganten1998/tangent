@@ -16,6 +16,7 @@
 use std::collections::BTreeMap;
 
 use crate::control_name::{Assignment, ControlName, Encoder, Source, Way};
+use crate::midi_port_name::same_port;
 
 /// One step of a seven-bit knob, as a part of its travel.
 const STEP: f32 = 1.0 / 127.0;
@@ -336,7 +337,7 @@ impl ControlBrain {
                 continue;
             };
             for (a, &grip) in assigned.iter().zip(&grips) {
-                if a.channel != h.channel || a.device != *device {
+                if a.channel != h.channel || !same_port(&a.device, device) {
                     continue;
                 }
                 let Some(news) = told.of(a.source) else {
@@ -523,7 +524,7 @@ impl ControlBrain {
         self.pairs.retain(|d, _| d.0 != slot);
         self.studies.retain(|d, _| d.0 != slot);
         self.said = self.said.take().filter(|(d, _)| d.0 != slot);
-        for grip in self.grips.iter_mut().filter(|g| g.of.device == device) {
+        for grip in self.grips.iter_mut().filter(|g| same_port(&g.of.device, device)) {
             (grip.hold, grip.at) = (None, None);
         }
     }

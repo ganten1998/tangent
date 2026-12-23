@@ -170,6 +170,14 @@ pub struct MidiInputPort {
     name: String,
 }
 
+impl MidiInputPort {
+    /// The node. A keyboard that is put back gets the same one, so this does
+    /// not tell that it was away; [`MidiInputConnection::has_ended`] does.
+    pub fn id(&self) -> String {
+        self.path.to_string_lossy().into_owned()
+    }
+}
+
 /// The handle ports are enumerated and opened through.
 pub struct MidiInput {
     ignore: Ignore,
@@ -366,6 +374,12 @@ pub struct MidiInputConnection<T> {
 }
 
 impl<T> MidiInputConnection<T> {
+    /// Whether the device has gone: the thread reads until then or until the
+    /// connection is dropped, and whoever asks still has the connection.
+    pub fn has_ended(&self) -> bool {
+        self.thread.as_ref().is_none_or(JoinHandle::is_finished)
+    }
+
     /// midir's `close` returns the input and the user data. Nothing in this
     /// app calls it; it exists so the shim is a drop-in rather than a
     /// near-miss.
@@ -1046,6 +1060,33 @@ mod tests {
         fn assert_send<T: Send>() {}
         assert_send::<MidiInputConnection<()>>();
         assert_send::<MidiInputPort>();
+    }
+
+    /// **A connection knows that its device went**, so a keyboard that is put
+    /// back before the list was read again is opened again. A terminal is the
+    /// device here: its node hangs up when the other side of it is closed, as
+    /// this one does when the keyboard is pulled out.
+    ///
+    /// Bites: with `has_ended` always false it never ended.
+    #[test]
+    fn a_connection_knows_that_its_device_went() {
+        // SAFETY: plain calls on a descriptor this test owns, and the name is
+        // copied before anything else can ask for one.
+        let (device, path) = unsafe {
+            let fd = libc::posix_openpt(libc::O_RDWR | libc::O_NOCTTY);
+            assert!(fd >= 0 && libc::grantpt(fd) == 0 && libc::unlockpt(fd) == 0);
+            (FdGuard(fd), std::ffi::CStr::from_ptr(libc::ptsname(fd)).to_str().unwrap().to_owned())
+        };
+        let port = MidiInputPort { path: path.into(), name: "Keys".to_owned() };
+        let conn = MidiInput::new("test").unwrap().connect(&port, "", |_, _, _: &mut ()| {}, ()).unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(150));
+        assert!(!conn.has_ended(), "it is still plugged in");
+        drop(device);
+        let from = Instant::now();
+        while !conn.has_ended() && from.elapsed().as_secs() < 5 {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert!(conn.has_ended(), "the device went and the connection does not know");
     }
 
     #[test]

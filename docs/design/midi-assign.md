@@ -210,6 +210,23 @@ is unplugged is closed, though a desk with no MIDI track otherwise never lets
 go of one, because it has to be opened again when it returns. `-p NAME` still
 overrides the lot: with it, only that one device is open.
 
+**A device that is back before anybody saw it go.** The list is read every five
+seconds, and a device that was pulled out and put back in between is in both
+readings with a connection that is dead. Where that can be known
+(`MidiPorts::replaced_ports`), it is closed and opened again at the next
+reading, and its knobs have hold of nothing, as after any other absence. It is
+known when the port with that name has another id: another address or a sound
+card registered anew on Linux, mostly another socket on Windows, a program's
+port made anew on macOS. On FreeBSD our own reader ends when the device goes.
+A device put back into the same socket on Windows is not known to have been
+away, and on macOS the system gives a device the id it had.
+
+**A device's name** is what the system calls it, but on Linux without the
+port's address at the end, which goes by the order things were plugged in
+(`tangent-ui/src/midi_port_name.rs`). Only two ports that would be called the
+same keep it. Names are compared with `same_port` and never with `==`: a name
+that was kept without an address is any port's of that name.
+
 **The table is written when something it says has changed**: a list
 (`TangentApp::adopt_controls`), or the slots, which are looked at once a frame
 after the ports (`TangentApp::note_the_slots`), since a device has none until

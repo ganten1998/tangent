@@ -29,6 +29,8 @@
 
 use serde_json::{Map, Value};
 
+use crate::midi_port_name::same_port;
+
 /// Where a take is in its life.
 ///
 /// Four states rather than a bool because two of them have to be visibly
@@ -754,7 +756,7 @@ impl MidiInputSel {
     /// axis on its own — what decides which ports the app OPENS, where the
     /// channel is not yet known because no message has arrived.
     pub fn wants_device(&self, device: &str) -> bool {
-        self.devices.is_empty() || self.devices.iter().any(|d| d == device)
+        self.devices.is_empty() || self.devices.iter().any(|d| same_port(d, device))
     }
 
     /// **Does this track hear a message that arrived from `device` on wire
@@ -783,7 +785,7 @@ impl MidiInputSel {
         } else {
             let mut m = 0u32;
             for (i, name) in slots.iter().enumerate().take(MIDI_SOURCES) {
-                if self.devices.iter().any(|d| d == name) {
+                if self.devices.iter().any(|d| same_port(d, name)) {
                     m |= 1u32 << i;
                 }
             }
@@ -801,7 +803,7 @@ impl MidiInputSel {
     pub fn missing<'a>(&'a self, present: &[String]) -> Vec<&'a str> {
         self.devices
             .iter()
-            .filter(|d| !present.iter().any(|p| p == *d))
+            .filter(|d| !present.iter().any(|p| same_port(d, p)))
             .map(String::as_str)
             .collect()
     }

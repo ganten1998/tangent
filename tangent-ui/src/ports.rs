@@ -1367,6 +1367,14 @@ pub trait MidiPorts: Send {
     /// The devices open right now.
     fn open_ports(&self) -> Vec<String>;
 
+    /// **The open devices whose connection is known to be dead although the
+    /// device is there**: it was pulled out and put back between two readings
+    /// of the list, which look the same. By the last [`MidiPorts::list`], and
+    /// only what is certain. A system that cannot tell says nothing.
+    fn replaced_ports(&self) -> Vec<String> {
+        Vec::new()
+    }
+
     /// **Source slot -> device name.** `slots[i]` is the device whose
     /// messages arrive stamped with source slot `i`; see
     /// `crate::recorder::MIDI_SOURCES`. Append-only for the session, so a

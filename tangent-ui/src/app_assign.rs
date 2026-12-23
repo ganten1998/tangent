@@ -19,6 +19,7 @@ use crate::control_lights::{self as lights, Did, Look, Sheet, Spot, Wait};
 use crate::control_map::Entry;
 use crate::control_name::{Assignment, ControlName, Home};
 use crate::dialogs::{self, DialogAction, Placement};
+use crate::midi_port_name::same_port;
 use crate::ports::HostedHold;
 use crate::shell::{self, Chrome, SurfaceSpec};
 
@@ -637,7 +638,7 @@ impl TangentApp {
                 .controls
                 .map
                 .iter()
-                .filter(|a| a.device == l.device && a.channel == l.channel && one_knob(a.source, l.source))
+                .filter(|a| same_port(&a.device, &l.device) && a.channel == l.channel && one_knob(a.source, l.source))
                 .map(|a| self.assignment_words(a))
                 .collect();
             let there = if on.is_empty() { String::new() } else { format!(" It is on {} now.", on.join(" and on ")) };
@@ -688,7 +689,7 @@ impl TangentApp {
     /// wait for their plugin too.
     fn same_knob_elsewhere(&self, a: &Assignment) -> Vec<&Assignment> {
         let same = |b: &&Assignment| {
-            b.device == a.device && b.channel == a.channel && one_knob(a.source, b.source) && b.target != a.target
+            same_port(&b.device, &a.device) && b.channel == a.channel && one_knob(a.source, b.source) && b.target != a.target
         };
         self.controls.map.iter().filter(same).collect()
     }
@@ -705,7 +706,7 @@ impl TangentApp {
                         home,
                         what: self.assignment_words(a),
                         rests: self.rests(a),
-                        unplugged: !self.midi_ports_seen.contains(&a.device),
+                        unplugged: !self.midi_ports_seen.iter().any(|p| same_port(&a.device, p)),
                         is: LineIs::Known(a.clone(), self.sort_of_control(&a.target)),
                     },
                     Entry::Idle(v) => {

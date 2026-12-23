@@ -61,6 +61,8 @@ pub struct DeviceMidi {
     /// of its own and is heard by whoever listens to everything, which is
     /// the safe direction to fail in.
     slots: Vec<String>,
+    /// The ports as they were last read, for `replaced_ports`.
+    seen: std::cell::RefCell<Vec<midi::SeenPort>>,
     /// The recorder's raw feed. Owned here rather than by the recorder, and
     /// **created once per app** rather than once per connection, because midir
     /// seals a callback's captured state the moment the port opens — see
@@ -84,6 +86,7 @@ impl DeviceMidi {
             ctx,
             conns: Vec::new(),
             slots: Vec::new(),
+            seen: std::cell::RefCell::default(),
             // ~10 minutes of dense playing before anything is shed, which is
             // far more than the pre-roll needs and cheap: a few hundred KB.
             tap: Arc::new(midi::RawMidiTap::new(60_000)),
@@ -155,7 +158,10 @@ impl DeviceMidi {
 
 impl MidiPorts for DeviceMidi {
     fn list(&self) -> Vec<String> {
-        midi::list_port_names()
+        let seen = midi::read_ports();
+        let names = seen.iter().map(|p| p.name.clone()).collect();
+        self.seen.replace(seen);
+        names
     }
 
     fn auto_connect(&mut self, tx: mpsc::Sender<MidiEvent>) {
@@ -200,6 +206,11 @@ impl MidiPorts for DeviceMidi {
 
     fn open_ports(&self) -> Vec<String> {
         self.conns.iter().map(|c| c.port_name.clone()).collect()
+    }
+
+    fn replaced_ports(&self) -> Vec<String> {
+        let seen = self.seen.borrow();
+        self.conns.iter().filter(|c| c.is_replaced(&seen)).map(|c| c.port_name.clone()).collect()
     }
 
     fn source_slots(&self) -> Vec<String> {

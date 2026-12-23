@@ -58,6 +58,8 @@ pub mod melody;
 pub mod melody_panel;
 pub mod menu;
 pub mod midi_event;
+/// What a MIDI port is called, where the system's own name does not last.
+pub mod midi_port_name;
 /// Small moulded parts, lit from above: the transport row's buttons and the
 /// theory view's frames.
 mod moulded;
