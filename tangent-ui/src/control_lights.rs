@@ -18,6 +18,13 @@
 //! a question that comes up in a window that was shut works at once, and
 //! nothing has to be opened again when the mode ends.
 //!
+//! # The key that begins and ends it
+//!
+//! Every window is heard for it ([`hear_the_chord`]), since the one that has
+//! the keyboard keeps it from the others, and what was heard is one flag the
+//! app takes once a frame. Where several windows share one keyboard each of
+//! them hears the press, and it is still one press.
+//!
 //! # What is drawn
 //!
 //! The controls are left as they are and the rest is dimmed a little, so what
@@ -253,6 +260,40 @@ pub(crate) fn shut(ctx: &egui::Context, at: Rect, level: u8, spots: Vec<Spot>) {
     lay(ctx, Part { at, level, what: Means::Shut(spots) });
 }
 
+/// Where the press of Ctrl/Cmd+Shift+A waits for the app.
+fn chord_id() -> Id {
+    Id::new("tangent assign chord")
+}
+
+/// **The key that begins to assign, pressed in this window**, whichever it is:
+/// the bar of every window with one asks, and every panel in a window of its
+/// own. The main window reads it with its other chords and says so with
+/// [`the_chord_was_pressed`].
+///
+/// Not while a field is typed into. A widget that has the focus otherwise is
+/// no reason: with a screen reader something always has it.
+pub(crate) fn hear_the_chord(ctx: &egui::Context) {
+    let typing = ctx.memory(|m| m.focused()).is_some_and(|id| egui::TextEdit::load_state(ctx, id).is_some());
+    let pressed = |e: &egui::Event| {
+        matches!(e, egui::Event::Key { key: Key::A, pressed: true, repeat: false, modifiers, .. }
+            if (modifiers.ctrl || modifiers.command) && modifiers.shift && !modifiers.alt)
+    };
+    if !typing && ctx.input(|i| i.events.iter().any(pressed)) {
+        the_chord_was_pressed(ctx);
+    }
+}
+
+/// See [`hear_the_chord`].
+pub(crate) fn the_chord_was_pressed(ctx: &egui::Context) {
+    ctx.data_mut(|d| d.insert_temp(chord_id(), true));
+    ctx.request_repaint_of(ViewportId::ROOT);
+}
+
+/// Whether it was pressed anywhere since this was last asked.
+pub(crate) fn take_the_chord(ctx: &egui::Context) -> bool {
+    ctx.data_mut(|d| d.remove_temp::<bool>(chord_id())).unwrap_or(false)
+}
+
 // ── Drawing ─────────────────────────────────────────────────────────────────
 
 /// **A whole window or canvas**: lit, dimmed, and shut. Outside the mode it is
@@ -265,11 +306,21 @@ pub(crate) fn over(ui: &egui::Ui, whole: Rect, level: u8, spots: Vec<Spot>) {
     shut(ui.ctx(), whole, level, spots);
 }
 
-/// **A window none of whose controls can be assigned**, while somebody is
-/// assigning: dimmed and shut whole, as what is not lit is everywhere.
-pub(crate) fn nothing_here(ui: &egui::Ui) {
+/// **A panel in a window of its own**, whose top strip is the bar it is
+/// carried and closed by: the strip goes on working, or the window could not
+/// be moved out of the way of what is to be picked. `not` are the buttons on
+/// it that are no part of a bar. `grip` says that it is sized by its corner,
+/// where a window that is not has more of its panel.
+pub(crate) fn under_its_strip(ui: &egui::Ui, strip: Rect, not: &[Rect], grip: bool, spots: Vec<Spot>) {
+    let whole = ui.max_rect();
+    over(ui, whole.with_min_y(strip.bottom()), WINDOW, spots);
     if on(ui.ctx()) {
-        over(ui, ui.max_rect(), WINDOW, Vec::new());
+        for r in not.iter().filter(|r| r.is_positive()) {
+            over(ui, *r, WINDOW, Vec::new());
+        }
+        if grip {
+            open(ui.ctx(), crate::detached::grip_rect(whole), WINDOW, false);
+        }
     }
 }
 

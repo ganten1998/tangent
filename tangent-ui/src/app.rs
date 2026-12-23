@@ -27036,7 +27036,9 @@ fn matches_stock(d: &crate::arrangement::DeskSnap, shipped: &[(usize, &str)]) ->
             self.midi_edit_window_rect = r.is_positive().then_some(r);
             self.midi_editor_window_input(&here, r, held);
             self.draw_midi_editor_window_help(ui, held);
-            crate::control_lights::nothing_here(ui);
+            let l = crate::midi_editor::Layout::new(r);
+            let tools = [l.tool_snap, l.tool_grid, l.tool_swing, l.tool_triplet, l.tool_draw, l.tool_pedal, l.tool_nav];
+            crate::control_lights::under_its_strip(ui, l.strip, &tools, true, Vec::new());
         });
         self.midi_editor_window_answers(ctx, report);
     }
@@ -29760,7 +29762,10 @@ fn matches_stock(d: &crate::arrangement::DeskSnap, shipped: &[(usize, &str)]) ->
                     // coarser bars, down for finer fractions, the owner's
                     // gridbox.lua brought home. Ctrl+Alt+wheel is the same
                     // control from anywhere in the view, no aim required.
-                    let step = if scroll.y > 0.5 {
+                    // Not while assigning, when nothing that is dark works.
+                    let step = if self.assigning().is_some() {
+                        0
+                    } else if scroll.y > 0.5 {
                         1
                     } else if scroll.y < -0.5 {
                         -1
@@ -47339,8 +47344,9 @@ impl TangentApp {
                         if (modifiers.ctrl || modifiers.command) && modifiers.shift && !modifiers.alt)
                 })
             }) {
-                self.toggle_assigning();
-                ctx.request_repaint();
+                // Done at the head of the next frame, like the same press in
+                // any other window.
+                crate::control_lights::the_chord_was_pressed(&ctx);
             }
             // **Shift+1/2/3: theory, arrange, mixer** — the ctrl chords
             // retired because Windows' Ctrl+V is PASTE and a view key on
@@ -86420,7 +86426,7 @@ mod tests {").expect("the tests module")];
     }
 
     /// The editor open in its own window, born and revealed.
-    fn editor_in_its_window() -> (egui::Context, TangentApp, u64) {
+    pub(super) fn editor_in_its_window() -> (egui::Context, TangentApp, u64) {
         let (ctx, app, id) = editor_over_two_notes(true);
         assert!(app.midi_edit_windowed, "fixture: the editor is not in its window");
         assert!(crate::detached::up(&ctx, MIDI_EDITOR_WINDOW), "fixture: the window was not drawn");

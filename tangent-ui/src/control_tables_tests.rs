@@ -214,6 +214,7 @@ fn the_desk_shows_every_control_it_has() {
                 matches!(
                     hit,
                     H::Add(_)
+                        // One of ours, and an empty one.
                         | H::Insert(..)
                         | H::Routing(_)
                         | H::SendAdd(_)

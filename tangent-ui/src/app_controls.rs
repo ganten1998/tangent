@@ -469,8 +469,9 @@ impl TangentApp {
     /// range. The same knob on the same control is replaced. One undo step
     /// when it is the project's; the app's list is no part of a project and
     /// is not undone with one.
-    pub fn assign_control(&mut self, a: Assignment) {
+    pub fn assign_control(&mut self, mut a: Assignment) {
         self.settle_assignment();
+        self.note_what_it_is_called(&mut a);
         self.change_controls(a.target.home(), |list| list.add(a));
         self.undo_commit();
     }
@@ -555,6 +556,7 @@ impl TangentApp {
     /// is turned.
     pub fn pick_control(&mut self, target: ControlName) {
         self.settle_assignment();
+        self.controls.ui.missed = false;
         let Some(assigning) = &mut self.controls.assigning else {
             return;
         };
@@ -566,6 +568,8 @@ impl TangentApp {
     }
 
     fn a_knob_was_meant(&mut self, l: Learnt) {
+        // What a press on something dark had to be told is answered by now.
+        self.controls.ui.missed = false;
         let target = self.controls.assigning.as_mut().and_then(|a| a.turn(l.clone()));
         if let Some(target) = target {
             self.give_control(l, target);
@@ -590,6 +594,7 @@ impl TangentApp {
             if let Some(was) = was {
                 (next.from, next.to, next.extra) = (was.from, was.to, was.extra.clone());
             }
+            self.note_what_it_is_called(&mut next);
             next
         });
         self.change_controls(target.home(), |list| {

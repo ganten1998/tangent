@@ -401,6 +401,10 @@ pub struct Assignment {
     /// and empty otherwise. With another unit there it waits: parameter 3 of
     /// one is not parameter 3 of the next.
     pub tenant: String,
+    /// What that unit called the control when it was assigned, and empty
+    /// where nobody said. For the list, while the unit is not there to ask:
+    /// "parameter 7" is no name a person has ever seen.
+    pub called: String,
     pub way: Way,
     /// The control's value at the bottom of the knob's travel, 0 to 1. Above
     /// [`Assignment::to`], the knob is turned round.
@@ -419,6 +423,7 @@ mod key {
     pub const SOURCE: &str = "source";
     pub const TARGET: &str = "target";
     pub const TENANT: &str = "tenant";
+    pub const CALLED: &str = "called";
     pub const WAY: &str = "way";
     pub const FROM: &str = "from";
     pub const TO: &str = "to";
@@ -434,6 +439,7 @@ impl Assignment {
             source,
             target,
             tenant: String::new(),
+            called: String::new(),
             way,
             from: 0.0,
             to: 1.0,
@@ -467,6 +473,9 @@ impl Assignment {
         if !self.tenant.is_empty() {
             map.insert(key::TENANT.into(), self.tenant.as_str().into());
         }
+        if !self.called.is_empty() {
+            map.insert(key::CALLED.into(), self.called.as_str().into());
+        }
         map.insert(key::WAY.into(), self.way.to_string().into());
         map.insert(key::FROM.into(), f64::from(self.from).into());
         map.insert(key::TO.into(), f64::from(self.to).into());
@@ -498,11 +507,13 @@ impl Assignment {
             .and_then(|n| u8::try_from(n).ok())
             .filter(|n| *n < 16)
             .ok_or_else(|| whole("a channel is 0 to 15"))?;
-        let tenant = match map.shift_remove(key::TENANT) {
-            None => String::new(),
-            Some(Value::String(s)) => s,
-            Some(_) => return Err(whole("a tenant is a path")),
+        let mut maybe = |key: &str, why| match map.shift_remove(key) {
+            None => Ok(String::new()),
+            Some(Value::String(s)) => Ok(s),
+            Some(_) => Err(whole(why)),
         };
+        let tenant = maybe(key::TENANT, "a tenant is a path")?;
+        let called = maybe(key::CALLED, "a name is a text")?;
         let mut end = |key: &str, rest: f32| match map.shift_remove(key) {
             None => Ok(rest),
             Some(v) => v
@@ -513,7 +524,7 @@ impl Assignment {
         };
         let from = end(key::FROM, 0.0)?;
         let to = end(key::TO, 1.0)?;
-        Ok(Assignment { device, channel, source, target, tenant, way, from, to, extra: map })
+        Ok(Assignment { device, channel, source, target, tenant, called, way, from, to, extra: map })
     }
 }
 

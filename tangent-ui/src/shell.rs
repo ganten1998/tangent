@@ -205,6 +205,9 @@ fn draw_chrome_bar(
         })
         .flatten();
     g.cycle_theme = key == Some(crate::keys::KeyAction::CycleTheme);
+    // One key is not reported to the caller: it means the same in every
+    // window, a question's too, where the app refuses it.
+    crate::control_lights::hear_the_chord(ui.ctx());
     // **And the TRANSPORT**, which is what makes a window you leave open
     // usable. The quantize window is not modal on purpose - "select a clip,
     // press Apply, LISTEN, select another" - and on the desktop it is a real

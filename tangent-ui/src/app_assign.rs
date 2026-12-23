@@ -12,9 +12,9 @@ use std::time::{Duration, Instant};
 
 use egui::{Pos2, Rect, Sense, Vec2, ViewportId, WidgetInfo, WidgetType};
 
-use super::TangentApp;
+use super::{MenuState, MenuView, TangentApp};
 use crate::assign_panel::{self as panel, Draft, Line, LineIs, ListDo, Status, StatusDo};
-use crate::control_brain::Sort;
+use crate::control_brain::{Assigning, Sort};
 use crate::control_lights::{self as lights, Did, Look, Sheet, Spot, Wait};
 use crate::control_map::Entry;
 use crate::control_name::{Assignment, ControlName, Home};
@@ -37,8 +37,9 @@ const WAITS: Duration = Duration::from_millis(1600);
 pub(super) struct AssignUi {
     /// The mode was on in the last frame.
     was_on: bool,
-    /// The last press landed on nothing that is lit.
-    missed: bool,
+    /// The last press landed on nothing that is lit, and nothing was picked
+    /// or turned since.
+    pub(super) missed: bool,
     /// The assignment whose knob is on other controls too, and may be.
     both: Option<Assignment>,
     /// Where the small window was born, for as long as the mode is on.
@@ -81,6 +82,9 @@ impl TangentApp {
     /// **Before the frame is drawn**: what was pressed while assigning is
     /// done, and the windows are told what they are to show.
     pub(super) fn tend_assigning(&mut self, ctx: &egui::Context) {
+        if lights::take_the_chord(ctx) && !self.question_up() {
+            self.toggle_assigning();
+        }
         let on = self.assigning().is_some();
         if on != self.controls.ui.was_on {
             self.controls.ui.was_on = on;
@@ -129,6 +133,7 @@ impl TangentApp {
         self.arr_clip_menu = None;
         self.arr_flag_menu = None;
         self.arr_fx_menu = None;
+        self.close_met_menu();
     }
 
     /// Whether something of the canvas's own is open over it and waits for a
@@ -149,20 +154,32 @@ impl TangentApp {
 
     fn do_what_was_pressed(&mut self, ctx: &egui::Context) {
         for (window, did) in lights::done(ctx) {
+            let menu = std::mem::take(&mut self.menu_state);
             match did {
-                Did::Pick(c) => {
-                    self.controls.ui.missed = false;
-                    self.pick_control(c);
-                }
+                // In a window beside the main one: that puts the menu away,
+                // as it does everywhere, and is spent on it.
+                Did::Pick(_) | Did::Nothing if menu.is_some() => {}
+                Did::Pick(c) => self.pick_control(c),
                 Did::Nothing => self.controls.ui.missed = true,
                 // The row that ends the mode is in there, and there is no
                 // other way to it with the mouse.
-                Did::Menu(at) if window == ViewportId::ROOT => self.open_global_menu_at(ctx, at),
-                Did::Menu(_) => {}
+                Did::Menu(at) => self.open_the_menu_in(ctx, window, at),
                 Did::Leave => self.stop_assigning(),
             }
             ctx.request_repaint();
         }
+    }
+
+    /// The main menu, at `at` in this window's own points.
+    fn open_the_menu_in(&mut self, ctx: &egui::Context, window: ViewportId, at: Pos2) {
+        if window == ViewportId::ROOT {
+            return self.open_global_menu_at(ctx, at);
+        }
+        let Some(r) = ctx.input(|i| i.raw.viewports.get(&window)?.inner_rect) else {
+            return;
+        };
+        let view = MenuView { global_only: true, ..self.menu_view() };
+        self.menu_state = Some(MenuState::open(ctx, view, at + r.min.to_vec2(), self.menu_screen()));
     }
 
     /// What the windows are to show in this frame.
@@ -253,6 +270,12 @@ impl TangentApp {
             return;
         }
         lights::over(ui, whole, lights::CANVAS, spots);
+        // A key can bring the metronome's panel up while assigning, and then
+        // it lies over the desk with one way to be rid of it.
+        if let Some(stage) = self.met_stage().filter(|_| self.met_menu.is_some()) {
+            let l = crate::recorder_panel::met_close(stage, self.met_anchor(stage));
+            lights::open(&ctx, l, lights::OVER, false);
+        }
         for r in &self.notify_boxes {
             lights::open(&ctx, *r, lights::OVER, false);
         }
@@ -297,8 +320,16 @@ impl TangentApp {
     /// The drum pads in a window of their own.
     pub(super) fn light_the_pads(&self, ui: &egui::Ui) {
         if self.controls.ui.watching {
+            use crate::drumpad_panel::Hit as H;
             let spots = self.controls_on_screen(ui.ctx(), super::Shown::Pads);
-            lights::over(ui, ui.max_rect(), lights::WINDOW, spots);
+            let r = ui.max_rect();
+            let strip = crate::drumpad_panel::Layout::new(r).strip;
+            let tools: Vec<Rect> = crate::drumpad_panel::targets(r, &self.drumpad_view())
+                .into_iter()
+                .filter(|(r, hit)| strip.intersects(*r) && !matches!(hit, H::Close | H::Window))
+                .map(|(r, _)| r)
+                .collect();
+            lights::under_its_strip(ui, strip, &tools, false, spots);
         }
     }
 
@@ -476,8 +507,11 @@ impl TangentApp {
             self.controls.ui.list_place = placement.position_for(panel::LIST_SIZE);
         }
         let face = self.panel_face();
-        let lines = self.assignment_lines();
+        let (lines, unseen) = (self.assignment_lines(), self.unseen());
         let assigning = self.assigning().is_some();
+        // Drawn in the canvas it has the main window's keyboard, but for the
+        // frame in which it opens; and a dialog in there has them before it.
+        let elsewhere = inline && (!self.the_list_has_the_keys(ctx) || dialogs::dialog_drawn_inline(ctx));
         let spec = SurfaceSpec {
             id: LIST_ID,
             title: "MIDI Assignments",
@@ -499,10 +533,10 @@ impl TangentApp {
                 ui.disable();
             }
             let ink = dialogs::dress_panel(ui, face);
-            asked = panel::list_body(ui, &ink, &lines, assigning, &mut draft);
+            asked = panel::list_body(ui, &ink, &lines, &unseen, assigning, &mut draft);
         });
         self.controls.ui.draft = draft;
-        self.keys_of_a_window(ctx, inline, report);
+        self.keys_of_a_window(ctx, elsewhere, report);
         if report.close {
             let ui = &mut self.controls.ui;
             (ui.list, ui.list_place, ui.draft) = (false, None, None);
@@ -518,14 +552,19 @@ impl TangentApp {
             ListDo::RemoveUnread(home, nth) => self.unassign_unread(home, nth),
             ListDo::Change(a) => self.assign_control(a),
             ListDo::Assign => self.start_assigning(),
+            ListDo::Pick(c) => {
+                self.start_assigning();
+                self.pick_control(c);
+            }
         }
         ctx.request_repaint();
     }
 
-    /// Space and T from a window of these, as from a plugin's. In the canvas
-    /// the main window has heard them itself.
-    fn keys_of_a_window(&mut self, ctx: &egui::Context, inline: bool, report: shell::SurfaceReport) {
-        if inline || self.question_up() {
+    /// Space and T from a window of these, as from a plugin's, unless they were
+    /// heard elsewhere: the small window leaves them to the main one when it
+    /// is drawn in there.
+    fn keys_of_a_window(&mut self, ctx: &egui::Context, elsewhere: bool, report: shell::SurfaceReport) {
+        if elsewhere || self.question_up() {
             return;
         }
         if report.transport {
@@ -542,16 +581,56 @@ impl TangentApp {
     /// The words of the small window, or `None` when nobody is assigning.
     fn status(&self) -> Option<Status> {
         let now = self.assigning()?;
-        let hosted = self.settings.plugins.values().any(|p| !dialogs::is_builtin(p));
-        let hint = hosted.then_some("A plugin from another maker shows no lights: touch a knob in its window to pick it.");
+        let mut said = self.status_of(now);
         if self.controls.ui.missed {
-            return Some(Status {
-                head: "That one takes no controller".to_owned(),
-                say: "Click one that is lit. A plugin's knobs light up in its own window, if it is open.".to_owned(),
-                hint,
-                ..Status::default()
-            });
+            // What stood there goes on standing: the control is picked still,
+            // with its knobs and their Remove, or the knob waits still.
+            let still = if now.turned().is_some() {
+                format!(" {} waits for its control.", said.head)
+            } else if now.picked().is_some() {
+                format!(" {} is picked still.", said.head)
+            } else {
+                String::new()
+            };
+            said.say =
+                format!("Click one that is lit. A plugin's knobs light up in its own window, if it is open.{still}");
+            said.head = "That one takes no controller".to_owned();
+        } else if let Some(n) = self.controls.brain.barred() {
+            said.say = panel::barred_words(n);
         }
+        said.trouble = self.deaf_words();
+        let hosted = self.settings.plugins.values().any(|p| !dialogs::is_builtin(p));
+        if hosted {
+            said.hint = "A plugin from another maker shows no lights: touch a knob in its window to pick it. Its \
+                         place on the desk is its bypass."
+                .to_owned();
+        }
+        if now.picked().is_none() {
+            let more = "The next marker and the transposing are in MIDI Assignments.";
+            said.hint = if hosted { format!("{} {more}", said.hint) } else { more.to_owned() };
+        }
+        Some(said)
+    }
+
+    /// **Why no knob is heard**, when that is so: nothing is plugged in, or
+    /// another program has it. Whoever is told to turn a knob has to be told
+    /// this too, or they turn it for ever.
+    fn deaf_words(&self) -> Option<String> {
+        if self.midi_ports_seen.is_empty() {
+            return Some("No controller is connected. One that is plugged in now is heard in a few seconds.".to_owned());
+        }
+        let shut: Vec<String> = self.midi_open_failed.iter().map(|(name, why)| format!("{name} ({why})")).collect();
+        if !shut.is_empty() {
+            return Some(format!("Not heard, because it would not open: {}.", shut.join(", ")));
+        }
+        // A port is known by its name and by nothing else.
+        let seen = &self.midi_ports_seen;
+        let twice = seen.iter().enumerate().find(|(i, name)| seen[..*i].contains(name)).map(|(_, name)| name)?;
+        Some(format!("Two controllers are called {twice}, and only one of them is heard."))
+    }
+
+    /// What is picked and turned, and what to do next.
+    fn status_of(&self, now: &Assigning) -> Status {
         if let Some(l) = now.turned() {
             let on: Vec<String> = self
                 .controls
@@ -561,20 +640,18 @@ impl TangentApp {
                 .map(|a| self.assignment_words(a))
                 .collect();
             let there = if on.is_empty() { String::new() } else { format!(" It is on {} now.", on.join(" and on ")) };
-            return Some(Status {
+            return Status {
                 head: panel::knob_words(l.source, &l.device, l.channel),
                 say: format!("Click the control it is for.{there}"),
-                hint,
                 ..Status::default()
-            });
+            };
         }
         let Some(picked) = now.picked() else {
-            return Some(Status {
+            return Status {
                 head: "Click a control that is lit".to_owned(),
                 say: "Then turn a knob or press a button on the controller. The other way round works too.".to_owned(),
-                hint,
                 ..Status::default()
-            });
+            };
         };
         let knobs: Vec<Assignment> = self.controls_on(&picked).into_iter().cloned().collect();
         let elsewhere = now.made().filter(|a| self.controls.ui.both.as_ref() != Some(*a)).and_then(|a| {
@@ -592,7 +669,18 @@ impl TangentApp {
         } else {
             "Turn another knob or press another button to add it.".to_owned()
         };
-        Some(Status { head: self.control_words(&picked), say, knobs, elsewhere, hint })
+        Status { head: self.control_words(&picked), say, knobs, elsewhere, ..Status::default() }
+    }
+
+    /// **The controls that are nowhere on the screen**, to be picked in the
+    /// list: they are keys and rows of a menu only.
+    fn unseen(&self) -> Vec<(ControlName, String)> {
+        use crate::control_name::Action as A;
+        [A::MarkerPrev, A::MarkerNext, A::TransposeDown, A::TransposeUp]
+            .map(ControlName::Do)
+            .into_iter()
+            .map(|c| (c, self.control_words(&c)))
+            .collect()
     }
 
     /// Where else the knob of `a` is: every other control it is on, those that
@@ -683,6 +771,14 @@ impl TangentApp {
         if let ControlName::Keys { track, .. } | ControlName::Pad { track, .. } = a.target {
             if self.track_frozen(track) {
                 return Some("Rests while its track is frozen.".to_owned());
+            }
+            if self.row_of(track).is_some() && self.control_read(&a.target).is_none() {
+                let why = if matches!(a.target, ControlName::Keys { .. }) {
+                    "Rests: Tangent Keys is not on that track now."
+                } else {
+                    "Rests: that pad has no sample now."
+                };
+                return Some(why.to_owned());
             }
         }
         let acts = self.sort_of_control(&a.target) == Sort::Action;

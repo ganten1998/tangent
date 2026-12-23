@@ -14895,6 +14895,11 @@ pub fn met_tempo_track(screen: Rect, anchor: Rect) -> Rect {
     MetLayout::track(MetLayout::new(screen, anchor).rows[0])
 }
 
+/// The cross of the metronome's panel.
+pub fn met_close(screen: Rect, anchor: Rect) -> Rect {
+    MetLayout::new(screen, anchor).close
+}
+
 /// **Every control of the metronome's panel**, where it is and what a press
 /// in the middle of it means. The row of the tempo is its track: beside the
 /// track a press on that row is an end of it.

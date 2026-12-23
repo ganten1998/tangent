@@ -137,6 +137,39 @@ fn a_word_keeps_off_what_is_written() {
     }
 }
 
+/// **The key is no letter that is typed**: with a field in hand it is the
+/// field's, and with a button that has the focus it is the app's.
+///
+/// Bites, each undone alone: with no field asked for, it was heard while one was
+/// typed into; with any focus taken for one, a button kept it from the app.
+#[test]
+fn the_key_is_not_heard_while_a_field_is_typed_into() {
+    let ctx = egui::Context::default();
+    let chord = egui::Modifiers { command: true, shift: true, ..egui::Modifiers::NONE };
+    let mut text = String::new();
+    // Let go of in the frames between, or the second is taken for a repeat.
+    let mut frame = |field: bool, pressed: bool| {
+        let events = vec![egui::Event::Key { key: Key::A, physical_key: None, pressed, repeat: false, modifiers: chord }];
+        let input = egui::RawInput {
+            screen_rect: Some(at_xywh(0.0, 0.0, 200.0, 200.0)),
+            events,
+            ..Default::default()
+        };
+        let _ = ctx.run(input, |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                let (a, b) = (ui.button("one"), ui.text_edit_singleline(&mut text));
+                if field { b } else { a }.request_focus();
+                hear_the_chord(ui.ctx());
+            });
+        });
+        (ctx.wants_keyboard_input(), take_the_chord(&ctx), take_the_chord(&ctx))
+    };
+    frame(false, false);
+    assert_eq!(frame(false, true), (true, true, false));
+    frame(true, false);
+    assert_eq!(frame(true, true), (true, false, false));
+}
+
 fn a_sheet() -> Sheet {
     Sheet {
         on: true,
