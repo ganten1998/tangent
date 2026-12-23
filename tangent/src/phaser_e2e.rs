@@ -61,6 +61,9 @@ fn play(e: &mut Engine, blocks: usize) -> Vec<f32> {
 /// **A song with phasers in it opens to the same sound, to the bit**: one on
 /// the amp's board, where the chorus stands on a fresh one, and one in the bay
 /// after the amp, with other dials each.
+///
+/// Undone (a saved state that is not read), they open on the dials of a fresh
+/// one.
 #[test]
 fn a_song_with_phasers_in_it_opens_to_the_same_sound() {
     let pedal = tangent_ui::desk_legacy::amp_pedal_seat(0, 3);
@@ -91,6 +94,11 @@ fn a_song_with_phasers_in_it_opens_to_the_same_sound() {
 /// **Its switch does not tick, out of circuit it is a wire to the bit, a dial
 /// turned while it is out is there when it is back, and its face is told where
 /// the sweep is while there is a sound in it and at no other time.**
+///
+/// Undone (a switch with no crossing), it ticks at 599 times the chord's own
+/// corner; undone (not emptied on its way out, or a dial dropped while it is
+/// out), it comes back as another phaser; undone (its sweep not told, or told
+/// asleep), the hand is at no turn, or goes on after the chord.
 #[test]
 fn a_phaser_goes_out_of_circuit_and_comes_back() {
     let seat = [(0, 0, PHASER_PATH)];
@@ -118,14 +126,17 @@ fn a_phaser_goes_out_of_circuit_and_comes_back() {
 
     e.set_insert_bypass(&[]);
     got.extend(play(&mut e, part));
-    // What the dial turned while it was out has made of it: the same as if it
-    // had been there from the start.
-    let mut eight = song(2, &seat, &[]);
-    assert!(eight.set_insert_param(0, 0, 3, 1.0));
+    // It comes back as one that was opened with the dial there already and
+    // has been out since the song began: nothing of the first sound is left in
+    // it, and the dial is where it was turned to. The other one takes the dial
+    // from the saved song, not by the road this is about.
+    let saved = e.save_insert_state(0, 0).expect("a state");
+    let mut eight = song(2, &seat, &[saved]);
+    assert_eq!(eight.builtin_insert(0, 0).expect("the phaser").1[3], 1.0);
     eight.set_insert_bypass(&[(0, 0)]);
     play(&mut eight, 3 * part);
     eight.set_insert_bypass(&[]);
-    assert!(play(&mut eight, part) == got[3 * part * BLOCK..], "the dial was not there when it came back");
+    assert!(play(&mut eight, part) == got[3 * part * BLOCK..], "it came back with an old dial or an old sound in it");
 
     // The sharpest corner in the wave, at the switch and away from it.
     let corner = |r: std::ops::Range<usize>| {
