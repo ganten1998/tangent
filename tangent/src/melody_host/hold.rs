@@ -667,7 +667,7 @@ impl Piece {
         let (rate, frames) = (o.source.rate, o.source.frames());
         let round = (ROUND_S * f64::from(rate)) as usize;
         let way = melody::Way::new(&o.clip, plan, rate, frames as u64);
-        let map = melody::warp_with(&o.clip, plan, rate, frames as u64).filter(|m| !super::past_the_ceiling(frames, m));
+        let map = melody::warp_with(&o.clip, plan, rate, frames as u64).filter(|m| !past_the_ceiling(frames, m));
         let (a, b) = (start.saturating_sub(round), (end + round).min(frames));
         let (lo, hi) = map.as_ref().map_or((a, b), |m| whole_moves(m, a, b, (REACH_S * f64::from(rate)) as usize));
         let beside = (BESIDE_S * f64::from(rate)) as usize;

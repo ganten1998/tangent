@@ -1185,7 +1185,7 @@ fn every_job_is_done_as_one_somebody_waits_for() {
         drifts: Drifts::default(),
     });
     let render = || {
-        let plan = Plan { pitch: Vec::new(), anchors: vec![plan::TimeAnchor { src: 0, dst: 1 }] };
+        let plan = Plan { pitch: Vec::new(), anchors: vec![TimeAnchor { src: 0, dst: 1 }] };
         let sung = Sung::new(&heard, plan, &Arc::default()).expect("an edit");
         sung.stop.store(true, Ordering::Relaxed);
         let key = (PathBuf::new(), 0, String::new());
