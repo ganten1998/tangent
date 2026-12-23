@@ -225,7 +225,8 @@ away, and on macOS the system gives a device the id it had.
 port's address at the end, which goes by the order things were plugged in
 (`tangent-ui/src/midi_port_name.rs`). Only two ports that would be called the
 same keep it. Names are compared with `same_port` and never with `==`: a name
-that was kept without an address is any port's of that name.
+that was kept without an address is any port's of that name. A knob's hold on
+its control is one device's all the same: the same knob of the other one waits.
 
 **The table is written when something it says has changed**: a list
 (`TangentApp::adopt_controls`), or the slots, which are looked at once a frame

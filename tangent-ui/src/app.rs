@@ -14436,7 +14436,7 @@ impl TangentApp {
         // reads is the SAVED one and this tick has not been applied yet.
         if let Some(rows) = held {
             for r in rows {
-                if r.on && !devices.iter().any(|d| d.name == r.name) {
+                if r.on && !devices.iter().any(|d| same_port(&d.name, &r.name)) {
                     devices.push(dialogs::MidiDeviceRow {
                         name: r.name.clone(),
                         on: true,

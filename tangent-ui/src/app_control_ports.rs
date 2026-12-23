@@ -65,8 +65,12 @@ impl TangentApp {
             .filter(|p| !lent.theirs.contains(p) && !self.is_assigned_and_away(p))
             .collect();
         for p in &lent.away {
-            if self.midi_ports_seen.contains(p) && !kept.contains(p) {
-                kept.push(p.clone());
+            // By the name it has now, which is another one while a second
+            // device like it is there, and never one that is open already.
+            let seen = &self.midi_ports_seen;
+            let back = seen.iter().find(|s| *s == p).or_else(|| seen.iter().find(|s| same_port(p, s)));
+            if let Some(back) = back.filter(|b| !kept.iter().any(|k| same_port(k, b))) {
+                kept.push(back.clone());
             }
         }
         kept
@@ -546,6 +550,101 @@ mod tests {
         // The other one is taken away again.
         app.midi_ports_seen = names(&["Keys", "Box:Box"]);
         assert_eq!(turn(&mut app, "Box:Box", 90), 90);
+    }
+
+    /// **The chord display keeps its keyboard when a second one like it comes
+    /// and goes**, on Linux, on a desk with no MIDI track: when what was on its
+    /// knobs is taken away while both are there, and when it is the one that
+    /// was taken out. It is never open twice under its two names.
+    ///
+    /// Bites: with the keyboard that is away looked for to the letter, nothing
+    /// was open after the assignment was taken away, nor after the keyboard
+    /// was taken out. With what is open already compared to the letter, it was
+    /// open twice.
+    #[test]
+    fn the_chord_displays_keyboard_outlives_a_second_like_it() {
+        let _linux = crate::midi_port_name::AsOnLinux::new();
+        let desk = |plugged: &[&str], open: &str| {
+            let (_ctx, app, ports) = audio_desk();
+            ports.0.lock().unwrap().open = names(&[open]);
+            ports.0.lock().unwrap().plugged = names(plugged);
+            (app, ports)
+        };
+        let plug = |app: &mut TangentApp, ports: &Ports, plugged: &[&str]| {
+            ports.0.lock().unwrap().plugged = names(plugged);
+            // And a frame after it, for what the first one left behind.
+            a_beat(app);
+            app.reconcile_midi_ports();
+            ports.open_ports()
+        };
+        let (mut app, ports) = desk(&["Keys"], "Keys");
+        app.assign_control(on("Keys"));
+        assert_eq!(plug(&mut app, &ports, &["Keys"]), names(&["Keys"]));
+        assert_eq!(plug(&mut app, &ports, &["Keys 24:0", "Keys 28:0"]), names(&["Keys 24:0", "Keys 28:0"]));
+        app.unassign_control(&on("Keys"));
+        app.reconcile_midi_ports();
+        assert_eq!(ports.open_ports(), names(&["Keys 24:0"]), "nobody listens to the keyboard");
+        assert_eq!(plug(&mut app, &ports, &["Keys"]), names(&["Keys 24:0"]), "it is open twice, or not at all");
+
+        let (mut app, ports) = desk(&["Keys 24:0", "Keys 28:0"], "Keys 24:0");
+        assert_eq!(plug(&mut app, &ports, &["Keys 24:0", "Keys 28:0"]), names(&["Keys 24:0"]));
+        ports.0.lock().unwrap().dead = names(&["Keys 24:0"]);
+        assert_eq!(plug(&mut app, &ports, &["Keys"]), names(&["Keys"]), "the one that is left is not heard");
+        assert_eq!(plug(&mut app, &ports, &["Keys 24:0", "Keys 28:0"]), names(&["Keys"]));
+    }
+
+    /// **Two controllers alike that one assignment stands for**, on Linux:
+    /// the hold is the one's that has it, so the other one's knob waits for
+    /// the control like any knob, and so does the first one's after that.
+    ///
+    /// Bites: with one hold for the two, the second one's first message threw
+    /// the master from 30 to 100.
+    #[test]
+    fn the_same_knob_of_a_second_controller_waits_for_the_control() {
+        let _linux = crate::midi_port_name::AsOnLinux::new();
+        let master: ControlName = "band:master".parse().unwrap();
+        let (ctx, mut app, ports) = audio_desk();
+        app.midi_ports_seen = names(&["Keys", "Box:Box 24:0", "Box:Box 28:0"]);
+        app.assign_control(on("Box:Box"));
+        app.reconcile_midi_ports();
+        assert!(app.control_set(&master, 25.0 / 127.0));
+        let mut turn = |device: &str, v: u8| {
+            let slot = ports.source_slots().iter().position(|s| s == device).unwrap() as u8;
+            app.hear_control(slot, 1, &[0xB0, 21, v], false);
+            app.move_controls(&ctx);
+            (app.control_read(&master).expect("the master") * 127.0).round() as u8
+        };
+        assert_eq!(turn("Box:Box 24:0", 25), 25);
+        assert_eq!(turn("Box:Box 24:0", 30), 30, "fixture: the first one has hold");
+        assert_eq!(turn("Box:Box 28:0", 100), 30, "the second one threw it");
+        assert_eq!(turn("Box:Box 28:0", 20), 20, "it does not take hold on the way");
+        assert_eq!(turn("Box:Box 28:0", 90), 90);
+        assert_eq!(turn("Box:Box 24:0", 31), 90, "the first one threw it");
+    }
+
+    /// **The open MIDI Inputs window has a row for each device and no more**
+    /// when a second keyboard like the first comes and goes, on Linux, where
+    /// both change their names for it. A row for a name nobody has any more
+    /// says "not connected", and to untick it took the track's keyboard away.
+    ///
+    /// Bites: with the rows compared to the letter, there were three rows for
+    /// the two, and three again for the one.
+    #[test]
+    fn the_open_midi_inputs_window_follows_a_second_keyboard_like_the_first() {
+        let _linux = crate::midi_port_name::AsOnLinux::new();
+        let (_ctx, mut app, _ports) = audio_desk();
+        app.midi_ports_seen = names(&["Keys:Keys"]);
+        app.set_channel_input_spec(1, "midi:Keys:Keys");
+        app.open_midi_inputs_dialog(1);
+        for there in [&["Keys:Keys 24:0", "Keys:Keys 28:0"][..], &["Keys:Keys"]] {
+            app.midi_ports_seen = names(there);
+            app.refresh_midi_inputs_dialog();
+            let Some(Dialog::MidiInputs { devices, .. }) = app.dialog.as_ref() else {
+                panic!("the window is not open");
+            };
+            assert!(devices.iter().all(|d| d.on && d.present), "{devices:?}");
+            assert_eq!(devices.iter().map(|d| d.name.clone()).collect::<Vec<_>>(), names(there));
+        }
     }
 
     /// A device that another program holds is a fault for the person whose
