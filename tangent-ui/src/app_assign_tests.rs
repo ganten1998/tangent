@@ -5,6 +5,7 @@
 //! and keeps what every window drew. No real window is opened, no port and no
 //! device.
 
+use super::super::tests::editor_in_its_window;
 use super::super::*;
 use super::*;
 use crate::control_map::ControlList;
@@ -874,7 +875,7 @@ fn a_panel_in_its_own_window_can_still_be_closed() {
         (rig, l.close, vec![l.midi, l.def, l.save_kit, l.load_kit, corner])
     };
     let editor = || {
-        let (ctx, app, _) = super::super::tests::editor_in_its_window();
+        let (ctx, app, _) = editor_in_its_window();
         let mut rig = Rig::new(ctx, app, Vec2::new(1300.0, 860.0));
         rig.frames(4);
         let r = rig.app.midi_edit_window_rect.expect("the window drew no editor");
@@ -1487,6 +1488,28 @@ fn no_word_lies_on_a_label() {
         }
         assert!(on_text.is_empty(), "{size:?} timeline {timeline}: {} of {}: {on_text:#?}", on_text.len(), words.len());
     }
+}
+
+/// **A word of the desk stays off a panel that lies over it**, where it would
+/// be read as one of the panel's own.
+///
+/// Bites: with no ground read, the pan's word lay on the banks of the pads.
+#[test]
+fn a_word_of_the_desk_stays_off_the_panel_over_it() {
+    let mut rig = a_song(crate::face::fit::a_ctx(crate::fonts::FontChoice::Courier), Vec2::new(1000.0, 700.0));
+    rig.app.assign_control(on("t500:pan", 77));
+    rig.app.set_drumpad_lane(2);
+    rig.app.open_drumpad_for_shot();
+    // The lowest bank, so that nothing is drawn beside the pan that a word
+    // keeps off for another reason.
+    rig.app.drumpad_focus(4);
+    rig.frames(4);
+    rig.app.start_assigning();
+    rig.frames(3);
+    let pads = rig.app.drumpad_rect.expect("the pads are not in the canvas");
+    let words: Vec<(String, Rect)> = text_rects(&rig.shapes).into_iter().filter(|(t, _)| t.ends_with("77")).collect();
+    assert_eq!(words.len(), 1, "{words:?}");
+    assert!(!words[0].1.intersects(pads), "{words:?} lies on the pads at {pads:?}");
 }
 
 /// Every text of a window, in the order it was drawn, where it shows.

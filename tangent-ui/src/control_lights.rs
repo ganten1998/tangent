@@ -423,12 +423,14 @@ fn tag_font() -> FontId {
 }
 
 /// **What a word must not lie on**: every text the window has drawn, and the
-/// buttons and boxes that are not lit. They are read from the window's own
-/// picture, since no panel keeps a list of its labels.
+/// buttons and boxes that are not lit, and a panel or a strip that the control
+/// is not on, where the word would be read as one of its own. They are read
+/// from the window's own picture, since no panel keeps a list of its labels.
 #[derive(Default)]
 struct Drawings {
     texts: Vec<Rect>,
     boxes: Vec<Rect>,
+    grounds: Vec<Rect>,
 }
 
 impl Drawings {
@@ -445,6 +447,9 @@ impl Drawings {
                 Shape::Rect(r) if (8.0..=140.0).contains(&r.rect.width()) && (8.0..=40.0).contains(&r.rect.height()) => {
                     out.boxes.push(r.rect.intersect(clip));
                 }
+                Shape::Rect(r) if r.rect.width() > 40.0 && r.rect.height() > 40.0 && r.fill.is_opaque() => {
+                    out.grounds.push(r.rect.intersect(clip));
+                }
                 _ => {}
             }
         }
@@ -456,6 +461,7 @@ impl Drawings {
         });
         out.texts.retain(Rect::is_positive);
         out.boxes.retain(Rect::is_positive);
+        out.grounds.retain(Rect::is_positive);
         out
     }
 }
@@ -479,7 +485,8 @@ fn short(word: &str) -> String {
 }
 
 /// **Where the words go**, and how much of each is written. The first of these
-/// where the word lies on no text, on no other control and on no other word:
+/// where the word lies on no text, on no other control, on no panel that the
+/// control is not on and on no other word:
 ///
 /// * on the control, where it is large enough to be read under it;
 /// * beside it;
@@ -551,10 +558,14 @@ fn tags(painter: &Painter, whole: Rect, spots: &[Spot], words: &[(ControlName, S
             let others = spots.iter().enumerate().filter(|(j, (o, _))| *j != i && o != r).map(|(_, (o, _))| o);
             // A box round the control or on it is the control's own.
             let boxes = drawn.boxes.iter().filter(|b| !b.intersects(r.shrink(1.0)));
+            let grounds = drawn.grounds.iter().filter(|g| !g.contains(r.center()));
             covered(t, placed.iter().map(|(o, _)| o)) * 4.0
                 + covered(t, drawn.texts.iter()) * 2.0
                 + covered(t, others) * 2.0
                 + covered(t, boxes)
+                // Little beside the rest: on a neighbour's bare ground a word
+                // can still be read, and on a label neither of the two can.
+                + covered(t, grounds) * 0.1
         };
         let mut best: Option<(f32, Rect, &str)> = None;
         for (t, word) in places {
