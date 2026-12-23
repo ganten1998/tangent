@@ -320,8 +320,14 @@ fn a_dry_song_is_as_long_as_its_span() {
 
 /// **At every rate and at the varispeed the tail is whole**, and the file is
 /// the span divided by the speed and what rings after it.
+///
+/// The desk is heard at 48 kHz, and at any other rate a reverb is as long and
+/// as loud as it is there: red with an impulse played sample for sample at
+/// whatever rate the file is asked for, which at 96 kHz was half the reverb,
+/// and red with its level left as it was, twice as loud there.
 #[test]
 fn a_tail_is_whole_at_every_rate_and_speed() {
+    let mut loud = None;
     for (rate, speed) in [(44_100u32, 1.0f64), (96_000, 1.0), (48_000, 0.8), (44_100, 1.15)] {
         let what = format!("{rate} at {speed}");
         let mut d = Desk::new("rates", 1);
@@ -334,8 +340,38 @@ fn a_tail_is_whole_at_every_rate_and_speed() {
         let got = d.pass(&app, &spec, None);
         assert_eq!(got.over.ending, Ending::Quiet, "{what}");
         assert_eq!(got.end, (f64::from(rate) / f64::from(app.varispeed_ratio()) - 1.0e-6).ceil() as u64, "{what}");
-        assert!((got.over.tail_s - 5.0 * FS / f64::from(rate) / speed).abs() < 0.15, "{what}: a tail of {} s", got.over.tail_s);
+        assert!((got.over.tail_s - 5.0 / speed).abs() < 0.15, "{what}: a tail of {} s", got.over.tail_s);
         is_the_endless_render(&what, &got, &d.endless(&app, &spec, got.over.len + 4 * u64::from(rate)));
+        // Half a second of the tail, half a second into it.
+        let from = got.end as usize + (0.5 * f64::from(rate) / speed) as usize;
+        let part = &got.master()[0][from..from + (0.5 * f64::from(rate) / speed) as usize];
+        let level = (part.iter().map(|s| f64::from(*s).powi(2)).sum::<f64>() / part.len() as f64).sqrt();
+        let first: f64 = *loud.get_or_insert(level);
+        assert!((level / first - 1.0).abs() < 0.1, "{what}: a tail at {level}, where the first was at {first}");
+    }
+}
+
+/// **What stands on the first frame of a song is in the file from its first
+/// sample**, through an impulse as without one. Red with the impulse left to
+/// fade up as it does when it lands on a desk that is playing: the first ten
+/// milliseconds of the song came up from nothing.
+#[test]
+fn a_song_that_begins_with_a_hit_has_all_of_it() {
+    let song = |tag: &str, wet: bool| {
+        let mut d = Desk::new(tag, 1);
+        d.clip(0, "n0.wav", 0.0, 0.25);
+        if wet {
+            d.convolver(0, &[1.0, 1.0]);
+        }
+        let app = d.open();
+        d.pass(&app, &float(RATE), None)
+    };
+    let (dry, wet) = (song("dry", false), song("wet", true));
+    let late = crate::units::convolver::CONV_PARTITION;
+    for (a, b) in dry.master().iter().zip(wet.master()) {
+        assert!(a[..200].iter().any(|s| s.abs() > 0.05), "fixture: nothing stands on the first frames");
+        let worst = (0..a.len()).map(|i| (a[i] - b[i + late]).abs()).fold(0.0, f32::max);
+        assert!(worst < 1.0e-5, "the wire of an impulse is {worst} away from the song it was given");
     }
 }
 
@@ -661,4 +697,25 @@ fn a_realtime_pass_that_lost_audio_is_not_kept() {
     }
     files.take_tap(&mut e);
     assert!(files.failed().is_some_and(|why| why.contains("missing")), "{:?}", files.failed());
+}
+
+/// **A pass that could not read what the desk has says so**, by name: a reverb
+/// whose file is gone by the time of the export plays on the desk and is not in
+/// the file. Red with the bay never asked what it did not get back.
+#[test]
+fn what_a_pass_could_not_read_is_said() {
+    let mut d = Desk::new("gone", 1);
+    d.clip(0, "n0.wav", 0.0, 0.5);
+    d.convolver(0, &hall(1.0, 1.0));
+    let app = d.open();
+    let (live, live_bridge) = live_engine(&d.corpus, &app);
+    let unread = || {
+        let mut ctx = Furnish { live: Some((&live, &live_bridge)), ..Furnish::default() };
+        full_build_with(&app, RATE, Timebase::new(), BuildFor::Export(float(RATE)), &mut ctx).expect("an offline engine");
+        ctx.unread
+    };
+    assert_eq!(unread(), Vec::<String>::new());
+    std::fs::remove_file(d.dir.join("ir-0.wav")).expect("the impulse");
+    let said = unread();
+    assert!(said.len() == 1 && said[0].contains("impulse response did not load"), "{said:?}");
 }

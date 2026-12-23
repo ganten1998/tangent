@@ -271,6 +271,7 @@ pub fn full_build_with(
         BuildFor::Export(_) | BuildFor::Probe => None,
     };
     let mut e = Engine::offline(rate, timebase)?;
+    e.set_desk_rate(ctx.live.map(|(live, _)| live.output().sample_rate));
     // **Spread the lanes over the other cores.**
     //
     // A bounce and a freeze both come through here, and until now both
@@ -418,6 +419,10 @@ pub fn full_build_with(
             let live = ctx.live.and_then(|(le, lb)| lb.engine_bay(sb).map(|seat| (le, seat)));
             if let Err(err) = furnish_mirror_bay(&mut e, live, at, Some(sb), &path) {
                 ctx.refused.push(format!("{} ({err})", leaf_of(&path)));
+            } else if live.is_some_and(|(le, seat)| le.bay_word(seat).is_none()) {
+                // **What the desk has and this render has not is said**: a file
+                // that is quietly not the song is worse than one that failed.
+                ctx.unread.extend(e.bay_word(at).map(str::to_owned));
             }
         }
     }

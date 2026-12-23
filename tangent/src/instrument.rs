@@ -28459,6 +28459,9 @@ pub struct Engine {
     /// by [`Engine::render_offline`] as fast as the machine goes instead of
     /// being pulled by a callback at the speed of sound.
     offline: Option<Box<Renderer>>,
+    /// The rate of the desk an offline engine stands in for
+    /// ([`Engine::set_desk_rate`]).
+    desk_rate: Option<u32>,
     output: OutputInfo,
     shared: Arc<Shared>,
     timebase: Timebase,
@@ -30032,6 +30035,26 @@ impl Engine {
         Self::start_inner(None, timebase, None, Some(rate.max(8_000)), true)
     }
 
+    /// **The rate of the desk this engine stands in for**, said before its
+    /// bays are filled: what a unit holds by the sample, and not by the
+    /// second, is read so that it sounds here as it does there
+    /// (`BuiltinUnit::settle_for_a_pass`).
+    pub fn set_desk_rate(&mut self, rate: Option<u32>) {
+        self.desk_rate = rate;
+    }
+
+    /// What the tenant of one bay did not get back when it was loaded: its
+    /// saved settings, or a file they name. `None` is the normal answer.
+    pub fn bay_word(&self, at: (RackAddr, usize)) -> Option<&str> {
+        self.host_bay(at.0.seat()?, at.1)?.state_error.as_deref()
+    }
+
+    /// The rate the desk's units are heard at: the desk's this one stands in
+    /// for, or its own.
+    pub fn desk_rate(&self) -> u32 {
+        self.desk_rate.unwrap_or(self.output.sample_rate)
+    }
+
     /// One rendered block of an OFFLINE engine, `out` interleaved stereo.
     /// Does nothing on a live engine — the callback owns that render.
     /// **How far a lane's stem runs late of the timeline in the offline
@@ -30806,6 +30829,7 @@ impl Engine {
             stream,
             out_device_obj,
             offline: offline_renderer,
+            desk_rate: None,
             output: OutputInfo {
                 device: name,
                 channels,
@@ -31231,8 +31255,13 @@ impl Engine {
             .unwrap_or_default();
         let mut unit = spec.create(self.output.sample_rate as f32, &values);
         let state_error = state_error.or_else(|| {
-            unit.apply_extra_state(&extra)
-                .map(|e| format!("{} loaded, but {e}", spec.class))
+            let said = unit.apply_extra_state(&extra);
+            let said = if self.offline.is_some() {
+                unit.settle_for_a_pass(&extra, self.desk_rate, said)
+            } else {
+                said
+            };
+            said.map(|e| format!("{} loaded, but {e}", spec.class))
         });
         // After the extra state: a loaded IR is what makes the latency 512.
         let latency_now = unit.latency();

@@ -23,8 +23,9 @@ const OUTBOARD_GAP_S: f64 = 3.0;
 /// **The longest silence one of Tangent's own units can hold back**, in
 /// seconds: the longest its dial goes, not where it stands, because the dial
 /// may be automated. 0 for a unit that delays nothing past its own latency,
-/// which the desk's compensation counts.
-pub fn unit_gap_s(unit: &fx::BuiltinBay) -> f64 {
+/// which the desk's compensation counts. `desk` is the rate the desk is heard
+/// at ([`Engine::desk_rate`]), which an impulse's samples go by at.
+pub fn unit_gap_s(unit: &fx::BuiltinBay, desk: u32) -> f64 {
     match unit.spec.path {
         fx::ECHO_PATH => f64::from(crate::units::echo::ECHO_TIME_S.1) * WANDER,
         // The pre-delay, and the first pass through the tank.
@@ -37,7 +38,7 @@ pub fn unit_gap_s(unit: &fx::BuiltinBay) -> f64 {
             .find(|(symbol, _)| symbol == "ir_path")
             .and_then(|(_, path)| crate::wavread::read(std::path::Path::new(path)).ok())
             .map_or(0.0, |wav| {
-                wav.channels.iter().map(Vec::len).max().unwrap_or(0) as f64 / f64::from(wav.rate.max(1))
+                wav.channels.iter().map(Vec::len).max().unwrap_or(0) as f64 / f64::from(desk.max(1))
             }),
         fx::HWINSERT_PATH => OUTBOARD_GAP_S,
         _ => 0.0,
@@ -61,7 +62,7 @@ pub fn desk_gap_s(app: &TangentApp, engine: &Engine, bridge: &Bridge) -> f64 {
     // The drums' bare bus, the click, the effects return and the master are
     // one road out, last for everything.
     let mut out = 0.0f64;
-    for (owner, gap) in engine.rack_gaps(&unit_gap_s) {
+    for (owner, gap) in engine.rack_gaps(&|unit| unit_gap_s(unit, engine.desk_rate())) {
         match owner {
             RackOwner::Lane(slot) => {
                 if let Some(at) = (0..ids.len()).find(|&row| bridge.lane(row).is_some_and(|l| l.slot == slot)) {
