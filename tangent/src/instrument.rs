@@ -29022,6 +29022,19 @@ fn stream_layout(widths: &[u8], columns: &tangent_record::audio::Picks, channels
         .collect()
 }
 
+/// See [`Engine::told`].
+#[cfg(test)]
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct Told {
+    /// The lane's fader, linear, and its keyboard's knobs.
+    pub(crate) gain: f32,
+    pub(crate) keys: Vec<f32>,
+    /// The band's: the master's fader, linear, the reverb's knob, the tempo.
+    pub(crate) master: f32,
+    pub(crate) reverb: f32,
+    pub(crate) bpm: f64,
+}
+
 /// **The slot API** (contract C8): lanes by identity, beside today's
 /// seat-and-channel API, which stays as shims onto slots 0..=31.
 ///
@@ -34595,6 +34608,21 @@ impl Engine {
     #[cfg(test)]
     pub(crate) fn playing_bpm(&self) -> f64 {
         f64::from_bits(self.shared.transport_bpm.load(Ordering::Relaxed))
+    }
+
+    /// **What the callback finds when it next looks**, of one lane and of the
+    /// band, for the host's test of a controller's road.
+    #[cfg(test)]
+    pub(crate) fn told(&self, slot: Slot) -> Told {
+        let read = |a: &AtomicU32| f32::from_bits(a.load(Ordering::Relaxed));
+        let lane = self.shared.lanes.cells(slot.0 as usize).expect("a lane");
+        Told {
+            gain: read(&lane.gain),
+            keys: lane.keys_params.iter().map(read).collect(),
+            master: read(&self.shared.master_gain),
+            reverb: read(&self.shared.reverb_mix),
+            bpm: f64::from_bits(self.shared.bpm.load(Ordering::Relaxed)),
+        }
     }
 
     /// Hand the audio thread the tempo and meter maps, whole.

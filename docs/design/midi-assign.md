@@ -152,11 +152,18 @@ the shared table whether a message is assigned: if so it wakes the window, and
 the instruments, the pads, the chord display and the take are not given it. It
 decides that once, before the ring to the audio thread, and the message carries
 the answer to the frame: asked again a frame later the table could say
-otherwise, and a take would hold a note nobody heard. The host hands the
-frame's messages to `TangentApp::hear_control` and then calls
-`TangentApp::move_controls`, which asks the brain what they mean and goes
-through the doors. The settings stay the one truth: nothing goes from a
-controller straight to the engine.
+otherwise, and a take would hold a note nobody heard. Once a frame the host
+runs `hear_the_ports`: it hands the messages to `TangentApp::hear_control` and
+then calls `TangentApp::move_controls`, which asks the brain what they mean and
+goes through the doors. That is before the settings go to the engine, so the
+frame that hears a knob is the frame that tells the engine. The settings stay
+the one truth: nothing goes from a controller straight to the engine.
+
+**A movement** begins with the first value that is set and is over when 600 ms
+have passed without another (`Controls::moved_at`). Until then nothing takes an
+undo step: the frame's deeds are held together, a press joins the movement, and
+what a door has put off (`Owed`) waits for the end. A press outside a movement
+is a step of its own, and is seen to go down on the band as a key's is.
 
 **One drain** (`Session::pump_midi`). Every message reaches the brain once, in
 the order it came. The end of a take drains as well, in the middle of a frame,
@@ -226,6 +233,9 @@ for ever, and a release of a note that is not down does nothing.
 - Units: `set_bay_param`, after `face_param_automated`. That one knows open
   windows only, so for a shut one the document's curves are asked. An open
   window follows.
+- Plugins from others: `hosted_param_read` and `hosted_param_set`, below. How
+  many steps a knob has is the plugin's own word, so a switch is pressed and
+  followed there as well.
 - Keys: by the sound in the name, which need not be the one the track plays.
   An open window follows.
 - Pads: by track and pad, whatever the panel shows. An empty pad has no knobs
@@ -291,9 +301,10 @@ request is the one a built-in's knob makes, `RecorderRequest::SetInsertParam`.
 - **A stepped parameter** goes to its step by the format's own rule, and a
   sweep inside one step sends nothing.
 - **A parked track is woken for it.** What a plugin saves is what its
-  processor has. A plugin that is bypassed is not run, so there the turn
-  waits: it is heard when the plugin comes back, and a project saved before
-  that does not have it. The plugin's own window has the same limit.
+  processor has. A plugin that is bypassed is not run, nor is any on a track
+  that has no clip and is not armed, so there the turn waits: it is heard when
+  the plugin runs again, and a project saved before that does not have it.
+  The plugin's own window has the same limit.
 - **A curve** holds an effect's parameter, and the controller does nothing. On
   a hosted instrument a drawn curve does not play today, so it holds nothing.
 
@@ -307,11 +318,11 @@ for a control that is not there. The ones that have a place go on working.
 Loading the plugin again empties the table. LV2 has a place for every control.
 
 **Picking one by touching it.** While a person is assigning, the parameter
-whose knob they took last in the plugin's window is the one to pick:
-`TangentApp::take_touched_param`. A touch is the plugin's own word that a hand
-has a knob (`beginEdit`), or a value from a plugin that never says that. What
-it answers to a controller is none, nor is a preset, which is more than eight
-different parameters between two looks.
+whose knob they took last in the plugin's window is picked, as if it had been
+clicked (`TangentApp::take_touched_param`, in `move_controls`). A touch is the
+plugin's own word that a hand has a knob (`beginEdit`), or a value from a
+plugin that never says that. What it answers to a controller is none, nor is a
+preset, which is more than eight different parameters between two looks.
 
 **The host says where they stand** once a frame, before the messages are
 heard, and only for the parameters that are assigned or just touched. So a
@@ -333,6 +344,11 @@ window as an effect does.
 
 ## Tests
 
+- **The whole road** (`tangent/src/midi_road_tests.rs`): bytes at the port, and
+  one control of each kind moves, the engine is told in the same frame, no
+  instrument and no record hears of it, one undo takes it back, and the
+  project and the settings opened again do the same. The host's frame is run by
+  the functions the window runs.
 - A controller on a selected track's fader moves that track only.
 - A sweep of 128 values is one undo step, tempo included.
 - 127, 0, 127, 0 on a mute that follows the button ends where the last value

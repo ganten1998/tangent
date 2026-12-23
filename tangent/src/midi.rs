@@ -639,6 +639,11 @@ pub fn pick_auto_port(names: &[String]) -> Option<String> {
     names.first().cloned()
 }
 
+/// The whole road of a controller: docs/design/midi-assign.md.
+#[cfg(all(test, feature = "recorder"))]
+#[path = "midi_road_tests.rs"]
+mod road_tests;
+
 #[cfg(test)]
 mod tests {
     use super::*;

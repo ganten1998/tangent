@@ -95055,6 +95055,15 @@ impl TangentApp {
     pub fn open_midi_editor_for_test(&mut self, id: u64) {
         self.open_midi_editor(id);
     }
+
+    /// **A door for the host's tests onto the selected tracks**: a controller
+    /// moves the one it is on and not those beside it, and a host test has no
+    /// headers to click.
+    #[doc(hidden)]
+    pub fn select_tracks_for_test(&mut self, ids: &[crate::desk_id::TrackId]) {
+        self.selected_tracks = ids.to_vec();
+        self.selected_channel = ids.last().copied();
+    }
 }
 
 /// The windowed views from the app's side: the desk index's invalidation,
