@@ -132,7 +132,8 @@ mod tests {
     /// Door by its own here. Fourteen of the eighteen have the pedal, and
     /// nothing else in them is different, a knob or a line or its place.
     ///
-    /// Undone (the seat spelled "on"), Front Door's figure is another.
+    /// Undone (the seat spelled "on"; the words from before there were
+    /// categories left out), Front Door's figure is another.
     #[test]
     fn what_an_older_file_said_is_known_to_the_byte() {
         let waited = waited();
@@ -163,9 +164,8 @@ mod tests {
     /// with a Plate that is on are not written to, and asking again changes
     /// nothing, not even a file put back in its old words since.
     ///
-    /// Undone (`Ledger::renew` writing whatever stands there), the saved over
-    /// one is lost first; undone (the old words without their category line
-    /// left out), the installed build's folder keeps every Plate.
+    /// Undone (`Ledger::renew` writing whatever stands there), the one that was
+    /// edited by a space is lost.
     #[test]
     #[cfg(unix)]
     fn an_untouched_preset_gets_the_verb_and_a_touched_one_is_left_alone() {
