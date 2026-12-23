@@ -22797,6 +22797,7 @@ impl DesktopApp {
         cc: &eframe::CreationContext<'_>,
         settings: Settings,
         cli_port: Option<String>,
+        panel_windows: bool,
     ) -> Self {
         // **Did the last launch die inside a plugin?**
         //
@@ -22820,7 +22821,9 @@ impl DesktopApp {
                 want
             );
         }
-        let caps = Caps::DESKTOP;
+        // What this desktop permits: all of it, but for the panels' own windows
+        // where one that is covered would stop the app (`display.rs`).
+        let caps = Caps { panel_windows, ..Caps::DESKTOP };
         // **Which in-place renames the old builds would have run on the global
         // shelf**, read off the settings this launch loaded before the app
         // takes them: the conversion below copies through exactly that set

@@ -31,6 +31,17 @@ pub struct Caps {
     /// kinder. Anything that would have been a window has to be drawn in the
     /// canvas instead, and this is the flag that decides.
     pub child_windows: bool,
+    /// A panel may stand in an ordinary window beside the main one, which the
+    /// main window can cover (`crate::detached`).
+    ///
+    /// Off where a window that is covered can stop the app: every window here
+    /// is painted on the one interface thread, and where showing a frame waits
+    /// until that window is seen again, covering one of them freezes them all.
+    /// The desktop binary says so for Wayland (`display::panel_windows`).
+    /// Apart from [`Self::child_windows`], which says nothing about being
+    /// covered: with this off alone the questions and the menus go on being
+    /// windows, and the panels are drawn in the canvas.
+    pub panel_windows: bool,
     /// The UI may set its own size by sending viewport commands. This also
     /// gates the borderless toggle, the geometry write-back and the offscreen
     /// rescue: everything that treats the window as ours. Off only in
@@ -68,6 +79,7 @@ impl Caps {
     /// The standalone app: it can do everything.
     pub const DESKTOP: Caps = Caps {
         child_windows: true,
+        panel_windows: true,
         window_sizing: true,
         midi_ports: true,
         persist_global_settings: true,
@@ -87,6 +99,7 @@ impl Caps {
     /// constructs it.
     pub const NONE: Caps = Caps {
         child_windows: false,
+        panel_windows: false,
         window_sizing: false,
         midi_ports: false,
         persist_global_settings: false,
@@ -139,7 +152,7 @@ mod tests {
     fn none_withholds_every_capability() {
         assert_eq!(Caps::default(), Caps::DESKTOP);
         let n = Caps::NONE;
-        assert!(!n.child_windows && !n.window_sizing, "a test owns no window");
+        assert!(!n.child_windows && !n.panel_windows && !n.window_sizing, "a test owns no window");
         assert!(!n.midi_ports, "a test opens no MIDI device");
         assert!(!n.persist_global_settings, "a test writes no settings file");
         assert!(
@@ -158,7 +171,7 @@ mod tests {
         let m = Caps::MINIMAL;
         assert!(!m.capture_devices && !m.write_user_files);
         assert!(
-            m.child_windows && m.window_sizing && m.midi_ports,
+            m.child_windows && m.panel_windows && m.window_sizing && m.midi_ports,
             "Minimal still owns a real window and a real MIDI device"
         );
         assert!(

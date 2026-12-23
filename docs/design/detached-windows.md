@@ -470,3 +470,45 @@ Melody's window does, which nobody has tried yet. If one still lags,
 On Windows and Linux nothing changed: a face there floats by its window level
 and is nobody's child, and the hand is not known (`Gesture::mouse_known`), so
 an open face keeps asking for its frames.
+
+## No panel windows on Wayland, 2026-12-23
+
+On Linux and FreeBSD, where the window library will choose Wayland, no panel
+has a window of its own: the drumpad, the MIDI editor, Melody, the plugin faces
+(one at a time, and an amp's pedal over it) and the two windows of MIDI assign
+are drawn in the canvas, as in fullscreen. Read off the sources, not seen on a
+Wayland desktop:
+
+- eframe's glow renderer sets a swap interval of one on every window and swaps
+  each on the interface thread (`glow_integration.rs`, `initialize_window` and
+  `render_immediate_viewport`). A child window is painted and swapped on every
+  pass of the main one, with no question whether it can be seen.
+- On Wayland such a swap waits until the compositor has asked for the next
+  frame of that window. Mesa's `dri2_wl_swap_buffers` waits with no limit, and
+  a compositor need not ask while the window is covered. glutin warns of it at
+  `SwapInterval`. Nothing gets in the way earlier: eframe never calls winit's
+  `pre_present_notify`, so winit does not hold redraws back, and winit's
+  Wayland side never reports a window as covered.
+- An ordinary window goes behind the main one at a press on the main one, and
+  no window level can prevent it, since `set_window_level` does nothing there.
+
+So the second frame after a panel's window is covered could stop every window
+until it is seen again. `display::panel_windows` answers it once, in `main`,
+from the two variables winit reads (`WAYLAND_DISPLAY`, `WAYLAND_SOCKET`),
+before the connection takes the second one away. The answer is
+`Caps::panel_windows`, and `allowed_when` asks it, so every client is refused by
+the one question. The WIN chips are not there, and the remembered choice and
+places are kept for the day the same machine runs X11.
+
+A plugin's face had a window in 5.3.0 too, one at a time. It is with the panels
+all the same, because it is what is left open beside the desk longest and so
+what is covered first. The price is fullscreen's: while one is open the desk
+hears Space and T and no other key.
+
+**Every other dialog, the menus and the export window stay windows**, the
+pickers, the Keys window and the quantize window among them, as they were in
+5.3.0, and so the same wait is still possible with one of those covered, or with
+the main window itself out of sight. A hosted plugin's own
+window is not eframe's and is not touched. The way back is to swap without an
+interval on Wayland and let winit's frame callbacks set the pace; with that,
+this section and `Caps::panel_windows` can go.

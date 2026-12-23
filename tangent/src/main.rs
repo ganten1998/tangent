@@ -1115,11 +1115,13 @@ fn main() {
         ..Default::default()
     };
 
+    // Before the event loop, which takes part of the answer away.
+    let panel_windows = display::panel_windows();
     let port = cli.port;
     let result = eframe::run_native(
         "Tangent",
         options,
-        Box::new(move |cc| Ok(Box::new(desktop::DesktopApp::new(cc, settings, port)))),
+        Box::new(move |cc| Ok(Box::new(desktop::DesktopApp::new(cc, settings, port, panel_windows)))),
     );
 
     if let Err(err) = result {

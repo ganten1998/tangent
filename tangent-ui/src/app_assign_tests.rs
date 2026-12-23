@@ -1567,6 +1567,111 @@ fn a_word_of_the_desk_stays_off_the_panel_over_it() {
     assert!(!words[0].1.intersects(pads), "{words:?} lies on the pads at {pads:?}");
 }
 
+/// **Where a window that is covered can stop the app, no panel is a window**
+/// (`Caps::panel_windows` off, which is Wayland): the pads, the MIDI editor,
+/// Melody, a plugin's face, the window over an amp's board and the two of this
+/// mode are drawn in the canvas, and inside it. No chip offers a window, and
+/// the choice and the places a person made elsewhere stay as they were. A
+/// question is a window still, as it was before there were any of these.
+///
+/// Revert checks, performed, each undone alone: with `caps.panel_windows` out
+/// of `detached::allowed_when` the pads' window came up; without
+/// `panel_placement` at the slot, at the stack or at this mode's windows, the
+/// face's, the board's or this mode's two did; and with a face still placed by
+/// the display, the amp's was forty points off the middle.
+#[test]
+fn where_a_covered_window_stops_the_app_no_panel_is_a_window() {
+    let held = |rig: &mut Rig| rig.app.caps.panel_windows = false;
+    let titles = |rig: &Rig| rig.wins.borrow().iter().map(|(_, w)| w.title.clone()).collect::<Vec<_>>();
+    let none: Vec<String> = Vec::new();
+    // Placed by the canvas: a place on the display is forty points further on.
+    let in_the_middle = |rig: &Rig, at: Option<Rect>, what: &str| {
+        let at = at.unwrap_or_else(|| panic!("{what} is not in the canvas"));
+        let canvas = Rect::from_min_size(Pos2::ZERO, rig.main.size());
+        assert!(canvas.contains_rect(at), "{what} at {at:?} is not inside the canvas");
+        let off = at.center() - rig.app.last_drawn.center();
+        assert!(off.x.abs() < 2.0 && off.y.abs() <= shell::CHROME_BAR_H, "{what} is off the middle by {off:?}");
+    };
+    let the_places = |s: &Settings| {
+        (s.drumpad_window, s.drumpad_window_x, s.midi_editor_window, s.midi_editor_window_x, s.melody_window_x)
+    };
+
+    // The pads, last left in a window.
+    let mut rig = rig();
+    held(&mut rig);
+    rig.app.settings.drumpad_window = true;
+    rig.app.settings.drumpad_window_x = Some(111);
+    let was = the_places(&rig.app.settings);
+    rig.app.set_drumpad_lane(2);
+    rig.app.open_drumpad();
+    rig.frames(4);
+    assert_eq!(titles(&rig), none);
+    assert!(rig.app.drumpad_rect.is_some(), "the pads are not in the canvas");
+    assert_eq!(rig.app.drumpad_view().window, None, "the chip offers a window");
+    assert_eq!(the_places(&rig.app.settings), was);
+
+    // The MIDI editor, the same.
+    let (ctx, app, _) = editor_in_its_window();
+    let mut rig = Rig::new(ctx, app, Vec2::new(1300.0, 860.0));
+    held(&mut rig);
+    rig.app.settings.midi_editor_window_x = Some(222);
+    let was = the_places(&rig.app.settings);
+    rig.frames(4);
+    assert_eq!(titles(&rig), none);
+    assert!(rig.app.midi_edit_rect.is_some(), "the editor is not in the canvas");
+    assert!(!rig.app.midi_edit_window_allowed, "the chip offers a window");
+    assert!(was.2 && the_places(&rig.app.settings) == was);
+
+    // Melody, which has no chip.
+    let (ctx, mut app) = app_melody::tests::song("covered-melody");
+    app.open_bay_face(app_melody::tests::bay(0));
+    let mut rig = Rig::new(ctx, app, Vec2::new(1300.0, 900.0));
+    held(&mut rig);
+    rig.app.settings.melody_window_x = Some(333);
+    let was = the_places(&rig.app.settings);
+    rig.frames(4);
+    assert_eq!(titles(&rig), none);
+    assert!(rig.app.melody_on_canvas(), "Melody is not in the canvas");
+    assert_eq!(the_places(&rig.app.settings), was);
+
+    // A plugin's face, one at a time, and what stands over an amp's board.
+    let mut rig = a_song(egui::Context::default(), Vec2::new(1300.0, 860.0));
+    held(&mut rig);
+    rig.app.open_unit_face(bay("t500-c0-b2"));
+    rig.frames(4);
+    rig.app.open_unit_face(bay("t500-c0-b1"));
+    rig.frames(4);
+    assert_eq!(titles(&rig), none);
+    assert_eq!(rig.app.open_face_bays(), [bay("t500-c0-b1")]);
+    in_the_middle(&rig, dialogs::inline_dialog_rect(&rig.ctx), "the amp");
+    let amp = bay("t500-c0-b1");
+    rig.app.open_pedal_window(amp, amp.seat.node, 0, false, false);
+    rig.frames(4);
+    assert!(rig.app.stacked_dialog().is_some(), "fixture: nothing over the board");
+    assert_eq!(titles(&rig), none);
+    assert!(dialogs::inline_stacked_rect(&rig.ctx).is_some(), "what stands over the board is not in the canvas");
+
+    // This mode's two.
+    let mut rig = a_song(egui::Context::default(), Vec2::new(1300.0, 860.0));
+    held(&mut rig);
+    rig.app.start_assigning();
+    rig.app.open_assignments();
+    rig.frames(4);
+    assert_eq!(titles(&rig), none);
+    let small = shell::inline_rect(&rig.ctx, STATUS_ID).expect("the small window is not in the canvas");
+    let corner = rig.app.last_drawn.max - small.max;
+    assert!(corner.min_elem() >= 0.0 && corner.max_elem() < 30.0, "the small window is {corner:?} from the corner");
+    in_the_middle(&rig, shell::inline_rect(&rig.ctx, LIST_ID), "the list");
+
+    // A question.
+    let mut rig = a_song(egui::Context::default(), Vec2::new(1300.0, 860.0));
+    held(&mut rig);
+    rig.app.dialog = Some(Dialog::About { supporter: false });
+    rig.frames(4);
+    assert_eq!(titles(&rig).len(), 1, "a question lost its window");
+    assert!(dialogs::inline_dialog_rect(&rig.ctx).is_none(), "a question came into the canvas");
+}
+
 /// Every text of a window, in the order it was drawn, where it shows.
 fn text_rects(shapes: &[ClippedShape]) -> Vec<(String, Rect)> {
     fn walk(s: &egui::Shape, clip: Rect, out: &mut Vec<(String, Rect)>) {

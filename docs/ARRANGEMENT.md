@@ -271,7 +271,7 @@ button is not there.
   timeline quantizes the timeline's audio, Q in the editor its notes.
 - **Without the timeline.** The canvas editor closes when its view is left;
   the window stands beside any view. Where a window is not allowed
-  (fullscreen, screen-reader mode) the editor comes into the canvas over the
+  (fullscreen, screen-reader mode, Wayland) the editor comes into the canvas over the
   timeline, and with the mixer or the piano showing it waits, drawn nowhere
   and holding nothing, until there is a timeline or a window for it
   (`settle_midi_editor_surface`).
@@ -287,7 +287,7 @@ place in the app: which surface it is on, what it is shown of the song, and
 the writing.
 
 - **Always a window of its own** where one is allowed, sized by the hand,
-  and in fullscreen and screen-reader mode a panel over the whole canvas,
+  and in fullscreen, in screen-reader mode and on Wayland a panel over the whole canvas,
   which then has the pointer and the keys: nothing under it hears one,
   wherever the pointer is, but for the keys that mean the same everywhere
   (Space, undo, save, the view keys), and nothing under it is offered to a
