@@ -1087,6 +1087,9 @@ struct Running {
     /// A count-in a recording begins on (`arr_rec_wait`,
     /// `take_count_pending`).
     counting: bool,
+    /// The song's files, still being read or stretched (`run_warm`): a clip is
+    /// silent on the desk until its file is there, and as long as nobody knows.
+    reading: bool,
 }
 
 /// The pass a press asks for.
@@ -1150,6 +1153,13 @@ fn pass_refusal(now: Running, asked: NewPass) -> Option<&'static str> {
         return Some(
             "A realtime export waits for the count-in - it would start inside the recording the count begins.",
         );
+    }
+    if now.reading {
+        return Some(if freeze {
+            "The song's files are still being read - freeze the track again in a moment."
+        } else {
+            "The song's files are still being read - export again in a moment."
+        });
     }
     None
 }
@@ -12057,7 +12067,14 @@ impl DesktopApp {
             take: self.recorder.session.is_recording(),
             arr_record: self.recorder.arr_rec.is_some(),
             counting: self.recorder.arr_rec_wait || self.recorder.take_count_pending,
+            reading: self.owes_audio(),
         }
+    }
+
+    /// Whether a file of the song is still on its way to the engine: owed,
+    /// queued, or in the crew's hands.
+    fn owes_audio(&self) -> bool {
+        self.clips_owed || self.pads_owed || self.sampler_owed || !self.warm.is_empty() || !self.pool.idle()
     }
 
     /// **Refuse a pass `req` asks for while it cannot start, saying why**,
@@ -26646,6 +26663,13 @@ mod tests {
         assert!(pass_refusal(counting, Realtime).is_some_and(|s| !s.is_empty()), "a realtime export started under a count-in");
         assert_eq!(pass_refusal(counting, FullSpeed), None, "a full-speed export now waits on a count-in");
         assert_eq!(pass_refusal(counting, Freeze), None, "a freeze now waits on a count-in");
+        // **Nor does one start on a song that is still being read**: a clip
+        // whose file is not there yet plays nothing in a realtime pass, and one
+        // nobody has measured ends any pass half a second into it. Both did.
+        for asked in [Realtime, FullSpeed, Freeze] {
+            let said = pass_refusal(Running { reading: true, ..idle }, asked);
+            assert!(said.is_some_and(|s| s.contains("still being read")), "{asked:?} started on half a song: {said:?}");
+        }
 
         let whole = include_str!("desktop.rs");
         let src = &whole[..whole.find("\nmod tests {").expect("this module")];
