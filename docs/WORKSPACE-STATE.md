@@ -1,19 +1,19 @@
 # Tangent workspace and next steps
 
-Updated 2026-12-22. This is the one page that is kept current. It says where
+Updated 2026-12-23. This is the one page that is kept current. It says where
 the work stands, what is known to be wrong, and what is next; it wins over any
 page that disagrees with it. `CHANGELOG.md` says what each build changed.
 
 ## Where main is
 
-- 5.3.1-dev, pushed to `origin` (Codeberg). Nothing since 5.3.0 has been
-  released, and the GitHub mirror only receives releases. What is installed on
-  the owner's Mac is a build of main, signed and not notarized.
+- 5.4.0-beta.1 is cut from here, tag `v5.4.0-beta.1`. 5.3.0 stays the stable
+  release and every "latest" link gives it. The GitHub mirror only receives
+  releases. `release/5.4.0/` holds the beta's notes.
 - One normal checkout, no lane checkouts, no branch held back.
 - `scripts/check.sh` is the gate: thirteen legs side by side, about four
-  minutes on a free machine. It builds for this Mac only: Linux, FreeBSD and
-  Windows were last built in November 2026 and want a build and a test run
-  before the next release. While Tangent itself is open, run cargo and the
+  minutes on a free machine. It builds for this Mac only: Linux and Windows
+  were built with the beta in December 2026, but their test suites and all of
+  FreeBSD were last run in November. While Tangent itself is open, run cargo and the
   gate under `taskpolicy -c utility`, and make sure the helper that does it
   really prefixes the command. It lowers what a build does to a session and
   does not remove it (see the dropouts below).
@@ -123,6 +123,16 @@ try is in the last column. The files to listen to are in
    hardware's do has not been checked against one. An emulation question, not
    a fault anybody has heard.
 9. **LV2 plugins on Linux and FreeBSD** do not save their `state:`.
+10. **What goes wrong with the audio output is not said on the screen.** The
+    sentence is made (`Recorder::engine_error`: "no audio output", "could not
+    open the plugin's window", the input's and the camera's) and handed to the
+    band as `message`, which nothing draws. The same in 5.3.0. The log has it.
+    A plugin that did not load is said since 5.4, as a standing message.
+11. **Under Wayland a covered dialog can still stop the program from drawing**,
+    by the sources; nobody has seen it. The panels stay in the main window for
+    that reason (`design/detached-windows.md`), but the Keys window, quantize
+    and the questions are windows as in 5.3.0. The cure is to swap without an
+    interval there, which means changing eframe.
 
 Not begun, and the owner's to ask for: drawing the bend curve in the MIDI
 editor, a bend range on the clip, per-note bend, any controller beyond the

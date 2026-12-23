@@ -74764,8 +74764,11 @@ mod tests {
             assert_eq!(choices.len(), 1, "{scope:?} offers more than one way forward");
             assert!(choices[0].destructive, "{scope:?}'s button is not marked destructive");
 
-            // Everything's question names its five parts, not what is in them.
+            // Everything's question names its five parts and not what is in
+            // them, but for the assignments: both lists go.
             if !crate::settings::ResetScope::PARTS.contains(&scope) {
+                let all = scope == crate::settings::ResetScope::Everything;
+                assert_eq!(body.contains("every MIDI assignment"), all, "{scope:?} says: {body:?}");
                 continue;
             }
             let mut s = Settings::first_launch();

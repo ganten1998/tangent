@@ -9,6 +9,8 @@ Versions 1.x are the original Python/Qt app; 2.x is the Rust rewrite.
 
 ## [Unreleased]
 
+## [5.4.0-beta.1] - 2026-12-23
+
 **Keep a copy before you go back to 5.3.** A song saved in 5.4 opens in 5.3.0,
 but 5.3.0 does not know everything in it, and it writes the plugin settings
 into the project folder when you close the song, even if you never press Save.
@@ -64,7 +66,8 @@ So copy the whole project folder first and open the copy there. In 5.3.0:
   window, in its own colour, over each other or stacked with STACK; click a
   note and its track comes to the front. The window goes anywhere, is any
   size, and remembers both, and Space, T, undo, redo and save work from it.
-  In fullscreen and in screen-reader mode it is a panel in the main window.
+  In fullscreen, in screen-reader mode and on Wayland it is a panel in the
+  main window.
   Its keys are on its own card, on H.
 
 - **Put a MIDI controller on any control.** Choose Assign MIDI in the main
@@ -91,7 +94,10 @@ So copy the whole project folder first and open the copy there. In 5.3.0:
   knob that is assigned does that and no longer reaches your instruments or a
   recording; the pedals and the notes you do not assign play as before. All of
   it can be done with a screen reader: Tab walks the lit controls and says
-  what each has, and Enter picks.
+  what each has, and Enter picks. Save a project as your default template and
+  every new project starts with its assignments. Resetting The Desk clears
+  those of the open project, and Devices and Folders those that hold in every
+  project; both questions say so first.
 
 - **The drumpad can have a window of its own.** Press WIN on the drumpad's
   strip and the open drumpad moves out of the main window into a window of
@@ -101,8 +107,8 @@ So copy the whole project folder first and open the copy there. In 5.3.0:
   drumpad itself, with no title bar: drag it by its strip, close it with
   its cross. Space, T, undo, redo and save work from it as they do from the
   main window, and Escape closes the pad menu first and then the drumpad.
-  In fullscreen and in screen-reader mode the drumpad stays in the main
-  window and the chip is not shown. A file dragged from the main window's
+  In fullscreen, in screen-reader mode and on Wayland the drumpad stays in the
+  main window and the chip is not shown. A file dragged from the main window's
   explorer cannot be dropped onto pads in their own window; the window's
   own explorer and the Finder can, and a take does not film the window.
 
@@ -116,8 +122,8 @@ So copy the whole project folder first and open the copy there. In 5.3.0:
   keys work in it wherever the pointer is, Space, T, undo, redo and save do
   what they do in the main window, and Escape clears the selection first and
   then closes the editor. Tangent remembers the choice, the place and the
-  size. In fullscreen and in screen-reader mode the editor stays in the main
-  window and the chip is not shown. The button beside the cross, which
+  size. In fullscreen, in screen-reader mode and on Wayland the editor stays in
+  the main window and the chip is not shown. The button beside the cross, which
   floats the editor over the lanes, works as it did.
 - **Factory presets for Tangent Keys, and more for Tangent Analog.** The
   Keys come with thirty, spread over all ten sounds, and the Analog gets
@@ -253,8 +259,8 @@ So copy the whole project folder first and open the copy there. In 5.3.0:
   and the stereo scope draw for the window you are working in. Click a
   plugin's slot again and its window comes to the front. A window closes
   when its plugin is taken off, and an amp's pedal window stays with its
-  amp. In fullscreen and in screen-reader mode there is one at a time, as
-  before.
+  amp. In fullscreen, in screen-reader mode and on Wayland there is one at a
+  time, as before.
 
 - **A track is routed by dragging its routing button onto another track.**
   In the arrangement, press a track's routing button, drag, and let go over
@@ -339,9 +345,27 @@ So copy the whole project folder first and open the copy there. In 5.3.0:
   pedals': they were cut in and out mid-note, and fade now. Another maker's
   plugin on the board, Denoise and IR are still switched at once.
 - **An amp in a track's second row of plugins plays its pedals.** They were
-  drawn there and did nothing: only an amp in the
-  first row, or on a folder, ran them. A song with such an amp and pedals
-  switched on will sound them from now on.
+  drawn there and did nothing: only an amp in the first row, or on a folder,
+  ran them. A song with such an amp and pedals switched on will sound them
+  from now on.
+- **A plugin this computer does not have no longer costs a song its
+  settings.** Opening a song that names one, in a slot where something was
+  already playing, left the old plugin playing there, and the next save or
+  quit wrote that plugin's settings over the missing one's. The slot is empty
+  now, a track whose instrument is missing is silent, and the missing plugin's
+  name and settings stay in the song, so it is whole again on a computer that
+  has the plugin. One message names every plugin that did not load, each once,
+  and stays until you click it away or nothing is missing.
+- **Linux: a MIDI device is found again after a restart or in another
+  socket.** Its name ended in a number that changed with the order things were
+  plugged in, so a track that named one keyboard lost it. The number is left
+  off now, except where two devices would have the same name, and tracks saved
+  by 5.3.0 find their device.
+- **A MIDI device that is pulled out and put straight back is opened again
+  within a few seconds on Linux and FreeBSD.** It used to stay silent if it was
+  back within five seconds. Its knobs wait for their controls, so nothing
+  jumps. On Windows this works when it goes into another socket; in the same
+  one, leave it out for more than five seconds.
 
 - **An export holds the whole reverb, down to digital silence.** Every export
   used to stop two seconds after the end, whatever was still sounding, so a
@@ -768,6 +792,13 @@ So copy the whole project folder first and open the copy there. In 5.3.0:
 
 ### Changed
 
+- **On Linux and FreeBSD under Wayland, plugin panels open in the main
+  window.** By the sources, a window that is covered there can stop the whole
+  program from drawing until it is seen again, so Melody, the MIDI editor, the
+  drumpad, the plugin panels and the windows of Assign MIDI stay inside the
+  main window, as in fullscreen. Under X11 they have windows of their own:
+  starting with `WAYLAND_DISPLAY= tangent` asks for that. Dialogs and the
+  windows of other makers' plugins are as they were.
 - **Tangent DX7 is called Tangent FM.** It is the same instrument with the
   same sound: songs, patches and cartridges open as they did, it still reads
   DX7 cartridges, and typing "dx7" in the plugin list still finds it. A stem

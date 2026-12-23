@@ -2768,8 +2768,8 @@ impl ResetScope {
             }
             ResetScope::Everything => {
                 "This puts all five of the above back at once: colours, \
-                 layout, playing, the desk, and your devices and folders - \
-                 and then opens a fresh session from the default template, \
+                 layout, playing, the desk, and your devices and folders, \
+                 with every MIDI assignment - and then opens a fresh session from the default template, \
                  so the desk you are left looking at is the one a new \
                  install shows. Changes to the open project since its last \
                  save are discarded, as the save prompt's Discard does."
