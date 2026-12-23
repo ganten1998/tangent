@@ -545,8 +545,13 @@ that leaves a dial at rest writes it all the same.
 
 33, in `units/verb_presets.rs`, in this order. Every setting is written into every
 file (`factory::Sound::values`), the ones at rest too. The names and lines are ours,
-plain letters, none over 24 and 100 characters. Tuned on paper: the ear has the last
-word on every number but the first row's.
+plain letters, none over 24 and 100 characters. The menu's seven groups are the panel's
+seven keys: a preset's group is read off its own CATEGORY, so it cannot be filed under
+one and sound like another.
+
+Voiced by measurement, not by ear: each was rendered on a voice, a snare, chords and
+low notes and held against its own line, and 18 were changed for it ("What building it
+changed" says which). The ear has the last word on every number but the first row's.
 
 **Room** (`kind` 0/6 = 0)
 
@@ -554,10 +559,10 @@ word on every number but the first row's.
 |---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
 | Sitting Room | 0.50 | 0.50 | 0.20 | 0.50 | 0.50 | 0.40 | 0.40 | 0.35 | 0.50 | 0.50 | 0.40 | 0.00 | 0.00 | 0.80 | 0.25 |
 | Coat Cupboard | 0.12 | 0.05 | 0.00 | 0.20 | 0.35 | 0.50 | 0.10 | 0.35 | 0.50 | 0.50 | 0.40 | 0.00 | 0.00 | 0.40 | 0.30 |
-| Boot Room | 0.38 | 0.22 | 0.10 | 0.85 | 0.30 | 0.60 | 0.30 | 0.35 | 0.50 | 0.50 | 0.40 | 0.00 | 0.00 | 0.80 | 0.28 |
+| Boot Room | 0.38 | 0.22 | 0.10 | 0.85 | 0.30 | 0.60 | 0.30 | 0.35 | 0.50 | 0.50 | 0.40 | 0.00 | 0.00 | 0.80 | 0.33 |
 | Back Stairwell | 0.83 | 0.38 | 0.35 | 0.68 | 0.40 | 0.68 | 0.75 | 0.35 | 0.50 | 0.50 | 0.40 | 0.00 | 0.00 | 0.60 | 0.30 |
 | Long Barn | 0.70 | 0.85 | 0.25 | 0.55 | 0.62 | 0.30 | 0.55 | 0.35 | 0.50 | 0.50 | 0.40 | 0.35 | 0.00 | 1.00 | 0.32 |
-| Attic in the Rain | 0.55 | 0.35 | 0.20 | 0.12 | 0.62 | 0.40 | 0.65 | 0.35 | 0.50 | 0.50 | 0.40 | 0.00 | 0.15 | 0.80 | 0.30 |
+| Attic in the Rain | 0.55 | 0.35 | 0.20 | 0.12 | 0.62 | 0.40 | 0.65 | 0.35 | 0.50 | 0.50 | 0.40 | 0.00 | 0.00 | 0.80 | 0.30 |
 
 - **Sitting Room**: "one plain room at home, heard a little: for anything, and the place
   to start from". TIME 700 ms, SIZE 7.0 m, PRE-DELAY 8.0 ms, TONE 7.0 kHz, BASS 1.00x,
@@ -567,7 +572,7 @@ word on every number but the first row's.
   Hz, DISTANCE 10%, WIDTH 40%, MIX 26%.
 - **Boot Room**: "tile and a low ceiling: for the crack on a snare or a hand clap". TIME
   502 ms, SIZE 3.9 m, PRE-DELAY 2.0 ms, TONE 14.6 kHz, BASS 0.76x, LOW CUT 183 Hz,
-  DISTANCE 30%, WIDTH 80%, MIX 24%.
+  DISTANCE 30%, WIDTH 80%, MIX 30%.
 - **Back Stairwell**: "a loudspeaker three floors up and a microphone at the door: for a
   voice or a saxophone". TIME 1.75 s, SIZE 5.5 m, PRE-DELAY 24 ms, TONE 10.2 kHz, BASS
   0.87x, LOW CUT 246 Hz, DISTANCE 75%, WIDTH 60%, MIX 26%.
@@ -576,7 +581,7 @@ word on every number but the first row's.
   Hz, DISTANCE 55%, DRIVE 35%, WIDTH 100%, MIX 29%.
 - **Attic in the Rain**: "low, soft and dark, blankets on everything: for nylon strings
   or a felt piano". TIME 804 ms, SIZE 5.1 m, PRE-DELAY 8.0 ms, TONE 2.4 kHz, BASS 1.18x,
-  LOW CUT 87 Hz, DISTANCE 65%, MOTION 15%, WIDTH 80%, MIX 26%.
+  LOW CUT 87 Hz, DISTANCE 65%, WIDTH 80%, MIX 26%.
 
 **Hall** (`kind` 1/6 = 0.166667)
 
@@ -584,7 +589,7 @@ word on every number but the first row's.
 |---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
 | Town Hall at Ten | 0.50 | 0.50 | 0.30 | 0.50 | 0.50 | 0.40 | 0.50 | 0.35 | 0.50 | 0.50 | 0.40 | 0.00 | 0.00 | 0.90 | 0.28 |
 | Matinee Seats | 0.38 | 0.35 | 0.35 | 0.65 | 0.50 | 0.40 | 0.15 | 0.35 | 0.50 | 0.50 | 0.40 | 0.00 | 0.00 | 0.90 | 0.27 |
-| House Lights Down | 0.66 | 0.60 | 0.42 | 0.38 | 0.70 | 0.40 | 0.60 | 0.35 | 0.50 | 0.50 | 0.40 | 0.00 | 0.15 | 1.00 | 0.30 |
+| House Lights Down | 0.66 | 0.60 | 0.42 | 0.38 | 0.70 | 0.40 | 0.60 | 0.35 | 0.50 | 0.50 | 0.40 | 0.00 | 0.00 | 1.00 | 0.30 |
 | School Assembly | 0.30 | 0.18 | 0.15 | 0.60 | 0.35 | 0.62 | 0.35 | 0.35 | 0.50 | 0.50 | 0.40 | 0.00 | 0.00 | 0.60 | 0.30 |
 | Snow on the Skylight | 0.82 | 0.80 | 0.50 | 0.12 | 0.60 | 0.40 | 0.90 | 0.35 | 0.50 | 0.50 | 0.40 | 0.00 | 0.35 | 1.00 | 0.36 |
 
@@ -596,7 +601,7 @@ word on every number but the first row's.
   Hz, DISTANCE 15%, WIDTH 90%, MIX 23%.
 - **House Lights Down**: "warm, wide and three seconds long: for a ballad once everybody
   has sat down". TIME 3.12 s, SIZE 49 m, PRE-DELAY 35 ms, TONE 4.3 kHz, BASS 1.32x, LOW
-  CUT 87 Hz, DISTANCE 60%, MOTION 15%, WIDTH 100%, MIX 26%.
+  CUT 87 Hz, DISTANCE 60%, WIDTH 100%, MIX 26%.
 - **School Assembly**: "a boxy hall, a hard floor and a stage at one end: for brass,
   claps and a gang of voices". TIME 1.15 s, SIZE 21 m, PRE-DELAY 4.5 ms, TONE 7.6 kHz,
   BASS 0.81x, LOW CUT 197 Hz, DISTANCE 35%, WIDTH 60%, MIX 26%.
@@ -608,66 +613,66 @@ word on every number but the first row's.
 
 | Name | `time` | `size` | `predelay` | `tone` | `bass` | `low_cut` | `distance` | `echo` | `chirp` | `shape` | `edge` | `drive` | `motion` | `width` | `mix` |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
-| Library Reading Room | 0.30 | 0.50 | 0.25 | 0.45 | 0.50 | 0.40 | 0.40 | 0.15 | 0.50 | 0.50 | 0.40 | 0.00 | 0.00 | 0.80 | 0.26 |
-| Observatory Floor | 0.50 | 0.62 | 0.35 | 0.50 | 0.50 | 0.40 | 0.50 | 0.55 | 0.50 | 0.50 | 0.40 | 0.00 | 0.00 | 1.00 | 0.28 |
-| Station Concourse | 0.42 | 0.80 | 0.40 | 0.75 | 0.35 | 0.62 | 0.65 | 0.70 | 0.50 | 0.50 | 0.40 | 0.00 | 0.00 | 1.00 | 0.30 |
-| Winter Cistern | 0.85 | 0.45 | 0.50 | 0.20 | 0.72 | 0.40 | 0.85 | 0.35 | 0.50 | 0.50 | 0.40 | 0.00 | 0.25 | 1.00 | 0.36 |
+| Library Reading Room | 0.30 | 0.50 | 0.25 | 0.45 | 0.50 | 0.40 | 0.40 | 0.40 | 0.50 | 0.50 | 0.40 | 0.00 | 0.00 | 0.80 | 0.26 |
+| Observatory Floor | 0.50 | 0.62 | 0.35 | 0.50 | 0.50 | 0.40 | 0.50 | 0.80 | 0.50 | 0.50 | 0.40 | 0.00 | 0.00 | 1.00 | 0.28 |
+| Station Concourse | 0.42 | 0.80 | 0.40 | 0.75 | 0.35 | 0.62 | 0.65 | 0.88 | 0.50 | 0.50 | 0.40 | 0.00 | 0.00 | 1.00 | 0.33 |
+| Winter Cistern | 0.85 | 0.45 | 0.50 | 0.20 | 0.72 | 0.25 | 0.85 | 0.35 | 0.50 | 0.50 | 0.40 | 0.00 | 0.50 | 1.00 | 0.36 |
 
 - **Library Reading Room**: "a low dome over books, its echo hardly there: for a voice
   or a piano". TIME 2.87 s, SIZE 25 m, PRE-DELAY 12 ms, TONE 3.0 kHz, BASS 1.00x, LOW
-  CUT 87 Hz, DISTANCE 40%, ECHO 15%, WIDTH 80%, MIX 21%.
+  CUT 87 Hz, DISTANCE 40%, ECHO 40%, WIDTH 80%, MIX 21%.
 - **Observatory Floor**: "the sound goes round and comes back to you: for one flute, one
   voice, one note at a time". TIME 5.00 s, SIZE 32 m, PRE-DELAY 24 ms, TONE 3.5 kHz,
-  BASS 1.00x, LOW CUT 87 Hz, DISTANCE 50%, ECHO 55%, WIDTH 100%, MIX 24%.
+  BASS 1.00x, LOW CUT 87 Hz, DISTANCE 50%, ECHO 80%, WIDTH 100%, MIX 24%.
 - **Station Concourse**: "tile, glass and a long way up: for announcements, or a snare
   that should turn heads". TIME 4.01 s, SIZE 47 m, PRE-DELAY 32 ms, TONE 7.0 kHz, BASS
-  0.81x, LOW CUT 197 Hz, DISTANCE 65%, ECHO 70%, WIDTH 100%, MIX 26%.
+  0.81x, LOW CUT 197 Hz, DISTANCE 65%, ECHO 88%, WIDTH 100%, MIX 30%.
 - **Winter Cistern**: "brick, black water and thirteen seconds: for drones and single
   low notes". TIME 13.20 s, SIZE 23 m, PRE-DELAY 50 ms, TONE 1.5 kHz, BASS 1.36x, LOW
-  CUT 87 Hz, DISTANCE 85%, ECHO 35%, MOTION 25%, WIDTH 100%, MIX 34%.
+  CUT 50 Hz, DISTANCE 85%, ECHO 35%, MOTION 50%, WIDTH 100%, MIX 34%.
 
 **Plate** (`kind` 3/6 = 0.500000)
 
 | Name | `time` | `size` | `predelay` | `tone` | `bass` | `low_cut` | `distance` | `echo` | `chirp` | `shape` | `edge` | `drive` | `motion` | `width` | `mix` |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
 | Ten Past Nine | 0.48 | 0.50 | 0.40 | 0.60 | 0.50 | 0.62 | 0.40 | 0.35 | 0.50 | 0.50 | 0.40 | 0.00 | 0.00 | 1.00 | 0.28 |
-| Shop Window | 0.25 | 0.40 | 0.00 | 0.90 | 0.30 | 0.68 | 0.40 | 0.35 | 0.50 | 0.50 | 0.40 | 0.00 | 0.00 | 0.80 | 0.30 |
-| Twenty to One | 0.74 | 0.50 | 0.55 | 0.30 | 0.65 | 0.40 | 0.40 | 0.35 | 0.50 | 0.50 | 0.40 | 0.00 | 0.12 | 1.00 | 0.32 |
-| Corrugated Shed | 0.35 | 0.08 | 0.12 | 0.95 | 0.10 | 0.78 | 0.40 | 0.35 | 0.85 | 0.50 | 0.40 | 0.00 | 0.00 | 0.50 | 0.30 |
-| Canal at Dawn | 0.62 | 0.80 | 0.30 | 0.50 | 0.50 | 0.40 | 0.40 | 0.35 | 0.50 | 0.50 | 0.40 | 0.00 | 0.50 | 1.00 | 0.34 |
+| Shop Window | 0.25 | 0.40 | 0.00 | 0.90 | 0.30 | 0.68 | 0.40 | 0.35 | 0.50 | 0.50 | 0.40 | 0.00 | 0.00 | 0.80 | 0.33 |
+| Twenty to One | 0.74 | 0.50 | 0.55 | 0.25 | 0.65 | 0.40 | 0.40 | 0.35 | 0.50 | 0.50 | 0.40 | 0.00 | 0.00 | 1.00 | 0.32 |
+| Corrugated Shed | 0.35 | 0.08 | 0.12 | 0.95 | 0.10 | 0.78 | 0.40 | 0.35 | 0.85 | 0.50 | 0.40 | 0.00 | 0.00 | 0.50 | 0.38 |
+| Canal at Dawn | 0.62 | 0.80 | 0.30 | 0.50 | 0.50 | 0.40 | 0.40 | 0.35 | 0.50 | 0.50 | 0.40 | 0.00 | 0.85 | 1.00 | 0.34 |
 
 - **Ten Past Nine**: "the everyday plate, held back behind the words: for a lead voice".
   TIME 1.89 s, SIZE 2.0 m, PRE-DELAY 32 ms, TONE 9.6 kHz, BASS 1.00x, LOW CUT 197 Hz,
   CHIRP 50%, WIDTH 100%, MIX 24%.
 - **Shop Window**: "one second, bright and all at the front: for a snare or a strummed
   acoustic". TIME 1.00 s, SIZE 1.6 m, PRE-DELAY 0.0 ms, TONE 16.7 kHz, BASS 0.76x, LOW
-  CUT 246 Hz, CHIRP 50%, WIDTH 80%, MIX 26%.
+  CUT 246 Hz, CHIRP 50%, WIDTH 80%, MIX 30%.
 - **Twenty to One**: "long, dark and late: for a ballad sung close to the microphone".
-  TIME 3.89 s, SIZE 2.0 m, PRE-DELAY 61 ms, TONE 4.6 kHz, BASS 1.23x, LOW CUT 87 Hz,
-  CHIRP 50%, MOTION 12%, WIDTH 100%, MIX 29%.
-- **Corrugated Shed**: "a small thin sheet that sings when it is hit: for shakers, claps
-  and a rhythm guitar". TIME 1.32 s, SIZE 0.8 m, PRE-DELAY 2.9 ms, TONE 18.2 kHz, BASS
-  0.57x, LOW CUT 355 Hz, CHIRP 85%, WIDTH 50%, MIX 26%.
+  TIME 3.89 s, SIZE 2.0 m, PRE-DELAY 61 ms, TONE 4.0 kHz, BASS 1.23x, LOW CUT 87 Hz,
+  CHIRP 50%, WIDTH 100%, MIX 29%.
+- **Corrugated Shed**: "a small thin sheet, all top and no body: for shakers, claps and
+  a rhythm guitar". TIME 1.32 s, SIZE 0.8 m, PRE-DELAY 2.9 ms, TONE 18.2 kHz, BASS
+  0.57x, LOW CUT 355 Hz, CHIRP 85%, WIDTH 50%, MIX 37%.
 - **Canal at Dawn**: "wide and gently moving: for an electric piano or a held string
   chord". TIME 2.79 s, SIZE 3.7 m, PRE-DELAY 18 ms, TONE 8.0 kHz, BASS 1.00x, LOW CUT 87
-  Hz, CHIRP 50%, MOTION 50%, WIDTH 100%, MIX 32%.
+  Hz, CHIRP 50%, MOTION 85%, WIDTH 100%, MIX 32%.
 
 **Spring** (`kind` 4/6 = 0.666667)
 
 | Name | `time` | `size` | `predelay` | `tone` | `bass` | `low_cut` | `distance` | `echo` | `chirp` | `shape` | `edge` | `drive` | `motion` | `width` | `mix` |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
 | Open Garage | 0.48 | 0.50 | 0.20 | 0.50 | 0.50 | 0.66 | 0.40 | 0.35 | 0.50 | 0.50 | 0.40 | 0.15 | 0.00 | 0.50 | 0.28 |
-| Slack Water Pier | 0.60 | 0.62 | 0.00 | 0.72 | 0.50 | 0.74 | 0.40 | 0.35 | 0.85 | 0.50 | 0.40 | 0.65 | 0.00 | 0.60 | 0.40 |
+| Slack Water Pier | 0.60 | 0.62 | 0.00 | 0.72 | 0.50 | 0.74 | 0.40 | 0.35 | 0.85 | 0.50 | 0.40 | 0.65 | 0.00 | 0.60 | 0.36 |
 | Beach Kiosk | 0.18 | 0.08 | 0.00 | 0.30 | 0.50 | 0.85 | 0.40 | 0.35 | 0.35 | 0.50 | 0.40 | 0.40 | 0.00 | 0.10 | 0.33 |
 | Organ Loft | 0.68 | 0.75 | 0.15 | 0.35 | 0.50 | 0.50 | 0.40 | 0.35 | 0.25 | 0.50 | 0.40 | 0.00 | 0.30 | 0.80 | 0.32 |
-| Power Cut | 0.75 | 0.90 | 0.00 | 0.45 | 0.50 | 0.92 | 0.40 | 0.35 | 0.65 | 0.50 | 0.40 | 0.80 | 0.00 | 0.90 | 0.42 |
+| Power Cut | 0.75 | 0.90 | 0.00 | 0.60 | 0.50 | 0.85 | 0.40 | 0.35 | 0.65 | 0.50 | 0.40 | 0.40 | 0.00 | 0.90 | 0.47 |
 
 - **Open Garage**: "the plain spring: for a clean guitar that was recorded without one".
   TIME 1.89 s, SIZE 35 ms, PRE-DELAY 8.0 ms, TONE 2.6 kHz, BASS 1.00x, LOW CUT 228 Hz,
   CHIRP 50%, DRIVE 15%, WIDTH 50%, MIX 24%.
 - **Slack Water Pier**: "driven until it splashes: for low strings picked hard, loud and
   wet". TIME 2.64 s, SIZE 45 ms, PRE-DELAY 0.0 ms, TONE 4.8 kHz, BASS 1.00x, LOW CUT 307
-  Hz, CHIRP 85%, DRIVE 65%, WIDTH 60%, MIX 39%.
+  Hz, CHIRP 85%, DRIVE 65%, WIDTH 60%, MIX 34%.
 - **Beach Kiosk**: "a very small spring in a very small box: for a voice or an organ on
   an old wireless". TIME 824 ms, SIZE 15 ms, PRE-DELAY 0.0 ms, TONE 1.5 kHz, BASS 1.00x,
   LOW CUT 460 Hz, CHIRP 35%, DRIVE 40%, WIDTH 10%, MIX 30%.
@@ -675,16 +680,16 @@ word on every number but the first row's.
   3.29 s, SIZE 59 ms, PRE-DELAY 4.5 ms, TONE 1.7 kHz, BASS 1.00x, LOW CUT 126 Hz, CHIRP
   25%, MOTION 30%, WIDTH 80%, MIX 29%.
 - **Power Cut**: "no bottom, all splash, four seconds: for one drum hit thrown into the
-  dark". TIME 4.00 s, SIZE 80 ms, PRE-DELAY 0.0 ms, TONE 2.3 kHz, BASS 1.00x, LOW CUT
-  596 Hz, CHIRP 65%, DRIVE 80%, WIDTH 90%, MIX 41%.
+  dark". TIME 4.00 s, SIZE 80 ms, PRE-DELAY 0.0 ms, TONE 3.4 kHz, BASS 1.00x, LOW CUT
+  460 Hz, CHIRP 65%, DRIVE 40%, WIDTH 90%, MIX 47%.
 
 **Gated** (`kind` 5/6 = 0.833333)
 
 | Name | `time` | `size` | `predelay` | `tone` | `bass` | `low_cut` | `distance` | `echo` | `chirp` | `shape` | `edge` | `drive` | `motion` | `width` | `mix` |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
 | Lift Doors | 0.50 | 0.50 | 0.00 | 0.60 | 0.50 | 0.40 | 0.40 | 0.35 | 0.50 | 0.50 | 0.15 | 0.50 | 0.00 | 1.00 | 0.36 |
-| Concrete Underpass | 0.70 | 0.80 | 0.10 | 0.42 | 0.70 | 0.40 | 0.40 | 0.35 | 0.50 | 0.62 | 0.30 | 0.80 | 0.00 | 1.00 | 0.40 |
-| Shutter at Eight | 0.18 | 0.25 | 0.00 | 0.50 | 0.50 | 0.66 | 0.40 | 0.35 | 0.50 | 0.35 | 0.35 | 0.20 | 0.00 | 0.80 | 0.30 |
+| Concrete Underpass | 0.70 | 0.80 | 0.10 | 0.42 | 0.70 | 0.40 | 0.40 | 0.35 | 0.50 | 0.62 | 0.30 | 0.60 | 0.00 | 1.00 | 0.32 |
+| Shutter at Eight | 0.18 | 0.25 | 0.00 | 0.50 | 0.65 | 0.30 | 0.40 | 0.35 | 0.50 | 0.35 | 0.35 | 0.20 | 0.00 | 0.80 | 0.31 |
 | Ferry Ramp | 0.75 | 0.60 | 0.30 | 0.40 | 0.50 | 0.40 | 0.40 | 0.35 | 0.50 | 0.20 | 0.85 | 0.00 | 0.00 | 1.00 | 0.30 |
 
 - **Lift Doors**: "full, level, and then shut: for a snare or a tom". TIME 250 ms, SIZE
@@ -692,10 +697,10 @@ word on every number but the first row's.
   4.6 ms, DRIVE 50%, WIDTH 100%, MIX 34%.
 - **Concrete Underpass**: "big, squashed and swelling until it stops: for toms and a
   slow backbeat". TIME 435 ms, SIZE 19 m, PRE-DELAY 2.0 ms, TONE 5.2 kHz, BASS +2.4 dB,
-  LOW CUT 87 Hz, SHAPE +5.8 dB, EDGE 10 ms, DRIVE 80%, WIDTH 100%, MIX 39%.
+  LOW CUT 87 Hz, SHAPE +5.8 dB, EDGE 10 ms, DRIVE 60%, WIDTH 100%, MIX 29%.
 - **Shutter at Eight**: "a tenth of a second, felt more than heard: for a thin kick, a
   bass or a rhythm part". TIME 103 ms, SIZE 5.9 m, PRE-DELAY 0.0 ms, TONE 6.5 kHz, BASS
-  +0.0 dB, LOW CUT 228 Hz, SHAPE -7.2 dB, EDGE 14 ms, DRIVE 20%, WIDTH 80%, MIX 26%.
+  +1.8 dB, LOW CUT 60 Hz, SHAPE -7.2 dB, EDGE 14 ms, DRIVE 20%, WIDTH 80%, MIX 28%.
 - **Ferry Ramp**: "slopes off and closes softly: for a voice that needs a room and no
   tail". TIME 500 ms, SIZE 12 m, PRE-DELAY 18 ms, TONE 4.9 kHz, BASS +0.0 dB, LOW CUT 87
   Hz, SHAPE -14.4 dB, EDGE 218 ms, WIDTH 100%, MIX 26%.
@@ -704,23 +709,23 @@ word on every number but the first row's.
 
 | Name | `time` | `size` | `predelay` | `tone` | `bass` | `low_cut` | `distance` | `echo` | `chirp` | `shape` | `edge` | `drive` | `motion` | `width` | `mix` |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
-| Tide up the Slipway | 0.67 | 0.50 | 0.00 | 0.60 | 0.50 | 0.60 | 0.40 | 0.35 | 0.50 | 0.50 | 0.30 | 0.00 | 0.00 | 1.00 | 0.42 |
-| Fog off the Field | 0.95 | 0.70 | 0.10 | 0.20 | 0.50 | 0.40 | 0.40 | 0.35 | 0.50 | 0.30 | 0.80 | 0.00 | 0.00 | 1.00 | 0.42 |
+| Tide up the Slipway | 0.67 | 0.50 | 0.00 | 0.60 | 0.50 | 0.60 | 0.40 | 0.35 | 0.50 | 0.50 | 0.30 | 0.00 | 0.00 | 1.00 | 0.40 |
+| Fog off the Field | 0.95 | 0.70 | 0.10 | 0.20 | 0.50 | 0.40 | 0.40 | 0.35 | 0.50 | 0.30 | 0.80 | 0.00 | 0.00 | 1.00 | 0.70 |
 | Swing Door | 0.27 | 0.30 | 0.00 | 0.70 | 0.50 | 0.66 | 0.40 | 0.35 | 0.50 | 0.75 | 0.10 | 0.30 | 0.00 | 0.80 | 0.38 |
-| Lamps Coming On | 0.89 | 0.50 | 0.00 | 0.85 | 0.50 | 0.70 | 0.40 | 0.35 | 0.50 | 0.65 | 0.20 | 0.00 | 0.00 | 1.00 | 0.45 |
+| Lamps Coming On | 0.89 | 0.50 | 0.00 | 0.85 | 0.50 | 0.70 | 0.40 | 0.35 | 0.50 | 0.65 | 0.20 | 0.00 | 0.00 | 1.00 | 0.42 |
 
 - **Tide up the Slipway**: "comes in behind a word and breaks: for the end of a line, or
   a copy moved early". TIME 801 ms, SIZE 15 m, PRE-DELAY 0.0 ms, TONE 6.6 kHz, BASS +0.0
-  dB, LOW CUT 183 Hz, SHAPE +30.0 dB, EDGE 10 ms, WIDTH 100%, MIX 41%.
+  dB, LOW CUT 183 Hz, SHAPE +30.0 dB, EDGE 10 ms, WIDTH 100%, MIX 39%.
 - **Fog off the Field**: "slow and dark, with no edge to it: for guitars and pads that
   never quite begin". TIME 1.74 s, SIZE 23 m, PRE-DELAY 2.0 ms, TONE 2.2 kHz, BASS +0.0
-  dB, LOW CUT 87 Hz, SHAPE +20.4 dB, EDGE 166 ms, WIDTH 100%, MIX 41%.
+  dB, LOW CUT 87 Hz, SHAPE +20.4 dB, EDGE 166 ms, WIDTH 100%, MIX 74%.
 - **Swing Door**: "a quarter of a second, all of it at the end: for a drum pulled
   backwards". TIME 264 ms, SIZE 9.9 m, PRE-DELAY 0.0 ms, TONE 8.7 kHz, BASS +0.0 dB, LOW
   CUT 228 Hz, SHAPE +42.0 dB, EDGE 3.5 ms, DRIVE 30%, WIDTH 80%, MIX 37%.
 - **Lamps Coming On**: "a second and a half of rising light: for the bar that leads into
   a chorus". TIME 1.47 s, SIZE 15 m, PRE-DELAY 0.0 ms, TONE 13.2 kHz, BASS +0.0 dB, LOW
-  CUT 265 Hz, SHAPE +37.2 dB, EDGE 6.0 ms, WIDTH 100%, MIX 45%.
+  CUT 265 Hz, SHAPE +37.2 dB, EDGE 6.0 ms, WIDTH 100%, MIX 41%.
 
 On a return the reverb is wanted alone: MIX is turned to 100% by hand and saved with the
 session. No preset knows where it stands and none behaves differently there.
@@ -925,10 +930,12 @@ change.
 | `:2044` | `clear` |
 | after `:3095` | `VerbUnit { kernel, params, moved }`: `set_param` writes the field through `washed` and sets `moved`; `process` hands the kernel all sixteen once, before the block, if `moved`. Two channels: the input is copied to `out` and worked there in place, as `BitcrushUnit` does (`:3053`). One in and two out: it goes to both. One out: `Verb::process_mono`, which gives both ears the input and hands back half their sum. Channels past the second are copied |
 | `:4188` | the defaults test: a block for `VerbParams::default()`, sixteen fields |
+| after the bitcrusher's tests | law 1, the readings, the seat on bays of one, two and three channels; and the seat's half of law 20, which needs the face's crate and goes in with it |
 | `:5757`, `:6330`, `:6365` | tests of the readings, choices and typed values, and of the face's maps, after the bitcrusher's |
-| `factory.rs:73` | a fourth `Table`: `VERB_PATH`, `before_the_stamp: &[]`, `verb_sounds` |
+| `factory.rs:73` | a fourth `Table`: `VERB_PATH`, `before_the_stamp: &[]`, `start` Sitting Room, `categories` the kernel's `KIND_LABELS`, `verb_sounds` |
 | `factory.rs:229` | `VERB` beside `ANALOG, AMP` in `a_fresh_folder_gets_every_preset_whole_and_once` |
 | `desktop.rs:3157`, `:3361` | both `curve_db` arms call one new `face_curve(path, values, rate)`: the EQ's line or the Verb's picture |
+| `desktop.rs`, `live_face` | sends, beside the automated dials, every one that reads otherwise because of them: with CATEGORY on a curve a TIME nobody moves is 700 ms and then five seconds |
 | `instrument.rs:41326`, `:41330` | `cases: [_; 17]` and `(VERB_PATH, "Tangent Verb", 16)` |
 | `rt_bench.rs:778` | a fourth shape, `("verb", ...)`, in `a_grain_that_is_not_a_whole_number_of_blocks_is_the_same_audio`; and beside the plate at `:1165` and `:1272` |
 | nothing to do | `rt_alloc.rs:326`, `builtin_fx.rs:5253`, `:5290`, `desktop.rs:30054`: walks of the tables that take the new row by themselves |
@@ -1052,6 +1059,35 @@ had been (16 dB off in the Room); TIME pulled down turned up what a long tail ha
 the tank (5 dB in the Room); MOTION thrown under a bright sound gave one spike of nearly
 three times the peak; the Dome with TIME at 0.1 and SIZE at 1 lasted 8 percent short; a
 short Reverse was drawn rising again after its break.
+
+**The 33, held against their lines.** As first drawn they stood as far apart as they
+should, and 18 did not do quite what they say. "Adds" is what a preset adds to the level
+of the part, by the loudness meter's weighting; the target is 2 dB, and 3 is the test's
+limit (`no_preset_is_a_jump_in_level_and_none_is_silent`).
+
+| Preset | What was wrong | Now |
+|---|---|---|
+| Concrete Underpass | DRIVE holds a quiet sound up: it added 5.6 dB to chords and 3.4 to a snare | DRIVE and MIX down: 2.6 and 1.5 |
+| Power Cut | added 2.9 dB to a voice, and what splashes was under its TONE | DRIVE halved, TONE up: 2.6, and 0.6 on the drum it is for |
+| Slack Water Pier | added 2.3 dB to chords | 1.7 |
+| Fog off the Field | the dry stood in front, so nothing "never quite begins" | MIX past noon: the dry is under the swell |
+| Shutter at Eight | on a thin kick the return was 21 dB down: LOW CUT took what it is for | LOW CUT at 60 Hz, BASS up: 10 down |
+| Winter Cistern | the same for single low notes, 8.8 dB down; it stood still | LOW CUT at 50 Hz: 5.6 down; MOTION at half |
+| Observatory Floor, Station Concourse | the sound that "comes back to you" stood 1.6 and 2.6 dB over the tail | ECHO up: 4 to 5 dB |
+| Library Reading Room | its echo was not "hardly there" but not there | half a dB over the tail |
+| Canal at Dawn | "gently moving" was not to be found in the level | MOTION at 85% |
+| Boot Room, Shop Window, Corrugated Shed | 9 to 15 dB under the part they are for | MIX up |
+| Twenty to One | called dark, with TONE at 4.6 kHz; a little MOTION nobody would find | TONE at 4.0 kHz, no MOTION |
+| Attic in the Rain, House Lights Down | a little MOTION nobody would find, and it is paid for | none |
+| Tide up the Slipway, Lamps Coming On | a shade over the others | MIX down |
+
+Corrugated Shed's line changed too. "Sings when it is hit" is not what a plate this small
+does here: every octave of a click is there within 11 ms of the first, and it has 6.8 dB
+of colour where the other plates have 6 and noise 5.6. It says what it is now: all top
+and no body.
+
+No two in a category are closer than 2.3 dB rms over the octaves on any of the three
+sources (Matinee Seats and School Assembly on a voice).
 
 ## Not from a measurement but by judgment
 
