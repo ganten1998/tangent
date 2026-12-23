@@ -421,7 +421,8 @@ Versions 1.x are the original Python/Qt app; 2.x is the Rust rewrite.
   only an instrument does that. After an effect the track is as it was, and
   its input is still yours to choose. The same goes for a plugin that is
   copied, pasted or moved from another track, and an instrument that comes
-  that way is wired so you can play it, which it was not.
+  that way is wired so you can play it, which it was not. And a reverb send
+  you turned up before choosing the input stays where you put it.
 
 - **Under ASIO, a guitar no longer stays late after a hiccup.** With BUFFER
   SIZE on "Device", Tangent took the driver's buffer for 1,024 frames
@@ -434,13 +435,15 @@ Versions 1.x are the original Python/Qt app; 2.x is the Rust rewrite.
   listing the names of interfaces where IN 1 and IN 2 belong. The name of the
   old system's input was still being asked for, and the new system has never
   heard of it. Now the change lets go of it, and the menu counts the inputs
-  of the interface that is open.
+  of the interface that is open. Go back to a system you used earlier in the
+  session, and it has the input you had there.
 
 - **You can have an audio driver back without restarting Tangent.** If
   another program was holding your interface when Tangent asked for it, press
-  the SYSTEM that is lit in Setup once the other program has let go, and the
-  audio is opened again. It used to do nothing. A press during a recording
-  waits for the recording to end.
+  its SYSTEM in Setup again once the other program has let go, and the audio
+  is opened again. A line under the row names the one to press while another
+  system stands in for it. If the driver is still held, Tangent says so each
+  time you press. A press during a recording waits for the recording to end.
 
 - **The Drive pedal asks much less of a PC.** Its filter called a function
   for every tap of every sample on Windows and Linux, where one instruction

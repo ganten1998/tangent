@@ -1421,7 +1421,9 @@ everything about the audio path rather than only reporting it:
   opens the audio again (`TangentApp::audio_open_asks`, answered by the host's
   `opens_again` when nothing is being recorded), which is how a driver
   another program had is had back; a change of system lets go of the input
-  chosen under the old one, whose name means nothing to the new.
+  chosen under the old one, whose name means nothing to the new, and asks
+  for the one last open under the new, if the session has been there
+  (`devices::InputsBySystem`).
 - **SAMPLE RATE** — `record_sample_rate`, applied to BOTH streams. The list is
   the six familiar rates intersected with what the input device actually
   reports (`audio::input_rates`), because a rate offered and then refused is a

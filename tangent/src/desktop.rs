@@ -429,6 +429,12 @@ struct Recorder {
     /// The press on the chosen system the streams were last opened for
     /// (`TangentApp::audio_open_asks`).
     open_asks_seen: u64,
+    /// The next open was asked for by a press, so an answer already given
+    /// (a stand-in still standing in) is given again (`start_engine`).
+    open_by_hand: bool,
+    /// The input last open under each audio system, asked for again on the
+    /// way back to it (`devices::InputsBySystem`).
+    inputs_by_system: crate::devices::InputsBySystem,
     /// The output the streams were opened on, so a change to the choice
     /// reopens them - the `system_open` shape, and for the same reason: a
     /// setting nothing watches is a picker that does nothing until relaunch.
@@ -4271,6 +4277,20 @@ fn opens_again(asks: u64, answered: u64, recording: bool) -> bool {
     asks != answered && !recording
 }
 
+/// **Whether the frame's look at the input stands back**, because the whole
+/// path is about to be opened: `open_audio_path` announces itself and opens a
+/// frame later, and that open closes the input, starts the output and brings
+/// the input up last, on purpose.
+///
+/// A change of system lets go of the input that was chosen, so on the frame
+/// between the two the input read as due and was opened by itself, with no
+/// output beside it: the new system's first driver, loaded and thrown away
+/// again a frame before the output asked for it.
+#[cfg(feature = "recorder")]
+fn input_waits_for_the_path(owed: Option<&Chore>) -> bool {
+    matches!(owed, Some(Chore::AudioPath))
+}
+
 /// **What the ASIO fallback says, by what the open said.**
 ///
 /// It asked "is the interface plugged in?" whatever had happened. Right when
@@ -6504,8 +6524,11 @@ impl DesktopApp {
                 self.recorder.doa.hardware_changed();
                 self.recorder.engine_retry = None;
                 self.recorder.reprobe = None;
+                // And whoever asked is answered, the same answer included.
+                self.recorder.open_by_hand = true;
             }
-            if self.recorder.system_open != want_system {
+            let system_moved = self.recorder.system_open != want_system;
+            if system_moved {
                 // **The input chosen was the old system's**, by a name the
                 // new one has never heard of. Both halves here, at the
                 // switch: let go of any earlier, the reconcile below would
@@ -6546,6 +6569,21 @@ impl DesktopApp {
             // After the retire, which may still owe the log a line counted
             // from the old mark.
             self.recorder.xruns_seen = 0;
+            if open_again {
+                // A server that was not running when it was first asked for
+                // is looked for again; nothing plays through the old answer
+                // any more.
+                tangent_record::audio::ask_the_system_again();
+            }
+            if system_moved {
+                // **And the new system's own input is wanted again**, if one
+                // was open under it before: by its name now that the process
+                // is on it, so "the platform's own" and that system chosen by
+                // name are one.
+                self.recorder
+                    .inputs_by_system
+                    .ask_again(&tangent_record::audio::active_system(), &self.recorder.audio);
+            }
             self.open_audio_path(ctx);
         }
 
@@ -7388,7 +7426,9 @@ impl DesktopApp {
                 self.recorder.reprobe = None;
             }
         } else if open {
-            self.reconcile_audio(false);
+            if !input_waits_for_the_path(self.chore.as_ref()) {
+                self.reconcile_audio(false);
+            }
             self.reconcile_camera(false, ctx);
             self.push_monitor_settings();
         }
@@ -16761,6 +16801,7 @@ impl DesktopApp {
         self.recorder.session.close_input();
         self.start_engine(ctx);
         self.reconcile_audio(true);
+        self.app.audio_path_opened();
     }
 
     /// Bring the ReaStream sender in line with the engine and the setting.
@@ -17197,6 +17238,10 @@ impl DesktopApp {
             return;
         }
         let _opening = crate::blockwatch::doing(crate::blockwatch::Doing::OpeningTheEngine);
+        // **A stand-in is said once and not at every rebuild, except to
+        // somebody who has just pressed SYSTEM to be rid of it**: the same
+        // answer without a word reads as a press that does nothing.
+        let by_hand = std::mem::take(&mut self.recorder.open_by_hand);
         // The CHOICE, and nothing when there is none — so a device left to
         // itself opens at its own rate and Tangent follows it. The input is
         // then given the rate this actually got, which is what keeps the two
@@ -17255,7 +17300,7 @@ impl DesktopApp {
         // error, so it says so for itself.
         if set_aside {
             if let Ok(e) = &started {
-                let already_standing_in = self.recorder.fallback.is_some();
+                let already_standing_in = self.recorder.fallback.is_some() && !by_hand;
                 self.recorder.fallback = chosen.clone();
                 if !already_standing_in {
                     self.app.notify(
@@ -17303,7 +17348,7 @@ impl DesktopApp {
                 // — but a rebuild storm must not put the same red toast up
                 // thirteen times. A stand-in that ends restores the marker to
                 // `None`, so the next genuine fallback speaks again.
-                let already_standing_in = self.recorder.fallback.is_some();
+                let already_standing_in = self.recorder.fallback.is_some() && !by_hand;
                 log::warn!(
                     "no audio output through ASIO: {e} - opening the platform default for \
                      this session instead; the setting stays ASIO and the interface is \
@@ -17359,7 +17404,7 @@ impl DesktopApp {
                     "the chosen audio output {name:?} would not open ({e}) - opening the \
                      system's own output in its place; the setting still names it"
                 );
-                let already_standing_in = self.recorder.output_stand_in.as_deref() == Some(name);
+                let already_standing_in = self.recorder.output_stand_in.as_deref() == Some(name) && !by_hand;
                 started = crate::instrument::Engine::start_sized(
                     None,
                     self.recorder.session.timebase(),
@@ -17396,11 +17441,15 @@ impl DesktopApp {
                 // person the ASIO they chose is what is playing again.
                 if tangent_record::audio::system().is_some() {
                     if let Some(was) = self.recorder.fallback.take() {
-                        log::info!("audio: back on {was} - {}", e.output().device);
-                        self.app.notify(
-                            Kind::Success,
-                            format!("Back on {was} - {}", e.output().device),
-                        );
+                        // Unless the setting has moved on from it: the
+                        // stand-in chosen for good is no way back.
+                        if chosen.as_deref() == Some(was.as_str()) {
+                            log::info!("audio: back on {was} - {}", e.output().device);
+                            self.app.notify(
+                                Kind::Success,
+                                format!("Back on {was} - {}", e.output().device),
+                            );
+                        }
                     }
                 }
                 // **And the chosen OUTPUT back**, the same way - unless the
@@ -18292,6 +18341,24 @@ impl DesktopApp {
         self.busy_chunk_done(Busied::Camera);
     }
 
+    /// The input asked for is the one the session now has, or as near as it
+    /// came: said to the picker, and kept as this system's own for the way
+    /// back to it. One place for both, because an input can change without
+    /// its stream being opened again, and the way back then led to the one
+    /// before it.
+    fn settle_audio_input(&mut self) {
+        let opened = crate::devices::selection(&self.recorder.audio).wanted;
+        crate::devices::settle(
+            &self.recorder.audio,
+            opened,
+            self.recorder.session.audio_device_name().map(str::to_owned),
+            self.recorder.session.audio_error().map(str::to_owned),
+        );
+        self.recorder
+            .inputs_by_system
+            .keep(&tangent_record::audio::active_system(), &self.recorder.audio);
+    }
+
     /// Open the audio input the user asked for, if it is not already open.
     fn reconcile_audio(&mut self, force: bool) {
         // **The session's device IS the settings' device, always.** The
@@ -18336,13 +18403,7 @@ impl DesktopApp {
                     // same thing before and after — and is told which columns
                     // each pick reads by the bridge, on the next frame, from
                     // the picks the session now holds (`Bridge::sync_inputs`).
-                    let opened = crate::devices::selection(&self.recorder.audio).wanted;
-                    crate::devices::settle(
-                        &self.recorder.audio,
-                        opened,
-                        self.recorder.session.audio_device_name().map(str::to_owned),
-                        self.recorder.session.audio_error().map(str::to_owned),
-                    );
+                    self.settle_audio_input();
                     return;
                 }
             }
@@ -18448,13 +18509,7 @@ impl DesktopApp {
             // opened the built-in microphone and put its name in the band.
             None => self.recorder.session.close_input(),
         }
-        let opened = crate::devices::selection(&self.recorder.audio).wanted;
-        crate::devices::settle(
-            &self.recorder.audio,
-            opened,
-            self.recorder.session.audio_device_name().map(str::to_owned),
-            self.recorder.session.audio_error().map(str::to_owned),
-        );
+        self.settle_audio_input();
         // **The device's width, measured HERE — on the reconcile edge — and
         // pushed once.** The UI reads the stored number every frame; asking
         // `AudioSetup::input_channels` per frame enumerates every device
@@ -22692,6 +22747,8 @@ impl DesktopApp {
                 rate_open: app.sample_rate(),
                 system_open: app.audio_system(),
                 open_asks_seen: app.audio_open_asks(),
+                open_by_hand: false,
+                inputs_by_system: crate::devices::InputsBySystem::default(),
                 output_open: app.audio_output_device(),
                 rate_watch: RateWatch::default(),
                 out_block_logged: None,
