@@ -74558,6 +74558,10 @@ mod tests {
     /// of full screen. The receipt's Undo now carries the scope it undoes,
     /// and only a scope whose reset resized the window (Layout and
     /// Everything) has its undo put the size back.
+    ///
+    /// And what a controller is assigned to is back in use, not only in the
+    /// settings. Bites: without `adopt_controls` in `undo_the_reset`, the
+    /// copy the knobs work from was still the reset's.
     #[test]
     fn undoing_a_reset_asks_the_window_for_a_size_only_if_the_reset_did() {
         use crate::settings::ResetScope as R;
@@ -74565,6 +74569,9 @@ mod tests {
         for (scope, sized) in [(R::Colours, false), (R::Layout, true), (R::Everything, true)] {
             let mut s = Settings::first_launch();
             s.theme_name = "Rhodes".into();
+            s.midi_controls = crate::control_map::ControlList::read(Some(&serde_json::json!([{
+                "device": "Knobs", "channel": 0, "source": "cc:20", "target": "band:tempo", "way": "pickup",
+            }])));
             let (ctx, mut app) = headless_with(Caps::DESKTOP, s);
             app.apply_dialog_action(DialogAction::ResetTo(scope));
             run_frame(&ctx, &mut app);
@@ -74578,6 +74585,8 @@ mod tests {
             app.pending_window_size = None;
             app.undo_the_reset(&ctx, undoes);
             assert_eq!(app.settings.theme_name, "Rhodes", "the {scope:?} undo did not run");
+            assert_eq!(app.settings.midi_controls.iter().count(), 1, "the {scope:?} undo lost an assignment");
+            app.controls_sentinel();
             assert_eq!(
                 app.pending_window_size.is_some(),
                 sized,

@@ -8526,7 +8526,8 @@ mod tests {
     ///
     /// Bites, each undone alone: with the writer's `is_empty` test gone an
     /// untouched machine's file held both keys; with the reader gone both
-    /// came back empty; with the line in `take_desk` gone the desk's reset
+    /// came back empty; with what is no list dropped, its key was gone from
+    /// the file; with the line in `take_desk` gone the desk's reset
     /// left "t1:gain", and with the one in `take_devices` gone the devices'
     /// left "band:tempo".
     #[test]

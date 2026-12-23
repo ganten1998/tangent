@@ -317,8 +317,9 @@ fn undo_during_a_sweep_takes_the_sweep_back() {
     assert_eq!((app.hist_at, read(&app, &c)), (at + 1, swept), "redo threw a sweep away");
 }
 
-/// Bites: without `hand_is_on` in `do_deeds`, the controller moved each of
-/// them under the hand.
+/// Bites, each undone alone: without `hand_is_on` in `do_deeds`, the
+/// controller moved each of them under the hand; without `note_the_hand` in
+/// `apply_dialog_action`, no window's knob was ever held.
 #[test]
 fn a_hand_on_a_control_keeps_it() {
     let list = vec![knob(21, "t500:gain", "", Way::Jump), knob(22, "band:tempo", "", Way::Jump)];
@@ -356,8 +357,8 @@ fn a_hand_on_a_control_keeps_it() {
 
     // A plugin's window says each move and not that the hand is still there.
     let bay = SeatBay::new(Node::Master, Rack::Chain(0), 0);
-    app.note_the_hand(&DialogAction::SetInsertParam { bay, id: 3, value: 0.5 });
-    app.note_the_hand(&DialogAction::SetKeysParam { slot: 0, knob: 2, value: 0.5, done: false, double: false });
+    app.apply_dialog_action(DialogAction::SetInsertParam { bay, id: 3, value: 0.5 });
+    app.apply_dialog_action(DialogAction::SetKeysParam { slot: 0, knob: 2, value: 0.5, done: false, double: false });
     let now = Instant::now();
     let keys = ControlName::Keys { track: TrackId(500), sound: app.keys_patch_of(0) as u8, knob: 2 };
     for c in [ControlName::Param { bay, id: 3 }, keys] {
@@ -365,6 +366,27 @@ fn a_hand_on_a_control_keeps_it() {
         assert!(!app.hand_is_on(&c, now + HAND), "{c}: held for ever");
     }
     assert!(!app.hand_is_on(&ControlName::Param { bay, id: 4 }, now));
+}
+
+/// A knob nobody listens to may be turned meanwhile, so where it stood is no
+/// place it can have come from: the control does not leap to it.
+///
+/// Bites: without `listen_only_to` in `renew_the_control_table`, the first
+/// message of the knob that was assigned again passed the control.
+#[test]
+fn a_knob_that_was_not_listened_to_has_no_place() {
+    let a = knob(21, "t500:gain", "", Way::Pickup);
+    let (ctx, mut app) = app_with("controls-deaf", vec![a.clone()]);
+    let c = name("t500:gain");
+    let before = read(&app, &c);
+    frame(&ctx, &mut app, &[cc(21, 0)], Instant::now());
+    assert!(app.unassign_control(&a));
+    app.assign_control(a);
+    frame(&ctx, &mut app, &[cc(21, 127)], Instant::now());
+    assert_eq!(read(&app, &c), before);
+    // From here on it has one.
+    frame(&ctx, &mut app, &[cc(21, 0)], Instant::now());
+    assert_eq!(read(&app, &c), Some(0.0));
 }
 
 /// Bites, each undone alone: with no hold raised in `do_deeds` the mute was
@@ -551,7 +573,8 @@ fn an_assignment_follows_its_row_to_a_new_id() {
 ///
 /// Bites, each undone alone: with the list left out of `apply_desk_snapshot`
 /// the project that has one opened with none, and so with it left out of the
-/// document's reader; with it left out of
+/// document's reader; without `forget_controls` in `undo_reset` a knob was
+/// still in the middle of the last project; with the list left out of
 /// `inhabit_document` the document without a desk did; with the reader
 /// dropping what it cannot read, the save lost the entry; with `adopt_controls`
 /// left out of the constructor, a launch did not take the list into use.
