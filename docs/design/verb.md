@@ -392,11 +392,11 @@ frame blocks, pink noise in, everything else at rest.
 
 | | Room | Hall | Dome | Plate | Spring | Gated | Reverse |
 |---|---|---|---|---|---|---|---|
-| measured, sound or tail | 465 | 467 | 487 | 541 | 823 | 460 | 447 |
+| measured, sound or tail | 466 | 471 | 490 | 540 | 828 | 491 | 443 |
 | **the budget** | **520** | **520** | **540** | **620** | **920** | **540** | **520** |
-| dearest settings, standing still | 614 | 611 | 631 | 817 | 882 | 531 | 507 |
-| every dial moving at once | 1,110 | 1,104 | 1,392 | 1,502 | 1,200 | 1,065 | 1,033 |
-| 100 ms after the dearest key | 1,221 | 1,219 | 1,237 | 1,356 | 1,393 | 1,112 | 1,094 |
+| dearest settings, standing still | 616 | 629 | 637 | 836 | 892 | 518 | 499 |
+| every dial moving at once | 1,117 | 1,104 | 1,398 | 1,498 | 1,194 | 1,062 | 1,003 |
+| 100 ms after the dearest key | 1,267 | 1,253 | 1,272 | 1,418 | 1,419 | 1,130 | 1,108 |
 | 96 kHz | 294 | 295 | 305 | 332 | 468 | 296 | 291 |
 | 192 kHz | 174 | 174 | 180 | 192 | 260 | 174 | 171 |
 
