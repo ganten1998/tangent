@@ -98,7 +98,7 @@ struct Channel {
     away: AtomicU8,
 }
 
-const CHANNELS: usize = 16;
+const CHANNELS_OF_A_PORT: usize = 16;
 
 pub struct Gate {
     pub assigned: Arc<ControlTable>,
@@ -107,7 +107,7 @@ pub struct Gate {
 
 impl Gate {
     pub fn new(assigned: Arc<ControlTable>) -> Self {
-        Gate { assigned, channels: (0..MIDI_SOURCES * CHANNELS).map(|_| Channel::default()).collect() }
+        Gate { assigned, channels: (0..MIDI_SOURCES * CHANNELS_OF_A_PORT).map(|_| Channel::default()).collect() }
     }
 
     /// **Who this message is for.** One call a message, in the order they
@@ -117,7 +117,7 @@ impl Gate {
             return Verdict::Played;
         };
         // Past the last slot nothing is ever assigned.
-        let at = usize::from(slot) * CHANNELS + usize::from(status & 0x0F);
+        let at = usize::from(slot) * CHANNELS_OF_A_PORT + usize::from(status & 0x0F);
         let Some(channel) = self.channels.get(at) else {
             return Verdict::Played;
         };
