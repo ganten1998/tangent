@@ -1417,7 +1417,11 @@ everything about the audio path rather than only reporting it:
   RELEASE is built. Turning either on is a change to what the release scripts
   can produce, not a change to this code. The chooser is real either way, and
   `tangent_record::audio::SYSTEM` is process-global because a `cpal::Host` is not
-  `Sync` and cannot be held.
+  `Sync` and cannot be held. A press on the system that is chosen already
+  opens the audio again (`TangentApp::audio_open_asks`, answered by the host's
+  `opens_again` when nothing is being recorded), which is how a driver
+  another program had is had back; a change of system lets go of the input
+  chosen under the old one, whose name means nothing to the new.
 - **SAMPLE RATE** — `record_sample_rate`, applied to BOTH streams. The list is
   the six familiar rates intersected with what the input device actually
   reports (`audio::input_rates`), because a rate offered and then refused is a

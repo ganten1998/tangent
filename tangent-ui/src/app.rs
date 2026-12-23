@@ -2009,6 +2009,11 @@ pub struct TangentApp {
     /// missing; without a count, "the same settings again" would be no
     /// change and Retry would do nothing.
     device_send_asks: u64,
+    /// **How many times the user has pressed the audio system that is chosen
+    /// already**, which asks for the streams to be opened again. Counted for
+    /// `device_send_asks`'s reason: the same choice again is no change, and
+    /// the host opens on a change.
+    audio_open_asks: u64,
     /// Notes sounding because a gesture is holding them: the audition key, or
     /// a mouse button on a key or a fret.
     ///
@@ -4265,6 +4270,13 @@ fn unused_mid(dir: &std::path::Path, stem: &str) -> std::path::PathBuf {
     first
 }
 
+/// **Whether a press on `pressed` in the SYSTEM row is the chosen system
+/// pressed again**: the one the setting names, or, while it names none, the
+/// one that is running, which is the one the row lights.
+fn system_press_is_again(pressed: &str, chosen: Option<&str>, running: Option<&str>) -> bool {
+    chosen.or(running).unwrap_or("") == pressed.trim()
+}
+
 fn plugin_display_name(path: &str) -> &str {
     if path == dialogs::BUILTIN_PATH {
         return "TANGENT DX7";
@@ -5044,6 +5056,7 @@ impl TangentApp {
             device_outs: 2,
             device_send_status: crate::ports::DeviceSendStatus::Off,
             device_send_asks: 0,
+            audio_open_asks: 0,
             export_progress: None,
             surface_cover: None,
             route_labels: Vec::new(),
@@ -36765,6 +36778,24 @@ fn matches_stock(d: &crate::arrangement::DeskSnap, shipped: &[(usize, &str)]) ->
         (!n.is_empty()).then(|| n.to_owned())
     }
 
+    /// How many times the user has asked for the audio to be opened again;
+    /// see the field.
+    pub fn audio_open_asks(&self) -> u64 {
+        self.audio_open_asks
+    }
+
+    /// **The input chosen under another audio system is let go of**, because
+    /// its name means nothing to the one that is opening now: ASIO has no
+    /// "Microphone (USB Audio)" to open. Called by the host as it changes the
+    /// system, with its own half (`devices::forget_input`), so the next open
+    /// picks as if nothing had been chosen. "None - record MIDI only" names
+    /// no device and stands.
+    pub fn forget_audio_input(&mut self) {
+        if self.settings.record_audio_device.take().is_some() {
+            self.save_settings();
+        }
+    }
+
     /// How many times the user has asked the send to go; see the field.
     pub fn device_send_asks(&self) -> u64 {
         self.device_send_asks
@@ -42136,9 +42167,15 @@ fn matches_stock(d: &crate::arrangement::DeskSnap, shipped: &[(usize, &str)]) ->
                 // pressable - and pressing it to get back wiped the output
                 // chosen for it, so the reopen landed on the first driver
                 // instead of the interface.
-                let changed = name.trim() != self.settings.audio_system().unwrap_or("");
-                self.settings.audio_system = name;
-                if changed {
+                let running = self.audio_setup.as_ref().and_then(|s| s.active_system());
+                if system_press_is_again(&name, self.settings.audio_system(), running.as_deref()) {
+                    // **And the chosen one opens the audio again.** Nothing
+                    // the host watches has moved, so a driver another program
+                    // held when Tangent asked, and has let go of since, could
+                    // only be had back by a restart.
+                    self.audio_open_asks = self.audio_open_asks.wrapping_add(1);
+                } else {
+                    self.settings.audio_system = name;
                     // **The output belongs to the system that offered it.**
                     // Every name in that list came from the old backend, and
                     // an ASIO driver name means nothing to WASAPI - carrying
@@ -52115,6 +52152,46 @@ mod tests {
         app.settings.audio_output_device = Some("Komplete Audio 6 MK2".to_owned());
         app.apply_dialog_action(DialogAction::SetAudioSystem(Some("ASIO".to_owned())));
         assert_eq!(app.audio_output_device().as_deref(), Some("Komplete Audio 6 MK2"));
+    }
+
+    /// **A press on the system that is chosen already asks for the audio
+    /// again**, and changes nothing else: a driver another program held when
+    /// Tangent asked for it could only be had back by a restart. The chosen
+    /// one is the setting's, or the one running while the setting names none,
+    /// and never the stand-in that is lit during a fallback: a press on that
+    /// one is a real change. Fails with the count left alone in the press.
+    #[test]
+    fn a_press_on_the_chosen_system_asks_for_the_audio_again() {
+        let press = |chosen: &str, running: &str, pressed: &str| {
+            let (_ctx, mut app) = headless(Caps::DESKTOP);
+            app.settings.audio_system = chosen.to_owned();
+            app.settings.audio_output_device = Some("Komplete Audio 6 MK2".to_owned());
+            app.set_audio_setup(Some(Box::new(Switching::on(Some(running), true))));
+            app.apply_dialog_action(DialogAction::SetAudioSystem(Some(pressed.to_owned())));
+            (app.audio_open_asks(), app.settings.audio_system.clone(), app.audio_output_device().is_some())
+        };
+        assert_eq!(press("ASIO", "ASIO", "ASIO"), (1, "ASIO".to_owned(), true), "the driver is not asked for again");
+        // Taken over by the stand-in: the chosen one is not lit, and asks.
+        assert_eq!(press("ASIO", "WASAPI", "ASIO"), (1, "ASIO".to_owned(), true), "no way back from the stand-in");
+        assert_eq!(press("ASIO", "WASAPI", "WASAPI"), (0, "WASAPI".to_owned(), false), "the stand-in cannot be chosen");
+        // Nothing chosen yet: the lit one is the platform's own.
+        assert_eq!(press("", "WASAPI", "WASAPI"), (1, String::new(), true), "the running system does not answer");
+        assert_eq!(press("", "WASAPI", "ASIO"), (0, "ASIO".to_owned(), false));
+    }
+
+    /// **The old system's input is let go of in the settings too**, or the
+    /// next launch asks the new system for a name it has never had. "None -
+    /// record MIDI only" is a choice and not a name, and stands. Fails with
+    /// `forget_audio_input` emptied.
+    #[test]
+    fn a_system_switch_forgets_the_input_by_name_and_keeps_none() {
+        let (_ctx, mut app) = headless(Caps::DESKTOP);
+        app.settings.record_audio_device = Some("Microphone (Komplete Audio 6 MK2)".to_owned());
+        app.forget_audio_input();
+        assert_eq!(app.settings.record_audio_device, None);
+        app.settings.record_input_off = true;
+        app.forget_audio_input();
+        assert!(app.settings.record_input_off, "a chosen \"no input\" went with the system");
     }
 
     /// **A SYSTEM press in an open Setup lets go of the old list.** The
@@ -96891,6 +96968,7 @@ mod lane_refs_tests {
         ("device_outs", Exempt("an output count")),
         ("device_send_status", Exempt("the device send's status")),
         ("device_send_asks", Exempt("a count")),
+        ("audio_open_asks", Exempt("a count")),
         ("sounding", Exempt("pitches")),
         ("clicked", Exempt("pitches")),
         ("clicked_position", Exempt("a pitch, a string and a fret")),

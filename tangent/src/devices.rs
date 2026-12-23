@@ -1175,6 +1175,36 @@ pub fn wanted_device_width(shared: &Shared) -> u16 {
     device_width(&key).min(usize::from(u16::MAX)) as u16
 }
 
+/// **How many inputs the input menu offers**: the chosen device's own count,
+/// and where nothing here goes by its name, the count of the stream that is
+/// open.
+///
+/// A chosen device can be one this machine cannot see: unplugged, or named by
+/// an audio system that is not the one running. Its width read 0, and at 0
+/// the menu lists the interfaces themselves in place of IN 1 and IN 2, while
+/// another one was open and playing. With nothing open either it stays 0, and
+/// the interfaces are what there is to choose.
+pub fn menu_width(chosen: u16, open: Option<usize>) -> u16 {
+    match chosen {
+        0 => open.map_or(0, |n| u16::try_from(n).unwrap_or(u16::MAX)),
+        n => n,
+    }
+}
+
+/// **The input chosen under another audio system is let go of**: `wanted` as
+/// if nobody had chosen, so the next open takes the input side of the box
+/// the new system plays through (`audio_selection`). What Setup exposes of
+/// each device stays, for the day its system is back.
+///
+/// An explicit "None - record MIDI only" names no device, so it stands.
+pub fn forget_input(shared: &Shared) {
+    let mut sel = lock(shared);
+    if sel.wanted.take().is_some() {
+        sel.explicit = false;
+        sel.settled = false;
+    }
+}
+
 /// **A multichannel interface arrives fully exposed.** The first time a
 /// device with more than two inputs is selected, every mono input and the
 /// natural stereo pairs are ticked for it, so the picker offers the whole
@@ -1211,6 +1241,44 @@ pub fn auto_expose(shared: &Shared, seeded: &[String]) -> Option<(String, Vec<St
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// **The input menu counts the stream that is open where the chosen
+    /// device cannot be counted.** Fails with the chosen device's width
+    /// handed over alone, as it was: 0, and the menu lists device names.
+    #[test]
+    fn the_input_menu_counts_the_open_stream_when_the_chosen_input_is_not_there() {
+        // A name left by the last system, and a two-input driver open.
+        assert_eq!(menu_width(0, Some(2)), 2);
+        // The chosen device's own count is the better answer: a stand-in
+        // may be open in its place for the moment.
+        assert_eq!(menu_width(18, Some(2)), 18);
+        // Nothing known and nothing open is the interfaces' own list.
+        assert_eq!(menu_width(0, None), 0);
+        assert_eq!(menu_width(0, Some(100_000)), u16::MAX);
+    }
+
+    /// **A system switch lets go of the old system's input**, and of nothing
+    /// else: what Setup exposes stays, and a chosen "no input" is no name of
+    /// any system's. Fails with `forget_input` emptied: the endpoint's name
+    /// is still what the next open is asked for.
+    #[test]
+    fn a_system_switch_does_not_leave_the_old_systems_input_wanted() {
+        let shared: Shared = Shared::default();
+        let old = "Microphone (Komplete Audio 6 MK2)";
+        let shown = vec![channel_uid(old, ChannelPick::Mono(1))];
+        restore(&shared, Some(old), false, &shown, &[]);
+        settle(&shared, Some(old.to_owned()), Some(old.to_owned()), None);
+        forget_input(&shared);
+        let sel = selection(&shared);
+        assert_eq!(sel.wanted, None, "the old system's name is still what will be opened");
+        assert!(!sel.explicit, "letting go of a name reads as having chosen no input, and nothing opens");
+        assert!(sel.is_stale(), "nothing asks for the new system's input");
+        assert_eq!(lock(&shared).exposed, shown, "the old interface's setup went with its name");
+
+        restore(&shared, None, true, &[], &[]);
+        forget_input(&shared);
+        assert!(selection(&shared).explicit, "\"None - record MIDI only\" did not survive a system switch");
+    }
 
     /// **The band names the interface, not its PipeWire node.** The owner's
     /// AUDIO SETUP row showed nothing (the node name was too long to draw) and

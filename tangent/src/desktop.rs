@@ -426,6 +426,9 @@ struct Recorder {
     /// `reconcile_audio` will settle to "missing" and say so.
     rate_open: Option<u32>,
     system_open: Option<String>,
+    /// The press on the chosen system the streams were last opened for
+    /// (`TangentApp::audio_open_asks`).
+    open_asks_seen: u64,
     /// The output the streams were opened on, so a change to the choice
     /// reopens them - the `system_open` shape, and for the same reason: a
     /// setting nothing watches is a picker that does nothing until relaunch.
@@ -4259,6 +4262,15 @@ fn fallback_wanted(chosen: Option<&str>) -> bool {
     chosen == Some("ASIO")
 }
 
+/// **Whether a press on the system that is chosen already opens the audio
+/// now** (`TangentApp::audio_open_asks`): one nobody has answered yet, and
+/// nothing being recorded that a reopening would cut. A press during a
+/// recording is kept, and answered when the recording ends.
+#[cfg(feature = "recorder")]
+fn opens_again(asks: u64, answered: u64, recording: bool) -> bool {
+    asks != answered && !recording
+}
+
 /// **What the ASIO fallback says, by what the open said.**
 ///
 /// It asked "is the interface plugged in?" whatever had happened. Right when
@@ -6466,11 +6478,41 @@ impl DesktopApp {
         // a different event with a different watcher, and `follow_device_rate`
         // is the one that answers it.
         let want_rate = self.engine_rate();
+        let asks = self.app.audio_open_asks();
+        let open_again = opens_again(
+            asks,
+            self.recorder.open_asks_seen,
+            self.recorder.session.is_recording()
+                || self.recorder.arr_rec.is_some()
+                || self.recorder.arr_rec_wait
+                || self.recorder.take_count_pending,
+        );
         let path_changed = self.recorder.buffer_open != want_buffer
             || self.recorder.rate_open != want_rate
             || self.recorder.system_open != want_system
-            || self.recorder.output_open != want_output;
+            || self.recorder.output_open != want_output
+            || open_again;
         if path_changed && !self.recorder.session.is_recording() {
+            // Any reopening answers a press that was waiting.
+            self.recorder.open_asks_seen = asks;
+            if open_again {
+                // **Somebody says it is worth trying again**, so nothing that
+                // was keeping the chosen system from being asked still does:
+                // one set aside for serving nothing gets its turn
+                // (`DeadOnArrival`), and the spent retries and the watch for
+                // the hardware start over with this open.
+                self.recorder.doa.hardware_changed();
+                self.recorder.engine_retry = None;
+                self.recorder.reprobe = None;
+            }
+            if self.recorder.system_open != want_system {
+                // **The input chosen was the old system's**, by a name the
+                // new one has never heard of. Both halves here, at the
+                // switch: let go of any earlier, the reconcile below would
+                // find the old system's box again and write it back.
+                crate::devices::forget_input(&self.recorder.audio);
+                self.app.forget_audio_input();
+            }
             self.recorder.buffer_open = want_buffer;
             self.recorder.rate_open = want_rate;
             self.recorder.system_open = want_system.clone();
@@ -18410,8 +18452,13 @@ impl DesktopApp {
         // `AudioSetup::input_channels` per frame enumerates every device
         // through CoreAudio (cpal builds an AudioUnit per query) and buried
         // the app under blocked IPC — the owner's "ludicrous" lag.
-        self.app
-            .set_input_width(crate::devices::wanted_device_width(&self.recorder.audio));
+        // **The open stream answers where the chosen device cannot**: one
+        // that is not there has no width, and the menu then offered the
+        // names of the interfaces in place of the inputs of the one playing.
+        self.app.set_input_width(crate::devices::menu_width(
+            crate::devices::wanted_device_width(&self.recorder.audio),
+            self.recorder.session.device_channels(),
+        ));
         // **A multichannel interface arrives fully exposed** — every mono
         // input and the natural pairs, ticked the first time the device is
         // met. Once per device: the chooser can prune, and pruning sticks.
@@ -22636,6 +22683,7 @@ impl DesktopApp {
                 buffer_open: app.buffer_frames(),
                 rate_open: app.sample_rate(),
                 system_open: app.audio_system(),
+                open_asks_seen: app.audio_open_asks(),
                 output_open: app.audio_output_device(),
                 rate_watch: RateWatch::default(),
                 out_block_logged: None,
