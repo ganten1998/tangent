@@ -3881,7 +3881,15 @@ pub const BUILTIN_PATH: &str = "@tangent-dx7";
 /// where the unit is CHOSEN and not on a forty-point label. The preset
 /// folder is not touched by it: `preset_subfolder` derives from the path,
 /// never from this string.
-pub const BUILTIN_NAME: &str = "Tangent DX7 (Experimental)";
+///
+/// **The DISPLAY name only**, as [`KEYS_NAME`] is. Through 5.3 this read
+/// "Tangent DX7": the machine it is made after is now said in
+/// [`BUILTIN_ABOUT`], and the path keeps its old spelling, since every song
+/// with the instrument in it is saved under that.
+pub const BUILTIN_NAME: &str = "Tangent FM (Experimental)";
+/// What the built-in is, for whoever looks for it by the machine it is made
+/// after: the picker's box finds it by these words too.
+const BUILTIN_ABOUT: &str = "six operators, after the DX7, and it reads DX7 cartridges";
 /// The drumpad's sentinel path: the sixteen-pad sampler as a bay-1
 /// instrument. Like [`BUILTIN_PATH`] it rides the bay so it can be picked,
 /// saved and named by the same code, but the ENGINE strikes the pads in
@@ -4353,8 +4361,10 @@ fn plugin_named(entry: &PluginEntry, filter: &str) -> bool {
 /// Whether every word of the filter begins a word of the line under a
 /// built-in's name. The beginning, so that "amp" does not find a "sample".
 fn plugin_said(entry: &PluginEntry, filter: &str) -> bool {
-    let Some((_, about)) = crate::faces::suite_unit(&entry.path) else {
-        return false;
+    let about = match crate::faces::suite_unit(&entry.path) {
+        Some((_, about)) => about,
+        None if entry.path == BUILTIN_PATH => BUILTIN_ABOUT,
+        None => return false,
     };
     let (about, filter) = (about.to_lowercase(), filter.to_lowercase());
     let mut words = filter.split_whitespace();
@@ -9473,7 +9483,7 @@ fn show_on(
             show_dialog_viewport(
                 ctx,
                 placement,
-                "Tangent DX7 - patch",
+                "Tangent FM - patch",
                 Vec2::new(EDITOR_W, EDITOR_H),
                 Vec2::new(420.0, 400.0),
                 |ui, result| {
@@ -9745,7 +9755,7 @@ fn show_on(
             show_dialog_viewport(
                 ctx,
                 placement,
-                "Tangent DX7",
+                "Tangent FM",
                 Vec2::new(PATCH_DIALOG_W, PATCH_DIALOG_H),
                 Vec2::new(600.0, 380.0),
                 |ui, result| {
@@ -20047,6 +20057,31 @@ at: None,
     /// user types, the list becomes a different list, and OK commits either the
     /// row that scrolled out of sight or whatever now sits at that position.
     /// The committed value is an ENTRY, resolved against what is on screen.
+    /// **The FM instrument is found by its name and by the machine it is made
+    /// after**, which was its name through 5.3: whoever typed "dx7" then types it
+    /// still. Its path, which the songs hold, is what it always was.
+    ///
+    /// Revert check, performed: without its own line the second search came
+    /// back empty.
+    #[test]
+    fn the_fm_instrument_is_found_by_its_old_name_too() {
+        assert_eq!(BUILTIN_PATH, "@tangent-dx7", "every song with the instrument in it is saved under this");
+        let rows: Vec<PluginEntry> = INSTRUMENT_ROWS
+            .iter()
+            .map(|(path, name)| PluginEntry {
+                name: (*name).to_owned(),
+                path: (*path).to_owned(),
+                vendor: LABS_VENDOR.to_owned(),
+            })
+            .collect();
+        let found = |typed: &str| -> Vec<&str> {
+            visible_plugins(&rows, typed).into_iter().map(|i| rows[i].name.as_str()).collect()
+        };
+        for typed in ["fm", "Tangent FM", "dx7", "DX7", "cartridge", "operators"] {
+            assert_eq!(found(typed), [BUILTIN_NAME], "{typed}");
+        }
+    }
+
     #[test]
     fn filtering_after_a_selection_never_commits_a_row_the_user_can_no_longer_see() {
         let plugins = installed();

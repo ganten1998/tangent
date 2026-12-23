@@ -758,6 +758,10 @@ Versions 1.x are the original Python/Qt app; 2.x is the Rust rewrite.
 
 ### Changed
 
+- **Tangent DX7 is called Tangent FM.** It is the same instrument with the
+  same sound: songs, patches and cartridges open as they did, it still reads
+  DX7 cartridges, and typing "dx7" in the plugin list still finds it. A stem
+  that takes its name from the instrument is now `TANGENT FM.wav`.
 - **A knob turned in steps is not heard in steps.** Pan, the sends, the level
   one track goes into another at and the master fader used to jump to each new
   value, and a quick turn could be heard as a row of small clicks. They go

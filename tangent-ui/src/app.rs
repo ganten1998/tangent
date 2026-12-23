@@ -4304,7 +4304,7 @@ fn system_press_is_again(pressed: &str, chosen: Option<&str>, running: Option<&s
 
 fn plugin_display_name(path: &str) -> &str {
     if path == dialogs::BUILTIN_PATH {
-        return "TANGENT DX7";
+        return "TANGENT FM";
     }
     if path == dialogs::DRUMPAD_PATH {
         return "TANGENT DRUMS";
@@ -75780,10 +75780,10 @@ mod tests {
 
         // The three instruments lose the prefix in a slot too, and keep it
         // where the question is whose instrument this is.
-        assert_eq!(insert_chip_name(dialogs::BUILTIN_PATH), "DX7");
+        assert_eq!(insert_chip_name(dialogs::BUILTIN_PATH), "FM");
         assert_eq!(insert_chip_name(dialogs::DRUMPAD_PATH), "DRUMS");
         assert_eq!(insert_chip_name(dialogs::KEYS_PATH), "KEYS");
-        assert_eq!(plugin_display_name(dialogs::BUILTIN_PATH), "TANGENT DX7");
+        assert_eq!(plugin_display_name(dialogs::BUILTIN_PATH), "TANGENT FM");
 
         // And somebody else's plugin is untouched — still the file's own
         // name, still without its extension, still split on both separators.

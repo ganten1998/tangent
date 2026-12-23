@@ -15,8 +15,8 @@ current instrument.
 
 ## What it is
 
-A third built-in instrument beside Tangent DX7 and Tangent Drums, on the
-sentinel `@tangent-keys`. It contains **no samples**. Every note is computed
+A third built-in instrument beside Tangent FM (the DX7 of these pages) and
+Tangent Drums, on the sentinel `@tangent-keys`. It contains **no samples**. Every note is computed
 from a model of the mechanism, which is why it ships ten instruments and no
 data at all:
 
