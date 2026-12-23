@@ -357,12 +357,15 @@ pub const FACTORY: [Factory; 34] = [
         amp: &[("volume", 0.9), ("treble", 0.4), ("middle", 0.7), ("reverb", 0.0), ("cab", ONE_TWELVE), ("mic_pos", 0.5), ("output", 0.785)],
         board: [on(COMP, &[("threshold", 0.4), ("ratio", 0.8), ("attack", 0.0), ("release", 0.3), ("makeup", 0.78)]), on(WAH, &[("sens", 0.0), ("base", 1.0), ("q", 0.6), ("mix", 0.75)]), off(DRIVE), off(CHORUS), off(TREM), off(ECHO), off(PLATE)],
     },
+    // The echo's loop gives back all it is given from a Feedback of 0.678 on,
+    // and there it goes on by itself: this is as near as it can stand and
+    // still end. See `every_echo_that_ships_dies_away_by_itself`.
     Factory {
         name: "Culvert After Rain",
         category: "Experimental",
         about: "an echo so short that it is the inside of a pipe: for muted notes, picked hard",
-        amp: &[("volume", 0.6), ("middle", 0.6), ("bass", 0.25), ("reverb", 0.25), ("output", 0.49)],
-        board: [on(COMP, &[("threshold", 0.6), ("ratio", 0.5), ("makeup", 0.6)]), off(WAH), off(DRIVE), off(CHORUS), off(TREM), on(ECHO, &[("time", 0.0), ("feedback", 0.72), ("tone", 0.7)]), off(PLATE)],
+        amp: &[("volume", 0.6), ("middle", 0.6), ("bass", 0.25), ("reverb", 0.25), ("output", 0.52)],
+        board: [on(COMP, &[("threshold", 0.6), ("ratio", 0.5), ("makeup", 0.6)]), off(WAH), off(DRIVE), off(CHORUS), off(TREM), on(ECHO, &[("time", 0.0), ("feedback", 0.65), ("tone", 0.7)]), off(PLATE)],
     },
     // Eighths of 300 ms and an echo of 450: one repeat falls between two cuts
     // and the next on the one after. A tremolo in two speakers would cancel
@@ -887,9 +890,11 @@ mod tests {
     /// **An echo near its limit goes on and does not run away**: Far
     /// Platform still says a chord eight seconds after it, each four seconds
     /// of it are quieter than the four before, and after twenty it is as good
-    /// as gone. The echo's Feedback runs away at 0.8 and this one is at 0.6.
+    /// as gone. The echo's Feedback runs away at 0.678 and this one is at 0.6.
     /// Every other preset with an echo has let go by then. And Frozen Canal's
-    /// plate, the longest there is, outlasts the other plates.
+    /// plate, the longest there is, outlasts the other plates. This listens
+    /// after the amp, which does not pass on everything an echo can be stuck
+    /// at: the test after it listens to the echo.
     ///
     /// Measured until it is 40 dB down: Far Platform 12.5 s, and 55 dB down
     /// after nineteen; Next Valley Over 5.3 and every other one less; Frozen
@@ -927,6 +932,65 @@ mod tests {
         plates.sort_by(|a, b| b.0.total_cmp(&a.0));
         assert_eq!(plates[0].1, "Frozen Canal", "{plates:?}");
         assert!(plates[0].0 > plates[1].0 + 0.5, "Frozen Canal's plate is no longer than the next: {plates:?}");
+    }
+
+    /// Every echo that ships, alone, at the values its preset has: the amp's
+    /// boards' and the Echo's own.
+    fn echoes() -> Vec<(String, Vec<f32>)> {
+        let spec = spec_for(ECHO).expect("the echo");
+        let on_a_board = amp_sounds().into_iter().filter_map(|s| {
+            let (board, _) = crate::board::preset_board(&s.state, |_| false)?;
+            let seat = board.into_iter().find(|b| b.on && b.path == ECHO)?;
+            let values = crate::builtin_fx::preset_values(ECHO, &seat.values)?;
+            Some((s.name.to_owned(), values.iter().map(|(_, v)| *v as f32).collect()))
+        });
+        let shelf = &crate::units::unit_presets_b::ECHO;
+        let its_own = shelf.presets.iter().map(|p| (p.name.to_owned(), shelf.values(p).into_iter().map(|(_, v)| v).collect()));
+        let all: Vec<(String, Vec<f32>)> = on_a_board.chain(its_own).collect();
+        assert!(all.iter().all(|(_, v)| v.len() == spec.params.len()));
+        all
+    }
+
+    /// **Every echo that ships dies away by itself**, however it was set
+    /// going, after one tick of five milliseconds as after a strum: it is
+    /// 20 dB down after ten seconds and as good as gone after forty, and the
+    /// tape is back in the middle. The bottom of a sound goes round this loop
+    /// with the least loss, so it is what runs away first, as a rumble or as a
+    /// tape stuck to one side. The amp lets neither through, and the notes
+    /// played into such a tape come out changed.
+    ///
+    /// Measured from 35 s to 40 s: the longest, Near Runaway, at -103 dBFS and
+    /// Far Platform at -93, the rest at the tape's own hiss. Seen to fail with
+    /// Culvert After Rain's Feedback at 0.72, as it was: -12 dBFS from the
+    /// first second to the last, and the tape at 0.25 of its reach.
+    #[test]
+    fn every_echo_that_ships_dies_away_by_itself() {
+        let secs = |s: f32| (s * RATE) as usize;
+        let mut strum = guitar(Phrase::Stand, Pickup::Neck);
+        strum.truncate(secs(1.0) * 2);
+        for (name, values) in echoes() {
+            for (what, struck) in [("a tick", vec![0.5; secs(0.005) * 2]), ("a strum", strum.clone())] {
+                let mut unit = spec_for(ECHO).expect("the echo").create(RATE, &values);
+                let mut wet = Vec::new();
+                for at in (0..secs(41.0)).step_by(BLOCK) {
+                    let ch: Vec<f32> = (at..at + BLOCK).map(|i| struck.get(i * 2).copied().unwrap_or(0.0)).collect();
+                    let mut out = vec![vec![0.0_f32; BLOCK]; 2];
+                    unit.process(&[ch.clone(), ch], BLOCK, &mut out);
+                    wet.extend_from_slice(&out[0]);
+                }
+                let level = |r: std::ops::Range<usize>| {
+                    let x = &wet[r];
+                    10.0 * (x.iter().map(|v| v * v).sum::<f32>() / x.len() as f32).max(1e-18).log10()
+                };
+                let mean = |r: std::ops::Range<usize>| wet[r.clone()].iter().sum::<f32>() / r.len() as f32;
+                let fives: Vec<f32> = (0..8).map(|n| level(secs(5.0 * n as f32 + 1.0)..secs(5.0 * n as f32 + 6.0))).collect();
+                let off = mean(secs(36.0)..secs(41.0));
+                println!("{name:<20} {what:<8} {fives:.0?} dBFS, off the middle by {off:+.5}");
+                assert!(fives[2] < fives[0] - 15.0 || fives[2] < -100.0, "{name}, after {what}: it does not die away: {fives:.0?} dBFS");
+                assert!(fives[7] < -80.0, "{name}, after {what}: still there after forty seconds: {fives:.0?} dBFS");
+                assert!(off.abs() < 1.0e-4, "{name}, after {what}: the tape is stuck at {off:+.3}");
+            }
+        }
     }
 
     /// **The amp stays clean**: a chord held hard comes back as itself, with
