@@ -43,6 +43,8 @@ use std::time::{Duration, Instant};
 
 #[path = "app_board.rs"]
 mod board;
+#[path = "app_seat_rule.rs"]
+mod seat_rule;
 
 /// **The velocity a note is written at**, and the one a double-click on a
 /// velocity head puts it back to.
@@ -1812,6 +1814,13 @@ pub struct TangentApp {
     /// Which bay the open picker is filling, if it is filling one, by
     /// identity: a reorder under the picker lands the pick on its bay.
     picker_insert: Option<crate::desk_id::SeatBay>,
+    /// **What each hosted plugin said it is once it loaded**, by its path:
+    /// `true` for one that plays notes. See `app_seat_rule.rs`.
+    plugin_says: HashMap<String, bool>,
+    /// Bays whose plugin came by hand onto a track with no input and has not
+    /// loaded yet, each with the words of the moment that seated it
+    /// (`TangentApp::plugin_loaded`).
+    arrivals: Vec<(crate::desk_id::SeatBay, std::sync::Arc<Vec<u64>>)>,
     /// Every VST3 bundle the host found, for the picker.
     ///
     /// Supplied by the host rather than discovered here: `tangent-ui` cannot
@@ -2009,6 +2018,11 @@ pub struct TangentApp {
     /// missing; without a count, "the same settings again" would be no
     /// change and Retry would do nothing.
     device_send_asks: u64,
+    /// **How many times the user has pressed the audio system that is chosen
+    /// already**, which asks for the streams to be opened again. Counted for
+    /// `device_send_asks`'s reason: the same choice again is no change, and
+    /// the host opens on a change.
+    audio_open_asks: u64,
     /// Notes sounding because a gesture is holding them: the audition key, or
     /// a mouse button on a key or a fret.
     ///
@@ -4265,6 +4279,13 @@ fn unused_mid(dir: &std::path::Path, stem: &str) -> std::path::PathBuf {
     first
 }
 
+/// **Whether a press on `pressed` in the SYSTEM row is the chosen system
+/// pressed again**: the one the setting names, or, while it names none, the
+/// one that is running, which is the one the row lights.
+fn system_press_is_again(pressed: &str, chosen: Option<&str>, running: Option<&str>) -> bool {
+    chosen.or(running).unwrap_or("") == pressed.trim()
+}
+
 fn plugin_display_name(path: &str) -> &str {
     if path == dialogs::BUILTIN_PATH {
         return "TANGENT DX7";
@@ -5028,6 +5049,8 @@ impl TangentApp {
             #[cfg(test)]
             desk_index_gathers: std::cell::Cell::new(0),
             picker_insert: None,
+            plugin_says: HashMap::new(),
+            arrivals: Vec::new(),
             grabbed: None,
             num_edit: None,
             track: crate::ports::TrackInfo::default(),
@@ -5044,6 +5067,7 @@ impl TangentApp {
             device_outs: 2,
             device_send_status: crate::ports::DeviceSendStatus::Off,
             device_send_asks: 0,
+            audio_open_asks: 0,
             export_progress: None,
             surface_cover: None,
             route_labels: Vec::new(),
@@ -12407,6 +12431,9 @@ impl TangentApp {
             Some(recorder::ChannelKind::Audio)
         };
         let was = self.channel_kind(ch);
+        // A track that stands without an input already had its send set to
+        // rest when it was added, and what it says now is somebody's hand.
+        let bare = self.row(ch).is_some_and(|r| r.added);
         // **A track that loses its input KEEPS EXISTING.** The input is the
         // kind, so clearing it clears the kind - and a channel whose only
         // claim to being on the desk WAS that kind then vanished the moment
@@ -12421,10 +12448,13 @@ impl TangentApp {
             }
             row.kind = kind.map(recorder::ChannelKind::row_kind);
         }
-        if was.is_none() && kind.is_some() {
+        if was.is_none() && kind.is_some() && !bare {
             // **A fresh binding's send rests at ZERO** — the owner's ruling:
             // only the shipped piano track arrives wired to the reverb; every
-            // track anybody adds starts dry until they turn it up.
+            // track anybody adds starts dry until they turn it up. Turned up
+            // before the input is chosen, which is the order an amp invites
+            // (`app_seat_rule.rs`), it is up: the bare track it stands on
+            // was born dry (`add_bare_track`).
             self.settings.set_strip_send(recorder::StripRef::Row(ch), 0.0);
             // **No arm.** A fresh binding used to arm itself — first
             // additively (the phantom multi-record), then exclusively
@@ -14088,6 +14118,9 @@ impl TangentApp {
         let bay = |sb: crate::desk_id::SeatBay| rekey.bay(sb);
         self.open_insert_on_load = self.open_insert_on_load.map(bay);
         self.picker_insert = self.picker_insert.map(bay);
+        for (sb, _) in &mut self.arrivals {
+            *sb = bay(*sb);
+        }
         self.fx_clipboard = self.fx_clipboard.map(bay);
         self.bay_carry = self.bay_carry.map(|(sb, p, live)| (bay(sb), p, live));
         self.arr_fx_menu = self.arr_fx_menu.map(|(sb, p)| (bay(sb), p));
@@ -15327,6 +15360,7 @@ fn matches_stock(d: &crate::arrangement::DeskSnap, shipped: &[(usize, &str)]) ->
         self.fx_clipboard = None;
         self.picker_insert = None;
         self.open_insert_on_load = None;
+        self.arrivals.clear();
         self.bay_carry = None;
         self.arr_fx_menu = None;
         self.preset_sample = None;
@@ -19395,6 +19429,9 @@ fn matches_stock(d: &crate::arrangement::DeskSnap, shipped: &[(usize, &str)]) ->
         };
         let from = self.hist_at;
         self.hist_at = at;
+        // A plugin still on its way in was the gesture this steps off: its
+        // load is a load of the past now, and binds nothing.
+        self.arrivals.clear();
         // The id counter before the moment lands: see below, where it is
         // kept from falling.
         let next_before = self.settings.next_track_id;
@@ -36767,6 +36804,35 @@ fn matches_stock(d: &crate::arrangement::DeskSnap, shipped: &[(usize, &str)]) ->
         (!n.is_empty()).then(|| n.to_owned())
     }
 
+    /// How many times the user has asked for the audio to be opened again;
+    /// see the field.
+    pub fn audio_open_asks(&self) -> u64 {
+        self.audio_open_asks
+    }
+
+    /// **The audio has been opened again**, and an open Setup lights what
+    /// came of it: its SYSTEM row lights the chip that was pressed, and a
+    /// system that would not open is not the one that plays. Called by the
+    /// host once per opening.
+    pub fn audio_path_opened(&mut self) {
+        let running = self.audio_setup.as_ref().and_then(|s| s.active_system());
+        if let (Some(Dialog::AudioSetup { system, .. }), Some(running)) = (self.dialog.as_mut(), running) {
+            *system = Some(running);
+        }
+    }
+
+    /// **The input chosen under another audio system is let go of**, because
+    /// its name means nothing to the one that is opening now: ASIO has no
+    /// "Microphone (USB Audio)" to open. Called by the host as it changes the
+    /// system, with its own half (`devices::forget_input`), so the next open
+    /// picks as if nothing had been chosen. "None - record MIDI only" names
+    /// no device and stands.
+    pub fn forget_audio_input(&mut self) {
+        if self.settings.record_audio_device.take().is_some() {
+            self.save_settings();
+        }
+    }
+
     /// How many times the user has asked the send to go; see the field.
     pub fn device_send_asks(&self) -> u64 {
         self.device_send_asks
@@ -39027,7 +39093,18 @@ fn matches_stock(d: &crate::arrangement::DeskSnap, shipped: &[(usize, &str)]) ->
         self.arr_auto_nodes.clear();
         self.arr_auto_sel = None;
         self.arr_auto_hot = None;
+        // **Between two strips, each plugin has arrived on another track**,
+        // and does to it what one picked there would (`app_seat_rule.rs`).
+        // Within one strip it was that track's already.
+        let owed = if a.seat.node == b.seat.node {
+            [false; 2]
+        } else {
+            [self.plugin_arrived(a), self.plugin_arrived(b)]
+        };
         self.commit_undo_moment();
+        for (sb, _) in [a, b].into_iter().zip(owed).filter(|(_, owed)| *owed) {
+            self.ask_when_loaded(sb);
+        }
     }
 
     /// Whose board an amp seated in bay `sb` should seed, and with what -
@@ -42176,9 +42253,15 @@ fn matches_stock(d: &crate::arrangement::DeskSnap, shipped: &[(usize, &str)]) ->
                 // pressable - and pressing it to get back wiped the output
                 // chosen for it, so the reopen landed on the first driver
                 // instead of the interface.
-                let changed = name.trim() != self.settings.audio_system().unwrap_or("");
-                self.settings.audio_system = name;
-                if changed {
+                let running = self.audio_setup.as_ref().and_then(|s| s.active_system());
+                if system_press_is_again(&name, self.settings.audio_system(), running.as_deref()) {
+                    // **And the chosen one opens the audio again.** Nothing
+                    // the host watches has moved, so a driver another program
+                    // held when Tangent asked, and has let go of since, could
+                    // only be had back by a restart.
+                    self.audio_open_asks = self.audio_open_asks.wrapping_add(1);
+                } else {
+                    self.settings.audio_system = name;
                     // **The output belongs to the system that offered it.**
                     // Every name in that list came from the old backend, and
                     // an ASIO driver name means nothing to WASAPI - carrying
@@ -42473,35 +42556,28 @@ fn matches_stock(d: &crate::arrangement::DeskSnap, shipped: &[(usize, &str)]) ->
                 // third-party code and `Instance::create` can take seconds.
                 // The host notices the change by watching `insert()`.
                 if let Some(sb) = self.picker_insert.take() {
-                    // The row whose OWN rack the pick lands in, if it does:
+                    // **What a pick makes of the track it lands on is one
+                    // rule, for this road and every other** that seats a
+                    // plugin by hand: an instrument on a track with no input
+                    // binds it to MIDI, an effect leaves the track as it is.
+                    // The bay is handed back because an empty row the pick
+                    // made a track of has a new id. See `app_seat_rule.rs`.
+                    let sb = match path.as_deref() {
+                        Some(p) => match self.pick_plugin(sb, p) {
+                            Some(at) => at,
+                            // Refused at the cap: nothing was loaded.
+                            None => return,
+                        },
+                        None => {
+                            self.set_plugin(sb, None);
+                            sb
+                        }
+                    };
+                    // The row whose OWN rack the pick landed in, if it did:
                     // a track's first chain, wherever the track stands now.
                     let own_row = (sb.seat.rack == crate::desk_id::Rack::Chain(0))
                         .then(|| sb.seat.node.track().and_then(|id| self.row_of(id)))
                         .flatten();
-                    // **A plugin picked onto an empty row makes it a MIDI
-                    // track** (the bind below), so the creation gate is
-                    // asked before the bay is written: a refused pick loads
-                    // nothing rather than leaving a plugin on a row that is
-                    // not a track.
-                    let makes_track = path.is_some()
-                        && own_row.is_some_and(|r| self.channel_kind(r).is_none() && !self.row_counted(r));
-                    if makes_track && !self.admit_tracks(1) {
-                        return;
-                    }
-                    self.set_plugin(sb, path.as_deref());
-                    // **An instrument on a bare channel binds MIDI: ALL.**
-                    // The input is the kind now, and a synth nobody can
-                    // play is a bay wired to nothing. The input mints the
-                    // row a new id (a kind on an empty row is a new track),
-                    // and the bay goes with the row (`retarget_row`), so
-                    // the bay is asked for again below.
-                    let mut sb = sb;
-                    if let Some(row) = own_row.filter(|r| path.is_some() && self.channel_kind(*r).is_none()) {
-                        let _ = self.set_channel_input_spec(row, "midi:all");
-                        if let Some(now) = self.row_bay(row, usize::from(sb.bay)) {
-                            sb = now;
-                        }
-                    }
                     let strip = own_row.unwrap_or(usize::MAX);
                     // **And the face opens itself.** Load-then-hunt-for-the-
                     // click was the old shape: pick a plugin, then find the
@@ -52155,6 +52231,68 @@ mod tests {
         app.settings.audio_output_device = Some("Komplete Audio 6 MK2".to_owned());
         app.apply_dialog_action(DialogAction::SetAudioSystem(Some("ASIO".to_owned())));
         assert_eq!(app.audio_output_device().as_deref(), Some("Komplete Audio 6 MK2"));
+    }
+
+    /// **A press on the system that is chosen already asks for the audio
+    /// again**, and changes nothing else: a driver another program held when
+    /// Tangent asked for it could only be had back by a restart. The chosen
+    /// one is the setting's, or the one running while the setting names none,
+    /// and never the stand-in that is lit during a fallback: a press on that
+    /// one is a real change. Fails with the count left alone in the press.
+    #[test]
+    fn a_press_on_the_chosen_system_asks_for_the_audio_again() {
+        let press = |chosen: &str, running: &str, pressed: &str| {
+            let (_ctx, mut app) = headless(Caps::DESKTOP);
+            app.settings.audio_system = chosen.to_owned();
+            app.settings.audio_output_device = Some("Komplete Audio 6 MK2".to_owned());
+            app.set_audio_setup(Some(Box::new(Switching::on(Some(running), true))));
+            app.apply_dialog_action(DialogAction::SetAudioSystem(Some(pressed.to_owned())));
+            (app.audio_open_asks(), app.settings.audio_system.clone(), app.audio_output_device().is_some())
+        };
+        assert_eq!(press("ASIO", "ASIO", "ASIO"), (1, "ASIO".to_owned(), true), "the driver is not asked for again");
+        // Taken over by the stand-in: the chosen one is not lit, and asks.
+        assert_eq!(press("ASIO", "WASAPI", "ASIO"), (1, "ASIO".to_owned(), true), "no way back from the stand-in");
+        assert_eq!(press("ASIO", "WASAPI", "WASAPI"), (0, "WASAPI".to_owned(), false), "the stand-in cannot be chosen");
+        // Nothing chosen yet: the lit one is the platform's own.
+        assert_eq!(press("", "WASAPI", "WASAPI"), (1, String::new(), true), "the running system does not answer");
+        assert_eq!(press("", "WASAPI", "ASIO"), (0, "ASIO".to_owned(), false));
+    }
+
+    /// **An open Setup lights the system that came of a press**, not the one
+    /// pressed: with the driver still held, the stand-in plays on, and the
+    /// row then names the one to press again. Fails with `audio_path_opened`
+    /// emptied: ASIO stays lit over a session playing through the other.
+    #[test]
+    fn a_press_the_driver_refused_leaves_the_stand_in_lit() {
+        let (_ctx, mut app) = headless(Caps::DESKTOP);
+        app.settings.audio_system = "ASIO".to_owned();
+        app.set_audio_setup(Some(Box::new(Switching::on(Some("WASAPI"), true))));
+        app.open_audio_setup();
+        // What the row does to the panel it is in, and the press itself.
+        if let Some(Dialog::AudioSetup { system, .. }) = app.dialog.as_mut() {
+            *system = Some("ASIO".to_owned());
+        }
+        app.apply_dialog_action(DialogAction::SetAudioSystem(Some("ASIO".to_owned())));
+        app.audio_path_opened();
+        assert!(
+            matches!(&app.dialog, Some(Dialog::AudioSetup { system: Some(s), .. }) if s == "WASAPI"),
+            "the row lights a system that is not playing"
+        );
+    }
+
+    /// **The old system's input is let go of in the settings too**, or the
+    /// next launch asks the new system for a name it has never had. "None -
+    /// record MIDI only" is a choice and not a name, and stands. Fails with
+    /// `forget_audio_input` emptied.
+    #[test]
+    fn a_system_switch_forgets_the_input_by_name_and_keeps_none() {
+        let (_ctx, mut app) = headless(Caps::DESKTOP);
+        app.settings.record_audio_device = Some("Microphone (Komplete Audio 6 MK2)".to_owned());
+        app.forget_audio_input();
+        assert_eq!(app.settings.record_audio_device, None);
+        app.settings.record_input_off = true;
+        app.forget_audio_input();
+        assert!(app.settings.record_input_off, "a chosen \"no input\" went with the system");
     }
 
     /// **A SYSTEM press in an open Setup lets go of the old list.** The
@@ -96791,6 +96929,7 @@ mod lane_refs_tests {
         ("fx_clipboard", Identity),
         ("open_insert_on_load", Identity),
         ("picker_insert", Identity),
+        ("arrivals", Identity),
         ("bay_carry", Identity),
         ("arr_fx_menu", Identity),
         ("patch_audition", Identity),
@@ -96931,6 +97070,8 @@ mod lane_refs_tests {
         ("device_outs", Exempt("an output count")),
         ("device_send_status", Exempt("the device send's status")),
         ("device_send_asks", Exempt("a count")),
+        ("audio_open_asks", Exempt("a count")),
+        ("plugin_says", Exempt("what each plugin is, by its path")),
         ("sounding", Exempt("pitches")),
         ("clicked", Exempt("pitches")),
         ("clicked_position", Exempt("a pitch, a string and a fret")),
@@ -97188,6 +97329,12 @@ mod melody_gesture_tests;
 #[cfg(test)]
 #[path = "app_board_tests.rs"]
 mod board_tests;
+
+/// **What a plugin's arrival does to the track it lands on**
+/// (`app_seat_rule.rs`).
+#[cfg(test)]
+#[path = "app_seat_rule_tests.rs"]
+mod seat_rule_tests;
 
 /// **What a window costs while the hand carries it** (`app_windrag_tests.rs`):
 /// every kind of window of ours driven as real child windows.

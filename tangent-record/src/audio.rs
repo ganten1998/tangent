@@ -1508,6 +1508,24 @@ pub fn with_host<T>(f: impl FnOnce(&cpal::Host) -> T) -> T {
     })
 }
 
+/// **Look for the chosen system again, at the next lookup**, because somebody
+/// asked for the audio to be opened again.
+///
+/// JACK and nothing else, for `host_has_a_device`'s reason and by name as it
+/// does it: its host is made once and holds the server it met then, or, with
+/// no server answering, is the platform's default under JACK's key. Either
+/// way the cache kept that answer for the session, and a server started since
+/// could only be had by a restart. Every other host is asked afresh by each
+/// lookup, and ASIO's must stay the one there is (see [`HOST_CACHE`]).
+pub fn ask_the_system_again() {
+    HOST_CACHE.with(|cache| {
+        let mut slot = cache.borrow_mut();
+        if slot.as_ref().is_some_and(|(want, _)| want.as_deref() == Some("JACK")) {
+            *slot = None;
+        }
+    });
+}
+
 /// Which device to open.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub enum InputSelection {
@@ -3806,6 +3824,23 @@ mod tests {
         // Put the process-global choice back for whoever runs next.
         set_system(baseline_system.as_deref());
         with_host(|_| ());
+    }
+
+    /// **The JACK server is looked for again when somebody asks**, and no
+    /// other system's host is thrown away: ASIO's is the one that holds the
+    /// driver. Fails with `ask_the_system_again` emptied: the platform's
+    /// default, taken while no server ran, stays under JACK's name for the
+    /// session. The cache is this thread's own, so nothing process-wide is
+    /// set here.
+    #[test]
+    fn only_jack_is_looked_for_again_when_somebody_asks() {
+        for (name, kept) in [("JACK", false), ("ASIO", true)] {
+            HOST_CACHE.with(|c| *c.borrow_mut() = Some((Some(name.to_owned()), cpal::default_host())));
+            ask_the_system_again();
+            assert_eq!(HOST_CACHE.with(|c| c.borrow().is_some()), kept, "{name}");
+        }
+        HOST_CACHE.with(|c| *c.borrow_mut() = None);
+        ask_the_system_again();
     }
 
     /// **A listing for a system the process is not on is refused, not

@@ -439,6 +439,48 @@ Versions 1.x are the original Python/Qt app; 2.x is the Rust rewrite.
   the folder's and the bus's words and the click's sound now take their ink
   from the chip.
 
+- **An effect no longer turns a new track into a MIDI track.** Any plugin put
+  on a track with no input yet, an amp as much as a piano, wired the track to
+  your MIDI keyboard, so a guitar plugged in after it was never heard. Now
+  only an instrument does that. After an effect the track is as it was, and
+  its input is still yours to choose. The same goes for a plugin that is
+  copied, pasted or moved from another track, and an instrument that comes
+  that way is wired so you can play it, which it was not. And a reverb send
+  you turned up before choosing the input stays where you put it.
+
+- **Under ASIO, a guitar no longer stays late after a hiccup.** With BUFFER
+  SIZE on "Device", Tangent took the driver's buffer for 1,024 frames
+  whatever it really was. After any short stall, or when the audio had just
+  been opened, you could go on hearing yourself up to 20 ms late until the
+  audio was opened again. It now counts what the driver brings.
+
+- **After a change of SYSTEM, the input menu offers inputs again.** Going
+  from one audio system to another in Setup could leave the input menu
+  listing the names of interfaces where IN 1 and IN 2 belong. The name of the
+  old system's input was still being asked for, and the new system has never
+  heard of it. Now the change lets go of it, and the menu counts the inputs
+  of the interface that is open. Go back to a system you used earlier in the
+  session, and it has the input you had there.
+
+- **You can have an audio driver back without restarting Tangent.** If
+  another program was holding your interface when Tangent asked for it, press
+  its SYSTEM in Setup again once the other program has let go, and the audio
+  is opened again. A line under the row names the one to press while another
+  system stands in for it. If the driver is still held, Tangent says so each
+  time you press. A press during a recording waits for the recording to end.
+
+- **The Drive pedal asks much less of a PC.** Its filter called a function
+  for every tap of every sample on Windows and Linux, where one instruction
+  or two do the same work. On an Apple silicon Mac it was that instruction
+  already, and the pedal sounds and costs what it did.
+
+- **The Windows installer starts Tangent as you, and asks you to close it
+  first.** "Open Tangent now" on the last page started it with an
+  administrator's rights, and Windows then would not let a file be dragged
+  into it from a folder. And installing over a Tangent that was open stopped
+  halfway over a file it could not replace: now it says that Tangent is open
+  before it changes anything, and goes on when you have closed it.
+
 ### Changed
 
 - **The audio thread no longer gives its core away while it waits.** When

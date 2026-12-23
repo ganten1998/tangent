@@ -1937,6 +1937,10 @@ pub enum DialogAction {
     /// The heaviest of the three: it does not merely reopen the streams, it
     /// changes which driver stack they are opened against, so the device
     /// selected under the old system may not exist under the new one.
+    ///
+    /// **Naming the system already chosen opens the streams again** and
+    /// changes nothing else, so a driver another program has let go of can be
+    /// had back without a restart (`TangentApp::audio_open_asks`).
     SetAudioSystem(Option<String>),
     /// Offer exactly these inputs of the selected device as picker rows.
     /// Empty means the device on its own, which is where everybody starts.
@@ -2991,6 +2995,22 @@ const AUDIO_W: f32 = 430.0;
 /// anything about one we do not. Clipping is what turns it back into a
 /// string the panel controls.
 const MAKER_MAX: usize = 46;
+
+/// Said under the SYSTEM row: the lit system is a control too.
+const SYSTEM_AGAIN: &str = "press the lit one to open the audio again";
+
+/// **Which chip opens the audio again, by name where the lit one is not it.**
+/// `lit` is the system running and `chosen` the one the settings name. When
+/// the chosen one would not open, a stand-in runs and is lit, and a press on
+/// the stand-in chooses it for good, the output picked for the other system
+/// gone with it: somebody told to press the lit one, to have an interface
+/// back that another program held, lost the interface by it.
+fn system_again_line(lit: Option<&str>, chosen: Option<&str>) -> String {
+    match chosen {
+        Some(c) if lit != Some(c) => format!("{c} did not open - press it to try again"),
+        _ => SYSTEM_AGAIN.to_owned(),
+    }
+}
 
 /// **What "the system's own" is under ASIO**, said under Setup's OUTPUT row
 /// while ASIO is the system running. ASIO has no default device: cpal opens
@@ -11228,7 +11248,13 @@ fn show_on(
                                 ui.horizontal_wrapped(|ui| {
                                     for name in systems.iter() {
                                         let on = system.as_deref() == Some(name.as_str());
-                                        if ui.selectable_label(on, name).clicked() && !on {
+                                        // **The lit one answers too**: the
+                                        // chosen system pressed again opens
+                                        // the audio again, which is how a
+                                        // driver another program had is had
+                                        // back (`DialogAction::SetAudioSystem`,
+                                        // and the line below for which).
+                                        if ui.selectable_label(on, name).clicked() {
                                             *system = Some(name.clone());
                                             action = Some(DialogAction::SetAudioSystem(Some(
                                                 name.clone(),
@@ -11236,11 +11262,14 @@ fn show_on(
                                         }
                                     }
                                 });
-                                ui.label(
-                                    RichText::new("the device list changes with it")
-                                        .font(plain(10.0))
-                                        .color(dim),
-                                );
+                                // While a change of system is on its way
+                                // the list, and so the name it is for, is
+                                // still the old one's.
+                                let chosen = listed_for.as_deref().filter(|_| !*outputs_stale);
+                                let again = system_again_line(system.as_deref(), chosen);
+                                for line in ["the device list changes with it", again.as_str()] {
+                                    ui.label(RichText::new(line).font(plain(10.0)).color(dim));
+                                }
                             }
                             ui.add_space(10.0);
 
@@ -17700,6 +17729,9 @@ at: None,
             "a take with a PROBLEM says so either way".to_owned(),
             // The OUTPUT row's line under ASIO, small print at 10.
             ASIO_OWN_OUTPUT.to_owned(),
+            // And the SYSTEM row's second line, the same, in both its words.
+            SYSTEM_AGAIN.to_owned(),
+            system_again_line(Some("ASIO"), Some("WASAPI")),
         ];
         let mut widest = 0.0_f32;
         let _ = ctx.run(egui::RawInput::default(), |ctx| {
@@ -17714,7 +17746,7 @@ at: None,
                         // The output-path block: its heading is bold at 11
                         // and everything under it is small print at 10.
                         15 => (11.0, fonts::courier_bold()),
-                        14 | 16..=18 | 21 | 22 => (10.0, fonts::courier()),
+                        14 | 16..=18 | 21..=24 => (10.0, fonts::courier()),
                         _ => (11.0, fonts::courier()),
                     };
                     let g = ui.painter().layout_no_wrap(
@@ -17866,6 +17898,81 @@ at: None,
             "the row still sends the person out of Setup for a list that comes on its own"
         );
         assert!(!bare.says("none reported"), "a system not yet asked reads as one with no outputs");
+    }
+
+    /// **The lit system answers a press**, and asks for the system it names:
+    /// the way to have a driver back that another program held when Tangent
+    /// asked for it. Fails with the press on the lit one dropped, as it was:
+    /// nothing came back.
+    #[test]
+    fn a_press_on_the_system_that_is_lit_asks_for_it_again() {
+        for (lit, press) in [("ASIO", "ASIO"), ("WASAPI", "WASAPI"), ("WASAPI", "ASIO")] {
+            let mut slot = Slot::new(Dialog::AudioSetup {
+                status: crate::recorder::AudioStatus::default(),
+                buffer: None,
+                ahead: 0.0,
+                rate: None,
+                systems: vec!["ASIO".to_owned(), "WASAPI".to_owned()],
+                system: Some(lit.to_owned()),
+                outputs: Vec::new(),
+                output: None,
+                outputs_stale: false,
+                listed_for: None,
+                rates: Vec::new(),
+                input_channels: 0,
+                exposed: Vec::new(),
+                take_summary: true,
+                alias: String::new(),
+                output_path: crate::ports::OutputPath::default(),
+            });
+            slot.settle();
+            assert!(slot.says(SYSTEM_AGAIN), "nothing says the lit system can be pressed");
+            match slot.click(press) {
+                Some(DialogAction::SetAudioSystem(Some(name))) => assert_eq!(name, press),
+                other => panic!(
+                    "with {lit} lit, a press on {press} asked for {:?}",
+                    other.map(|a| std::mem::discriminant(&a))
+                ),
+            }
+        }
+    }
+
+    /// **While a stand-in plays, the row names the system to press**, and it
+    /// is not the lit one: a press on that chooses the stand-in. Fails with
+    /// the line the same in both, as it was: it said to press the lit one,
+    /// and the interface somebody was after went out of the settings.
+    #[test]
+    fn the_system_row_names_the_one_to_press_while_another_stands_in() {
+        let says = |lit: &str, chosen: Option<&str>, outputs_stale: bool, line: &str| {
+            let mut slot = Slot::new(Dialog::AudioSetup {
+                status: crate::recorder::AudioStatus::default(),
+                buffer: None,
+                ahead: 0.0,
+                rate: None,
+                systems: vec!["ASIO".to_owned(), "WASAPI".to_owned()],
+                system: Some(lit.to_owned()),
+                outputs: Vec::new(),
+                output: None,
+                outputs_stale,
+                listed_for: chosen.map(str::to_owned),
+                rates: Vec::new(),
+                input_channels: 0,
+                exposed: Vec::new(),
+                take_summary: true,
+                alias: String::new(),
+                output_path: crate::ports::OutputPath::default(),
+            });
+            slot.settle();
+            slot.says(line)
+        };
+        let try_asio = "ASIO did not open - press it to try again";
+        assert!(says("WASAPI", Some("ASIO"), false, try_asio), "nothing names the system that did not open");
+        assert!(!says("WASAPI", Some("ASIO"), false, SYSTEM_AGAIN), "it says to press the stand-in");
+        for (lit, chosen) in [("ASIO", Some("ASIO")), ("WASAPI", None)] {
+            assert!(says(lit, chosen, false, SYSTEM_AGAIN), "{lit} lit, {chosen:?} chosen");
+        }
+        // On the way from one to the other nothing has failed to open.
+        assert!(says("WASAPI", Some("ASIO"), true, SYSTEM_AGAIN), "a change of system reads as a failure");
     }
 
     /// **A list that could not be read still has the way back.** When the
