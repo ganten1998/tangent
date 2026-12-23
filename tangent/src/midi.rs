@@ -7,7 +7,8 @@
 //!   tap and the fast lane keep the channel, and the desk routes on it.
 //! - No reconnect logic (parity) INSIDE a connection: if the port dies, its
 //!   events just stop. The desk notices on its own beat and reopens — see
-//!   `TangentApp::reconcile_midi_ports`.
+//!   `TangentApp::reconcile_midi_ports`, and [`MidiConnection::is_replaced`]
+//!   for a device that is back before the desk has noticed.
 //!
 //! # Several devices, one tap, one lane
 //!
@@ -56,6 +57,7 @@ use crate::umidi as midir;
 use crate::midi_gate::{For, Gate, Verdict};
 use tangent_ui::control_map::ControlTable;
 use tangent_ui::midi_event::parse_message;
+use tangent_ui::midi_port_name::{self, same_port};
 pub use tangent_ui::midi_event::MidiEvent;
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -443,6 +445,39 @@ pub(crate) fn hear_the_ports(
 pub struct MidiConnection {
     _conn: midir::MidiInputConnection<()>,
     pub port_name: String,
+    /// Which port it was, by [`port_id`], when it was opened.
+    id: String,
+}
+
+impl MidiConnection {
+    /// **Whether this connection is dead although its device is there**, going
+    /// by a reading of the ports: the device was pulled out and put back.
+    ///
+    /// Only what is certain. A device that is not in the reading is not asked
+    /// about, since there is nothing to open again. On Windows a device that
+    /// is put back into the same socket has the id it had, and so has one on
+    /// macOS, since the system keeps it while it is away. The library says
+    /// nothing of a device that went, so there it is not known.
+    pub fn is_replaced(&self, seen: &[SeenPort]) -> bool {
+        let there = seen.iter().any(|p| same_port(&self.port_name, &p.name));
+        there && (self.has_ended() || another_has_the_name(&self.port_name, &self.id, seen))
+    }
+
+    /// Whether the reading of the port is over, which it is when its device
+    /// goes. FreeBSD's own reader knows; the library does not say.
+    fn has_ended(&self) -> bool {
+        #[cfg(target_os = "freebsd")]
+        return self._conn.has_ended();
+        #[cfg(not(target_os = "freebsd"))]
+        false
+    }
+}
+
+/// Whether the port `id` is not there any more and another one has its name.
+/// Two alike have one name, and either of them may be it.
+fn another_has_the_name(name: &str, id: &str, seen: &[SeenPort]) -> bool {
+    let mut alike = seen.iter().filter(|p| same_port(name, &p.name)).peekable();
+    alike.peek().is_some() && alike.all(|p| p.id != id)
 }
 
 fn new_input(client_name: &str) -> Option<midir::MidiInput> {
@@ -467,16 +502,50 @@ fn listening_input(client_name: &str) -> Option<midir::MidiInput> {
     Some(input)
 }
 
-/// Names of all available MIDI input ports.
-pub fn list_port_names() -> Vec<String> {
+/// One input port, as one reading of the ports found it.
+pub struct SeenPort {
+    /// What a person sees and a file keeps (`tangent_ui::midi_port_name`).
+    pub name: String,
+    /// Which port it is, by [`port_id`]. For this session and no longer.
+    id: String,
+}
+
+/// The ports that say their name, with the name as the system has it.
+fn ports_by_name(input: &midir::MidiInput) -> (Vec<midir::MidiInputPort>, Vec<String>) {
+    input.ports().into_iter().filter_map(|p| input.port_name(&p).ok().map(|n| (p, n))).unzip()
+}
+
+/// **Which port this is**, so that another one with the same name is known to
+/// be another. The library's own id everywhere but on Linux.
+///
+/// There it is the port's address, and a card that is pulled out and put back
+/// mostly gets its old one. So the number of the card's folder in `/sys` is
+/// part of it, which the kernel gives anew each time a card is registered.
+fn port_id(port: &midir::MidiInputPort) -> String {
+    let id = port.id();
+    #[cfg(target_os = "linux")]
+    if let Some(card) = midi_port_name::card_at(&id) {
+        use std::os::unix::fs::MetadataExt as _;
+        if let Ok(folder) = std::fs::metadata(format!("/sys/class/sound/card{card}")) {
+            return format!("{id} {}", folder.ino());
+        }
+    }
+    id
+}
+
+/// All available MIDI input ports.
+pub fn read_ports() -> Vec<SeenPort> {
     let Some(input) = new_input("tangent-scan") else {
         return Vec::new();
     };
-    input
-        .ports()
-        .iter()
-        .filter_map(|p| input.port_name(p).ok())
-        .collect()
+    let (ports, names) = ports_by_name(&input);
+    let seen = ports.iter().zip(midi_port_name::shown(names));
+    seen.map(|(port, name)| SeenPort { name, id: port_id(port) }).collect()
+}
+
+/// Names of all available MIDI input ports.
+pub fn list_port_names() -> Vec<String> {
+    read_ports().into_iter().map(|p| p.name).collect()
 }
 
 /// Print the `--list` output with the parity strings (spec §2.1).
@@ -492,7 +561,7 @@ pub fn print_port_list() {
     }
 }
 
-/// Open the port with this exact name. The egui context is woken by every
+/// Open the port with this name, as [`read_ports`] gives it. The egui context is woken by every
 /// event it shows and every assigned controller, so repaints are event-driven
 /// rather than busy-looped (D-UI-3): see [`PortEars::hear`].
 ///
@@ -525,12 +594,11 @@ pub fn connect_by_name(
     lane: Arc<MidiFastLane>,
 ) -> Result<MidiConnection, String> {
     let input = listening_input("tangent").ok_or_else(|| "MIDI system unavailable".to_string())?;
-    let port = input
-        .ports()
-        .into_iter()
-        .find(|p| input.port_name(p).as_deref() == Ok(name))
-        .ok_or_else(|| format!("no port named '{name}'"))?;
+    let (mut ports, names) = ports_by_name(&input);
+    let at = midi_port_name::find(name, names).ok_or_else(|| format!("no port named '{name}'"))?;
+    let port = ports.swap_remove(at);
     let port_name = name.to_owned();
+    let id = port_id(&port);
     let ears = PortEars { src, tx, ctx, tap, lane };
     let conn = input
         .connect(
@@ -543,6 +611,7 @@ pub fn connect_by_name(
     Ok(MidiConnection {
         _conn: conn,
         port_name,
+        id,
     })
 }
 
@@ -977,6 +1046,27 @@ mod tests {
         // The knob's frame is asked for already, and a note asks all the same.
         ears.hear(1, &[0x90, 60, 90]);
         assert_eq!(woke.load(Ordering::Relaxed), 1);
+    }
+
+    /// **A device that was put back is another port with the name it had**,
+    /// and the one that is open is known by its id to be gone. Two alike in
+    /// another order are the two they were, and a device that is not there has
+    /// not been put back.
+    ///
+    /// Bites: by the names alone, as it was, nothing had changed in any of
+    /// the readings.
+    #[test]
+    fn a_port_with_another_id_under_the_same_name_is_another_port() {
+        let seen = |list: &[(&str, &str)]| -> Vec<SeenPort> {
+            list.iter().map(|(name, id)| SeenPort { name: (*name).to_owned(), id: (*id).to_owned() }).collect()
+        };
+        let replaced = |list| another_has_the_name("Keys", "a", &seen(list));
+        assert!(replaced(&[("Pads", "c"), ("Keys", "b")]));
+        assert!(replaced(&[("Keys", "b"), ("Keys", "c")]));
+        assert!(!replaced(&[("Pads", "c"), ("Keys", "a")]));
+        assert!(!replaced(&[("Keys", "b"), ("Keys", "a")]));
+        assert!(!replaced(&[("Pads", "b")]));
+        assert!(!replaced(&[]));
     }
 
     #[test]

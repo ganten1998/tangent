@@ -16,6 +16,7 @@
 use std::collections::BTreeMap;
 
 use crate::control_name::{Assignment, ControlName, Encoder, Source, Way};
+use crate::midi_port_name::same_port;
 
 /// One step of a seven-bit knob, as a part of its travel.
 const STEP: f32 = 1.0 / 127.0;
@@ -250,6 +251,9 @@ impl Hold {
 struct Grip {
     of: Assignment,
     hold: Option<Hold>,
+    /// Whose knob spoke last, by its slot. Two devices alike may be meant by
+    /// one name, and what one of them has hold of the other has not.
+    slot: Option<u8>,
     /// Where the knob stands on the control's own travel, once it has been
     /// touched, for the mark beside a control that waits.
     at: Option<f32>,
@@ -336,7 +340,7 @@ impl ControlBrain {
                 continue;
             };
             for (a, &grip) in assigned.iter().zip(&grips) {
-                if a.channel != h.channel || a.device != *device {
+                if a.channel != h.channel || !same_port(&a.device, device) {
                     continue;
                 }
                 let Some(news) = told.of(a.source) else {
@@ -360,6 +364,7 @@ impl ControlBrain {
                         // Its own wish of this frame is no move by another.
                         let own = wished.is_some_and(|w| w.by == grip);
                         let now = wished.map_or_else(|| read(&a.target), |w| Some(w.to));
+                        self.of_slot(grip, h.device);
                         self.turn(grip, a, news, now, own)
                     }
                 };
@@ -376,6 +381,14 @@ impl ControlBrain {
         // control where it did not put it, and lets go by that.
         self.asked.extend(wishes.iter().map(|w| (w.of, w.by)));
         deeds
+    }
+
+    /// The knob that speaks is the device's in `slot`. If another one had
+    /// hold, this one has not.
+    fn of_slot(&mut self, grip: usize, slot: u8) {
+        if let Some(grip) = self.grips.get_mut(grip).filter(|g| g.slot != Some(slot)) {
+            (grip.hold, grip.slot) = (None, Some(slot));
+        }
     }
 
     /// A knob or an encoder said something: the value it asks for, if it has
@@ -523,7 +536,7 @@ impl ControlBrain {
         self.pairs.retain(|d, _| d.0 != slot);
         self.studies.retain(|d, _| d.0 != slot);
         self.said = self.said.take().filter(|(d, _)| d.0 != slot);
-        for grip in self.grips.iter_mut().filter(|g| g.of.device == device) {
+        for grip in self.grips.iter_mut().filter(|g| same_port(&g.of.device, device)) {
             (grip.hold, grip.at) = (None, None);
         }
     }
@@ -556,11 +569,11 @@ impl ControlBrain {
         if let Some(at) = self.grips.iter().position(|g| g.of.same_pair(a)) {
             // How it behaves may have been changed under it.
             if self.grips[at].of != *a {
-                self.grips[at] = Grip { of: a.clone(), hold: None, at: None, touched: 0 };
+                self.grips[at] = Grip { of: a.clone(), hold: None, slot: None, at: None, touched: 0 };
             }
             return at;
         }
-        self.grips.push(Grip { of: a.clone(), hold: None, at: None, touched: 0 });
+        self.grips.push(Grip { of: a.clone(), hold: None, slot: None, at: None, touched: 0 });
         self.grips.len() - 1
     }
 

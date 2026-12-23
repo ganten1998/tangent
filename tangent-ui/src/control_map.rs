@@ -13,6 +13,7 @@ use serde_json::Value;
 
 use crate::control_name::{Assignment, ControlName, Home, Source};
 use crate::desk_id::{BayRelabel, SeatBay};
+use crate::midi_port_name::same_port;
 use crate::recorder::MIDI_SOURCES;
 
 /// One line of a list as a file holds it.
@@ -231,9 +232,9 @@ impl ControlMap {
     /// not in the table. An assignment whose plugin is away still is: its
     /// knob goes on doing nothing else while it waits.
     pub fn publish(&self, slots: &[String]) {
-        self.table.fill(self.iter().filter_map(|a| {
-            let slot = slots.iter().position(|s| *s == a.device)?;
-            Some((u8::try_from(slot).ok()?, a.channel, a.source))
+        self.table.fill(self.iter().flat_map(|a| {
+            let its = slots.iter().enumerate().filter(|(_, s)| same_port(&a.device, s));
+            its.filter_map(|(slot, _)| Some((u8::try_from(slot).ok()?, a.channel, a.source)))
         }));
     }
 }

@@ -27,6 +27,7 @@ use crate::host::Caps;
 use crate::keys;
 use crate::menu::{self, ColorTarget, MenuAction, MenuState, MenuView};
 use crate::midi_event::MidiEvent;
+use crate::midi_port_name::same_port;
 use crate::piano;
 use crate::ports::{CaptureDevices, MidiPorts};
 use crate::recorder;
@@ -11975,6 +11976,7 @@ impl TangentApp {
         if due {
             let now = self.ports.as_ref().map(|p| p.list()).unwrap_or_default();
             self.midi_ports_at = Some(Instant::now());
+            self.close_replaced_ports();
             // Compared before it is stored: this feeds the chip hash, and a
             // fresh `Vec` with the same names in it would rebuild every chip
             // on the desk every five seconds for ever.
@@ -14412,7 +14414,7 @@ impl TangentApp {
         let present = self.midi_ports_seen.clone();
         let ticked = |name: &str| {
             held.and_then(|rows| rows.iter().find(|r| r.name == name).map(|r| r.on))
-                .unwrap_or_else(|| sel.devices.iter().any(|d| d == name))
+                .unwrap_or_else(|| sel.devices.iter().any(|d| same_port(d, name)))
         };
         let mut devices: Vec<dialogs::MidiDeviceRow> = present
             .iter()
@@ -14434,7 +14436,7 @@ impl TangentApp {
         // reads is the SAVED one and this tick has not been applied yet.
         if let Some(rows) = held {
             for r in rows {
-                if r.on && !devices.iter().any(|d| d.name == r.name) {
+                if r.on && !devices.iter().any(|d| same_port(&d.name, &r.name)) {
                     devices.push(dialogs::MidiDeviceRow {
                         name: r.name.clone(),
                         on: true,
@@ -43170,7 +43172,18 @@ fn matches_stock(d: &crate::arrangement::DeskSnap, shipped: &[(usize, &str)]) ->
                     return;
                 }
                 let mut sel = self.channel_midi_sel(lane);
-                sel.devices.retain(|d| *d != device);
+                // A name kept without an address may stand for two devices
+                // alike. Taking one of them away leaves the other.
+                let others: Vec<String> = sel
+                    .devices
+                    .iter()
+                    .filter(|d| same_port(d, &device))
+                    .flat_map(|d| self.midi_ports_seen.iter().filter(move |p| same_port(d, p)))
+                    .filter(|p| **p != device && !sel.devices.contains(p))
+                    .cloned()
+                    .collect();
+                sel.devices.retain(|d| !same_port(d, &device));
+                sel.devices.extend(others);
                 if on {
                     sel.devices.push(device.clone());
                 }

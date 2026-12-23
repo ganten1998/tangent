@@ -25,6 +25,7 @@ use crate::desk_id::{digits, Node, SeatBay, TrackId, PADS};
 use crate::dialogs::{KEYS_PARAMS, KEYS_PATCHES};
 /// The three knobs of a drum pad, the panel's own.
 pub use crate::drumpad_panel::Param as PadKnob;
+use crate::midi_port_name::same_port;
 use crate::recorder_panel::Fx;
 
 /// Declares an enum whose values are each one word of the grammar: the list,
@@ -455,7 +456,7 @@ impl Assignment {
     /// knob given to parameter 3 of the unit in the bay now would throw away
     /// what waits for the one that stood there before.
     pub fn same_pair(&self, other: &Self) -> bool {
-        self.device == other.device
+        same_port(&self.device, &other.device)
             && self.channel == other.channel
             && self.source == other.source
             && self.target == other.target

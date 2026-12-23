@@ -14,6 +14,7 @@ use crate::control_map::{ControlList, ControlMap, ControlTable};
 use crate::control_name::{Action, Assignment, ControlName, Home, StripControl};
 use crate::desk_id::BayRelabel;
 use crate::dialogs::DialogAction;
+use crate::midi_port_name::same_port;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -166,7 +167,7 @@ impl TangentApp {
             heard.iter().any(|h| {
                 is_of(a.source, h.source())
                     && a.channel == h.channel
-                    && slots.get(usize::from(h.device)) == Some(&a.device)
+                    && slots.get(usize::from(h.device)).is_some_and(|d| same_port(&a.device, d))
             })
         };
         let turned: Vec<ControlName> = assigned.iter().filter(is_turned).map(|a| a.target).collect();
@@ -409,7 +410,7 @@ impl TangentApp {
         if assigning.is_none() {
             brain.listen_only_to(|slot, channel, source| {
                 slots.get(usize::from(slot)).is_some_and(|device| {
-                    map.iter().any(|a| a.channel == channel && a.device == *device && is_of(a.source, source))
+                    map.iter().any(|a| a.channel == channel && same_port(&a.device, device) && is_of(a.source, source))
                 })
             });
         }
