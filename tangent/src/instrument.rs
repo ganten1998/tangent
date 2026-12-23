@@ -3909,6 +3909,20 @@ struct Shared {
     /// the time selection.
     loop_a: AtomicU64,
     loop_b: AtomicU64,
+    /// **The frame the song stops on by itself**, or `u64::MAX` for none: a
+    /// pass's END (`Engine::set_song_end`).
+    song_end: AtomicU64,
+    /// **How many frames of silence a pass waits out**, or 0 with no pass:
+    /// while it is not, no lane stands down before its rack is digital
+    /// silence for that long (`Engine::set_whole_tail`).
+    whole_tail: AtomicU64,
+    /// Whether a one-shot is still playing on a lane, as the last chunk of a
+    /// pass left it: a sample with a hole in it is silent and not over
+    /// (`Engine::one_shots_playing`).
+    one_shots: AtomicBool,
+    /// Frames the stem tap could not hand over for want of room in its ring,
+    /// since it was armed (`Engine::stem_frames_lost`).
+    stem_lost: AtomicU64,
     /// A backing track has been handed over, playing or not.
     ///
     /// For the UI thread, which cannot see the clip list the audio thread
@@ -5013,6 +5027,10 @@ impl Shared {
             transport_maps_gen: AtomicU64::new(0),
             loop_a: AtomicU64::new(0),
             loop_b: AtomicU64::new(0),
+            song_end: AtomicU64::new(u64::MAX),
+            whole_tail: AtomicU64::new(0),
+            one_shots: AtomicBool::new(false),
+            stem_lost: AtomicU64::new(0),
             track_loaded: AtomicBool::new(false),
             monitor_on: AtomicBool::new(false),
             reastream_on: AtomicBool::new(false),
@@ -5356,6 +5374,7 @@ struct Prepared {
     builtin_bay: Option<crate::builtin_fx::BuiltinBay>,
     state_handle: Option<tangent_host::StateHandle>,
     latency_handle: Option<tangent_host::instance::LatencyHandle>,
+    tail: Option<TailAsk>,
     latency_now: u32,
     state_error: Option<String>,
     /// What to call the plugin in an error message.
@@ -5364,6 +5383,25 @@ struct Prepared {
     /// it is decidable, before the instance leaves this thread. See
     /// [`Engine::insert_wants_key_at`].
     wants_key: bool,
+}
+
+/// How the host asks a hosted plugin how long it rings after its input stops,
+/// from the main thread, once the instance is with the audio thread.
+enum TailAsk {
+    Vst3(tangent_host::LatencyHandle),
+    /// A stand-in's own word, for the tests.
+    #[cfg(test)]
+    Says(u32),
+}
+
+impl TailAsk {
+    fn samples(&self) -> u32 {
+        match self {
+            Self::Vst3(h) => h.tail_samples(),
+            #[cfg(test)]
+            Self::Says(n) => *n,
+        }
+    }
 }
 
 enum Backend {
@@ -6609,6 +6647,16 @@ impl Rack {
             .any(|s| s.0.as_ref().is_some_and(|h| h.voice))
     }
 
+    /// Whether a sampler in it is still playing its sample.
+    fn sampler_plays(&self) -> bool {
+        self.slots.iter().any(|s| {
+            matches!(
+                s.0.as_ref().map(|h| &h.backend),
+                Some(Backend::Builtin(crate::builtin_fx::BuiltinUnit::Sampler(u))) if u.playing()
+            )
+        })
+    }
+
     /// **Which bays hold a HOSTED voice**, one bit per bay: a third-party
     /// instrument (a VST3, or an LV2 on Linux and FreeBSD), or a test's
     /// stand-in for one. Tangent's own voices (the Analog, the sampler) are
@@ -6691,6 +6739,31 @@ const VOICE_PARK_S: f64 = 30.0;
 /// does not. Compared against the lane's PRE-fader output, so a muted or
 /// faded-down instrument still holding a note is still heard by this test.
 pub(crate) const PARK_FLOOR: f32 = 1.0e-4;
+
+/// **What counts as silence at a lane's output while a pass is written**,
+/// linear: -200 dBFS. A pass is rendered to digital silence
+/// ([`crate::tail::SILENCE`], -144 dBFS), and this is far enough under it that
+/// no fader and no master gain can lift what a lane was stood down on back over
+/// it. With the park's own floor a long reverb ended at -80 dBFS and eight
+/// seconds, however long the render went on.
+const WHOLE_TAIL_FLOOR: f32 = 1.0e-10;
+
+/// **Whether a lane is still run**, given that something feeds it (`fed`) or
+/// does not. In a pass (`whole`, the frames of silence it waits out) a lane that
+/// was fed goes on being run until it has been silent that long: a hosted
+/// instrument with no clip on its track plays only while the song rolls, and the
+/// moment the song reached its END its lane had nothing to be run for, so its
+/// reverb stopped dead. A lane nothing ever fed owes nothing.
+fn owes_tail(lane: &mut LaneBody, fed: bool, whole: u64, frames: usize) -> bool {
+    lane.tail_owed = if whole == 0 {
+        0
+    } else if fed || (lane.loud && lane.tail_owed > 0) {
+        whole
+    } else {
+        lane.tail_owed.saturating_sub(frames as u64)
+    };
+    fed || lane.tail_owed > 0
+}
 
 /// **What a strip's meter shows: the fader's output, or the INPUT while the
 /// strip is armed.**
@@ -9130,6 +9203,9 @@ pub(crate) struct LaneBody {
     /// (`mix_channels`), and no longer than an effect's tail is given
     /// (`RACK_PARK_S`). Zero for every other lane.
     letting_go: u64,
+    /// **Frames its rack still runs for in a pass, with nothing feeding it any
+    /// more** ([`owes_tail`]). Zero outside a pass.
+    tail_owed: u64,
     /// **What its audition has actually been TOLD**, reconciled against
     /// `Shared::audition` once a block. `None` where nothing was told.
     audition_on: Option<u8>,
@@ -9373,6 +9449,7 @@ impl Lane {
                 rest_from: u64::MAX,
                 loud: false,
                 letting_go: 0,
+                tail_owed: 0,
                 audition_on: None,
                 audition_rang: false,
                 pads: None,
@@ -11283,6 +11360,8 @@ struct DeskRef<'a> {
     /// is moving.
     clips_rolling: bool,
     punch: &'a [u64],
+    /// The pass's END, `u64::MAX` with none ([`CLIP_STOP_FADE`]).
+    song_end: u64,
     clip_first: Option<&'a [u32]>,
     auto_params: &'a [Vec<tangent_host::ParamPoint>],
     shared: &'a Shared,
@@ -11738,12 +11817,20 @@ pub(crate) fn pull_lane_clips(
     punch: u64,
     out: &mut [Vec<f32>],
 ) {
-    pull_clips_kept(clips, &|_| true, ch, at, frames, punch, out);
+    pull_clips_kept(clips, &|_| true, ch, at, frames, punch, u64::MAX, out);
 }
+
+/// **How long a clip takes to stop at a pass's END**, in frames: a clip that
+/// runs on past it is brought down to nothing over this many, ending on the
+/// END, so the stop is no click. A clip that ends there by itself is not
+/// touched.
+const CLIP_STOP_FADE: u64 = 256;
 
 /// [`pull_lane_clips`], playing only the entries `keep` answers for by
 /// their index in `clips`: the lane pass keeps the entries of its own
-/// generation (see [`Schedule`]).
+/// generation (see [`Schedule`]). Nothing from `stop` on is played: a pass's
+/// END, `u64::MAX` for none ([`CLIP_STOP_FADE`]).
+#[allow(clippy::too_many_arguments)]
 fn pull_clips_kept(
     clips: &[Placed],
     keep: &dyn Fn(usize) -> bool,
@@ -11751,6 +11838,7 @@ fn pull_clips_kept(
     at: u64,
     frames: usize,
     punch: u64,
+    stop: u64,
     out: &mut [Vec<f32>],
 ) {
     for c in 0..TAP_CHANNELS {
@@ -11765,7 +11853,8 @@ fn pull_clips_kept(
             continue;
         }
         let from = at.max(placed.start);
-        let to = end.min(placed.start.saturating_add(placed.len)).min(punch);
+        let own_end = placed.start.saturating_add(placed.len);
+        let to = end.min(own_end).min(punch).min(stop);
         if to <= from {
             continue;
         }
@@ -11795,6 +11884,11 @@ fn pull_clips_kept(
             let left = placed.len - k;
             if placed.fade_out > 0 && left <= placed.fade_out {
                 env *= (left - 1) as f32 / placed.fade_out as f32;
+            }
+            // Cut short by the pass's END, and brought down to it.
+            let short = stop - now;
+            if own_end > stop && short <= CLIP_STOP_FADE {
+                env *= (short - 1) as f32 / CLIP_STOP_FADE as f32;
             }
             if let Some(dst) = out.first_mut() {
                 if let Some(v) = dst.get_mut(f) {
@@ -11892,6 +11986,7 @@ fn render_lane(
                 at,
                 frames,
                 desk.punch.get(ch).copied().unwrap_or(u64::MAX),
+                desk.song_end,
                 io.fx_in,
             );
         } else {
@@ -13973,6 +14068,11 @@ struct Renderer {
     /// the chunks after it in the same callback render: the input this chunk
     /// may leave in the ring (`mix_monitor`) is the whole chunk's.
     go_cut: usize,
+    /// The song's own END, as this chunk read it (`Shared::song_end`).
+    song_end: u64,
+    /// The silence a pass waits out, as this callback read it, 0 with no pass
+    /// (`Shared::whole_tail`).
+    whole_tail: u64,
     /// A user effect ACROSS the effects bus, if one is loaded.
     ///
     /// **On the bus rather than on every channel**, and that is a design
@@ -15579,6 +15679,12 @@ impl Renderer {
         let land_at = self.shared.land_at.load(Ordering::Acquire);
         self.apply_queued_ops();
         self.take_stem_tap();
+        // A pass begun or ended: what a resting lane was judged by has moved.
+        let whole = self.shared.whole_tail.load(Ordering::Relaxed);
+        if whole != self.whole_tail {
+            self.whole_tail = whole;
+            self.rest_wake = true;
+        }
         // **The desk buffers' stride, read AFTER the ops.** A Grow that lands
         // in this callback changes it, and every lane, the fold and the
         // stems write at `self.stride()`; a copy taken before the apply made
@@ -15758,6 +15864,8 @@ impl Renderer {
             // host asks (`Shared::roll_on_go`): a chunk ends where the go
             // falls, and the next begins on it, rolling.
             let n = self.go_split(n);
+            // **And a pass's END stops it on its own frame**, the same way.
+            let n = self.end_split(n);
             self.chunks += 1;
             self.gain_coeff = desk_coeff;
             let mut landed = false;
@@ -15810,6 +15918,9 @@ impl Renderer {
             // below, and nothing between reads it.
             let flush = jumped || (self.was_rolling && !rolling);
             self.trail.begin_chunk(at, n, rolling, flush, wrap_from);
+            if let Some(tap) = self.stem.as_mut() {
+                tap.begin_chunk(rolling, self.seen_req);
+            }
             // A pass whose first chunk jumps does not continue the last
             // pass's program: see the hand-back in `render_inner`.
             if done == 0 && jumped {
@@ -16463,10 +16574,14 @@ impl Renderer {
                 self.shim_route_pass(n, stride);
             }
 
-            // **The columns the route phase finished, and the push**: whole
-            // frames of every column, once a chunk.
+            // **The columns the route phase finished**: the chunk's frames of
+            // every column are whole now, and are pushed with the pass's
+            // (`push_stem_tap`).
             self.fill_stem_tap(n, true);
-            self.push_stem_tap(n);
+            if let Some(tap) = self.stem.as_mut() {
+                tap.n = (tap.n + n).min(MAX_CALLBACK_FRAMES);
+            }
+            self.note_one_shots();
 
             // ── the key snapshot ───────────────────────────────────────────
             //
@@ -17064,10 +17179,12 @@ impl Renderer {
             // A steady pass returns at once and touches no sample.
             self.motor_stage(out, dev_frames);
             self.push_taps(tap_frames);
+            self.push_stem_tap(tap_frames, None);
             return;
         }
         if !self.vs_was_engaged {
             self.clear_varispeed();
+            self.clear_stem_stream();
         }
         self.vs_was_engaged = true;
         self.vs_motor_was = engaged && dial.is_none();
@@ -17173,6 +17290,8 @@ impl Renderer {
         } else {
             self.vs_phase.advance(dev_frames, program, r0);
         }
+        // The stems read at the same phase, before anything lets go of it.
+        let read = (!direct).then_some(VsRead { frac, r0, r1, ramp, handback });
         if handback {
             // Handed back: the next pass is at rest, and the histories go
             // on the way out, as the dial's do. Its lanes go back into the
@@ -17188,6 +17307,10 @@ impl Renderer {
         }
         self.motor_stage(out, dev_frames);
         self.push_taps(dev_frames);
+        self.push_stem_tap(dev_frames, read);
+        if !self.vs_was_engaged {
+            self.clear_stem_stream();
+        }
     }
 
     /// **The tape's motor, planned for one pass** (`motor::Motor::plan`),
@@ -17384,6 +17507,14 @@ impl Renderer {
             &mut self.vs_in,
         ] {
             s.clear();
+        }
+    }
+
+    /// The stems' own stream, emptied with the others: after the pass that
+    /// handed back has pushed what it read through it.
+    fn clear_stem_stream(&mut self) {
+        if let Some(tap) = self.stem.as_mut() {
+            tap.stream.clear();
         }
     }
 
@@ -18284,12 +18415,14 @@ impl Renderer {
                 // below is inside a per-sample loop that also advances the
                 // monitor's smoother, so it cannot be streamed.
                 let run = lane_run(&self.clips, self.spine.ext.clip_first.table(), lane);
-                pull_lane_clips(
+                pull_clips_kept(
                     run,
+                    &|_| true,
                     lane,
                     at,
                     n,
                     self.spine.ext.punch_now.get(lane).copied().unwrap_or(u64::MAX),
+                    self.song_end,
                     &mut self.clip_room,
                 );
             }
@@ -19442,6 +19575,41 @@ impl Renderer {
         }
     }
 
+    /// **The chunk cut to end on the pass's END** (`Shared::song_end`), so the
+    /// transport stops on that very frame and not up to a chunk past it: the
+    /// chunk after it begins on the END and finds the song over
+    /// (`run_transport`). The cut is the input's business as a go's is
+    /// (`go_cut`).
+    fn end_split(&mut self, n: usize) -> usize {
+        self.song_end = self.shared.song_end.load(Ordering::Acquire);
+        if self.song_end == u64::MAX || self.go_cut > 0 || !self.shared.rolling.load(Ordering::Acquire) {
+            return n;
+        }
+        // Where this chunk will start: a locate waiting is applied by it.
+        let req = self.shared.transport_req.load(Ordering::Acquire);
+        let pos = if req != self.seen_req { self.shared.transport_at.load(Ordering::Relaxed) } else { self.pos };
+        match self.song_end.checked_sub(pos) {
+            Some(left) if left > 0 && left < n as u64 => {
+                self.go_cut = n - left as usize;
+                left as usize
+            }
+            _ => n,
+        }
+    }
+
+    /// **The frame no grain may cross from `at`**: a loop's end, or the
+    /// pass's (`Shared::song_end`), whichever comes first. What would be
+    /// rendered past either is audio of a bar that is not played next.
+    fn grain_stop(&self, at: u64) -> Option<u64> {
+        let (a, b) = (
+            self.shared.loop_a.load(Ordering::Relaxed),
+            self.shared.loop_b.load(Ordering::Relaxed),
+        );
+        let lap = (b > a && at < b).then_some(b);
+        let end = (self.song_end != u64::MAX && at < self.song_end).then_some(self.song_end);
+        lap.into_iter().chain(end).min()
+    }
+
     /// **The song frame and the host instant the transport rolled from on a
     /// go** (`go_split`), published once the chunk's transport has run, the
     /// flag last (Release), for a record begun on the go to start from
@@ -19637,6 +19805,11 @@ impl Renderer {
         // parked, and a tape coasting to a stop rolls whatever the level
         // says.
         let rolling = (level && req == first && !word.hold_start) || word.coast;
+        // **Or the pass has reached its END** (`Shared::song_end`): the song
+        // stops there by itself, as at a Stop, whatever the host's level says,
+        // and nothing after it is ever read.
+        let ended = self.song_end != u64::MAX && self.pos >= self.song_end;
+        let rolling = rolling && !ended;
         // **And the transport STARTING empties them, the third edge.**
         //
         // A stopped chunk renders too, at the parked position, and its
@@ -19659,7 +19832,11 @@ impl Renderer {
                 l.body_mut().grain.clear();
             }
         }
-        let at = self.pos;
+        // **Past the END the automation and the tempo rest where they stood**
+        // on the last frame that played: a curve that steps on the END belongs
+        // to the bar that is not played, and a mute there would have cut the
+        // tail off.
+        let at = if ended { self.song_end.saturating_sub(1) } else { self.pos };
         if rolling {
             self.pos += frames as u64;
             // **The loop wrap.** Active only when `b > a`; when `pos` has
@@ -22076,13 +22253,7 @@ impl Renderer {
         // there costs one short grain a lap; FLUSHING on every wrap, which
         // is what the first draft of this did, costs a full-desk catch-up a
         // lap in exactly the workflow the feature is for.
-        let loop_b = {
-            let (a, b) = (
-                self.shared.loop_a.load(Ordering::Relaxed),
-                self.shared.loop_b.load(Ordering::Relaxed),
-            );
-            (b > a && at < b).then_some(b)
-        };
+        let loop_b = self.grain_stop(at);
         for walk_at in 0..self.walk_len() {
             let ch = self.walk_lane(walk_at);
             // Out of its slot while its span is decided, as in the decide
@@ -22926,8 +23097,7 @@ impl Renderer {
         // end) while grains are being served.
         let grained = grain > frames && rolling && !self.stems_live && !self.vs_now.engaged;
         self.rest_inc = if grained {
-            let loop_end = (loop_b > loop_a && at < loop_b).then_some(loop_b);
-            Self::clip_grain(at, Self::to_grid(at, grain.max(frames)), loop_end).max(frames) as u64
+            Self::clip_grain(at, Self::to_grid(at, grain.max(frames)), self.grain_stop(at)).max(frames) as u64
         } else {
             frames as u64
         };
@@ -24165,6 +24335,8 @@ impl Renderer {
                     || hosted_live
                     // Its last clip went, and what it held is ringing out.
                     || lane.letting_go > 0;
+                // Or a pass is not over while it still sounds (`owes_tail`).
+                let feeds = owes_tail(lane, feeds, self.whole_tail, frames);
                 // ── **the PARK**: a stopped desk stops running its effects ────
                 //
                 // Racks run for any lane that has a rack at all, every block,
@@ -24264,7 +24436,11 @@ impl Renderer {
                     || self.hw_holds(ch)
                     // **Nor a hosted instrument through a roll or with its
                     // window open** (`hosted_live`, above).
-                    || hosted_live;
+                    || hosted_live
+                    // **Nor anything that still sounds, in a pass**, whether
+                    // the song rolls or has reached its END: a tail is
+                    // rendered to its last bit (`Shared::whole_tail`).
+                    || (self.whole_tail > 0 && (lane.loud || self.spine.ext.receives.contains(ch)));
                 let rate = self.rate;
                 let parked = park_lane(
                     Some(&mut lane.quiet),
@@ -24274,6 +24450,9 @@ impl Renderer {
                     frames,
                     rate,
                 );
+                // A pass waits longer than the longest gap the desk can leave
+                // before anything in it is stood down.
+                let parked = parked && lane.quiet >= self.whole_tail;
                 // **A parked voice is still told a new tempo.** A hosted
                 // plugin keeps the context it was last handed
                 // (`Instance::set_transport` is sticky) and is handed one
@@ -24553,6 +24732,7 @@ impl Renderer {
                 clip_gens: &self.clip_gens,
                 clips_rolling: rolling,
                 punch: &self.spine.ext.punch_now,
+                song_end: self.song_end,
                 clip_first: self.spine.ext.clip_first.table(),
                 auto_params: &self.spine.ext.auto_params,
                 shared: &self.shared,
@@ -24888,7 +25068,7 @@ impl Renderer {
                         }
                     }
                 }
-                lane.loud = raw > PARK_FLOOR;
+                lane.loud = raw > if self.whole_tail > 0 { WHOLE_TAIL_FLOOR } else { PARK_FLOOR };
                 let peak = meter_source(armed, peak, raw_pk);
                 // The folder's meter is the GROUP's, and the fold reports it.
                 if !is_folder {
@@ -26547,7 +26727,7 @@ impl Renderer {
         } else {
             &self.spine.desk.stem_scratch
         };
-        let cols = tap.row.len();
+        let cols = tap.slots.len() * TAP_CHANNELS;
         for (i, slot) in tap.slots.iter().enumerate() {
             let slot = *slot as usize;
             // A folder's own row was taken before the fold.
@@ -26556,6 +26736,7 @@ impl Renderer {
             }
             for f in 0..n.min(MAX_BLOCK as usize) {
                 let at = f * stride + slot * 2;
+                let f = tap.n + f;
                 if let Some(h) = tap.held.get_mut(f * cols + i * 2..f * cols + i * 2 + 2) {
                     h[0] = from.get(at).copied().unwrap_or(0.0);
                     h[1] = from.get(at + 1).copied().unwrap_or(0.0);
@@ -26581,7 +26762,7 @@ impl Renderer {
         } else {
             &self.spine.desk.stem_scratch
         };
-        let cols = tap.row.len();
+        let cols = tap.slots.len() * TAP_CHANNELS;
         for (i, slot) in tap.slots.iter().enumerate() {
             if !tap.own.get(i).copied().unwrap_or(false) {
                 continue;
@@ -26589,6 +26770,7 @@ impl Renderer {
             let slot = *slot as usize;
             for f in 0..n.min(MAX_BLOCK as usize) {
                 let at = f * stride + slot * 2;
+                let f = tap.n + f;
                 if let Some(h) = tap.held.get_mut(f * cols + i * 2..f * cols + i * 2 + 2) {
                     h[0] = from.get(at).copied().unwrap_or(0.0);
                     h[1] = from.get(at + 1).copied().unwrap_or(0.0);
@@ -26597,20 +26779,74 @@ impl Renderer {
         }
     }
 
-    /// **Push the held chunk**, as many whole frames as the ring has room
-    /// for: a nearly full ring takes whole frames or none and no frame after
-    /// it is shifted.
-    fn push_stem_tap(&mut self, n: usize) {
+    /// **Push the pass's stems**, beside its other taps (`push_taps`), as many
+    /// whole frames as the ring has room for: a nearly full ring takes whole
+    /// frames or none and no frame after it is shifted. What did not fit is
+    /// counted (`Shared::stem_lost`).
+    ///
+    /// **In device frames, as the master's own tap is.** A chunk's columns were
+    /// pushed where they were filled, in program frames, so under the
+    /// varispeed a stem was written at the song's own speed beside a master at
+    /// the dial's: longer or shorter than it, and in no key to be mixed with
+    /// it. They are read now at the pass's one phase and ratio (`vs`), through
+    /// a stream of their own. A tap armed with the master's pair
+    /// ([`PassTap::master`]) carries it first in each frame.
+    fn push_stem_tap(&mut self, dev_frames: usize, vs: Option<VsRead>) {
         let Some(tap) = self.stem.as_mut() else {
             return;
         };
-        let cols = tap.row.len().max(1);
-        let take = n.min(MAX_BLOCK as usize).min(tap.tx.slots() / cols);
-        for f in 0..take {
-            if let Some(frame) = tap.held.get(f * cols..(f + 1) * cols) {
+        let n = std::mem::take(&mut tap.n);
+        let skip = std::mem::take(&mut tap.skip);
+        let cols = tap.slots.len() * TAP_CHANNELS;
+        // The device frame the song's first program frame falls on.
+        let (frames, first) = match vs {
+            None => (n, skip),
+            Some(v) => {
+                if v.ramp {
+                    tap.stream.run_ramp(&tap.held, n, &mut tap.out, dev_frames, v.frac, v.r0, v.r1);
+                } else {
+                    tap.stream.run(&tap.held, n, &mut tap.out, dev_frames, v.frac, v.r0);
+                }
+                if v.handback {
+                    crossfade_into(&mut tap.out, &tap.held, cols, dev_frames, 0, dev_frames);
+                }
+                let first = if skip == 0 { 0.0 } else { ((skip as f64 - v.frac) / v.r0.max(1.0e-6)).ceil() };
+                (dev_frames, first.max(0.0) as usize)
+            }
+        };
+        if !tap.open {
+            return;
+        }
+        let from = if vs.is_some() { &tap.out } else { &tap.held };
+        let wide = cols + if tap.master { TAP_CHANNELS } else { 0 };
+        let want = frames.saturating_sub(first);
+        let take = want.min(tap.tx.slots() / wide.max(1));
+        for f in first..first + take {
+            if tap.master {
+                let at = f * TAP_CHANNELS;
+                let _ = tap.tx.push_entire_slice(&self.tap_scratch[at..at + TAP_CHANNELS]);
+            }
+            if let Some(frame) = from.get(f * cols..(f + 1) * cols) {
                 let _ = tap.tx.push_entire_slice(frame);
             }
         }
+        if take < want {
+            self.shared.stem_lost.fetch_add((want - take) as u64, Ordering::Relaxed);
+        }
+    }
+
+    /// **Whether a one-shot is still playing on any lane** (`Shared::one_shots`),
+    /// asked in a pass alone.
+    fn note_one_shots(&self) {
+        if self.whole_tail == 0 {
+            return;
+        }
+        let plays = self.spine.lanes.iter().flatten().any(|l| {
+            let b = l.peek();
+            b.pads.as_deref().is_some_and(|p| p.voices.iter().any(PadVoice::active))
+                || b.chains.iter().any(Rack::sampler_plays)
+        });
+        self.shared.one_shots.store(plays, Ordering::Relaxed);
     }
 
     /// **Zero the send buffers of every strip the plan has sending to a
@@ -28019,6 +28255,9 @@ struct HostBay {
     /// thread holds the instance and may not make the call. See
     /// `poll_latency`.
     latency_handle: Option<tangent_host::LatencyHandle>,
+    /// How to ask the tenant how long it rings, a voice too. See
+    /// [`Engine::rack_gaps`].
+    tail: Option<TailAsk>,
     /// Why the bay's saved state was not restored, if it was not: a stale or
     /// hand-edited blob must not stop the plugin loading, so the load goes on
     /// with the defaults and the reason lands here, where
@@ -28355,6 +28594,8 @@ pub struct Engine {
     stems_from_audio: RefCell<Consumer<Option<StemTap>>>,
     stem_rx: RefCell<Option<Consumer<f32>>>,
     stem_slots: RefCell<Vec<Slot>>,
+    /// Whether the armed tap's frames begin with the master's pair.
+    stem_master: Cell<bool>,
     scope_rx: Consumer<f32>,
     /// The INSERT tap ring's read end; the write end lives in `Shared` —
     /// see [`InsertTapLane`]. Drained by the host only while a face has the
@@ -28412,31 +28653,86 @@ fn new_rack() -> (Rack, [Handoff; INSERTS]) {
 struct StemTap {
     tx: Producer<f32>,
     slots: Box<[u32]>,
-    row: Box<[f32]>,
-    /// **One chunk of whole frames, assembled before it is pushed**: each
-    /// column is filled where its stem is finished. A lane's and an early
-    /// folder's are filled where the stems were always taken, before the
-    /// route phase, so a destination's column holds its own audio and not
-    /// what is routed to it, as it always has; a bus's and a late folder's
-    /// are filled after the route phase, where they run. One push for the
-    /// chunk, so the frames leave whole either way.
+    /// **A whole callback of whole program frames, assembled before it is
+    /// pushed**: each column is filled where its stem is finished. A lane's
+    /// and an early folder's are filled where the stems were always taken,
+    /// before the route phase, so a destination's column holds its own audio
+    /// and not what is routed to it, as it always has; a bus's and a late
+    /// folder's are filled after the route phase, where they run. One push for
+    /// the callback, so the frames leave whole either way, and the varispeed
+    /// reads them as it reads the master's (`Renderer::push_stem_tap`).
     held: Box<[f32]>,
+    /// Program frames in `held`: the chunks this callback has finished.
+    n: usize,
+    /// `held` at the device's frames, while the varispeed is engaged.
+    out: Box<[f32]>,
+    stream: crate::varispeed::Stream,
     /// **The columns that take a folder's OWN ROW**, beside `slots`: the
     /// clips and instrument standing on the folder, taken before the folder
     /// replaces its slot with the group's sum (`fill_stem_tap_own`). A
     /// folder's group is never a stem (its children are written on their
     /// own), but what stands on its row is in no child's.
     own: Box<[bool]>,
+    /// The master's pair leads every frame, as the take's own tap has it.
+    master: bool,
+    /// **The locate the pass rolls from**: nothing is pushed before the first
+    /// chunk that rolls at it or a later one, whatever the callbacks before it
+    /// held. 0 pushes from the first frame.
+    from: u64,
+    open: bool,
+    /// Program frames of this callback from before the tap opened.
+    skip: usize,
+}
+
+/// What a pass taps besides the stems' own columns ([`Engine::arm_pass`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct PassTap {
+    /// The master's pair, first in each frame.
+    pub master: bool,
+    /// The transport generation whose first rolling frame is the pass's
+    /// first, or 0 for a tap that takes everything from the moment it lands.
+    pub from: u64,
+}
+
+/// How the varispeed read one pass: what the stems are read by too.
+#[derive(Clone, Copy)]
+struct VsRead {
+    frac: f64,
+    r0: f64,
+    r1: f64,
+    ramp: bool,
+    handback: bool,
 }
 
 impl StemTap {
+    #[cfg(test)]
     fn new(tx: Producer<f32>, slots: &[Slot], own: &[Slot]) -> Self {
+        Self::pass(tx, slots, own, PassTap::default())
+    }
+
+    fn pass(tx: Producer<f32>, slots: &[Slot], own: &[Slot], how: PassTap) -> Self {
+        let whole = || vec![0.0; MAX_CALLBACK_FRAMES * slots.len() * TAP_CHANNELS].into_boxed_slice();
         Self {
             tx,
             slots: slots.iter().map(|s| s.0).collect(),
-            row: vec![0.0; slots.len() * TAP_CHANNELS].into_boxed_slice(),
-            held: vec![0.0; MAX_BLOCK as usize * slots.len() * TAP_CHANNELS].into_boxed_slice(),
+            held: whole(),
+            n: 0,
+            out: whole(),
+            stream: crate::varispeed::Stream::new(slots.len() * TAP_CHANNELS),
             own: slots.iter().map(|s| own.contains(s)).collect(),
+            master: how.master,
+            from: how.from,
+            open: how.from == 0,
+            skip: 0,
+        }
+    }
+
+    /// The transport has run for the next chunk: the pass's first rolling
+    /// frame opens the tap, and what this callback held before it is skipped.
+    fn begin_chunk(&mut self, rolling: bool, gen: u64) {
+        if !self.open && rolling && gen >= self.from {
+            self.open = true;
+            self.skip = self.n;
         }
     }
 }
@@ -30387,6 +30683,8 @@ impl Engine {
             go_rolls: false,
             go_rolled_now: false,
             go_cut: 0,
+            song_end: u64::MAX,
+            whole_tail: 0,
             fx_return_gain: 1.0,
             effect_params: crate::effects::Params::default(),
             controls: Vec::with_capacity(MAX_CONTROLS_PER_BLOCK),
@@ -30577,6 +30875,7 @@ impl Engine {
             stems_from_audio: RefCell::new(stems_from_audio),
             stem_rx: RefCell::new(None),
             stem_slots: RefCell::new(Vec::new()),
+            stem_master: Cell::new(false),
             scope_rx,
             insert_tap_rx,
             reastream_rx: Some(reastream_rx),
@@ -30731,6 +31030,8 @@ impl Engine {
             // holds nothing else up, and counting it would push every other lane
             // late to match a delay nobody can hear.
             let latency_handle = (!voice).then(|| inst.latency_handle());
+            // A voice is asked this one: a hosted instrument rings too.
+            let tail = TailAsk::Vst3(inst.latency_handle());
             // **After activation and after the state was loaded**, which is why
             // it is read here and not where the instance was made: VST3 says the
             // figure means nothing before that, a lookahead limiter has nothing
@@ -30762,6 +31063,7 @@ impl Engine {
             builtin_bay: None,
             state_handle: Some(state_handle),
             latency_handle,
+            tail: Some(tail),
             latency_now,
             state_error,
             wants_key,
@@ -30879,6 +31181,7 @@ impl Engine {
             builtin_bay: None,
             state_handle: None,
             latency_handle: None,
+            tail: None,
             latency_now: 0,
             state_error,
             // No LV2 key path exists — see `Backend::process_effect`'s LV2
@@ -30959,6 +31262,7 @@ impl Engine {
             builtin_bay: Some(crate::builtin_fx::BuiltinBay { spec, values, extra }),
             state_handle: None,
             latency_handle: None,
+            tail: None,
             latency_now,
             state_error,
             // Of the built-ins only the comp has a detector to key; its
@@ -31010,6 +31314,7 @@ impl Engine {
                 b.builtin = None;
                 b.state_handle = None;
                 b.latency_handle = None;
+                b.tail = None;
             }
             // An emptied bay delays nothing. Left standing, its old figure
             // would hold every other lane late forever, waiting on a plugin
@@ -31080,6 +31385,7 @@ impl Engine {
             builtin_bay,
             state_handle,
             latency_handle,
+            tail,
             latency_now,
             state_error,
             display_name,
@@ -31110,6 +31416,7 @@ impl Engine {
             b.builtin = None;
             b.state_handle = None;
             b.latency_handle = None;
+            b.tail = None;
         }
         if let Some(refused) = self.hand_off_insert(
             seat,
@@ -31148,6 +31455,7 @@ impl Engine {
             b.builtin = builtin_bay;
             b.state_handle = state_handle;
             b.latency_handle = latency_handle;
+            b.tail = tail;
             b.loaded = Some(loaded.clone());
             b.keyable = wants_key;
             b.state_error = state_error.map(|err| err.to_string());
@@ -33703,11 +34011,110 @@ impl Engine {
     /// taking a folder's OWN ROW rather than the folder's group: what stands
     /// on the folder, before its children are summed into it.
     pub fn arm_stems_own(&self, slots: &[Slot], own: &[Slot]) {
-        let floats = capture_ring_frames(self.output.sample_rate) * TAP_CHANNELS * slots.len().max(1);
-        let (tx, rx) = RingBuffer::<f32>::new(floats);
+        self.arm_pass(slots, own, PassTap::default());
+    }
+
+    /// [`Engine::arm_stems_own`], for a pass that is written out of this tap:
+    /// `how` says whether the master leads each frame, and from which locate
+    /// the pass begins.
+    ///
+    /// **Longer than the four seconds for a pass that carries its master**,
+    /// up to thirty and never past 64 MB: that pass runs against a clock while
+    /// the window that drains it can be held up, and what does not fit is
+    /// music missing from a file. It is counted either way
+    /// ([`Engine::stem_frames_lost`]).
+    pub fn arm_pass(&self, slots: &[Slot], own: &[Slot], how: PassTap) {
+        let pairs = (slots.len() + usize::from(how.master)).max(1);
+        let rate = self.output.sample_rate;
+        let least = capture_ring_frames(rate);
+        let frames = if how.master {
+            (64 * 1024 * 1024 / (pairs * TAP_CHANNELS * size_of::<f32>())).min(rate as usize * 30).max(least)
+        } else {
+            least
+        };
+        let (tx, rx) = RingBuffer::<f32>::new(frames * TAP_CHANNELS * pairs);
         *self.stem_rx.borrow_mut() = Some(rx);
         *self.stem_slots.borrow_mut() = slots.to_vec();
-        self.send_stem_tap(Some(StemTap::new(tx, slots, own)));
+        self.stem_master.set(how.master);
+        self.shared.stem_lost.store(0, Ordering::Relaxed);
+        self.send_stem_tap(Some(StemTap::pass(tx, slots, own, how)));
+    }
+
+    /// Frames of the armed tap that found no room in its ring, since it was
+    /// armed: music that is in none of the pass's files.
+    pub fn stem_frames_lost(&self) -> u64 {
+        self.shared.stem_lost.load(Ordering::Relaxed)
+    }
+
+    /// **The song ends on frame `at` by itself**, or nowhere: a pass's END.
+    ///
+    /// On that very frame the transport stops as at a Stop: the clips end, one
+    /// that runs on past it without a click ([`CLIP_STOP_FADE`]), held notes
+    /// are let go, the automation and the tempo rest where they stood, and
+    /// every rack rings on. Say it before the locate that begins the pass, and
+    /// take it back once the transport is stopped: a level still up with no
+    /// END left would play on.
+    pub fn set_song_end(&self, at: Option<u64>) {
+        self.shared.song_end.store(at.unwrap_or(u64::MAX), Ordering::Release);
+    }
+
+    /// **Every tail to its last bit, or the desk's own rule** (`None`).
+    ///
+    /// A desk at work stands an effect lane down once its output has been
+    /// under -80 dBFS for eight seconds ([`RACK_PARK_S`]). A pass may not: a
+    /// long reverb would end there. While this is on a lane is stood down only
+    /// once it has put out nothing at all ([`WHOLE_TAIL_FLOOR`]) for longer
+    /// than `hold_s` seconds, the longest gap the desk can leave.
+    pub fn set_whole_tail(&self, hold_s: Option<f64>) {
+        let frames = hold_s.map_or(0, |s| (s.max(0.0) * f64::from(self.output.sample_rate)).ceil() as u64 + 1);
+        self.shared.whole_tail.store(frames, Ordering::Relaxed);
+        self.shared.one_shots.store(false, Ordering::Relaxed);
+    }
+
+    /// Whether a pad or a sampler is still playing its sample, in a pass: a
+    /// recording with a hole in it is silent there and is not over.
+    pub fn one_shots_playing(&self) -> bool {
+        self.shared.one_shots.load(Ordering::Relaxed)
+    }
+
+    /// **One bay's tenant taken for a hosted plugin that says it rings for
+    /// `samples`**, for the tests: no suite loads a real one.
+    #[cfg(test)]
+    pub fn report_tail(&mut self, addr: RackAddr, bay: usize, samples: u32) {
+        let record = addr.seat().and_then(|seat| self.host_bay_mut(seat, bay)).expect("a bay");
+        assert!(record.loaded.is_some(), "nothing sits in the bay");
+        record.builtin = None;
+        record.tail = Some(TailAsk::Says(samples));
+    }
+
+    /// **What each rack's owner can hold back before it sounds again**, in
+    /// seconds: the gaps of its bays added up, `own` answering for one of
+    /// Tangent's own units and a hosted plugin for itself, by the tail it
+    /// reports. A kit's pads stand side by side, so the longest of them
+    /// counts. Main thread.
+    pub fn rack_gaps(&self, own: &dyn Fn(&crate::builtin_fx::BuiltinBay) -> f64) -> Vec<(RackOwner, f64)> {
+        let rate = f64::from(self.output.sample_rate);
+        // The owner's chain, and the longest of its pads.
+        let mut owners: std::collections::BTreeMap<RackOwner, (f64, f64)> = std::collections::BTreeMap::new();
+        for (seat, rack) in self.host_racks.iter() {
+            let gap: f64 = rack
+                .bays
+                .iter()
+                .map(|b| match (&b.builtin, &b.tail) {
+                    (Some(unit), _) => own(unit),
+                    (None, Some(t)) => crate::tail::hosted_gap_s(t.samples(), rate),
+                    (None, None) => 0.0,
+                })
+                .sum();
+            let Some(addr) = seat_addr(seat).filter(|_| gap > 0.0) else { continue };
+            let at = owners.entry(addr.owner).or_default();
+            if matches!(addr.owner, RackOwner::Lane(_)) && usize::from(addr.rack) >= LANE_RACKS {
+                at.1 = at.1.max(gap);
+            } else {
+                at.0 += gap;
+            }
+        }
+        owners.into_iter().map(|(owner, (chain, pad))| (owner, chain + pad)).collect()
     }
 
     /// **The stem ring let go: a pass is over and has drained its last.**
@@ -33755,7 +34162,8 @@ impl Engine {
     /// its pair starts at twice this. `None` for a slot the tap was not
     /// armed for.
     pub fn stem_column(&self, slot: Slot) -> Option<usize> {
-        self.stem_slots.borrow().iter().position(|s| *s == slot)
+        let lead = usize::from(self.stem_master.get());
+        self.stem_slots.borrow().iter().position(|s| *s == slot).map(|i| i + lead)
     }
 
     /// **How many bytes of stem ring the engine holds**: none until a pass
@@ -33804,7 +34212,7 @@ impl Engine {
     /// **How many floats one frame of [`Engine::drain_stems`] is**: two per
     /// slot the tap was last armed for, known the moment it is armed.
     pub fn stem_frame_width(&self) -> usize {
-        self.stem_slots.borrow().len() * TAP_CHANNELS
+        (self.stem_slots.borrow().len() + usize::from(self.stem_master.get())) * TAP_CHANNELS
     }
 
     /// Everything the scope tap delivered since the last frame —
@@ -38122,6 +38530,8 @@ mod tests {
             go_rolls: false,
             go_rolled_now: false,
             go_cut: 0,
+            song_end: u64::MAX,
+            whole_tail: 0,
             fx_return_gain: 1.0,
             clips: Vec::new(),
             midi_clips: Vec::new(),
@@ -51413,7 +51823,7 @@ mod slot_engine {
         r.stem = Some(StemTap::new(tx, &every, &[]));
         let mut out = vec![0.0f32; BLOCK * 2];
         r.render(&mut out, 0, 0);
-        let width = r.stem.as_ref().map_or(0, |t| t.row.len());
+        let width = r.stem.as_ref().map_or(0, |t| t.slots.len() * TAP_CHANNELS);
         assert_eq!(width, 128, "the bound width is not the armed slots'");
         assert_eq!(rx.slots(), 1000 / 128 * 128, "{} floats is not whole {width}-float frames", rx.slots());
     }
@@ -60364,6 +60774,31 @@ mod slot_engine {
                     }
                     assert!(stopped[past - 8..].iter().all(Vec::is_empty), "listening {listening}: a hosted voice never parked after Stop");
                 }
+            }
+
+            /// **A hosted voice on a track with nothing on it is heard out at a
+            /// pass's END.** It plays because the song rolls, and it is told the
+            /// song has stopped on the very frame the END falls on, in the
+            /// middle of a callback. Nothing else feeds its lane, so on that
+            /// frame its rack had nothing to be run for and a reverb behind it
+            /// stopped dead. It runs on until the pass's silence is over and
+            /// then stands down. Red with `owes_tail` answering `fed` alone.
+            #[test]
+            fn a_hosted_voice_is_heard_out_at_a_passes_end() {
+                const LANE: usize = 5;
+                let (mut e, _asked) = hosted_lane(LANE, true, false);
+                let end = 48_000 + 77;
+                e.set_song_end(Some(end));
+                e.set_whole_tail(Some(4.0));
+                e.set_rolling(true);
+                let told = told_by_pass(&mut e, passes_in(1.0) + passes_in(8.0));
+                assert_eq!(e.transport_position(), end, "the song did not stop on its END");
+                let stops = told.iter().position(|t| t.iter().any(|c| !c.playing)).expect("the plugin was never told the song stopped");
+                assert_eq!(stops, end as usize / BLOCK, "it was told in another callback than the END's");
+                let last = last_told(&told).expect("it ran");
+                let ran = last - stops;
+                assert!(ran >= passes_in(4.0) - 1, "its rack stopped {ran} callbacks after the END, inside the silence the pass waits out");
+                assert!(ran <= passes_in(4.0) + 2, "its rack never stood down: {ran} callbacks after the END");
             }
 
             /// **A hosted instrument with its window open never parks, and

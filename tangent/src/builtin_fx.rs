@@ -3608,6 +3608,11 @@ pub struct SamplerUnit {
 }
 
 impl SamplerUnit {
+    /// Whether a voice of it is still playing the sample.
+    pub(crate) fn playing(&self) -> bool {
+        self.kernel.active() > 0
+    }
+
     fn new(sample_rate: f32) -> Self {
         Self {
             kernel: crate::units::sampler::Sampler::new(sample_rate),
