@@ -1032,6 +1032,14 @@ pub struct Bridge {
     /// given were placed for.
     woken: BTreeSet<TrackId>,
     laid: BTreeSet<TrackId>,
+    /// The ones on their files again whose racks were not emptied yet: the
+    /// engine had no room for the word.
+    ringing: BTreeSet<TrackId>,
+    /// How many blocks an offline engine plays on either side of a plan, before
+    /// [`Self::sync`] tells it anything more, as a device's callback may: a
+    /// test's ask.
+    #[cfg(test)]
+    pub(crate) blocks_between: usize,
 }
 
 /// What a [`Bridge::sync`] did that the host has to follow.
@@ -1480,18 +1488,32 @@ impl Bridge {
         // **A frozen lane a pass plays live wakes empty, and rests empty after
         // it** (`Engine::hush_lane`): told to let go while it is frozen, ahead
         // of the plan that wakes it and behind the one that freezes it again.
-        for at in self.thaw.live().difference(&self.woken).filter_map(|id| self.lane_of(*id)) {
-            let _ = e.hush_lane(at.slot, at.gen);
+        //
+        // **Its fresh instrument is sent ahead of that plan as well.** The
+        // callback may run between any two of these, and a lane it found awake
+        // with its old instrument still in it, the notes it was frozen on still
+        // held, played those into the racks that had just been emptied. An
+        // engine with no room for the word is sent no plan either: the lane
+        // would wake as it was left.
+        let waking: Vec<LaneAt> = self.thaw.live().difference(&self.woken).filter_map(|id| self.lane_of(*id)).collect();
+        let emptied = waking.iter().all(|at| e.hush_lane(at.slot, at.gen).is_ok());
+        if !waking.is_empty() {
+            self.sync_instruments(app, e, &mut synced);
         }
-        let published = self.publish(e, inputs);
+        #[cfg(test)]
+        self.callbacks_between(e);
+        let published = if emptied { self.publish(e, inputs) } else { Published::Failed };
+        #[cfg(test)]
+        self.callbacks_between(e);
         if published != Published::Failed {
-            let lanes = &self.lanes;
             let live = self.thaw.live();
-            self.woken.retain(|id| {
-                live.contains(id) || lanes.get(id).is_some_and(|h| e.hush_lane(h.at.slot, h.at.gen).is_err())
-            });
-            self.woken.extend(live);
+            self.ringing.extend(self.woken.difference(live));
+            self.woken.clone_from(live);
         }
+        let (lanes, woken) = (&self.lanes, &self.woken);
+        self.ringing.retain(|id| {
+            !woken.contains(id) && lanes.get(id).is_some_and(|h| e.hush_lane(h.at.slot, h.at.gen).is_err())
+        });
         if let Published::New(gen) = published {
             for l in self.leaving.iter_mut().filter(|l| !l.sent && l.retiring_in.is_none()) {
                 l.retiring_in = Some(gen);
@@ -1549,6 +1571,16 @@ impl Bridge {
                 );
             }
         }
+        self.sync_instruments(app, e, &mut synced);
+        if offline {
+            e.settle_offline();
+        }
+        synced
+    }
+
+    /// The DX7s and the keyboards every lane wants and has not got, sent
+    /// ([`Engine::sync_instruments`]), and the DX7s among them noted.
+    fn sync_instruments(&self, app: &TangentApp, e: &mut Engine, synced: &mut Synced) {
         let dx7: Vec<Slot> = self.instrument_lanes(app, tangent_ui::dialogs::BUILTIN_PATH);
         let keys: Vec<Slot> = self.instrument_lanes(app, tangent_ui::dialogs::KEYS_PATH);
         for slot in e.sync_instruments(&dx7, &keys) {
@@ -1556,10 +1588,13 @@ impl Bridge {
                 synced.made_dx7.push((row, slot));
             }
         }
-        if offline {
-            e.settle_offline();
+    }
+
+    #[cfg(test)]
+    fn callbacks_between(&self, e: &mut Engine) {
+        for _ in 0..self.blocks_between {
+            e.render_offline(&mut [0.0; 1024]);
         }
-        synced
     }
 
     /// **A new engine's lanes, adopted**: row r at `Slot(r)`, the legacy
@@ -1573,6 +1608,7 @@ impl Bridge {
         self.lanes.clear();
         self.leaving.clear();
         self.woken.clear();
+        self.ringing.clear();
         self.published = None;
         self.bypass = None;
         // A fresh engine holds no kit: every drum lane is a new one to it.
