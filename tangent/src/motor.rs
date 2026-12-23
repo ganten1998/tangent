@@ -134,7 +134,8 @@ const HOLD_FALL: f32 = 0.841;
 const PARK_FLOOR: f32 = 1.0e-4;
 
 /// **The longest a hold may last, eight seconds**: `instrument::RACK_PARK_S`,
-/// where the racks park anyway. Restated for the same reason.
+/// where the racks park anyway, but for one with a longer reverb in it: the
+/// tape does not wait for that. Restated for the same reason.
 const RACK_PARK_S: f64 = 8.0;
 
 // ── the laws ──────────────────────────────────────────────────────────────

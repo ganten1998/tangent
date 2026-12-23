@@ -4181,8 +4181,8 @@ mod tests {
     /// Law 13: a hand on a dial does not turn the reverb down. Under noise the
     /// level stays while SIZE, PRE-DELAY or a gate's TIME moves for two seconds,
     /// and a tail that is ringing is as loud afterwards as if nobody had.
-    /// Red with every fade in a straight line: 1.6 dB under while they move, and
-    /// 4.8 dB off a ringing tail.
+    /// Red with every fade in a straight line: 1.2 dB under while they move, and
+    /// 5.3 dB off a ringing tail.
     #[test]
     fn a_moving_dial_does_not_turn_it_down() {
         let n = (5.0 * FS) as usize;

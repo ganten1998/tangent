@@ -129,12 +129,17 @@ Versions 1.x are the original Python/Qt app; 2.x is the Rust rewrite.
   seconds, metres and hertz, so what you have set can be tried somewhere
   else in one press. Its window draws the tail you will hear. It opens on
   Sitting Room, one plain room heard a little, and comes with thirty-two
-  more, filed under the same seven keys, each with a line that says what it
+  more, four to six for each key, each with a line that says what it
   is for. Up to the middle of MIX your sound is left whole and the reverb is
   added to it; on a return, turn MIX all the way up. Every dial can be
   automated, the key too. It is made to be put on many tracks at once, and
-  one with nothing left to ring costs next to nothing. The Plate is still
-  there and sounds as it did.
+  one with nothing left to ring costs next to nothing. On a stopped desk
+  its tail rings out however long it is. The Plate is still there and sounds
+  as it did.
+- **The plugin list finds Tangent's own effects by what they do.** Type
+  "reverb", "hall" or "gate" and Tangent Verb is there, though its name says
+  none of that. The filter looks at the line under each of them as well as
+  at the names and makers.
 
 - **Several plugins open at once.** Tangent's own plugins each open in a
   window of their own, and opening a second no longer closes the first, so
@@ -320,6 +325,11 @@ Versions 1.x are the original Python/Qt app; 2.x is the Rust rewrite.
   so the window redrew as fast as the screen allowed for as long as it was
   open, focused or not: about 200 frames a second and 60 % of a processor
   core on a 240 Hz display. It now rests like any other quiet window.
+- **A number typed into a knob's reading means what the reading means.**
+  Typing 3 over "2.00 s" was taken for three milliseconds, and 4 over
+  "6.0 kHz" for four hertz, so the knob went to the bottom of its travel.
+  A number without a unit is now in seconds or kilohertz where the knob
+  has no such number of milliseconds or hertz. You can still type the unit.
 - **The metronome reaches whoever listens to Send to Device or Stream to
   OBS.** Both carried the master from before the click joined it, so a call
   or a stream fed from them, Discord included, never heard the metronome,
