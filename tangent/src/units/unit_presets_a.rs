@@ -11,6 +11,9 @@
 //! than it is, so each stands within 3 dB of the dry take, with its makeup,
 //! its trim or a lift in the middle doing the matching. One is meant to be
 //! louder and says so: Push the Amp.
+//! Telephone is the one that strays with the singer: a real voice leaves much
+//! of itself under the line's 250 Hz, and came out 5 dB down where the bench's
+//! own singer is 2 dB up.
 //!
 //! **A denoiser's preset is half a sound.** The other half is the noise it
 //! has learned, which belongs to one recording and does not ship; every line
@@ -88,9 +91,9 @@ pub const EQ: Shelf = Shelf {
             about: "a voice down a telephone line: an effect for a track, or for one line of it",
             place: Place::Track,
             set: &[
-                ("b1_on", 1.0), ("b1_kind", HIGH_PASS), ("b1_freq", 0.441),
-                ("b2_on", 1.0), ("b2_kind", HIGH_PASS), ("b2_freq", 0.441),
-                ("b3_on", 1.0), ("b3_kind", BELL), ("b3_freq", 0.625), ("b3_gain", 0.667), ("b3_q", 0.379),
+                ("b1_on", 1.0), ("b1_kind", HIGH_PASS), ("b1_freq", 0.366),
+                ("b2_on", 1.0), ("b2_kind", HIGH_PASS), ("b2_freq", 0.366),
+                ("b3_on", 1.0), ("b3_kind", BELL), ("b3_freq", 0.534), ("b3_gain", 0.604), ("b3_q", 0.253),
                 ("b4_on", 1.0), ("b4_kind", LOW_PASS), ("b4_freq", 0.725),
                 ("b5_on", 1.0), ("b5_kind", LOW_PASS), ("b5_freq", 0.725),
             ],
