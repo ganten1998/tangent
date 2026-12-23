@@ -43,6 +43,8 @@ use std::time::{Duration, Instant};
 
 #[path = "app_board.rs"]
 mod board;
+#[path = "app_seat_rule.rs"]
+mod seat_rule;
 
 /// **The velocity a note is written at**, and the one a double-click on a
 /// velocity head puts it back to.
@@ -1812,6 +1814,13 @@ pub struct TangentApp {
     /// Which bay the open picker is filling, if it is filling one, by
     /// identity: a reorder under the picker lands the pick on its bay.
     picker_insert: Option<crate::desk_id::SeatBay>,
+    /// **What each hosted plugin said it is once it loaded**, by its path:
+    /// `true` for one that plays notes. See `app_seat_rule.rs`.
+    plugin_says: HashMap<String, bool>,
+    /// Bays whose plugin came by hand onto a track with no input and has not
+    /// loaded yet, each with the words of the moment that seated it
+    /// (`TangentApp::plugin_loaded`).
+    arrivals: Vec<(crate::desk_id::SeatBay, std::sync::Arc<Vec<u64>>)>,
     /// Every VST3 bundle the host found, for the picker.
     ///
     /// Supplied by the host rather than discovered here: `tangent-ui` cannot
@@ -5040,6 +5049,8 @@ impl TangentApp {
             #[cfg(test)]
             desk_index_gathers: std::cell::Cell::new(0),
             picker_insert: None,
+            plugin_says: HashMap::new(),
+            arrivals: Vec::new(),
             grabbed: None,
             num_edit: None,
             track: crate::ports::TrackInfo::default(),
@@ -14101,6 +14112,9 @@ impl TangentApp {
         let bay = |sb: crate::desk_id::SeatBay| rekey.bay(sb);
         self.open_insert_on_load = self.open_insert_on_load.map(bay);
         self.picker_insert = self.picker_insert.map(bay);
+        for (sb, _) in &mut self.arrivals {
+            *sb = bay(*sb);
+        }
         self.fx_clipboard = self.fx_clipboard.map(bay);
         self.bay_carry = self.bay_carry.map(|(sb, p, live)| (bay(sb), p, live));
         self.arr_fx_menu = self.arr_fx_menu.map(|(sb, p)| (bay(sb), p));
@@ -15340,6 +15354,7 @@ fn matches_stock(d: &crate::arrangement::DeskSnap, shipped: &[(usize, &str)]) ->
         self.fx_clipboard = None;
         self.picker_insert = None;
         self.open_insert_on_load = None;
+        self.arrivals.clear();
         self.bay_carry = None;
         self.arr_fx_menu = None;
         self.preset_sample = None;
@@ -19408,6 +19423,9 @@ fn matches_stock(d: &crate::arrangement::DeskSnap, shipped: &[(usize, &str)]) ->
         };
         let from = self.hist_at;
         self.hist_at = at;
+        // A plugin still on its way in was the gesture this steps off: its
+        // load is a load of the past now, and binds nothing.
+        self.arrivals.clear();
         // The id counter before the moment lands: see below, where it is
         // kept from falling.
         let next_before = self.settings.next_track_id;
@@ -39018,7 +39036,18 @@ fn matches_stock(d: &crate::arrangement::DeskSnap, shipped: &[(usize, &str)]) ->
         self.arr_auto_nodes.clear();
         self.arr_auto_sel = None;
         self.arr_auto_hot = None;
+        // **Between two strips, each plugin has arrived on another track**,
+        // and does to it what one picked there would (`app_seat_rule.rs`).
+        // Within one strip it was that track's already.
+        let owed = if a.seat.node == b.seat.node {
+            [false; 2]
+        } else {
+            [self.plugin_arrived(a), self.plugin_arrived(b)]
+        };
         self.commit_undo_moment();
+        for (sb, _) in [a, b].into_iter().zip(owed).filter(|(_, owed)| *owed) {
+            self.ask_when_loaded(sb);
+        }
     }
 
     /// Whose board an amp seated in bay `sb` should seed, and with what -
@@ -42470,35 +42499,28 @@ fn matches_stock(d: &crate::arrangement::DeskSnap, shipped: &[(usize, &str)]) ->
                 // third-party code and `Instance::create` can take seconds.
                 // The host notices the change by watching `insert()`.
                 if let Some(sb) = self.picker_insert.take() {
-                    // The row whose OWN rack the pick lands in, if it does:
+                    // **What a pick makes of the track it lands on is one
+                    // rule, for this road and every other** that seats a
+                    // plugin by hand: an instrument on a track with no input
+                    // binds it to MIDI, an effect leaves the track as it is.
+                    // The bay is handed back because an empty row the pick
+                    // made a track of has a new id. See `app_seat_rule.rs`.
+                    let sb = match path.as_deref() {
+                        Some(p) => match self.pick_plugin(sb, p) {
+                            Some(at) => at,
+                            // Refused at the cap: nothing was loaded.
+                            None => return,
+                        },
+                        None => {
+                            self.set_plugin(sb, None);
+                            sb
+                        }
+                    };
+                    // The row whose OWN rack the pick landed in, if it did:
                     // a track's first chain, wherever the track stands now.
                     let own_row = (sb.seat.rack == crate::desk_id::Rack::Chain(0))
                         .then(|| sb.seat.node.track().and_then(|id| self.row_of(id)))
                         .flatten();
-                    // **A plugin picked onto an empty row makes it a MIDI
-                    // track** (the bind below), so the creation gate is
-                    // asked before the bay is written: a refused pick loads
-                    // nothing rather than leaving a plugin on a row that is
-                    // not a track.
-                    let makes_track = path.is_some()
-                        && own_row.is_some_and(|r| self.channel_kind(r).is_none() && !self.row_counted(r));
-                    if makes_track && !self.admit_tracks(1) {
-                        return;
-                    }
-                    self.set_plugin(sb, path.as_deref());
-                    // **An instrument on a bare channel binds MIDI: ALL.**
-                    // The input is the kind now, and a synth nobody can
-                    // play is a bay wired to nothing. The input mints the
-                    // row a new id (a kind on an empty row is a new track),
-                    // and the bay goes with the row (`retarget_row`), so
-                    // the bay is asked for again below.
-                    let mut sb = sb;
-                    if let Some(row) = own_row.filter(|r| path.is_some() && self.channel_kind(*r).is_none()) {
-                        let _ = self.set_channel_input_spec(row, "midi:all");
-                        if let Some(now) = self.row_bay(row, usize::from(sb.bay)) {
-                            sb = now;
-                        }
-                    }
                     let strip = own_row.unwrap_or(usize::MAX);
                     // **And the face opens itself.** Load-then-hunt-for-the-
                     // click was the old shape: pick a plugin, then find the
@@ -96828,6 +96850,7 @@ mod lane_refs_tests {
         ("fx_clipboard", Identity),
         ("open_insert_on_load", Identity),
         ("picker_insert", Identity),
+        ("arrivals", Identity),
         ("bay_carry", Identity),
         ("arr_fx_menu", Identity),
         ("patch_audition", Identity),
@@ -96969,6 +96992,7 @@ mod lane_refs_tests {
         ("device_send_status", Exempt("the device send's status")),
         ("device_send_asks", Exempt("a count")),
         ("audio_open_asks", Exempt("a count")),
+        ("plugin_says", Exempt("what each plugin is, by its path")),
         ("sounding", Exempt("pitches")),
         ("clicked", Exempt("pitches")),
         ("clicked_position", Exempt("a pitch, a string and a fret")),
@@ -97226,6 +97250,12 @@ mod melody_gesture_tests;
 #[cfg(test)]
 #[path = "app_board_tests.rs"]
 mod board_tests;
+
+/// **What a plugin's arrival does to the track it lands on**
+/// (`app_seat_rule.rs`).
+#[cfg(test)]
+#[path = "app_seat_rule_tests.rs"]
+mod seat_rule_tests;
 
 /// **What a window costs while the hand carries it** (`app_windrag_tests.rs`):
 /// every kind of window of ours driven as real child windows.

@@ -9242,8 +9242,14 @@ impl DesktopApp {
                 e.load_insert_at(rack, bay, path, state.as_deref())
             };
             match seated {
-                Ok(_) => {
+                Ok(loaded) => {
                     *error = None;
+                    // **Whether it plays notes is known from here on**, which
+                    // is what its track may be waiting to be told
+                    // (`app_seat_rule.rs`).
+                    if let (Some(l), Some(p), Some(sb)) = (loaded, engine_want, sb) {
+                        app.plugin_loaded(sb, p, l.voice);
+                    }
                     // **A shelved state is spent once it is seated.** The
                     // plugin plays it now, and its next departure shelves
                     // it afresh; left standing it would outrank the file
@@ -9282,8 +9288,10 @@ impl DesktopApp {
                 }
                 Err(err) => {
                     if let Some(sb) = sb {
-                        // The auto-open belongs to a load that happened.
+                        // The auto-open belongs to a load that happened,
+                        // and so does what the plugin makes of its track.
                         let _ = app.take_open_bay_on_load(sb);
+                        app.plugin_did_not_load(sb);
                         // A failed load leaves the bay empty, so the menu
                         // must not go on offering the last plugin's
                         // parameters.
@@ -16365,7 +16373,7 @@ impl DesktopApp {
             // not outrank it. See `incoming_state`.
             self.forget_displaced(to_bay, &bundle);
         }
-        self.app.set_plugin(to_bay, Some(&bundle));
+        self.app.land_plugin(to_bay, &bundle);
         self.follow_insert_window(from, to_bay);
     }
 
@@ -16471,7 +16479,7 @@ impl DesktopApp {
         if let Some(at) = self.bridge.engine_bay(to) {
             self.recorder.inserts_loaded.insert(at, RELOAD.to_owned());
         }
-        self.app.set_plugin(to, Some(&bundle));
+        self.app.land_plugin(to, &bundle);
         self.follow_insert_window(from, to);
     }
 
