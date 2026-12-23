@@ -7253,15 +7253,9 @@ impl DesktopApp {
         let mut arr = self.recorder.arr_rec.as_mut();
         let stands = &mut self.recorder.stands;
         let recent = &mut self.recorder.recent_midi;
-        let app = &mut self.app;
-        self.recorder.session.pump_midi(|src, t, bytes, withheld| {
-            app.hear_control(src, t, bytes);
-            // **An assigned knob or button is a control and nothing else.**
-            // The instruments did not get it, and neither does anything below
-            // that keeps what they played.
-            if withheld {
-                return;
-            }
+        // Before the settings go to the engine below: a knob is heard in the
+        // frame it was turned in.
+        midi::hear_the_ports(&mut self.app, &mut self.recorder.session, ctx, |src, t, bytes| {
             // The last second of it, for a record begun on a count's go.
             if let [status, data1, data2] = *bytes {
                 recent.push_back((src, t, [status, data1, data2]));
@@ -7276,9 +7270,6 @@ impl DesktopApp {
                 rec.note_event(src, t, bytes);
             }
         });
-        // What the controllers did, before the settings go to the engine
-        // below: a knob is heard in the frame it was turned in.
-        self.app.move_controls(ctx);
         if let Some(newest) = self.recorder.recent_midi.back().map(|e| e.1) {
             while self.recorder.recent_midi.front().is_some_and(|e| e.1 < newest - RECENT_MIDI_NS) {
                 self.recorder.recent_midi.pop_front();
@@ -17846,19 +17837,16 @@ impl DesktopApp {
         for (slot, v) in voices {
             e.set_builtin_voice(slot, v);
         }
-        let gains = self.app.gains();
-        e.set_metronome_gain(gains.metronome);
+        e.set_metronome_gain(self.app.gains().metronome);
         e.set_drums(self.app.drums_gain(), self.app.drums_pan());
         // A fresh engine forgets the pads with everything else: the bridge
         // says when it adopted one.
         if synced.primed {
             self.pushed_pads.clear();
         }
-        e.set_master_gain(gains.master);
-        // **The channel that had no fader before there was a mixer**, and the
-        // routing that decides what reaches the effects bus. Pushed whole
-        // every frame, like the gains above and for the same reason.
-        e.set_fx_return(gains.fx_return);
+        // The settings are the one live value, so a knob dragged, a project
+        // loaded and a settings file edited by hand all arrive by this road.
+        crate::engine_bridge::push_band(&self.app, e);
         // The drumpad's knobs, on the same on-change bargain as the tables:
         // atomic stores of numbers that only move when a hand is on them,
         // compared here so a hand that is not on them costs a compare.
@@ -17914,25 +17902,7 @@ impl DesktopApp {
         // See `Transport::push`, called after the tick.
         let track_gain = self.app.track_playback();
         e.set_track_gain(track_gain);
-        // Pushed every frame with the gains, and for the same reason: the
-        // settings are the one live value, so a knob dragged, a project loaded
-        // and a settings file hand-edited all arrive by the same path.
-        let [reverb, delay, chorus, phaser, hpf, lpf, gain, limiter] = self.app.effect_sends();
-        e.set_effects(crate::effects::Sends {
-            reverb,
-            delay,
-            chorus,
-            phaser,
-            hpf,
-            lpf,
-            gain,
-            limiter,
-        });
-        // The parameters too, and `set_effect_params` is what makes this cheap:
-        // it compares before it takes the lock, so pushing the same eleven
-        // numbers sixty times a second costs one comparison.
-        e.set_effect_params(effect_params_from(self.app.effect_params()));
-        // **And the varispeed, with the same knobs and for the same reason.**
+        // **And the varispeed, with the band's knobs and for the same reason.**
         // In an EXPORT this reaches the offline renderer exactly as it
         // reaches the live one — the owner's words were that it "applies to
         // exports when engaged", and it does so by being one more thing the
@@ -17953,7 +17923,6 @@ impl DesktopApp {
         e.set_live_play(self.recorder.bounce.is_none());
         e.set_metronome_enabled(self.app.metronome_on());
         e.set_metronome_in_take(self.app.metronome_in_take());
-        e.set_tempo(self.app.tempo_bpm());
         // The signature drives both halves of the click: which beat is accented
         // and how long a beat lasts. In 6/8 those are "every sixth" and "half a
         // quarter" — get the second wrong and the count-in is twice as long as

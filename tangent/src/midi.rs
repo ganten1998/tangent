@@ -382,6 +382,27 @@ impl PortEars {
     }
 }
 
+/// **What the open ports heard since the last frame**: to the app's controls,
+/// which move here, and to `played` for whatever keeps what was played.
+///
+/// An assigned knob or button is a control and nothing else. The instruments
+/// did not get it (`MidiFastLane::play`), and `played` is not told of it.
+#[cfg(feature = "recorder")]
+pub(crate) fn hear_the_ports(
+    app: &mut tangent_ui::app::TangentApp,
+    session: &mut crate::record::Session,
+    ctx: &egui::Context,
+    mut played: impl FnMut(u8, tangent_record::clock::Nanos, &[u8]),
+) {
+    session.pump_midi(|src, t, bytes, withheld| {
+        app.hear_control(src, t, bytes);
+        if !withheld {
+            played(src, t, bytes);
+        }
+    });
+    app.move_controls(ctx);
+}
+
 /// Holds the open connection; dropping it closes the port.
 pub struct MidiConnection {
     _conn: midir::MidiInputConnection<()>,

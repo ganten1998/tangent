@@ -247,6 +247,32 @@ pub fn hw_refusal_for(app: &TangentApp, freeze: Option<usize>) -> Option<String>
     })
 }
 
+/// **The band's own numbers, to an engine**: the master's fader and the
+/// channel the effects come back on, the effects with their dials, and the
+/// tempo. One function for the live desk, which tells them every frame, and
+/// for a built engine, which is told once, so an export cannot be told
+/// something else than what was heard.
+pub(crate) fn push_band(app: &TangentApp, e: &Engine) {
+    let gains = app.gains();
+    e.set_master_gain(gains.master);
+    e.set_fx_return(gains.fx_return);
+    let [reverb, delay, chorus, phaser, hpf, lpf, gain, limiter] = app.effect_sends();
+    e.set_effects(crate::effects::Sends {
+        reverb,
+        delay,
+        chorus,
+        phaser,
+        hpf,
+        lpf,
+        gain,
+        limiter,
+    });
+    // It compares before it takes the lock, so the same numbers every frame
+    // cost one comparison.
+    e.set_effect_params(effect_params_from(app.effect_params()));
+    e.set_tempo(app.tempo_bpm());
+}
+
 pub fn full_build_with(
     app: &TangentApp,
     rate: u32,
@@ -313,21 +339,7 @@ pub fn full_build_with(
             e.set_grain_ms(ms);
         }
     }
-    let gains = app.gains();
-    e.set_master_gain(gains.master);
-    e.set_fx_return(gains.fx_return);
-    let [reverb, delay, chorus, phaser, hpf, lpf, gain, limiter] = app.effect_sends();
-    e.set_effects(crate::effects::Sends {
-        reverb,
-        delay,
-        chorus,
-        phaser,
-        hpf,
-        lpf,
-        gain,
-        limiter,
-    });
-    e.set_effect_params(effect_params_from(app.effect_params()));
+    push_band(app, &e);
     // **And the varispeed, with the same knobs and for the same reason.**
     // In an EXPORT this reaches the offline renderer exactly as it
     // reaches the live one — the owner's words were that it "applies to
@@ -336,7 +348,6 @@ pub fn full_build_with(
     e.set_varispeed(app.varispeed_ratio());
     // **The click stays out of the file**, whatever the band says.
     e.set_metronome_enabled(false);
-    e.set_tempo(app.tempo_bpm());
     {
         let sig = app.time_signature();
         e.set_meter(u32::from(sig.beats), u32::from(sig.unit));
