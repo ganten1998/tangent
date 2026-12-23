@@ -16,6 +16,9 @@ mod amp_bench;
 /// The amp's factory presets, as data; `crate::factory` writes them out.
 #[cfg(feature = "recorder")]
 pub mod amp_presets;
+/// What keeps its later presets apart, counted and heard.
+#[cfg(all(test, feature = "recorder"))]
+mod amp_variety;
 pub mod bitcrush;
 pub(crate) mod cab;
 /// Wraps DSP that lives in the recorder-gated `effects` module, so the
