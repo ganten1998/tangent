@@ -52291,6 +52291,27 @@ mod slot_engine {
         }
     }
 
+    /// **And no unit of Tangent's own allocates to let go**: `LaneBody::hush`
+    /// clears whichever ones the lane has, on the callback. Red with one `Vec`
+    /// made in `Rack::hush`.
+    #[test]
+    fn no_unit_allocates_when_its_lane_is_hushed() {
+        for unit in crate::builtin_fx::UNITS {
+            let mut e = wide(LEGACY_LANES);
+            let (s, mut out) = (Slot(3), vec![0.0f32; BLOCK * 2]);
+            let addr = RackAddr { owner: RackOwner::Lane(s), rack: 0 };
+            e.load_insert_at(addr, 0, Some(Path::new(unit.path)), None).expect(unit.path).expect("its bay");
+            let gen = e.lane_gen(s).expect("a lane");
+            e.set_clips_slotted(vec![clip_at(&e, 3, 7)]);
+            e.set_rolling(true);
+            for _ in 0..12 {
+                e.render_offline(&mut out);
+            }
+            e.hush_lane(s, gen).expect("room");
+            assert_eq!(counted_block(&mut e), 0, "{} allocated on the callback to let go", unit.path);
+        }
+    }
+
     /// **A ring and the layout pushed after it, before one block, both
     /// arrive** (design 7.4): the device opened and a pick changed in one UI
     /// frame. The layout joins the ring the renderer has not taken in yet;

@@ -794,7 +794,7 @@ fn a_realtime_pass_pressed_while_the_song_plays_opens_clean() {
     let mut d = live_desks()[0].1();
     let app = d.frozen(&[0]);
     let out = d.dir.join("rt");
-    let mut take = |playing: bool| {
+    let take = |playing: bool| {
         let mut w = Window::new(&d, &app);
         if playing {
             w.play(1.0);

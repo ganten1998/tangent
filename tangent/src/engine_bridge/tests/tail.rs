@@ -193,7 +193,7 @@ fn read(path: &Path) -> Vec<Vec<f32>> {
 struct Said {
     refused: Vec<String>,
     unread: Vec<String>,
-    thaw: crate::thaw::Thaw,
+    thaw: Thaw,
 }
 
 /// What a pass wrote.
