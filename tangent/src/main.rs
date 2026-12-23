@@ -110,6 +110,9 @@ mod tail;
 /// What a pass has to know about the desk to find its end.
 #[cfg(feature = "recorder")]
 mod tail_desk;
+/// The frozen tracks a pass plays live, decided in one place.
+#[cfg(feature = "recorder")]
+mod thaw;
 /// The files of one pass, written and cut in one place for every road.
 #[cfg(feature = "recorder")]
 mod pass;

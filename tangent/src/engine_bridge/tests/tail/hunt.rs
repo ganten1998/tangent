@@ -5,6 +5,7 @@
 
 use super::*;
 use crate::builtin_fx::{ANALOG_PATH, HWINSERT_PATH, UNITS};
+use crate::thaw::Thaw;
 
 const KITS: &str = tangent_ui::dialogs::DRUMPAD_PATH;
 /// The legacy seats of the effects return and the master.
@@ -12,7 +13,7 @@ const FX: usize = 34;
 const MASTER: usize = 35;
 
 /// `unit`'s state with the dials it names turned, the rest at rest.
-fn turned(unit: &str, dials: &[(&str, f32)]) -> Vec<u8> {
+pub(super) fn turned(unit: &str, dials: &[(&str, f32)]) -> Vec<u8> {
     let spec = crate::builtin_fx::spec_for(unit).expect("a built-in");
     let at = |symbol: &str| spec.params.iter().position(|p| p.symbol == symbol).unwrap_or_else(|| panic!("{unit}: {symbol}"));
     dialled(unit, &dials.iter().map(|&(s, v)| (at(s), v)).collect::<Vec<_>>())
@@ -26,13 +27,13 @@ fn knocks(at: &[f64]) -> Vec<f32> {
 
 impl Desk {
     /// A unit in any seat of the legacy desk: a row, the return, the master.
-    fn seated(&mut self, seat: usize, slot: usize, path: &'static str, state: Vec<u8>) {
+    pub(super) fn seated(&mut self, seat: usize, slot: usize, path: &'static str, state: Vec<u8>) {
         bay(&mut self.corpus.settings, seat, slot, path);
         self.corpus.live.push((seat, slot, path, state));
     }
 
     /// A convolver in any seat, all wet, with `ir` in it.
-    fn convolver_at(&mut self, seat: usize, slot: usize, ir: &[f32]) {
+    pub(super) fn convolver_at(&mut self, seat: usize, slot: usize, ir: &[f32]) {
         let file = self.dir.join(format!("ir-{seat}-{slot}.wav"));
         wav(&file, ir);
         let spec = crate::builtin_fx::spec_for(IR_PATH).expect("the convolver");
@@ -41,7 +42,7 @@ impl Desk {
     }
 
     /// The track as a MIDI one with `keys` on it, `len` seconds of them.
-    fn played(&mut self, track: usize, keys: &[(f64, u8)], len: f64) {
+    pub(super) fn played(&mut self, track: usize, keys: &[(f64, u8)], len: f64) {
         kind(&mut self.corpus.settings, &[track], ChannelKind::Midi);
         self.corpus.doc.add_clip(ArrClip { len_s: len, ..midi(track, keys) });
     }
@@ -253,13 +254,18 @@ fn a_span_to_the_very_end_is_the_whole_song() {
         let len = got.master()[0].len() as f64 / FS + from;
         assert_eq!(got.over.ending, Ending::Quiet);
         assert!((len - 9.0).abs() < 0.01, "{span:?}: the frozen track is in the file for {len} s of its nine");
-        assert_eq!(crate::tail_desk::frozen_word(&app, span), None, "{span:?}");
+        assert_eq!(Thaw::read(&app, span), Thaw::default(), "{span:?}");
     }
-    // And one cut short of the song says what became of the track's own ring,
-    // after what else is not in it.
-    let said = crate::desktop::pass_word(&app, Some((0.0, 0.5)), &[], &[]).expect("a frozen track was cut and nothing said");
+    // One cut short of the song plays the track live, and there is nothing to
+    // say; where it cannot, what became of the track's own ring is said, after
+    // what else is not in the file.
+    let mut thaw = Thaw::read(&app, Some((0.0, 0.5)));
+    assert!(thaw.any(), "a frozen track is cut and plays its file");
+    assert_eq!(crate::desktop::pass_word(&app, &thaw, &[], &[]), None);
+    thaw.hold(app.track_ids()[0], "a plugin on it would not load");
+    let said = crate::desktop::pass_word(&app, &thaw, &[], &[]).expect("a frozen track was cut and nothing said");
     assert!(said.contains("is frozen") && said.contains("end of the span"), "{said}");
-    let said = crate::desktop::pass_word(&app, Some((0.0, 0.5)), &["x.vst3 (gone)".to_owned()], &["a clip".to_owned()]);
+    let said = crate::desktop::pass_word(&app, &thaw, &["x.vst3 (gone)".to_owned()], &["a clip".to_owned()]);
     let said = said.expect("something is missing and nothing said");
     assert!(said.starts_with("Missing from it: a plugin that would not load, x.vst3 (gone), and one more. "), "{said}");
     assert!(said.contains("is frozen"), "{said}");

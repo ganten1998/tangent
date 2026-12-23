@@ -1234,6 +1234,9 @@ struct Bounce {
     /// The varispeed at the press, held for the length of the pass: its files'
     /// END is counted at it.
     ratio: f32,
+    /// **The frozen tracks it plays live**, for as long as it runs and no longer
+    /// (`thaw::standing`, asked by the frame's push).
+    thaw: crate::thaw::Thaw,
     /// The hardware loops' slips when the pass began (taken on its first
     /// frame), and whether the pass has already said a loop failed it. See
     /// `tick_hw_inserts`.
@@ -3240,7 +3243,7 @@ pub(crate) fn push_builtin_faces(
 /// desk's: the outputs the desk's hardware routes play tracks on, which the
 /// face warns a send would land on top of.
 #[cfg(feature = "recorder")]
-fn hw_live(
+pub(crate) fn hw_live(
     app: &TangentApp,
     engine: &crate::instrument::Engine,
     rack: crate::instrument::RackAddr,
@@ -5200,13 +5203,14 @@ pub(crate) fn unread_file(what: &str, path: &std::path::Path, why: &str) -> Stri
 
 /// **What the receipt of a pass says is not in it**, whatever becomes of its
 /// tail: the plugins that would not load and the files that could not be read,
-/// the first by name and the rest by their number, and the frozen tracks a span
-/// cuts (`tail_desk::frozen_word`). Said when the pass begins as well, and
-/// again at its end, because a long one is walked away from.
+/// the first by name and the rest by their number, and the frozen tracks it
+/// should have played live and could not (`Thaw::word`). Said when the pass
+/// begins as well, and again at its end, because a long one is walked away
+/// from.
 #[cfg(feature = "recorder")]
 pub(crate) fn pass_word(
     app: &TangentApp,
-    span: Option<(f64, f64)>,
+    thaw: &crate::thaw::Thaw,
     refused: &[String],
     unread: &[String],
 ) -> Option<String> {
@@ -5217,7 +5221,7 @@ pub(crate) fn pass_word(
         1 => format!("Missing from it: {first}, and one more."),
         n => format!("Missing from it: {first}, and {n} more."),
     });
-    let said: Vec<String> = missing.into_iter().chain(crate::tail_desk::frozen_word(app, span)).collect();
+    let said: Vec<String> = missing.into_iter().chain(thaw.word(app)).collect();
     (!said.is_empty()).then(|| said.join(" "))
 }
 
@@ -5238,7 +5242,9 @@ pub(crate) fn pass_word(
 /// its raw clips with no inserts, silence through a hosted instrument, and
 /// without its file. A frozen file that cannot be read leaves its lane
 /// silent, as it does live, and its sentence is answered with the
-/// placement: the placed audio, the placed MIDI, and what could not be read.
+/// placement: the placed audio, the placed MIDI, and what could not be read,
+/// each file once for each lane that wanted it. `frozen` is the lanes that play
+/// their file in this pass (`Thaw::frozen_lanes`), not every frozen one.
 ///
 /// `book` holds the Tangent Melody edits the desk is playing
 /// (`MelodyHost::songbook`): a clip with one is placed as it is heard.
@@ -5249,11 +5255,12 @@ pub(crate) fn export_clip_placement(
     rate: u32,
     book: &crate::melody_host::Songbook,
     resolve: impl Fn(&str) -> std::path::PathBuf,
-) -> (Vec<crate::instrument::Placed>, Vec<crate::instrument::PlacedMidi>, Vec<String>) {
+) -> (Vec<crate::instrument::Placed>, Vec<crate::instrument::PlacedMidi>, Vec<(usize, String)>) {
     let is_frozen = |lane: usize| frozen.iter().any(|z| z.lane == lane);
-    // Each once, however many clips are cut from it, and in the clips' order.
-    let mut unread: Vec<String> = Vec::new();
-    let mut gone: std::collections::HashSet<std::path::PathBuf> = std::collections::HashSet::new();
+    // Each once a lane, however many clips are cut from it, and in the clips'
+    // order.
+    let mut unread: Vec<(usize, String)> = Vec::new();
+    let mut gone: std::collections::HashMap<std::path::PathBuf, String> = std::collections::HashMap::new();
     let mut placed = Vec::new();
     let mut midi_placed = Vec::new();
     let mut cache: std::collections::HashMap<
@@ -5287,7 +5294,11 @@ pub(crate) fn export_clip_placement(
             continue;
         }
         let path = resolve(&clip.path);
-        if gone.contains(&path) {
+        if let Some(said) = gone.get(&path) {
+            let lost = (clip.lane, said.clone());
+            if !unread.contains(&lost) {
+                unread.push(lost);
+            }
             continue;
         }
         let decoded = match cache.get(&path) {
@@ -5300,8 +5311,9 @@ pub(crate) fn export_clip_placement(
                 }
                 // Silence where a recording was is said, never only written.
                 Err(e) => {
-                    unread.push(unread_file("a clip's file", &path, &e));
-                    gone.insert(path);
+                    let said = unread_file("a clip's file", &path, &e);
+                    unread.push((clip.lane, said.clone()));
+                    gone.insert(path, said);
                     continue;
                 }
             },
@@ -5338,7 +5350,7 @@ pub(crate) fn export_clip_placement(
                     c
                 }
                 Err(e) => {
-                    unread.push(format!("frozen file: {e}"));
+                    unread.push((z.lane, format!("frozen file: {e}")));
                     continue;
                 }
             },
@@ -7539,6 +7551,7 @@ impl DesktopApp {
             }
             self.reconcile_camera(false, ctx);
             self.push_monitor_settings();
+            self.lay_clips_again(ctx);
         }
         // Beside the per-frame push and gated on change — see `push_maps`.
         self.push_maps();
@@ -9756,7 +9769,7 @@ impl DesktopApp {
             let Some(live) = hw_live(&self.app, e, at.0, at.1) else {
                 continue;
             };
-            if !self.app.out_of_circuit().contains(&sb) {
+            if !self.app.out_of_circuit().contains(&sb) && !self.bridge.thaw().rests(&self.app, sb) {
                 slips = slips.saturating_add(live.slips);
                 if !live.connected && down.is_none() {
                     down = Some(live.status.clone());
@@ -12305,7 +12318,7 @@ impl DesktopApp {
     /// `ports::stems_folder_name`, from this one spec. A second copy of the
     /// answer would be a second thing that can disagree. The delivery copies
     /// the stems the pass landed, handed to it, never the folder's listing.
-    fn start_bounce(&mut self, delivery: tangent_ui::ports::ProjectExportSpec) {
+    fn start_bounce(&mut self, ctx: &egui::Context, delivery: tangent_ui::ports::ProjectExportSpec) {
         let (stems_dry, span) = (delivery.stems_dry, delivery.span);
         // **A standing message stands until somebody lowers it.** The request
         // raises `EXPORT_RUNNING` before it knows whether the pass can even
@@ -12337,9 +12350,15 @@ impl DesktopApp {
             self.app.notify(Kind::Error, why);
             refuse!();
         }
+        // **The frozen tracks whose tails this span would cut play live in it**
+        // (`crate::thaw`), but for the ones the desk could not play whole now.
+        let mut thaw = crate::thaw::Thaw::read(&self.app, span);
+        if let Some(e) = self.recorder.engine.as_ref() {
+            thaw.hold_what_the_desk_lacks(&self.app, e, &self.bridge, &self.refused_why);
+        }
         // **A real pass records what plays**, and a clip whose Melody render
         // is still on its way plays its last one.
-        if self.melody.owes() {
+        if self.melody.owes() || self.melody.owes_any(&thaw.clips(&self.app)) {
             self.app.notify(Kind::Info, "Melody is still working on a clip - export again in a moment.");
             refuse!();
         }
@@ -12361,6 +12380,10 @@ impl DesktopApp {
             self.app.notify(Kind::Error, "export: no project open");
             refuse!();
         };
+        // Before the files, which end where the desk as it will play lets
+        // them. A pass that is refused from here on leaves the tracks to the
+        // frame's push, which has them back on their files at once.
+        self.wake_frozen(ctx, thaw);
         let made = self.realtime_files(&delivery, &export_dir);
         let (files, stem_dir, slots, own, plan) = match made {
             Ok(made) => made,
@@ -12453,10 +12476,43 @@ impl DesktopApp {
             engine_lost: false,
             stem_dir,
             ratio: self.app.varispeed_ratio(),
+            thaw: self.bridge.thaw().clone(),
             delivery,
             hw_slips: None,
             hw_flagged: false,
         });
+    }
+
+    /// **The frozen tracks of `thaw` made live for the pass about to begin**:
+    /// their lanes woken (`thaw::wake`) and their own clips placed, before
+    /// anything of the pass is armed or moves. The desk is pushed as it stands
+    /// first, so all that changes here is theirs. With none of them to wake
+    /// nothing is touched.
+    fn wake_frozen(&mut self, ctx: &egui::Context, thaw: crate::thaw::Thaw) {
+        if !thaw.any() {
+            self.bridge.set_thaw(thaw);
+            return;
+        }
+        self.push_monitor_settings();
+        let Some(e) = self.recorder.engine.as_mut() else { return };
+        let synced = crate::thaw::wake(&self.app, &mut self.bridge, e, thaw);
+        let voices: Vec<_> = synced.made_dx7.iter().map(|(row, slot)| (*slot, self.voice_for_strip(*row))).collect();
+        if let Some(e) = self.recorder.engine.as_mut() {
+            for (slot, voice) in voices {
+                e.set_builtin_voice(slot, voice);
+            }
+        }
+        self.lay_clips_again(ctx);
+    }
+
+    /// **The clips placed for the tracks that play their file now**, when a
+    /// pass that plays some of them live has begun or ended since the last
+    /// placement. From what is decoded, which is all of it: a pass waits for
+    /// the song to be read, and a frozen track's file stays in the cache.
+    fn lay_clips_again(&mut self, ctx: &egui::Context) {
+        if self.bridge.owes_clips() && self.reload_clips(Decode::CachedOnly, ctx) {
+            self.clips_owed = true;
+        }
     }
 
     /// **The files of a realtime pass**: the master in `export_dir`, under a
@@ -12551,12 +12607,15 @@ impl DesktopApp {
             .starting_on((from_s * f64::from(rate)) as u64);
         let watch = plan.watch(crate::pass::PassFiles::count(master.is_some(), stem_writers.len()));
         // The desk plays silence for a clip whose file it could not read, and
-        // so does a pass of the desk.
-        let mut unread: Vec<String> =
-            self.refused_why.iter().map(|(path, why)| unread_file("a clip's file", path, why)).collect();
+        // so does a pass of the desk. What only a track that plays its frozen
+        // file would have wanted is missing from nothing.
+        let idle = crate::thaw::idle_files(&self.app, e, &self.bridge);
+        let missed = self.refused_why.iter().filter(|(path, _)| !idle.contains(*path));
+        let mut unread: Vec<String> = missed.map(|(path, why)| unread_file("a clip's file", path, why)).collect();
         unread.sort();
         let files = crate::pass::PassFiles::new(master, stem_writers, delivery.mono, watch)
-            .with_word(pass_word(&self.app, delivery.span, &[], &unread));
+            .with_word(pass_word(&self.app, self.bridge.thaw(), &[], &unread))
+            .with_limit(self.bridge.thaw().too_much(&self.app));
         Ok((files, stem_dir, slots, own, plan))
     }
 
@@ -12961,7 +13020,11 @@ impl DesktopApp {
             .collect();
         // The Melody edits as the desk hears them, at the desk's rate
         // whatever rate the file is: see `MelodyHost::songbook`.
-        let book = self.melody_book(None);
+        let thaw = match freeze {
+            Some(_) => crate::thaw::Thaw::default(),
+            None => crate::thaw::Thaw::at_full_speed(&self.app, spec.span),
+        };
+        let book = self.melody_book(thaw.songbook(&self.app).as_deref());
         let mut furnish = crate::engine_bridge::Furnish {
             live: self.recorder.engine.as_ref().map(|e| (e, &self.bridge)),
             dx7,
@@ -12975,7 +13038,7 @@ impl DesktopApp {
             build,
             &mut furnish,
         );
-        let crate::engine_bridge::Furnish { refused, unread, .. } = furnish;
+        let crate::engine_bridge::Furnish { refused, unread, thaw, .. } = furnish;
         let crate::engine_bridge::Built { engine: e, bridge: mirror } = match made {
             Ok(built) => built,
             Err(err) => {
@@ -13011,7 +13074,7 @@ impl DesktopApp {
             };
             self.app.notify(Kind::Error, format!("export: {first}{more}"));
         }
-        let word = pass_word(&self.app, spec.span, &refused, &unread);
+        let word = pass_word(&self.app, &thaw, &refused, &unread);
         // A freeze is rendered at the song's own speed: its clip is varied with
         // the song it plays in.
         let ratio = if freeze.is_some() { 1.0 } else { f64::from(self.app.varispeed_ratio()).clamp(0.5, 2.0) };
@@ -13728,7 +13791,7 @@ impl DesktopApp {
                     // The realtime pass: the live engine, the live rate. The
                     // spec's shaping (name, dir, formats, mono) is applied
                     // when the pass lands — see `finish_bounce`.
-                    self.start_bounce(spec);
+                    self.start_bounce(ctx, spec);
                 } else {
                     self.start_offline_bounce(spec);
                 }
@@ -14952,6 +15015,10 @@ impl DesktopApp {
         let mut stretched_ids: Vec<u64> = Vec::new();
         let mut notes: Vec<String> = Vec::new();
         let mut sung = self.melody.open(&self.app, ctx, std::time::Instant::now());
+        // **The frozen lanes that play their file now**: all of them, but for
+        // the ones a realtime pass is playing live (`Bridge::set_thaw`).
+        let files = self.bridge.frozen_lanes(&self.app);
+        let on_file = |lane: usize| files.iter().any(|z| z.lane == lane);
         for clip in &self.app.arrangement().clips {
             // A MIDI item is a schedule of its own: notes in frames from
             // the clip's drawn left edge — the trim (`offset_s`) already
@@ -14965,7 +15032,7 @@ impl DesktopApp {
                 let notes = midi_clip_notes(clip, f64::from(rate));
                 // A frozen lane's clips stay on the page and off the engine:
                 // its file plays instead, placed below the loop.
-                if !notes.is_empty() && self.app.lane_frozen(clip.lane).is_none() {
+                if !notes.is_empty() && !on_file(clip.lane) {
                     midi_placed.push(crate::instrument::PlacedMidi {
                         strip: clip.lane,
                         start: frames(clip.start_s),
@@ -15185,7 +15252,7 @@ impl DesktopApp {
             }
             let len_s = clip.play_len_s(file_s);
             span = span.max(clip.start_s + len_s);
-            if stand_in.is_none() && self.app.lane_frozen(clip.lane).is_none() {
+            if stand_in.is_none() && !on_file(clip.lane) {
                 placed.extend(audio_clip_passes(
                     clip,
                     &decoded.clip,
@@ -15232,7 +15299,10 @@ impl DesktopApp {
                 // The one spelling an export's engine plays it by too.
                 let whole = frozen_lane_clip(&z);
                 span = span.max(decoded.clip.seconds());
-                placed.extend(audio_clip_passes(&whole, &decoded.clip, f64::from(rate), 1.0));
+                // A track a pass plays live keeps its file warm for after it.
+                if on_file(z.lane) {
+                    placed.extend(audio_clip_passes(&whole, &decoded.clip, f64::from(rate), 1.0));
+                }
             }
         }
         let heard = self.melody.close(sung, doc_path.is_some().then_some(&live_files), &mut live_stretches);
@@ -15328,6 +15398,7 @@ impl DesktopApp {
             e.set_clips_slotted(placed);
             e.set_midi_slotted(midi_placed);
         }
+        self.bridge.clips_laid();
         let mut info = info.unwrap_or_default();
         info.seconds = span;
         info.error = error;
@@ -15620,7 +15691,7 @@ impl DesktopApp {
     /// `doc` is the document the session's media is read from, for a file
     /// stored relative to the project - see [`sampler_file`].
     #[cfg(feature = "recorder")]
-    fn sampler_bays_of(
+    pub(crate) fn sampler_bays_of(
         e: &crate::instrument::Engine,
         doc: Option<&std::path::Path>,
     ) -> Vec<(usize, Option<std::path::PathBuf>, u8)> {
@@ -17920,6 +17991,10 @@ impl DesktopApp {
                         .as_ref()
                         .and_then(|b| crate::engine_bridge::export_left_out(&self.app, &b.delivery)),
                 );
+                // **And the frozen tracks it plays live are live for exactly as
+                // long**, whatever ends it. See `thaw::standing`.
+                let pass = self.recorder.bounce.as_ref().filter(|b| !b.finishing).map(|b| &b.thaw);
+                self.bridge.set_thaw(crate::thaw::standing(pass, Some(&*e)));
                 synced = self.bridge.sync_with(&self.app, e, &mut |e, id, lane| {
                     Self::forget_lane(ledger, &shelf, e, id, lane)
                 });
@@ -17928,7 +18003,7 @@ impl DesktopApp {
                 // then finds every bay as it was and reloads nothing.
                 Self::reclaim_lanes(&mut self.recorder.inserts_loaded, &synced);
             }
-            None => {}
+            None => self.bridge.set_thaw(crate::thaw::standing(None, None)),
         }
         // **A lane that came or went is owed everything sent by `(slot,
         // gen)`**: the clips, the MIDI, the curves and the kits are pushed
@@ -20227,8 +20302,8 @@ fn sampler_file(stored: &str, doc: Option<&std::path::Path>) -> std::path::PathB
 /// Called after the bays are seated, on this thread: the decode is here, and
 /// the hand-off crosses the engine's own ring, so the audio thread neither
 /// decodes nor frees a file. A file that will not decode leaves its lane
-/// silent, as the live reload does, and is answered as a sentence each, for
-/// the export to say. `doc` is what the desk's own reader
+/// silent, as the live reload does, and is answered as its slot and a sentence
+/// each, for the export to say. `doc` is what the desk's own reader
 /// resolves a file stored relative to the project against (`kit_doc`), so
 /// the export reads the file the desk plays.
 #[cfg(feature = "recorder")]
@@ -20236,14 +20311,15 @@ pub(crate) fn mirror_sampler_samples(
     mirror: &mut crate::instrument::Engine,
     rate: u32,
     doc: Option<&std::path::Path>,
-) -> Vec<String> {
+) -> Vec<(crate::desk_plan::Slot, String)> {
     let mut unread = Vec::new();
     for (lane, path, root_key) in DesktopApp::sampler_bays_of(mirror, doc) {
+        let slot = crate::desk_plan::Slot(u32::try_from(lane).unwrap_or(u32::MAX));
         let Some(path) = path else { continue };
         let clip = match tangent_record::decode::decode(&path, rate) {
             Ok(clip) => clip,
             Err(e) => {
-                unread.push(unread_file("a sampler's sample", &path, &e));
+                unread.push((slot, unread_file("a sampler's sample", &path, &e)));
                 continue;
             }
         };
@@ -20252,7 +20328,7 @@ pub(crate) fn mirror_sampler_samples(
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_default();
         mirror.set_sampler_sample(
-            crate::desk_plan::Slot(u32::try_from(lane).unwrap_or(u32::MAX)),
+            slot,
             Some(crate::instrument::SamplerSample {
                 clip: Arc::new(clip),
                 name,
@@ -30324,7 +30400,7 @@ mod tests {
         let (placed, _, unread) = export_clip_placement(&doc, &gone, RATE, &Default::default(), at);
         let _ = std::fs::remove_dir_all(&dir);
         assert!(!placed.iter().any(|p| p.strip == LANE), "a lane whose frozen file is gone played its own clips");
-        assert!(unread.iter().any(|w| w.contains("frozen file")), "a frozen file that is gone said nothing");
+        assert!(unread.iter().any(|w| w.1.contains("frozen file")), "a frozen file that is gone said nothing");
 
         // The export places through the function above, keeps a frozen
         // lane's built-ins quiet as the desk does, and the desk spells the
@@ -30348,11 +30424,16 @@ mod tests {
         let at = bridge.find("pub fn full_build_with(").expect("full_build_with");
         let render = &bridge[at..at + bridge[at..].find("\n}\n").expect("its end")];
         assert!(
-            render.contains("export_clip_placement(app.arrangement(), &app.frozen_lanes(), rate, &book, |rel| {"),
+            render.contains("export_clip_placement(app.arrangement(), &thaw.frozen_lanes(app), rate, &book, |rel| {"),
             "the export does not place its clips through `export_clip_placement`, frozen lanes and all"
         );
         let at = bridge.find("fn plan_inputs(").expect("plan_inputs");
         let plan = &bridge[at..at + bridge[at..].find("\n    }\n").expect("its end")];
+        // The lanes that play their file, asked of the one place that knows.
+        assert!(
+            plan.contains("self.frozen_lanes(app).iter().map(|z| z.lane).collect();") && !plan.contains("app.frozen_lanes()"),
+            "the plan freezes lanes by a rule of its own"
+        );
         for strips in [".with(F::BUILTIN, ", ".with(F::KEYS, "] {
             let at = plan.find(strips).unwrap_or_else(|| panic!("`{strips}` is gone"));
             let line = &plan[at..at + plan[at..].find('\n').expect("its end")];
@@ -35021,6 +35102,111 @@ mod tests {
         );
     }
 
+    /// **The window plays a frozen track live for its pass alone**: the parts
+    /// `engine_bridge::tests::tail::thaw` drives by hand, wired in their order.
+    ///
+    /// The press reads the rule and what the desk lacks, waits for a Melody
+    /// still at work on a track it is about to play live, wakes the lanes and
+    /// lays their clips before the pass's files are made or anything rolls. The
+    /// frame's push asks the pass whether they are live yet, whatever became of
+    /// it, and the clips follow it in the same frame. A source scan, because
+    /// `DesktopApp` cannot be built in a test.
+    #[test]
+    fn the_window_plays_a_frozen_track_live_for_its_pass_alone() {
+        let whole = include_str!("desktop.rs");
+        let src = squash(&whole[..whole.find("\nmod tests {").expect("this module")]);
+        let body = |name: &str| {
+            let at = src.find(name).unwrap_or_else(|| panic!("`{name}` is gone"));
+            let end = src[at + 1..].find(" fn ").map_or(src.len(), |n| at + 1 + n);
+            &src[at..end]
+        };
+        let in_order = |what: &str, body: &str, parts: &[&str]| {
+            let mut from = 0;
+            for part in parts {
+                let at = body[from..].find(part).unwrap_or_else(|| panic!("{what}: `{part}` is gone or out of its place"));
+                from += at + part.len();
+            }
+        };
+        in_order(
+            "the press",
+            body("fn start_bounce("),
+            &[
+                "crate::thaw::Thaw::read(&self.app, span);",
+                "thaw.hold_what_the_desk_lacks(&self.app, e, &self.bridge, &self.refused_why);",
+                "self.melody.owes() || self.melody.owes_any(&thaw.clips(&self.app))",
+                "self.app.materialize_project_dir();",
+                "self.wake_frozen(ctx, thaw);",
+                "self.realtime_files(&delivery, &export_dir)",
+                "plan.arm(e);",
+                "self.recorder.transport.locate(from_s);",
+                "thaw: self.bridge.thaw().clone(),",
+            ],
+        );
+        in_order(
+            "the waking",
+            body("fn wake_frozen("),
+            &[
+                "if !thaw.any() {",
+                "self.push_monitor_settings();",
+                "crate::thaw::wake(&self.app, &mut self.bridge, e, thaw);",
+                "synced.made_dx7",
+                "e.set_builtin_voice(slot, voice);",
+                "self.lay_clips_again(ctx);",
+            ],
+        );
+        in_order(
+            "the clips",
+            body("fn lay_clips_again("),
+            &["self.bridge.owes_clips() && self.reload_clips(Decode::CachedOnly, ctx)", "self.clips_owed = true;"],
+        );
+        in_order(
+            "the reload",
+            body("fn reload_clips("),
+            &["if on_file(z.lane) { placed.extend(", "e.set_midi_slotted(midi_placed);", "self.bridge.clips_laid();"],
+        );
+        in_order(
+            "the frame's push",
+            body("fn push_monitor_settings("),
+            &[
+                "self.recorder.bounce.as_ref().filter(|b| !b.finishing).map(|b| &b.thaw);",
+                "self.bridge.set_thaw(crate::thaw::standing(pass, Some(&*e)));",
+                "synced = self.bridge.sync_with(",
+                "None => self.bridge.set_thaw(crate::thaw::standing(None, None)),",
+            ],
+        );
+        assert!(
+            body("fn after_frame(").contains("self.push_monitor_settings(); self.lay_clips_again(ctx);"),
+            "the clips do not follow the push"
+        );
+        in_order(
+            "the pass's files",
+            body("fn realtime_files("),
+            &[
+                "crate::thaw::idle_files(&self.app, e, &self.bridge);",
+                "pass_word(&self.app, self.bridge.thaw(), &[], &unread)",
+                ".with_limit(self.bridge.thaw().too_much(&self.app))",
+            ],
+        );
+        in_order(
+            "the full-speed road",
+            body("fn start_offline_render("),
+            &[
+                "Some(_) => crate::thaw::Thaw::default(),",
+                "None => crate::thaw::Thaw::at_full_speed(&self.app, spec.span),",
+                "self.melody_book(thaw.songbook(&self.app).as_deref());",
+                "Furnish { refused, unread, thaw, .. } = furnish;",
+                "pass_word(&self.app, &thaw, &refused, &unread);",
+            ],
+        );
+        // A loop on a track that plays its file carries nothing of the pass.
+        assert!(
+            body("fn tick_hw_inserts(").contains("&& !self.bridge.thaw().rests(&self.app, sb) {"),
+            "a frozen track's loop fails a pass it is not in"
+        );
+        // And nobody else decides it.
+        assert_eq!(src.matches("Thaw::read(").count(), 1, "a second place asks the rule");
+    }
+
     /// **Every road that reads a clip's file finds it where `clip_doc` says
     /// it is**, never against `project_doc`: the absence this pins.
     ///
@@ -35052,10 +35238,11 @@ mod tests {
     fn every_road_that_reads_a_clips_file_resolves_it_through_clip_doc() {
         let whole = include_str!("desktop.rs");
         let src = &whole[..whole.find("\nmod tests {").expect("the tests module")];
-        // And the bridge's, where the export's furnishing lives now.
+        // And the bridge's, where the export's furnishing lives now, and what
+        // a frozen track needs to be played live.
         let bridge = include_str!("engine_bridge.rs");
         let bridge = &bridge[..bridge.find("#[cfg(test)]\nmod tests {").expect("the bridge's tests")];
-        let src = format!("{src}\n{bridge}");
+        let src = format!("{src}\n{bridge}\n{}", include_str!("thaw.rs"));
         // Whole-line comments out, so a sentence ABOUT a road is not read as
         // the road.
         let code: String = src
@@ -35113,7 +35300,7 @@ mod tests {
             }
             roads.push(road);
         }
-        for road in ["fn queue_warm", "fn land_decodes", "fn reload_clips", "pub fn full_build_with"] {
+        for road in ["fn queue_warm", "fn land_decodes", "fn reload_clips", "pub fn full_build_with", "fn files_of"] {
             assert!(
                 roads.iter().any(|r| r == road),
                 "`{road}` no longer resolves a clip's file, so this scan proves nothing about it"
@@ -36489,9 +36676,13 @@ mod tests {").expect("the tests module")];
         };
         let reload = body_of("fn reload_clips(&mut self");
         assert_eq!(
-            reload.matches("self.app.lane_frozen(clip.lane).is_none()").count(),
+            reload.matches("&& !on_file(clip.lane) {").count(),
             2,
             "a frozen lane's MIDI and audio clips are not both withheld"
+        );
+        assert!(
+            reload.contains("let files = self.bridge.frozen_lanes(&self.app);") && !reload.contains("lane_frozen("),
+            "the reload has a rule of its own for which frozen lanes play their file"
         );
         assert!(reload.contains("self.app.frozen_lanes().to_vec()"), "the frozen file is no longer placed");
         // The render and the per-frame push are the bridge's now: the

@@ -6607,6 +6607,27 @@ impl Rack {
             .sum()
     }
 
+    /// Every bay's tenant forgets what went through it ([`LaneBody::hush`]),
+    /// the line a bypassed amp plays from with it: nothing is sounding here. A
+    /// hosted plugin is told that processing stopped and began again, which is
+    /// the one word its format has for it on this thread.
+    fn hush(&mut self) {
+        for tenant in self.slots.iter_mut().filter_map(|b| b.0.as_deref_mut()) {
+            match &mut tenant.backend {
+                Backend::Vst3 { inst, .. } => {
+                    let _ = inst.set_processing(false);
+                    let _ = inst.set_processing(true);
+                }
+                Backend::Builtin(unit) => unit.clear(),
+                #[allow(unreachable_patterns, reason = "the other formats and the tests' stand-ins have no such word")]
+                _ => {}
+            }
+            if let Some(align) = tenant.align.as_deref_mut() {
+                align.rest();
+            }
+        }
+    }
+
     /// Take whatever the UI thread has sent, and give back what it displaces.
     ///
     /// Same shape as an instrument slot's swap and for the same reason: the
@@ -9330,6 +9351,10 @@ pub(crate) struct LaneBody {
     /// it with the lane's pointer, so nothing copies or frees it on the
     /// callback.
     sample: Option<SamplerSample>,
+    /// The lane was hushed ([`LaneBody::hush`]) and its pads' racks in the
+    /// frozen bank, which is the renderer's, are still to be
+    /// (`Renderer::hush_bank_pads`).
+    hush_pads: bool,
     /// **How far behind the song this lane reads its own timeline**, frames,
     /// or 0 while it reads it with the song (the 5.3.1 live lane): an armed
     /// lane played live on a desk that holds it back reads its part that wait
@@ -9493,6 +9518,7 @@ impl Lane {
                 row_gate: 1.0,
                 node_line: None,
                 sample: None,
+                hush_pads: false,
                 tl_lag: 0,
                 tl_seq: 0,
                 tl_end: 0,
@@ -9612,6 +9638,10 @@ pub enum LanePart {
     /// does a pad that already holds one. Appended to contract C8, as `Line`
     /// was.
     PadRack { pad: u8, rack: Box<PadRack> },
+    /// **Nothing to seat: the lane's racks let go of what they hold**
+    /// ([`LaneBody::hush`]), sent by `Engine::hush_lane` around an export that
+    /// plays a frozen track live. Appended to contract C8, as `Line` was.
+    Hush,
 }
 
 /// **One pad's effect rack on a lane past slot 31** (W7-slot-gaps): the
@@ -9800,6 +9830,30 @@ impl LaneBody {
     }
 }
 
+impl LaneBody {
+    /// **The racks let go of everything that went through them**: a frozen
+    /// lane's racks rest as they stood, with whatever was ringing in them the
+    /// moment it was frozen, and an export that plays the lane live would open
+    /// on it. Every unit forgets the signal and keeps what it knows, and the
+    /// kit's voices stop. The DX7 and the keyboard are replaced by the host
+    /// (`Engine::hush_lane`), since neither stops a voice at once.
+    fn hush(&mut self) {
+        for rack in self.chains.iter_mut().chain(self.board.iter_mut()) {
+            rack.hush();
+        }
+        if let Some(bank) = self.pads.as_deref_mut() {
+            for voice in &mut bank.voices {
+                voice.silence();
+            }
+            for pad in bank.racks.iter_mut().flatten() {
+                pad.rack.hush();
+            }
+            self.hush_pads = true;
+        }
+        self.state_again();
+    }
+}
+
 impl crate::lane_bank::Attach<LanePart> for Lane {
     /// Seat the part, handing back what it displaced. A chain is refused
     /// whole: the lane has exactly two until owner call 1.
@@ -9835,6 +9889,10 @@ impl crate::lane_bank::Attach<LanePart> for Lane {
                     None
                 }
             },
+            LanePart::Hush => {
+                b.hush();
+                None
+            }
             // Into the lane's bank, on its pad. A pad already holding one
             // keeps the rack it has (its plugins are in it), and a lane with
             // no bank is no drum lane: either way the arrival goes home.
@@ -15239,6 +15297,7 @@ impl Renderer {
             // A lane installed, removed or given a part, or a new plan: what
             // a resting lane was proven against may have moved.
             self.rest_wake = true;
+            self.hush_bank_pads();
         }
         if report.plan_refused > 0 {
             self.shared.plan_refused.fetch_add(report.plan_refused, Ordering::Relaxed);
@@ -15256,6 +15315,21 @@ impl Renderer {
         }
         if report.applied > 0 {
             self.shared.plan_gen.store(self.plan.gen, Ordering::Relaxed);
+        }
+    }
+
+    /// **A hushed lane's pads whose racks are the frozen bank's**, let go of
+    /// with the rest of it (`LaneBody::hush`).
+    fn hush_bank_pads(&mut self) {
+        for (slot, lane) in self.spine.lanes.iter_mut().enumerate().take(LEGACY_LANES) {
+            if !lane.as_deref_mut().is_some_and(|l| std::mem::take(&mut l.body_mut().hush_pads)) {
+                continue;
+            }
+            for rack in (0..PADS).filter_map(|pad| pad_seat(slot, pad)) {
+                if let Some(rack) = self.racks.get_mut(rack).and_then(Option::as_mut) {
+                    rack.hush();
+                }
+            }
         }
     }
 
@@ -32270,6 +32344,18 @@ impl Engine {
         made
     }
 
+    /// **Empty the racks of the lane at `slot`**, whatever was ringing in them
+    /// when they last ran, and give it a fresh DX7 or keyboard, if it holds one,
+    /// at the next [`Engine::sync_instruments`]. For a frozen lane about to be
+    /// played live and one going back to its file; nothing on the desk sends it
+    /// otherwise.
+    pub fn hush_lane(&mut self, slot: Slot, gen: u32) -> Result<(), EngineBusy> {
+        self.attach(slot, gen, LanePart::Hush)?;
+        self.dx7_have.remove(&slot);
+        self.keys_have.remove(&slot);
+        Ok(())
+    }
+
     /// [`Engine::sync_instruments`] by the desk's old words, a bit per lane
     /// of the first thirty-two: the shim the engine's own tests and the
     /// goldens speak (design 13 W4-integrate (C)). Answers the lanes CREATED
@@ -35215,6 +35301,21 @@ impl Engine {
         )
     }
 
+
+    /// **How far the racks of the lane at `slot` delay it when they run**, in
+    /// frames: its chain and its pedals, and the longest of its pads. What the
+    /// host has been told by the plugins, frozen or not, where
+    /// [`Engine::latency_frames`] is what the callback last mixed at.
+    pub fn lane_latency(&self, slot: Slot) -> u32 {
+        let slot = slot.0 as usize;
+        let rack = |seat: usize| {
+            let bays = (0..INSERTS).filter_map(|b| self.shared.seat_cell(SeatKind::Latency, seat * INSERTS + b));
+            bays.map(|c| c.load(Ordering::Relaxed)).fold(0, u32::saturating_add)
+        };
+        let chain = (0..LANE_RACKS).map(|r| rack(lane_seat(slot, r))).fold(0, u32::saturating_add);
+        let pads = (0..PADS).filter_map(|pad| pad_seat(slot, pad)).map(rack).max().unwrap_or(0);
+        chain.saturating_add(pads)
+    }
 
     /// Which lanes' curves must not drive their controls, one bit each.
     ///
@@ -52137,6 +52238,56 @@ mod slot_engine {
             };
             assert!(heard(true), "a drum lane made through the slot API at slot {slot} is silent");
             assert!(!heard(false), "slot {slot} sounded a pad with no kit");
+        }
+    }
+
+    /// **A lane told to let go is silent from its next block**
+    /// (`Engine::hush_lane`): its kit's voices, and what rings in its pads'
+    /// racks, below slot 32 and past it, with nothing allocated for it on the
+    /// callback. Red with the op doing nothing. Red below slot 32 without
+    /// `Renderer::hush_bank_pads`, whose bank holds those racks, and past it
+    /// without the lane's own.
+    #[test]
+    fn a_hushed_lane_is_silent_below_and_past_slot_31() {
+        for slot in [3usize, 37] {
+            let level = |hush: bool| {
+                let mut e = wide(40);
+                let s = Slot(slot as u32);
+                let mut out = vec![0.0f32; BLOCK * 2];
+                e.remove_lanes(&[s]).expect("remove");
+                e.render_offline(&mut out);
+                e.retire_tick();
+                let gen = e.install_lanes(vec![(s, LaneSpec { kind: LaneKind::Midi, drum: false })]).expect("install")[0];
+                e.attach(s, gen, LanePart::Pads(Box::new(PadBank::new()))).expect("pads");
+                e.attach(s, gen, LanePart::Kit(Box::new(kit_with(36)))).expect("kit");
+                let pad_rack = RackAddr { owner: RackOwner::Lane(s), rack: (LANE_RACKS + 36) as u16 };
+                e.load_insert_at(pad_rack, 0, Some(Path::new(crate::builtin_fx::PLATE_PATH)), None)
+                    .expect("a pad rack load")
+                    .expect("its bay");
+                let inputs = plan(&e, 40, &|x| if x == slot { LaneFlags::DRUM } else { LaneFlags::MIDI_OFF });
+                e.publish_plan(&inputs).expect("the plan goes");
+                e.set_stems(true);
+                e.send_midi(0, &[0x90 | PAD_CHANNEL, PAD_BASE + 36, 120]);
+                for _ in 0..40 {
+                    e.render_offline(&mut out);
+                }
+                if hush {
+                    e.hush_lane(s, gen).expect("room");
+                    assert_eq!(counted_block(&mut e), 0, "slot {slot} allocated on the callback to let go");
+                } else {
+                    e.render_offline(&mut out);
+                }
+                let mut stems = Vec::new();
+                e.drain_stems(&mut stems);
+                stems.clear();
+                for _ in 0..4 {
+                    e.render_offline(&mut out);
+                    e.drain_stems(&mut stems);
+                }
+                column(&stems, e.stem_frame_width() / 2, slot).iter().fold(0.0f32, |a, v| a.max(v.abs()))
+            };
+            assert!(level(false) > 0.01, "fixture: nothing rings at slot {slot}");
+            assert_eq!(level(true), 0.0, "slot {slot} still sounds after it was told to let go");
         }
     }
 

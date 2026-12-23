@@ -46,6 +46,7 @@ use crate::desktop::{
     arm_stem_tap, effect_params_from, export_clip_placement, furnish_mirror_bay, is_instrument_sentinel,
     keys_patch_of, leaf_of, mirror_sampler_samples,
 };
+use crate::thaw::Thaw;
 use crate::instrument::{
     Engine, LaneKind, LanePart, LaneSpec, PadBank, PadKit, Placed, PlacedMidi, RackAddr, RackOwner, SendCurve,
     SlotAutomation, SlotPlaced, SlotPlacedMidi, LEGACY_LANES,
@@ -143,6 +144,9 @@ pub struct Furnish<'a> {
     /// (`MelodyHost::songbook`). `None` works them out here, from the app and
     /// the files, so no road can build an engine that forgets them.
     pub melody: Option<crate::melody_host::Songbook>,
+    /// **Handed back: the frozen tracks this render plays live**, and the ones
+    /// it could not, each with why, for the receipt (`desktop::pass_word`).
+    pub thaw: Thaw,
 }
 
 /// **An offline engine and the bridge that furnished it.** The bridge is the
@@ -174,6 +178,10 @@ pub fn full_build(app: &TangentApp, rate: u32, timebase: Timebase, build: BuildF
 /// signal goes past it, so it renders anywhere). With
 /// `row`, only the ones a freeze of that row would render: the row's own
 /// racks, and a folder's children's, whose audio the folder's stem sums.
+///
+/// Without one, a frozen track's are not among them: its file plays, so its
+/// loop carries nothing and keeps no export from running at full speed. What
+/// the ones on a track an export plays live come to is [`Thaw`]'s to say.
 pub fn hw_inserts_in_circuit(app: &TangentApp, row: Option<usize>) -> Vec<SeatBay> {
     let nodes: Option<Vec<Node>> = row.map(|r| {
         std::iter::once(r)
@@ -188,7 +196,10 @@ pub fn hw_inserts_in_circuit(app: &TangentApp, row: Option<usize>) -> Vec<SeatBa
         .filter(|(_, p)| p.as_str() == crate::builtin_fx::HWINSERT_PATH)
         .map(|(sb, _)| *sb)
         .filter(|sb| !out.contains(sb))
-        .filter(|sb| nodes.as_ref().is_none_or(|n| n.contains(&sb.seat.node)))
+        .filter(|sb| match &nodes {
+            Some(n) => n.contains(&sb.seat.node),
+            None => !Thaw::default().rests(app, *sb),
+        })
         .collect()
 }
 
@@ -297,8 +308,18 @@ pub fn full_build_with(
     // engine's own road, with the offline differences as a `Shape`.
     let mut bridge = Bridge::new();
     // An export of selected tracks hears those alone, on this plan only.
+    // And a part of a song plays the frozen tracks live whose tails it would
+    // cut, for as long as nothing they need is missing below.
+    let mut thaw = Thaw::default();
     if let BuildFor::Export(spec) = &build {
         bridge.set_left_out(export_left_out(app, spec));
+        thaw = Thaw::at_full_speed(app, spec.span);
+        for id in thaw.live().clone() {
+            if let Some(why) = app.row_of(id).and_then(|row| crate::thaw::cartridge_word(app, row)) {
+                thaw.hold(id, why);
+            }
+        }
+        bridge.set_thaw(thaw.clone());
     }
     let shape = Shape::Offline {
         freeze,
@@ -407,6 +428,7 @@ pub fn full_build_with(
     // before anybody dials it, the "processed" stem came out identical to
     // the dry one. Refusals are collected, not said: see `Furnish::refused`.
     if !(probe && ctx.probe.no_inserts) {
+        let out = app.out_of_circuit();
         for (sb, path) in desk_bays(app) {
             // Instrument sentinels only — effect sentinels load into the
             // offline engine's racks exactly as they do the live one's.
@@ -420,7 +442,25 @@ pub fn full_build_with(
             // two engines' lanes sit at different slots once anything has
             // moved. The shelf names the bay by identity.
             let live = ctx.live.and_then(|(le, lb)| lb.engine_bay(sb).map(|seat| (le, seat)));
-            if let Err(err) = furnish_mirror_bay(&mut e, live, at, Some(sb), &path) {
+            let made = furnish_mirror_bay(&mut e, live, at, Some(sb), &path);
+            // **A frozen track that lacks anything it is heard through plays its
+            // file, which has it all**, and nothing in a bay of a track that
+            // does is missing.
+            if thaw.rests(app, sb) {
+                continue;
+            }
+            if let Some(id) = sb.seat.node.track().filter(|id| thaw.is_live(*id)) {
+                let lacks = match &made {
+                    _ if out.contains(&sb) => None,
+                    Err(err) => Some(format!("a plugin on it would not load ({}: {err})", leaf_of(&path))),
+                    Ok(()) => e.bay_word(at).map(str::to_owned),
+                };
+                if let Some(why) = lacks {
+                    thaw.hold(id, why);
+                }
+                continue;
+            }
+            if let Err(err) = made {
                 ctx.refused.push(format!("{} ({err})", leaf_of(&path)));
             } else if live.is_some_and(|(le, seat)| le.bay_word(seat).is_none()) {
                 // **What the desk has and this render has not is said**: a file
@@ -429,19 +469,8 @@ pub fn full_build_with(
             }
         }
     }
-    // ── the clips, at the EXPORT rate - see `export_clip_placement` ──
-    if let Some(doc_path) = app.clip_doc() {
-        let book = ctx.melody.take().unwrap_or_else(|| {
-            crate::melody_host::MelodyHost::default().songbook(app, None, &std::collections::HashMap::new(), rate)
-        });
-        let (placed, midi_placed, unread) =
-            export_clip_placement(app.arrangement(), &app.frozen_lanes(), rate, &book, |rel| {
-                tangent_ui::arrangement::Arrangement::resolve(&doc_path, rel)
-            });
-        ctx.unread.extend(unread);
-        e.set_clips_slotted(bridge.slot_clips(placed));
-        e.set_midi_slotted(bridge.slot_midi(midi_placed));
-    }
+    // Every pad's and sampler's file nobody could read, and the row it is on.
+    let mut lost: Vec<(usize, String)> = Vec::new();
     // ── the pads, decoded at the export rate ──
     //
     // **Each drum lane's own kit**, attached to its lane by identity. The
@@ -453,7 +482,7 @@ pub fn full_build_with(
             let Some(path) = path else { continue };
             match (tangent_record::decode::decode(path, rate), kit.pads.get_mut(i)) {
                 (Ok(c), Some(slot)) => *slot = Some(Arc::new(c)),
-                (Err(e), _) => ctx.unread.push(crate::desktop::unread_file("a pad's sample", path, &e)),
+                (Err(e), _) => lost.push((row, crate::desktop::unread_file("a pad's sample", path, &e))),
                 _ => {}
             }
         }
@@ -466,7 +495,50 @@ pub fn full_build_with(
     // lives outside the bay and has to be handed over, or a lane the
     // sampler plays renders silent. See `mirror_sampler_samples`.
     let unread = mirror_sampler_samples(&mut e, rate, app.kit_doc().as_deref());
-    ctx.unread.extend(unread);
+    lost.extend(unread.into_iter().filter_map(|(slot, said)| Some((bridge.row_of_slot(slot)?, said))));
+    hold_what_lacks_a_file(app, &mut thaw, &lost);
+    // ── the clips, at the EXPORT rate - see `export_clip_placement` ──
+    //
+    // Last of what is read off the disk, because a frozen track to be played
+    // live that lacks a pad, a sample or a clip is placed as its file.
+    if let Some(doc_path) = app.clip_doc() {
+        let book = ctx.melody.take().unwrap_or_else(|| {
+            let only = thaw.songbook(app);
+            crate::melody_host::MelodyHost::default().songbook(
+                app,
+                only.as_deref(),
+                &std::collections::HashMap::new(),
+                rate,
+            )
+        });
+        let (placed, midi_placed, unread) = loop {
+            let laid = export_clip_placement(app.arrangement(), &thaw.frozen_lanes(app), rate, &book, |rel| {
+                tangent_ui::arrangement::Arrangement::resolve(&doc_path, rel)
+            });
+            // A track that lost a clip is laid down again, as its file.
+            if !hold_what_lacks_a_file(app, &mut thaw, &laid.2) {
+                break laid;
+            }
+        };
+        // Each file once, however many tracks it is on.
+        for (_, said) in unread {
+            if !ctx.unread.contains(&said) {
+                ctx.unread.push(said);
+            }
+        }
+        e.set_clips_slotted(bridge.slot_clips(placed));
+        e.set_midi_slotted(bridge.slot_midi(midi_placed));
+    }
+    // What a track that plays its file has no use for is not missing.
+    let files = thaw.frozen_lanes(app);
+    ctx.unread.extend(lost.into_iter().filter(|(row, _)| !files.iter().any(|z| z.lane == *row)).map(|(_, said)| said));
+    // **One plan more for a render that found something missing**: the tracks
+    // that lack it are frozen in it again. Every other render has the one.
+    if *bridge.thaw() != thaw {
+        bridge.set_thaw(thaw.clone());
+        let _ = bridge.sync_shape(app, &mut e, shape, &mut |_, _, _| Forgotten::new());
+    }
+    ctx.thaw = thaw;
     // The chips' answer, through the one place either road turns a spec
     // into the engine's two atomics. See `arm_stem_tap`. A freeze taps
     // its lane wet; the probe taps nothing.
@@ -501,6 +573,12 @@ pub fn full_build_with(
     // no callback to wait for.
     e.settle_offline();
     Ok(Built { engine: e, bridge })
+}
+
+/// The frozen tracks to be played live that lost one of these files play their
+/// own. Answers whether any did.
+fn hold_what_lacks_a_file(app: &TangentApp, thaw: &mut Thaw, lost: &[(usize, String)]) -> bool {
+    lost.iter().filter(|(row, said)| app.track_at(*row).is_some_and(|id| thaw.hold(id, said.clone()))).count() > 0
 }
 
 /// **The stems an export writes, and what each file is called**, by ROW,
@@ -946,6 +1024,14 @@ pub struct Bridge {
     /// set. The desk itself, its mutes and solos and its undo, is never
     /// written.
     left_out: Option<LeftOut>,
+    /// **The frozen tracks a pass plays live** ([`crate::thaw`]), empty but for
+    /// the length of one: every other frozen lane of the plan plays its file.
+    /// The desk's rows are never written, so the song stays as it is.
+    thaw: Thaw,
+    /// The ones the engine's plan has live, and the ones the clips it was last
+    /// given were placed for.
+    woken: BTreeSet<TrackId>,
+    laid: BTreeSet<TrackId>,
 }
 
 /// What a [`Bridge::sync`] did that the host has to follow.
@@ -1004,11 +1090,44 @@ impl Bridge {
         self.left_out = out;
     }
 
+    /// **The frozen tracks the pass plays live**, from here until it is set
+    /// again: the next [`Self::sync`] wakes their lanes or lays them to rest.
+    pub fn set_thaw(&mut self, thaw: Thaw) {
+        self.thaw = thaw;
+    }
+
+    pub fn thaw(&self) -> &Thaw {
+        &self.thaw
+    }
+
+    /// The frozen lanes that play their file on this engine.
+    pub fn frozen_lanes(&self, app: &TangentApp) -> Vec<tangent_ui::arrangement::FrozenLane> {
+        self.thaw.frozen_lanes(app)
+    }
+
+    /// Whether the engine has been sent the plan its thaw asks for.
+    pub fn has_woken(&self) -> bool {
+        self.woken == *self.thaw.live()
+    }
+
+    /// **Whether the clips the engine has were placed for another set of live
+    /// tracks**: a pass has begun or ended since.
+    pub fn owes_clips(&self) -> bool {
+        self.laid != *self.thaw.live()
+    }
+
+    /// The clips are placed as [`Self::frozen_lanes`] has it now.
+    pub fn clips_laid(&mut self) {
+        self.laid.clone_from(self.thaw.live());
+    }
+
     /// A new engine is seated: everything it is told from here on is told
     /// from scratch, and its lanes are adopted afresh. Called wherever the
-    /// host replaces its engine.
+    /// host replaces its engine. No pass goes on across it, so every frozen
+    /// track is on its file.
     pub fn engine_replaced(&mut self) {
         self.epoch = self.epoch.wrapping_add(1);
+        self.thaw = Thaw::default();
     }
 
     /// **The live punch, by row**: while the arrangement records over a
@@ -1358,7 +1477,21 @@ impl Bridge {
         // ── the shape ──
         let outs = e.output().channels as usize;
         let inputs = self.plan_inputs(app, outs, shape, &due);
+        // **A frozen lane a pass plays live wakes empty, and rests empty after
+        // it** (`Engine::hush_lane`): told to let go while it is frozen, ahead
+        // of the plan that wakes it and behind the one that freezes it again.
+        for at in self.thaw.live().difference(&self.woken).filter_map(|id| self.lane_of(*id)) {
+            let _ = e.hush_lane(at.slot, at.gen);
+        }
         let published = self.publish(e, inputs);
+        if published != Published::Failed {
+            let lanes = &self.lanes;
+            let live = self.thaw.live();
+            self.woken.retain(|id| {
+                live.contains(id) || lanes.get(id).is_some_and(|h| e.hush_lane(h.at.slot, h.at.gen).is_err())
+            });
+            self.woken.extend(live);
+        }
         if let Published::New(gen) = published {
             for l in self.leaving.iter_mut().filter(|l| !l.sent && l.retiring_in.is_none()) {
                 l.retiring_in = Some(gen);
@@ -1439,6 +1572,7 @@ impl Bridge {
         }
         self.lanes.clear();
         self.leaving.clear();
+        self.woken.clear();
         self.published = None;
         self.bypass = None;
         // A fresh engine holds no kit: every drum lane is a new one to it.
@@ -1629,7 +1763,7 @@ impl Bridge {
         // polarity and the curve suspend are each a row's own fact, read by
         // row. They were bits of words that stopped at row thirty-one.
         let armed: Vec<bool> = (0..n).map(|r| hears && app.is_armed(r)).collect();
-        let frozen: BTreeSet<usize> = app.frozen_lanes().iter().map(|z| z.lane).collect();
+        let frozen: BTreeSet<usize> = self.frozen_lanes(app).iter().map(|z| z.lane).collect();
         // **Armed, or alone in the editor** — the whole rule, in one place,
         // tested there. A frozen lane listens to nothing: its rack rests and
         // its file plays, so a note into it would sound through nothing

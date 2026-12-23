@@ -97,8 +97,12 @@ pub fn desk_gap_s(app: &TangentApp, engine: &Engine, bridge: &Bridge) -> f64 {
         })
         .collect();
     lanes.push(Hop { gap_s: out, into: Vec::new() });
-    let latency = f64::from(engine.latency_frames().1) / f64::from(engine.output().sample_rate.max(1));
-    crate::tail::longest_gap_s(&lanes) + latency
+    // The desk's own figure is the callback's, a block late: a track a pass has
+    // only just set live may have a longer way through its racks than anything
+    // in it.
+    let woken = bridge.thaw().live().iter().filter_map(|id| bridge.lane_of(*id)).map(|l| engine.lane_latency(l.slot));
+    let latency = f64::from(engine.latency_frames().1.saturating_add(woken.max().unwrap_or(0)));
+    crate::tail::longest_gap_s(&lanes) + latency / f64::from(engine.output().sample_rate.max(1))
 }
 
 /// How near the song's last sound a span may end and still end with the song:
@@ -107,7 +111,7 @@ pub fn desk_gap_s(app: &TangentApp, engine: &Engine, bridge: &Bridge) -> f64 {
 const WITH_THE_SONG_S: f64 = 1.0e-3;
 
 /// Whether a span to `to_s` has any of the song after it.
-fn cuts_the_song(app: &TangentApp, to_s: f64) -> bool {
+pub(crate) fn cuts_the_song(app: &TangentApp, to_s: f64) -> bool {
     to_s < app.arr_span_s() - WITH_THE_SONG_S
 }
 
@@ -119,12 +123,12 @@ fn cuts_the_song(app: &TangentApp, to_s: f64) -> bool {
 /// the last clip: a frozen track's file, which is as long as its tail, and an
 /// automation curve that still moves, which may be what takes a tail down. The
 /// files listen at least that far (`PassPlan::watch`).
-fn song_rests(app: &TangentApp, to_s: f64, rate: f64) -> (u64, u64) {
+fn song_rests(app: &TangentApp, bridge: &Bridge, to_s: f64, rate: f64) -> (u64, u64) {
     if cuts_the_song(app, to_s) {
         let end = crate::desktop::whole_frames(to_s * rate);
         return (end, end);
     }
-    let frozen = app.frozen_lanes().iter().map(|z| z.len_s).fold(0.0, f64::max);
+    let frozen = bridge.frozen_lanes(app).iter().map(|z| z.len_s).fold(0.0, f64::max);
     let automation = app.engine_automation();
     let moves = |c: &tangent_ui::automation::Curve| {
         let p = c.points();
@@ -136,30 +140,6 @@ fn song_rests(app: &TangentApp, to_s: f64, rate: f64) -> (u64, u64) {
     let drawn = crate::desktop::whole_frames(drawn * rate) + 1;
     let plays = crate::desktop::whole_frames(to_s.max(app.arr_span_s()).max(frozen) * rate);
     (plays.max(drawn), plays)
-}
-
-/// **What a pass of `span` has to say about the frozen tracks in it**, or
-/// `None`. A frozen track plays its file, with the ring of its own rack already
-/// in it: past the END of a span with music after it nothing can tell that ring
-/// from the next bar, so both stop there. Nothing is cut without a word.
-pub fn frozen_word(app: &TangentApp, span: Option<(f64, f64)>) -> Option<String> {
-    let (_, to_s) = crate::desktop::export_bounds(span, app.arr_span_s());
-    if !cuts_the_song(app, to_s) {
-        return None;
-    }
-    let cut: Vec<String> = app
-        .frozen_lanes()
-        .iter()
-        .filter(|z| z.len_s > to_s && (0..tangent_ui::recorder::INSERTS).any(|b| app.row_plugin(z.lane, b).is_some()))
-        .map(|z| app.channel_display_name(z.lane).to_owned())
-        .collect();
-    let (name, more) = (cut.first()?, cut.len() - 1);
-    let (who, is, its) = match more {
-        0 => (name.clone(), "is", "its own reverb and echo stop"),
-        1 => (format!("{name} and one other track"), "are", "their own reverb and echo stop"),
-        n => (format!("{name} and {n} other tracks"), "are", "their own reverb and echo stop"),
-    };
-    Some(format!("{who} {is} frozen, so {its} at the end of the span. Unfreeze to have them ring out."))
 }
 
 /// **Where one pass begins, where it ends, and how long it listens after
@@ -191,7 +171,7 @@ impl PassPlan {
         let rate = engine.output().sample_rate;
         let (_, to_s) = crate::desktop::export_bounds(span, song);
         let (first, end) = crate::desktop::export_frames(span, song, rate, ratio);
-        let (rests, plays) = song_rests(app, to_s, f64::from(rate));
+        let (rests, plays) = song_rests(app, bridge, to_s, f64::from(rate));
         Self {
             first,
             rests,
