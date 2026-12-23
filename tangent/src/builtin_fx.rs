@@ -506,7 +506,7 @@ const VERB_FACE_PARAMS: &[ParamSpec] = &[
     ParamSpec { id: 5, symbol: "bass", name: "Bass", units: "x", default: 0.50, steps: 0 },
     ParamSpec { id: 6, symbol: "low_cut", name: "Low Cut", units: "Hz", default: 0.40, steps: 0 },
     ParamSpec { id: 7, symbol: "distance", name: "Distance", units: "%", default: 0.40, steps: 0 },
-    ParamSpec { id: 8, symbol: "echo", name: "Echo", units: "%", default: 0.35, steps: 0 },
+    ParamSpec { id: 8, symbol: "echo", name: "Echo", units: "%", default: 0.5, steps: 0 },
     ParamSpec { id: 9, symbol: "chirp", name: "Chirp", units: "%", default: 0.50, steps: 0 },
     ParamSpec { id: 10, symbol: "shape", name: "Shape", units: "dB", default: 0.50, steps: 0 },
     ParamSpec { id: 11, symbol: "edge", name: "Edge", units: "ms", default: 0.40, steps: 0 },
@@ -1192,6 +1192,19 @@ fn verb_reading(id: u32, v: f32, category: f32) -> String {
 /// is 35, "4.0:1" is 4, "Q 0.71" is 0.71, "+3.0 dB" is 3. A reading with
 /// no number in it - "off", "in", "Spectral only" - answers `None`.
 pub fn reading_number(text: &str) -> Option<f64> {
+    let (n, unit) = number_and_unit(text)?;
+    Some(if in_thousands(unit) { n * 1_000.0 } else { n })
+}
+
+/// Whether what stands after a number means a thousand of the reading's base
+/// unit: "k" does, and a bare "s" is a thousand milliseconds. "ms" starts with
+/// an m and is left alone.
+fn in_thousands(unit: &str) -> bool {
+    unit.starts_with(['k', 'K', 's'])
+}
+
+/// The first number in a text, as it is written, and what stands after it.
+fn number_and_unit(text: &str) -> Option<(f64, &str)> {
     let s = text.trim();
     let starts_number = |i: usize, c: char| {
         c.is_ascii_digit()
@@ -1212,14 +1225,7 @@ pub fn reading_number(text: &str) -> Option<f64> {
         }
     }
     let n: f64 = s[start..end].parse().ok()?;
-    if !n.is_finite() {
-        return None;
-    }
-    // "k" is a thousand of the unit; a bare "s" is a thousand milliseconds.
-    // "ms" starts with an m and is left alone.
-    let unit = s[end..].trim_start();
-    let scale = if unit.starts_with(['k', 'K', 's']) { 1_000.0 } else { 1.0 };
-    Some(n * scale)
+    n.is_finite().then(|| (n, s[end..].trim_start()))
 }
 
 /// **Whether a bias of `db` decibels reads as the aligned point**: every
@@ -1250,6 +1256,10 @@ fn bias_reads_aligned(db: f32) -> bool {
 /// says it. A number past either end lands on that end, which is what a
 /// field means by a number past its end. `siblings` for the reason
 /// `describe` takes them: a reading can depend on what another knob says.
+///
+/// A number with no unit is in the unit the dial can read it in: "3" typed
+/// over "2.00 s" is three seconds and not three milliseconds, on a dial that
+/// has no three milliseconds, and "500" there is half a second.
 pub fn value_for_reading(path: &str, id: u32, typed: &str, siblings: &[f32]) -> Option<f32> {
     let want = typed.trim();
     if want.is_empty() {
@@ -1275,8 +1285,22 @@ pub fn value_for_reading(path: &str, id: u32, typed: &str, siblings: &[f32]) -> 
     if let Some(i) = (0..=N).find(|&i| read(at(i)).trim().to_lowercase() == lower) {
         return Some(at(i));
     }
-    let n = reading_number(want)?;
+    let mut n = reading_number(want)?;
     let num_at = |v: f32| reading_number(&read(v));
+    if number_and_unit(want).is_some_and(|(_, unit)| unit.is_empty()) {
+        let said: Vec<String> = (0..=N).map(|i| read(at(i))).collect();
+        let spans = |n: f64| {
+            let (mut under, mut over) = (false, false);
+            for x in said.iter().filter_map(|s| reading_number(s)) {
+                (under, over) = (under || x <= n, over || x >= n);
+            }
+            under && over
+        };
+        let thousands = said.iter().any(|s| number_and_unit(s).is_some_and(|(_, unit)| in_thousands(unit)));
+        if thousands && !spans(n) && spans(1_000.0 * n) {
+            n *= 1_000.0;
+        }
+    }
     let mut best: Option<(usize, f64)> = None;
     for i in 0..=N {
         if let Some(x) = num_at(at(i)) {
@@ -1877,6 +1901,19 @@ impl BuiltinUnit {
             // The dry half leaves on time. The wet is a chunk late, 32
             // frames of its own, which is a reverb's and not a debt.
             BuiltinUnit::Verb(_) => 0,
+        }
+    }
+
+    /// **How long it can still be heard after the last sound into it**, in
+    /// seconds, where that may be longer than a stopped desk runs any rack
+    /// (`instrument::RACK_PARK_S`): the Verb, whose Dome takes up to twenty
+    /// seconds to die away and more at the bottom. 0 for the rest, and for a
+    /// Verb with nothing in it, which is every one that is switched off.
+    pub fn rings_s(&self) -> f64 {
+        match self {
+            BuiltinUnit::Verb(u) if u.kernel.is_asleep() => 0.0,
+            BuiltinUnit::Verb(u) => f64::from(u.kernel.rings_s()),
+            _ => 0.0,
         }
     }
 
@@ -7011,7 +7048,7 @@ mod tests {
             (5, "bass", 0, 0.5),
             (6, "low_cut", 0, 0.4),
             (7, "distance", 0, 0.4),
-            (8, "echo", 0, 0.35),
+            (8, "echo", 0, 0.5),
             (9, "chirp", 0, 0.5),
             (10, "shape", 0, 0.5),
             (11, "edge", 0, 0.4),
@@ -7098,6 +7135,17 @@ mod tests {
             (2, 1, "12 s", "12.00 s"),
             (1, 2, "60 m", "60 m"),
             (4, 2, "50", "50 ms"),
+            // A number by itself is in the unit that the dial has it in.
+            (1, 1, "3", "3.00 s"),
+            (1, 1, "500", "500 ms"),
+            (2, 1, "8", "8.00 s"),
+            (0, 1, "1.4", "1.40 s"),
+            (0, 1, "300", "300 ms"),
+            (1, 4, "4", "4.0 kHz"),
+            (1, 4, "4000", "4.0 kHz"),
+            (0, 3, "20", "20 ms"),
+            (0, 11, "1", "2.0 ms"),
+            (0, 6, "1", "20 Hz"),
             (3, 4, "9k", "9.0 kHz"),
             (0, 6, "off", "off"),
             (0, 6, "120", "120 Hz"),

@@ -325,6 +325,33 @@ fn a_verb_is_heard_on_a_track_a_folder_a_pad_a_return_and_the_master() {
     }
 }
 
+/// **A long tail rings out on a stopped desk.** A stopped desk runs a track's
+/// effects for eight seconds and no longer, which is past the tail of a hall
+/// and not of a cistern: thirteen seconds in the preset, and longer for the
+/// bottom. In each of the five places it is heard until it is under the
+/// desk's own idea of silence, -80 dBFS, and is over then.
+///
+/// Undone (`instrument::rings_on` answering no), a track's stops dead 8.0 s
+/// after the stop, at -69.7 dB.
+#[test]
+fn a_long_tail_rings_out_on_a_stopped_desk() {
+    for (at, name) in ["a track", "a folder", "a pad", "a return", "the master"].into_iter().enumerate() {
+        let (dir, app, _) = a_desk("verb-stopped", &[(at, VERB_PATH)]);
+        let (mut e, _b) = playing(&app, |_| Some(state(&place("Winter Cistern"))));
+        e.set_transport(1, 0);
+        e.set_rolling(true);
+        roll(&mut e, RATE, 1.0);
+        e.set_rolling(false);
+        let rang = roll(&mut e, RATE, 25.0);
+        let until = rang.iter().rposition(|v| *v != 0.0).expect("it does not ring at all") as f64 / f64::from(2 * RATE);
+        // The desk's own way down from a level is a hundredth of a second.
+        let last = level_db(&rang, RATE, until - 0.3, until - 0.1);
+        eprintln!("on {name} it is over {until:.1} s after the stop, at {last:.1} dB");
+        assert!(until > 9.0 && last < -76.0, "on {name} it is cut off at {last:.1} dB, {until:.1} s after the stop");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+}
+
 /// **A song with Verbs in it is saved, opened and played the same**, to the
 /// bit: one in each of the five places, five kinds of space, one dial turned
 /// past its preset, a curve on a MIX, one of them out of circuit. The desk is

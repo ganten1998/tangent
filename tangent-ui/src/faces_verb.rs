@@ -193,7 +193,7 @@ fn tip_of(id: u32, kind: usize) -> &'static str {
         (P_TIME, _) => "how long the tail takes to die away",
         (P_TONE, GATED) => "where the top is cut, lower as the gate runs",
         (P_TONE, REVERSE) => "where the top is cut, opening as the swell comes",
-        (P_TONE, _) => "where the top lasts half as long as the middle",
+        (P_TONE, _) => "how bright the tail is: above this pitch it dies away more than twice as fast",
         (P_MIX, _) => "how much reverb beside the dry sound; pulled down, what already rings still rings out",
         (P_DISTANCE, _) => "from beside the player to the far wall: fewer first echoes, more tail",
         (P_ECHO, _) => "how plainly the sound comes round the wall again",
@@ -204,7 +204,7 @@ fn tip_of(id: u32, kind: usize) -> &'static str {
         (P_EDGE, _) => "how long it takes to shut",
         (P_PREDELAY, _) => "how long before the reverb starts",
         (P_LOW_CUT, _) => "keeps low notes out of the reverb",
-        (P_DRIVE, _) => "how hard the reverb is hit, its loudness held",
+        (P_DRIVE, _) => "how hard the reverb is pushed: thicker and rougher, but no louder",
         (P_SIZE, SPRING) => "how long the wire is: one trip from end to end",
         (P_SIZE, PLATE) => "how big the sheet is",
         (P_SIZE, GATED | REVERSE) => "how big the space is: small is grainy, large is smooth",
@@ -624,9 +624,9 @@ fn keys(ui: &mut egui::Ui, painter: &Painter, st: &FaceStyle, live: &FaceLive, l
 const BEFORE: f32 = -60.0;
 
 /// **The tail as the host worked it out**, read out of the list it is pushed
-/// in: the span, the wet's and the dry's level, three lines of
-/// [`PICTURE_COLUMNS`] and the strokes, three numbers each. `None` for a list
-/// that is anything else, and the glass is drawn empty.
+/// in: the span, the wet's and the dry's level, the wait for the first of it,
+/// three lines of [`PICTURE_COLUMNS`] and the strokes, three numbers each.
+/// `None` for a list that is anything else, and the glass is drawn empty.
 #[derive(Clone, Copy, Debug)]
 pub struct Picture<'a> {
     /// How many seconds the glass spans.
@@ -634,6 +634,9 @@ pub struct Picture<'a> {
     /// The levels MIX gives the wet and the dry, dB, -60 at the least.
     pub wet: f32,
     pub dry: f32,
+    /// How long after PRE-DELAY the first of it is heard, seconds: the way to
+    /// the nearest wall, or down the spring.
+    pub wait: f32,
     /// The middle, 4 kHz and 125 Hz, dB, column by column.
     pub mid: &'a [f32],
     pub high: &'a [f32],
@@ -645,7 +648,8 @@ pub struct Picture<'a> {
 impl<'a> Picture<'a> {
     pub fn read(list: &'a [f32]) -> Option<Self> {
         const N: usize = PICTURE_COLUMNS;
-        const HEAD: usize = 3 + 3 * N;
+        const FIRST: usize = 4;
+        const HEAD: usize = FIRST + 3 * N;
         let whole = list.len() >= HEAD && (list.len() - HEAD) % 3 == 0;
         if !whole || list[0] <= 0.0 || !list.iter().all(|v| v.is_finite()) {
             return None;
@@ -654,9 +658,10 @@ impl<'a> Picture<'a> {
             span: list[0],
             wet: list[1],
             dry: list[2],
-            mid: &list[3..3 + N],
-            high: &list[3 + N..3 + 2 * N],
-            low: &list[3 + 2 * N..HEAD],
+            wait: list[3].max(0.0),
+            mid: &list[FIRST..FIRST + N],
+            high: &list[FIRST + N..FIRST + 2 * N],
+            low: &list[FIRST + 2 * N..HEAD],
             strokes: &list[HEAD..],
         })
     }
@@ -666,9 +671,18 @@ impl<'a> Picture<'a> {
         self.span * ((i as f32 + 0.5) / PICTURE_COLUMNS as f32).powi(2)
     }
 
-    /// One of the three lines as points of seconds and dB, from the moment
-    /// PRE-DELAY is over to where it falls through `floor`, or to the end of
-    /// the glass.
+    /// The first two columns of a line that has begun by `from`, and the
+    /// straight line through them.
+    fn begins(&self, line: &[f32], from: f32) -> Option<(usize, impl Fn(f32) -> f32)> {
+        let at = |i: usize| (self.column_s(i), line[i]);
+        let first = (0..PICTURE_COLUMNS - 1).find(|&i| at(i).0 >= from && line[i] != BEFORE)?;
+        let (a, b) = (at(first), at(first + 1));
+        Some((first, move |s: f32| through(a, b, s)))
+    }
+
+    /// One of the three lines as points of seconds and dB, from the moment the
+    /// first of it is heard, `from`, to where it falls through `floor`, or to
+    /// the end of the glass.
     ///
     /// A tail that dies away is the columns, carried back to the moment it
     /// starts, which falls between two of them. One that `shuts`, at a time
@@ -677,18 +691,17 @@ impl<'a> Picture<'a> {
     /// two columns wide, and two columns are a kink and not a curve. The line
     /// is read off the first two columns alone, because the dial is a push
     /// ahead of the picture while a hand is on it, and the columns round the
-    /// corner are then the old corner's.
-    fn outline(&self, line: &[f32], pre: f32, shuts: Option<(f32, f32)>, floor: f32) -> Vec<(f32, f32)> {
+    /// corner are then the old corner's. One that rises has risen by the
+    /// corner, and from there on it only shuts.
+    fn outline(&self, line: &[f32], from: f32, shuts: Option<(f32, f32)>, floor: f32) -> Vec<(f32, f32)> {
         let n = PICTURE_COLUMNS;
         let at = |i: usize| (self.column_s(i), line[i]);
-        let first = (0..n - 1).find(|&i| at(i).0 >= pre && line[i] != BEFORE);
-        let Some(first) = first else {
+        let Some((first, straight)) = self.begins(line, from) else {
             return Vec::new();
         };
-        let through = |a: (f32, f32), b: (f32, f32), s: f32| a.1 + (b.1 - a.1) * (s - a.0) / (b.0 - a.0);
-        let straight = |s: f32| through(at(first), at(first + 1), s);
+        let rises = straight(from + 1.0) > straight(from);
         let mut pts = Vec::with_capacity(n + SHUT_POINTS + 3);
-        pts.push((pre, straight(pre)));
+        pts.push((from, straight(from)));
         let mut falls = 1;
         match shuts {
             Some((corner, edge)) => {
@@ -700,7 +713,7 @@ impl<'a> Picture<'a> {
                     let shut = 1.0 - (1.0 - k as f32 / SHUT_POINTS as f32).powi(2);
                     let gain = (std::f32::consts::FRAC_PI_2 * shut).cos().max(1.0e-6);
                     let s = corner + edge * shut;
-                    (s, straight(s) + 40.0 * gain.log10())
+                    (s, straight(if rises { corner } else { s }) + 40.0 * gain.log10())
                 }));
             }
             None => pts.extend((first..n).map(at)),
@@ -725,6 +738,11 @@ impl<'a> Picture<'a> {
         }
         pts
     }
+}
+
+/// The straight line through two points, at `s`.
+fn through(a: (f32, f32), b: (f32, f32), s: f32) -> f32 {
+    a.1 + (b.1 - a.1) * (s - a.0) / (b.0 - a.0)
 }
 
 /// How many points the shutting of a gate is drawn with.
@@ -777,7 +795,9 @@ impl Scale {
 /// The tail itself, once a picture has been read: its lines, the level at the
 /// bottom of the glass, and where the two handles stand.
 struct Tail {
+    /// The bottom, and the stretches of it that are above the middle.
     low: Vec<(f32, f32)>,
+    past: Vec<Vec<(f32, f32)>>,
     mid: Vec<(f32, f32)>,
     high: Vec<(f32, f32)>,
     /// The dB at the bottom of the glass and at the top.
@@ -793,28 +813,64 @@ impl Tail {
         if pic.wet <= -60.0 {
             return None;
         }
-        let end = pre + time;
+        let (from, end) = (pre + pic.wait, pre + time);
         let shuts = (kind >= GATED).then_some((end, edge));
-        // The bottom is 60 dB under where the tail starts, which is what TIME
-        // measures. Where there is no tail to die away it is 60 dB under the
-        // level the gate or the swell is built round.
-        let start = *pic.outline(pic.mid, pre, shuts, f32::NEG_INFINITY).first()?;
-        let level = if shuts.is_some() { pic.wet - 4.0 } else { start.1 };
+        // The bottom is 60 dB under where the tail starts to fall, which is
+        // what TIME measures: the end of PRE-DELAY, though the first of it is
+        // heard a wall or a wire later. Where there is no tail to die away it
+        // is 60 dB under the level the gate or the swell is built round.
+        let (_, falls) = pic.begins(pic.mid, from)?;
+        let level = if shuts.is_some() { pic.wet - 4.0 } else { falls(pre) };
         let floor = level - 60.0;
-        let [low, mid, high] = [pic.low, pic.mid, pic.high].map(|l| pic.outline(l, pre, shuts, floor));
+        let [low, mid, high] = [pic.low, pic.mid, pic.high].map(|l| pic.outline(l, from, shuts, floor));
+        let start = (from, falls(from));
+        let past = outside(&low, &mid, floor);
         // A gate that leans can end over the dry sound, and is not cut off
-        // flat where it does.
+        // flat where it does; nor does its corner's ring stand on the words
+        // over the plot.
         let highest = low.iter().chain(&mid).map(|p| p.1).fold(f32::MIN, f32::max);
-        let top = (highest + 4.0).max(0.0);
         let corner = mid.iter().find(|p| p.0 == end).map_or(floor, |p| p.1);
+        let top = (highest + 4.0).max(corner + 9.0).max(0.0);
         let end = (end, if shuts.is_some() { corner } else { floor });
-        Some(Self { low, mid, high, scale: (floor, top), start, end })
+        Some(Self { low, past, mid, high, scale: (floor, top), start, end })
     }
 }
 
+/// Two lines this close are one, dB.
+const APART_DB: f32 = 0.05;
+
+/// Where one line stands above another: the stretches of it, each from where
+/// they part to where they meet again.
+fn outside(line: &[(f32, f32)], under: &[(f32, f32)], floor: f32) -> Vec<Vec<(f32, f32)>> {
+    let level = |s: f32| {
+        let pair = under.windows(2).find(|w| w[0].0 <= s && s <= w[1].0 && w[1].0 > w[0].0);
+        pair.map_or(floor, |w| through(w[0], w[1], s))
+    };
+    let mut out: Vec<Vec<(f32, f32)>> = Vec::new();
+    // The point before this one, and how far above the other line it is.
+    let mut last: Option<((f32, f32), f32)> = None;
+    for &p in line {
+        let over = p.1 - level(p.0);
+        let was = last.replace((p, over));
+        let cross = was.map(|(a, before)| {
+            let way = (before / (before - over)).clamp(0.0, 1.0);
+            (a.0 + (p.0 - a.0) * way, a.1 + (p.1 - a.1) * way)
+        });
+        let open = was.is_some_and(|(_, before)| before > APART_DB);
+        if over > APART_DB && !open {
+            out.push(cross.into_iter().collect());
+        }
+        if let (true, Some(run)) = (over > APART_DB || open, out.last_mut()) {
+            run.extend(if over > APART_DB { Some(p) } else { cross });
+        }
+    }
+    out
+}
+
 /// How far each part of the tail stands off the glass, 0 the glass and 1 its
-/// digits: one hue, told apart by lightness. What lasts at the bottom is the
-/// palest, the middle is the body, the top is the brightest.
+/// digits: one hue, told apart by strength. What lasts at the bottom is the
+/// faintest, the middle is the body, the top is the strongest; on a dark glass
+/// that is the lightest and on a light one the darkest.
 fn shades(st: &FaceStyle) -> [Color32; 3] {
     let ink = lcd_ink(st, LcdTier::Primary);
     [0.13, 0.27, 0.49].map(|t| face::lerp(st.lcd_face, ink, t))
@@ -822,7 +878,8 @@ fn shades(st: &FaceStyle) -> [Color32; 3] {
 
 /// What the glass says to a hand resting on it.
 const GLASS_TIP: &str = "the tail as the dials make it: time across, loudness up, and at the left the dry sound. \
-     The line is the middle, the brightest part the top, the palest the bottom. Drag the two rings";
+     The line is the middle of the sound, the strongest shade its treble, and what shows faintly past the line \
+     its bass. Drag the two rings";
 
 /// **The glass.** See the module header for what is drawn and what is not.
 fn glass(ui: &mut egui::Ui, st: &FaceStyle, live: &FaceLive, kind: usize, r: Rect) -> Option<FaceAction> {
@@ -853,7 +910,7 @@ fn glass(ui: &mut egui::Ui, st: &FaceStyle, live: &FaceLive, kind: usize, r: Rec
 
     // The seconds, and the line they are read along.
     let quiet = Stroke::new(1.0_f32, lcd_ink(st, LcdTier::Label));
-    painter.line_segment([sc.plot.left_bottom(), sc.plot.right_bottom()], quiet);
+    painter.line_segment([sc.plot.left_bottom() - Vec2::new(DRY_AHEAD, 0.0), sc.plot.right_bottom()], quiet);
     let font = FontId::new(SECONDS_PT, fonts::courier());
     let mut free = r.left() + 3.0;
     for &(s, word) in PLACES[kind].seconds {
@@ -876,18 +933,23 @@ fn glass(ui: &mut egui::Ui, st: &FaceStyle, live: &FaceLive, kind: usize, r: Rec
         fill(&painter, &sc, &t.low, low);
         fill(&painter, &sc, &t.mid, mid);
         fill(&painter, &sc, &t.high, high);
-        // The bottom's own line, so it is seen where it lies under the middle.
         let line = |pts: &[(f32, f32)], s: Stroke| {
             painter.add(Shape::line(pts.iter().map(|p| sc.at(*p)).collect(), s));
         };
-        line(&t.low, Stroke::new(1.0_f32, lcd_ink(st, LcdTier::Label)));
+        // The bottom has a line of its own where it stands past the middle;
+        // inside it that would be a curve that belongs to nothing.
+        for past in &t.past {
+            line(past, Stroke::new(1.0_f32, lcd_ink(st, LcdTier::Label)));
+        }
         let mut whole = vec![(t.start.0, sc.floor)];
         whole.extend(&t.mid);
         line(&whole, Stroke::new(1.4_f32, ink));
     }
     if let Some(p) = &pic {
         if p.dry > -60.0 {
-            let x = sc.plot.left();
+            // A little ahead of the first moment: the ring and the reverb that
+            // starts there do not stand on it.
+            let x = sc.plot.left() - DRY_AHEAD;
             painter.line_segment([Pos2::new(x, sc.y(p.dry)), Pos2::new(x, base)], Stroke::new(2.0_f32, ink));
         }
         if tail.is_some() {
@@ -903,7 +965,8 @@ fn glass(ui: &mut egui::Ui, st: &FaceStyle, live: &FaceLive, kind: usize, r: Rec
     let t = tail.as_ref()?;
     let mut out = None;
     if let Some(p) = dial(P_PREDELAY) {
-        let to = |s: f32| predelay_at(s);
+        let wait = t.start.0 - pre;
+        let to = |s: f32| predelay_at(s - wait);
         face::keep(&mut out, ring(ui, &painter, st, &sc, r, sc.at(t.start), p, &to, "drag to set PRE-DELAY"));
     }
     if let Some(p) = dial(P_TIME) {
@@ -912,6 +975,10 @@ fn glass(ui: &mut egui::Ui, st: &FaceStyle, live: &FaceLive, kind: usize, r: Rec
     }
     out
 }
+
+/// How far left of the first moment the dry sound's stroke stands, points: a
+/// ring with a hand on it, and a hair.
+const DRY_AHEAD: f32 = 8.0;
 
 /// The ground between a line and the foot of the glass.
 fn fill(painter: &Painter, sc: &Scale, pts: &[(f32, f32)], shade: Color32) {
@@ -1492,6 +1559,9 @@ mod tests {
     /// The line round the middle is the glass's own ink, which every theme
     /// holds at 3:1 or better.
     ///
+    /// And the glass's hover text says which is which: the treble the
+    /// strongest, the bass the faintest, on a dark glass and on a light one.
+    ///
     /// Revert check, performed: fill the top at 0.30 and it is lost in the
     /// middle on the first theme there is.
     #[test]
@@ -1507,7 +1577,10 @@ mod tests {
                 least[k] = least[k].min(c);
                 assert!(c >= [1.12, 1.15, 1.25, 3.0][k], "{dress}: step {k} is {c:.2}:1");
             }
+            let [low, mid, high] = [low, mid, high].map(|s| contrast_ratio(st.lcd_face, s));
+            assert!(low < mid && mid < high, "{dress}: {low:.2}, {mid:.2} and {high:.2} off the glass");
         }
+        assert!(GLASS_TIP.contains("strongest shade its treble") && GLASS_TIP.contains("faintly past the line its bass"));
         println!("the least step from one part to the next: {least:.2?}");
     }
 
@@ -1655,7 +1728,9 @@ mod tests {
                 let live = turned(kind, &[(P_TIME, time), (P_PREDELAY, pre), (P_MIX, mix), (P_DISTANCE, distance)]);
                 let (t, p) = (time_s(kind, time), predelay_s(pre));
                 let tail = tail_of(&live);
-                assert_eq!(tail.start.0, p);
+                let wait = Picture::read(&live.face.curve_db).expect("a picture").wait;
+                assert_eq!(wait > 0.0, kind < PLATE || kind == SPRING, "{}", KIND_LABELS[kind]);
+                assert_eq!(tail.start.0, p + wait);
                 assert_eq!(tail.end.0, p + t);
                 let foot = if kind >= GATED {
                     // The corner is on the line, which shuts from there on.
@@ -1673,11 +1748,73 @@ mod tests {
         }
     }
 
+    /// **The tail starts where it is first heard**, which is the first wall's
+    /// distance or one trip of the wire after PRE-DELAY, and nothing is
+    /// painted before it but the dry sound; and with no PRE-DELAY at all
+    /// neither the ring nor the tail stands on the dry sound's stroke.
+    ///
+    /// Revert check, performed: start it at PRE-DELAY and a Room is painted
+    /// from the left edge, 14 points before it is heard; put the dry stroke at
+    /// the first moment and the ring of a Plate is on it.
+    #[test]
+    fn the_tail_starts_where_it_is_heard_and_clear_of_the_dry_sound() {
+        let st = style_of(&crate::settings::Settings::default());
+        let ctx = fit::a_ctx(fit::FONTS[0]);
+        for (w, h) in [(456.0, 83.0), (616.0, 158.0)] {
+            for (kind, name) in KIND_LABELS.iter().enumerate() {
+                for pre in [0.0, 0.7] {
+                    let live = turned(kind, &[(P_PREDELAY, pre)]);
+                    let glass = Rect::from_min_size(Pos2::ZERO, Vec2::new(w, h));
+                    let pic = Picture::read(&live.face.curve_db).expect("a picture");
+                    let first = predelay_s(pre) + pic.wait;
+                    let begins = pic.mid.iter().position(|db| *db != BEFORE).expect("a line");
+                    assert!(pic.column_s(begins) >= first && (begins == 0 || pic.column_s(begins - 1) < first), "{name}");
+                    let x = Scale::new(glass, pic.span, (-60.0, 0.0)).x(first);
+                    let shapes = on_the_glass(&ctx, &st, &live, w, h);
+                    let by = shapes.iter().find_map(|s| match s {
+                        Shape::LineSegment { points, stroke } if stroke.width == 2.0 => Some(points[0].x + 1.0),
+                        _ => None,
+                    });
+                    let dry = by.expect("the dry sound");
+                    let left = |is: fn(&Shape) -> bool| {
+                        shapes.iter().filter(|s| is(s)).map(|s| s.visual_bounding_rect().left()).fold(f32::MAX, f32::min)
+                    };
+                    let (ring, fill) = (left(|s| matches!(s, Shape::Circle(_))), left(|s| matches!(s, Shape::Mesh(_))));
+                    assert!((fill - x).abs() < 0.6, "{name}: painted from {fill}, heard from {x}");
+                    assert!(ring >= dry && fill >= dry, "{name}: the ring from {ring}, the tail from {fill}, the dry sound to {dry}");
+                }
+            }
+        }
+    }
+
+    /// **The bottom has a line of its own where it can be seen for one**: past
+    /// the middle. With BASS under its middle it dies away inside the tail,
+    /// and a curve there is one that nobody can name.
+    ///
+    /// Revert check, performed: draw the whole of it whatever it does and a
+    /// Room with BASS at 0.2 has a second curve in it.
+    #[test]
+    fn the_bottom_is_drawn_only_past_the_middle() {
+        for (kind, name) in KIND_LABELS.iter().enumerate() {
+            for bass in [0.0, 0.2] {
+                let tail = tail_of(&turned(kind, &[(P_BASS, bass)]));
+                assert!(tail.past.is_empty(), "{name}, BASS {bass}: {:?}", tail.past);
+            }
+            let tail = tail_of(&turned(kind, &[(P_BASS, 0.8)]));
+            let runs: Vec<_> = tail.past.iter().flatten().collect();
+            assert!(runs.len() > 10, "{name}: {:?}", tail.past);
+            for (s, db) in runs {
+                let mid = level_at(&tail.mid, *s).unwrap_or(tail.scale.0);
+                assert!(*db >= mid - APART_DB, "{name}: {db} at {s} s, inside the middle's {mid}");
+            }
+        }
+    }
+
     /// **The two rings turn two dials**: the one at the start PRE-DELAY, the
     /// one at the foot, or a gate's corner, TIME, so that the ring is under the
     /// hand that drags it. Past the end of the dial's travel it stops, and is
-    /// met again where it was left; shift is a tenth of the way; a double
-    /// click goes home.
+    /// met again where it was left; shift is a quarter of the way
+    /// (`face::FINE_RATIO`); a double click goes home.
     ///
     /// Revert check, performed: count from the ring instead of from the hand
     /// and TIME comes back from past its end at 1.0 where it left at 0.42.
@@ -1706,7 +1843,7 @@ mod tests {
             hand.drag(&[foot, foot - Vec2::new(400.0, 0.0), foot - Vec2::new(500.0, 0.0), foot], none);
             assert!((hand.value(P_TIME) - was).abs() < 1.0e-3, "{word}: {} for {was}", hand.value(P_TIME));
 
-            // Shift goes a tenth as far.
+            // Shift goes a quarter as far.
             let (sc, _, foot) = hand.rings();
             hand.drag(&[foot, foot - Vec2::new(40.0, 0.0)], egui::Modifiers::SHIFT);
             let went = foot.x - sc.x(predelay_s(hand.value(P_PREDELAY)) + time_s(kind, hand.value(P_TIME)));
@@ -1733,7 +1870,7 @@ mod tests {
     #[test]
     fn a_list_of_any_other_length_is_an_empty_glass() {
         let whole = a_verb(0).face.curve_db;
-        let n = 3 + 3 * PICTURE_COLUMNS;
+        let n = 4 + 3 * PICTURE_COLUMNS;
         assert!(whole.len() > n);
         assert!(Picture::read(&whole).is_some());
         assert!(Picture::read(&whole[..n]).is_some(), "a gate has no strokes");
@@ -1871,6 +2008,20 @@ mod tests {
                 let top = tail.mid.iter().map(|p| p.1).fold(f32::MIN, f32::max);
                 assert!(top <= tail.scale.1, "{word}: {top} dB on a glass that ends at {}", tail.scale.1);
             }
+        }
+    }
+
+    /// **A swell is drawn no higher after TIME than at it**, however long the
+    /// break: that is where the kernel's own is loudest.
+    ///
+    /// Revert check, performed: let the rise go on under the edge and a swell
+    /// of 0.28 s is highest at 0.71 s, 55 dB over its corner.
+    #[test]
+    fn a_swell_is_drawn_highest_at_time() {
+        for (kind, shape) in [(REVERSE, 1.0), (REVERSE, 0.5), (GATED, 1.0)] {
+            let tail = tail_of(&turned(kind, &[(P_TIME, 0.3), (P_EDGE, 1.0), (P_SHAPE, shape)]));
+            let top = tail.mid.iter().fold((0.0, f32::MIN), |a, p| if p.1 > a.1 { *p } else { a });
+            assert!((top.0 - tail.end.0).abs() < 1.0e-6, "{}: {top:?} is over the corner {:?}", KIND_LABELS[kind], tail.end);
         }
     }
 

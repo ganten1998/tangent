@@ -72,7 +72,7 @@ impl Default for VerbParams {
             bass: 0.5,
             low_cut: 0.4,
             distance: 0.4,
-            echo: 0.35,
+            echo: 0.5,
             chirp: 0.5,
             shape: 0.5,
             edge: 0.4,
@@ -227,11 +227,15 @@ const FRONT: usize = C + 8;
 const LINES: usize = 16;
 /// Channels of the diffuser: 0 to 3 are left, 4 to 7 right.
 const CH: usize = 8;
-const TAPS: usize = 192;
+const TAPS: usize = 4 + CELLS_MOST;
 /// Fours of taps: every channel may have one that is not full.
 const FOURS: usize = TAPS / 4 + CH;
 /// Chunks a change of places (sizes, taps, category) takes: 32 ms at 48 kHz.
 const FADE: usize = 48;
+/// Chunks after one such change before the next. While one runs every place is
+/// read twice; a dial that is being turned gets one in 64 ms, which is as even
+/// to the ear as one after another and costs half as much.
+const PAUSE: usize = 48;
 
 /// One chunk of one channel.
 type Row = [f32; C];
@@ -265,10 +269,76 @@ fn mla(a: f32, b: f32, c: f32) -> f32 {
     }
 }
 
-/// `a` fading into `b`, `w0` of the way there at the chunk's start.
-#[inline(always)]
-fn fade_to(a: &Row, b: &Row, w0: f32) -> Row {
-    std::array::from_fn(|t| a[t] + (b[t] - a[t]) * (w0 + (1.0 / FADE as f32) * RAMP[t]))
+/// One sound fading from an old place to a new one.
+///
+/// Two places that hear the same thing share it in a straight line. Two that
+/// hear unlike things would be 3 dB down half way, and in a tank that is lost
+/// again at every pass: a hall would sink under a hand on SIZE. Which of the
+/// two it is depends on the note, and low ones are alike at any small distance.
+/// So it is measured: how loud either place is and how much they have in
+/// common, over the last few milliseconds, and the middle of the fade is
+/// lifted by what the sum of the two would lack.
+#[derive(Clone, Copy, Default)]
+struct Blend {
+    old: f32,
+    new: f32,
+    both: f32,
+    lift: f32,
+}
+
+impl Blend {
+    /// What is known of the two so far, let go by `keep`, and these on top.
+    #[inline(always)]
+    fn hear(&mut self, keep: f32, [old, new, both]: [f32; 3]) {
+        self.old = mla(keep, self.old, old);
+        self.new = mla(keep, self.new, new);
+        self.both = mla(keep, self.both, both);
+        // Half way there each has half its gain. Two of a kind that are turned
+        // over would ask for more than unlike ones ever can: that is let be.
+        let (each, sum) = (self.old + self.new, self.old + self.new + 2.0 * self.both);
+        let lack = if sum > each { (2.0 * each / sum).sqrt() } else { 2.0f32.sqrt() } - 1.0;
+        self.lift += (1.0 - keep) * (lack.max(0.0) - self.lift);
+    }
+
+    /// What both are multiplied by, `w` of the way there: nothing at the ends.
+    #[inline(always)]
+    fn over(&self, w: f32) -> f32 {
+        mla(4.0 * self.lift, w * (1.0 - w), 1.0)
+    }
+
+    /// A chunk of `a` fading into `b`, each with its gain, `w0` of the way
+    /// there at the start.
+    #[inline(always)]
+    fn fade(&mut self, (a, ga): (&Row, f32), (b, gb): (&Row, f32), w0: f32) -> Row {
+        const KEEP: f32 = 0.90;
+        if w0 == 0.0 {
+            *self = Self::default();
+        }
+        // Half of the chunk says as much of either as the whole.
+        let mut acc = [[0.0f32; 4]; 3];
+        for (a, b) in a[..C / 2].chunks_exact(4).zip(b[..C / 2].chunks_exact(4)) {
+            for i in 0..4 {
+                acc[0][i] = mla(a[i], a[i], acc[0][i]);
+                acc[1][i] = mla(b[i], b[i], acc[1][i]);
+                acc[2][i] = mla(a[i], b[i], acc[2][i]);
+            }
+        }
+        let [aa, bb, ab] = acc.map(|v| (v[0] + v[2]) + (v[1] + v[3]));
+        let l0 = self.over(w0);
+        self.hear(KEEP, [ga * ga * aa, gb * gb * bb, ga * gb * ab]);
+        let w1 = w0 + 1.0 / FADE as f32;
+        let l1 = self.over(w1);
+        let (p, q) = ((1.0 - w0) * l0 * ga, w0 * l0 * gb);
+        let (dp, dq) = ((1.0 - w1) * l1 * ga - p, w1 * l1 * gb - q);
+        std::array::from_fn(|t| mla(a[t], mla(dp, RAMP[t], p), b[t] * mla(dq, RAMP[t], q)))
+    }
+
+    /// The same for one sample of the coils' time.
+    #[inline(always)]
+    fn step(&mut self, a: f32, b: f32, w: f32) -> f32 {
+        self.hear(0.985, [a * a, b * b, a * b]);
+        self.over(w) * mla(w, b - a, a)
+    }
 }
 
 /// A delay line written a chunk at a time. Emptying it is a few hundred
@@ -668,7 +738,7 @@ const KINDS: [Kind; 7] = [
         warm: 1.0,
         drift: 0.000_80,
         seed: 292,
-        trim: 2.5,
+        trim: 2.2,
     },
     Kind {
         bass: 1.25,
@@ -692,7 +762,7 @@ const KINDS: [Kind; 7] = [
         warm: 0.0,
         drift: 0.000_75,
         seed: 1,
-        trim: 3.5,
+        trim: 3.8,
     },
     Kind {
         bass: 1.00,
@@ -704,7 +774,7 @@ const KINDS: [Kind; 7] = [
         warm: 1.0,
         drift: 0.0,
         seed: 1,
-        trim: 0.2,
+        trim: 0.4,
     },
     Kind {
         bass: 1.00,
@@ -716,7 +786,7 @@ const KINDS: [Kind; 7] = [
         warm: 0.5,
         drift: 0.0,
         seed: 1,
-        trim: 0.9,
+        trim: 0.6,
     },
 ];
 
@@ -914,38 +984,42 @@ const PLATE_WAYS: [[usize; CH]; 4] = [
     [3, 6, 5, 0, 7, 2, 1, 4],
 ];
 
-/// Taps of a tail that has an end.
+/// Taps of a tail that has an end, and as many as it may have: one that lasts
+/// longer than this many seconds gets more of them.
 const CELLS: usize = 160;
-/// One of them: where in the whole it stands, its sign, and its channel.
+const CELLS_MOST: usize = 320;
+const CELLS_FOR_S: f64 = 0.55;
+/// One of them: where in its own share of the whole it stands, its sign, and
+/// which of the four channels of its time it takes.
 #[derive(Clone, Copy)]
 struct Cell {
-    x: f64,
+    off: f64,
     sign: f64,
-    ch: usize,
+    way: f64,
 }
 /// The channels in the order a finite tail runs through them: the later ones
 /// are the darker in a gate and the brighter in a reverse.
 const RUN: [usize; CH] = [0, 4, 1, 5, 2, 6, 3, 7];
 
-fn cells(kind: usize) -> [Cell; CELLS] {
+fn cells(kind: usize) -> [Cell; CELLS_MOST] {
     let mut r = Rng(0xA5A5_1234 + kind as u64);
-    std::array::from_fn(|i| {
-        let x = (i as f64 + 0.5 + 0.85 * r.about()) / CELLS as f64;
+    std::array::from_fn(|_| {
+        let off = 0.5 + 0.85 * r.about();
         let sign = if r.next() & 1 == 0 { -1.0 } else { 1.0 };
-        // Four channels carry any one stretch of time, a sliding set of the
-        // eight.
-        let at = (x * 5.0 + r.unit() * 4.0) as usize;
-        Cell { x, sign, ch: RUN[at.min(CH - 1)] }
+        Cell { off, sign, way: r.unit() * 4.0 }
     })
 }
 
-/// Sections in each of the eight parts of a trip down a spring.
-const PART: usize = 17;
+/// Allpasses in each of the eight parts of a trip down a spring: so many of the
+/// second order, and one of the first.
+const PAIRS: usize = 8;
 const PARTS: usize = 8;
 /// Three coils, there and back, each in eight parts: all side by side.
 const COIL_LANES: usize = 6 * PARTS;
-/// The coils' trips against SIZE's.
-const TRIPS: [f64; 3] = [0.917, 1.0, 1.127];
+/// The coils' trips against SIZE's: the left one, the right one, and the one in
+/// the middle. That is the shortest, so a spring speaks from where the sound is
+/// and the sides open after it.
+const TRIPS: [f64; 3] = [1.0, 1.127, 0.917];
 /// Samples a coil's plain wait may take, at its own rate.
 const COIL_WAIT: usize = 1024;
 /// What each coil takes from each side, and gives to it.
@@ -962,32 +1036,51 @@ fn coil_every(fs: f64) -> usize {
     (fs / 9_600.0).round() as usize
 }
 
-/// The coefficient of the coils' allpasses: nothing at 0, the real wire at
-/// noon, too much of it at 1. The dial is laid out at 9.6 kHz. At another rate
-/// it is the one that parts 3 kHz from the bottom by the same time, or a
-/// session at 44.1 kHz would have a longer wire: with the same coefficient the
-/// octave at 4 kHz lasted 12 % longer there, and now 5 % less.
-fn coil_bend(v: f32, fs: f64) -> f64 {
-    let v = f64::from(v);
-    let a = if v < 0.5 { 0.92 * v } else { 0.46 + 0.5 * (v - 0.5) };
-    let parts = |a: f64, fs: f64| {
-        let c = (TAU * 3_000.0 / fs).cos();
-        (1.0 - a) * a * (1.0 - c) / ((1.0 + a) * (1.0 + 2.0 * a * c + a * a) * fs)
+/// The wire at each sixteenth of CHIRP for coils that run at 8.82 kHz: the two
+/// coefficients that part every pitch from 1 to 4 kHz from the lowest by as
+/// much time as [`wire`]'s own do at 9.6 kHz, by least squares, to 0.2 ms up to
+/// noon and 1 ms past it.
+const SLOW_WIRE: [(f64, f64); 17] = [
+    (0.0, 0.0), (0.0979, 0.0), (0.1920, 0.0037), (0.2819, 0.0102), (0.3669, 0.0188), (0.4460, 0.0286),
+    (0.5183, 0.0385), (0.5823, 0.0472), (0.6361, 0.0531), (0.6677, 0.0678), (0.7004, 0.0851), (0.7337, 0.1048),
+    (0.7667, 0.1268), (0.7983, 0.1507), (0.8276, 0.1762), (0.8540, 0.2027), (0.8770, 0.2298),
+];
+
+/// The two coefficients of the coils' allpasses. Nothing at 0, the real wire at
+/// noon, and past it more of a wire than there is.
+///
+/// Up to noon both poles stand on the same place under the highest pitch, and
+/// further out the more CHIRP. Further than at noon they part only the last few
+/// hundred Hz any more and bring the rest together again, so past noon they
+/// come down towards 3.8 kHz as a pair instead: every pitch goes on coming
+/// later as the dial goes up.
+///
+/// The dial is laid out at 9.6 kHz. A session at 44.1 kHz has coils at 8.82,
+/// where the same coefficients would be another wire.
+fn wire(v: f64, fs: f64) -> (f64, f64) {
+    if fs > 9_200.0 {
+        let past = (2.0 * v - 1.0).max(0.0);
+        let far = 0.92 * v.min(0.5) + 0.12 * past;
+        return (2.0 * far * (0.215 * PI * past.sqrt()).cos(), far * far);
+    }
+    let i = ((16.0 * v) as usize).min(15);
+    let (a, b, w) = (SLOW_WIRE[i], SLOW_WIRE[i + 1], 16.0 * v - i as f64);
+    (a.0 + (b.0 - a.0) * w, a.1 + (b.1 - a.1) * w)
+}
+
+/// How long the allpasses of one trip make a pitch wait, and the joints between
+/// its eight parts, a sample each: samples of the coils' own.
+fn wire_waits((c, d): (f64, f64), hz: f64, fs: f64) -> f64 {
+    // The wait of 1 + c / z + d / z^2 turned round, and of the first order
+    // that goes with every eight of them.
+    let (cos, a) = ((TAU * hz / fs).cos(), 0.5 * c);
+    let pair = {
+        let (re, im) = (1.0 + c * cos + d * (2.0 * cos * cos - 1.0), (1.0 - cos * cos).max(0.0).sqrt() * (c + 2.0 * d * cos));
+        let (p, q) = (c * cos + 2.0 * d * (2.0 * cos * cos - 1.0), (1.0 - cos * cos).max(0.0).sqrt() * (c + 4.0 * d * cos));
+        2.0 - 2.0 * (p * re + q * im) / (re * re + im * im)
     };
-    let want = parts(a, 9_600.0);
-    if (fs - 9_600.0).abs() < 1.0 {
-        return a;
-    }
-    let (mut lo, mut hi) = (0.0, a);
-    for _ in 0..24 {
-        let mid = 0.5 * (lo + hi);
-        if parts(mid, fs) < want {
-            lo = mid;
-        } else {
-            hi = mid;
-        }
-    }
-    0.5 * (lo + hi)
+    let one = (1.0 - a * a) / (1.0 + 2.0 * a * cos + a * a);
+    PARTS as f64 * (PAIRS as f64 * pair + one + 1.0)
 }
 
 // ── settings into places and goals ──────────────────────────────────────────
@@ -1090,12 +1183,17 @@ const WIDTH: usize = 8;
 /// MIX: the wet's share on the way in, and the dry's.
 const SEND: usize = 9;
 const DRY: usize = 10;
-/// How hard DRIVE leans on the sound, and what gives it its level back.
+/// How hard DRIVE leans on the sound, what gives it its level back, and how
+/// much of what goes in has been through it: at 0 the stage is out of circuit.
 const PUSH: usize = 11;
 const HOLD: usize = 12;
+const DRIVEN: usize = 13;
 /// MOTION, frames.
-const DEPTH: usize = 13;
-const GLIDES: usize = 14;
+const DEPTH: usize = 14;
+/// The diffuser's first matrix: 0 keeps the two sides apart, the sine of 45
+/// degrees gives every channel to both.
+const CROSS: usize = 15;
+const GLIDES: usize = 16;
 
 /// Everything that can slide: where the dials want it, and where it is.
 #[derive(Clone)]
@@ -1117,13 +1215,15 @@ struct Slides {
     /// LOW CUT on both sides; and the way out, on the sum and the difference.
     way_in: Coefs,
     way_out: Coefs,
-    /// The Plate's chirp.
+    /// The Plate's chirp: how many frames each of its allpasses makes the
+    /// lowest notes wait. 0 is a wire.
     bend: [f32; 32],
-    /// The coils' losses, as the tank's, and the coefficient of their chirp.
+    /// The coils' losses, as the tank's, and the two coefficients of their
+    /// chirp.
     coil_top: [f32; 3],
     coil_mid: [f32; 3],
     coil_low: [f32; 3],
-    coil_bend: f32,
+    wire: [f32; 2],
 }
 
 impl Slides {
@@ -1144,13 +1244,17 @@ impl Slides {
             go(&mut self.plain, &to.plain, EASE);
             go(&mut self.dull, &to.dull, EASE);
         }
-        go(&mut self.bend, &to.bend, EASE);
+        // A wait that shrinks is heard as a pitch that rises, so this one
+        // goes no faster than a semitone and a half.
+        let far: f32 = self.bend.iter().zip(&to.bend).map(|(l, g)| (g - l).abs()).sum();
+        go(&mut self.bend, &to.bend, EASE.min(ZIP / far.max(ZIP)));
         go(&mut self.coil_top, &to.coil_top, EASE);
         go(&mut self.coil_mid, &to.coil_mid, EASE);
         go(&mut self.coil_low, &to.coil_low, EASE);
         go(self.way_in.as_flattened_mut(), to.way_in.as_flattened(), EASE);
         go(self.way_out.as_flattened_mut(), to.way_out.as_flattened(), EASE);
-        self.coil_bend += EASE * (to.coil_bend - self.coil_bend);
+        // Every place between two that are stable is.
+        go(&mut self.wire, &to.wire, EASE);
         // One of each pair moves and the other follows, so that the matrix
         // loses nothing on the way.
         self.join.0 += EASE * (to.join.0 - self.join.0);
@@ -1218,7 +1322,7 @@ struct Plan {
     fs: f64,
     kinds: [Kind; 7],
     tables: [Tables; 7],
-    cells: [[Cell; CELLS]; 2],
+    cells: [[Cell; CELLS_MOST]; 2],
 }
 
 /// What every part of [`Plan::make`] wants to know.
@@ -1274,11 +1378,11 @@ impl Plan {
             dull: [0.0; CH],
             way_in: [[0.0; 4]; 5],
             way_out: [[0.0; 4]; 5],
-            bend: chirp_coefs(if k == PLATE { p.chirp } else { 0.5 }, fs),
+            bend: chirp_waits(if k == PLATE { p.chirp } else { 0.5 }, fs),
             coil_top: [1.0; 3],
             coil_mid: [0.0; 3],
             coil_low: [0.0; 3],
-            coil_bend: 0.0,
+            wire: [0.0; 2],
         };
         let mut taps = Taps { n: 0, ch: [0; TAPS], side: [0; TAPS], at: [0.0; TAPS], gain: [0.0; TAPS] };
         let mut spans = kind.diff.map(|d| d * ask.grow);
@@ -1295,7 +1399,12 @@ impl Plan {
         match k {
             ROOM..=PLATE => self.tank(&ask, &mut s, &mut g),
             SPRING => self.coils(&ask, &mut s, &mut g),
-            _ => g.glide[E3] = (ten_to(kind.trim / 20.0) * 0.5f64.sqrt()) as f32,
+            _ => {
+                g.glide[E3] = (ten_to(kind.trim / 20.0) * 0.5f64.sqrt()) as f32;
+                // No first bounce is heard here that has to stay on its side,
+                // and with it every tap is twice as many arrivals.
+                g.glide[CROSS] = 0.5f32.sqrt();
+            }
         }
         self.ways(&ask, &mut g);
         (s, g)
@@ -1367,19 +1476,29 @@ impl Plan {
     fn finite(&self, ask: &Ask<'_>, taps: &mut Taps, g: &mut Slides) -> [f64; 3] {
         let (t60, edge) = (ask.t60, f64::from(edge_s(ask.p.edge)));
         let whole = t60 + edge;
-        let smear = (0.10 * t60).min(3.0 * edge + 0.004).max(1.8 * whole / CELLS as f64).min(0.050) * ask.grow;
+        // As many as at noon up to half a second, and then as many more as it
+        // is longer: spread further apart they are heard one by one.
+        let n = (CELLS as f64 * whole / CELLS_FOR_S).clamp(CELLS as f64, CELLS_MOST as f64);
+        let smear = (0.10 * t60).min(3.0 * edge + 0.004).max(1.8 * whole / n).min(0.050) * ask.grow;
         let lean = f64::from(shape_db(ask.k, ask.p.shape));
         let span = (whole - 0.45 * smear).max(0.6 * whole);
-        let shut = (t60 - 0.45 * smear).max(0.5 * span);
+        let shut = (t60 - 0.45 * smear).max(0.5 * t60);
         let mut sum = 0.0;
-        for (i, cell) in self.cells[ask.k - GATED].iter().enumerate() {
-            let t = cell.x * span;
-            let mut a = cell.sign * ten_to(lean * (t / t60 - if ask.k == REVERSE { 1.0 } else { 0.5 }) / 20.0);
+        for (i, cell) in self.cells[ask.k - GATED][..n as usize].iter().enumerate() {
+            let x = (i as f64 + cell.off) / n;
+            let t = x * span;
+            // What rises has risen by TIME: through the edge it only falls, or
+            // the top would come long after the moment the dial reads.
+            let far = if lean > 0.0 { t.min(t60) } else { t } / t60;
+            let mut a = cell.sign * ten_to(lean * (far - if ask.k == REVERSE { 1.0 } else { 0.5 }) / 20.0);
             if t > shut {
                 a *= (0.5 * PI * ((t - shut) / (span - shut)).min(1.0)).cos().powi(2);
             }
             sum += a * a;
-            taps.add(cell.ch, i & 1, t, a);
+            // Four channels carry any one stretch of time, a sliding set of
+            // the eight.
+            let at = (x * 5.0 + cell.way) as usize;
+            taps.add(RUN[at.min(CH - 1)], i & 1, t, a);
         }
         let g_all = (2.0 / sum).sqrt();
         // The smear fades the start in over its own length. A gate gets four
@@ -1486,11 +1605,16 @@ impl Plan {
     /// The Spring's waits, losses and chirp.
     fn coils(&self, ask: &Ask<'_>, s: &mut Places, g: &mut Slides) {
         let fs = self.fs / coil_every(self.fs) as f64;
-        let a = coil_bend(ask.p.chirp, fs);
-        // What the allpasses of a trip make a pitch wait, and the joints
-        // between their eight parts, a sample each.
-        let sections = (PART * PARTS) as f64;
-        let wait = |hz: f64| sections * (1.0 - a * a) / (1.0 + 2.0 * a * (TAU * hz / fs).cos() + a * a) + PARTS as f64;
+        // With hardly any CHIRP the allpasses alone take longer than a very
+        // short trip: then it gets as much of it as makes them fit, or SIZE
+        // would not be what it reads and the three coils would be one.
+        let room = trip_s(ask.p.size) * TRIPS.iter().fold(f64::MAX, |m, t| m.min(*t)) * fs - 1.0;
+        let mut v = f64::from(ask.p.chirp);
+        while v < 0.5 && wire_waits(wire(v, fs), 0.0, fs) > room {
+            v += 1.0 / 64.0;
+        }
+        let of = wire(v, fs);
+        let wait = |hz: f64| wire_waits(of, hz, fs);
         let hz = ask.half.min(0.44 * fs);
         let low = f64::from(bass_at(ask.p.bass)) * self.kinds[SPRING].bass;
         let law = Loss::new(ask.t60, ask.t60 * low, hz, pole(LOW_HZ, fs), fs);
@@ -1504,7 +1628,7 @@ impl Plan {
             energy += 1.0 / (1.0 - ten_to(-6.0 * round(700.0) * 1.15 / ask.t60)) / 3.0;
         }
         let trim = ten_to(self.kinds[SPRING].trim / 20.0);
-        g.coil_bend = a as f32;
+        g.wire = [of.0 as f32, of.1 as f32];
         // On the way in, as the tank's.
         g.glide[COILS_IN] = (trim * (0.5 / energy).sqrt()) as f32;
         g.glide[COILS_OUT] = 1.0;
@@ -1518,15 +1642,19 @@ impl Plan {
         g.glide[CHIRPED] = if k == PLATE { 1.0 } else { 0.0 };
         g.glide[WIDTH] = p.width;
         (g.glide[DRY], g.glide[SEND]) = mix_gains(p.mix);
-        // At 0 the stage is out of circuit; over it a level of 0.2 comes out
-        // as 0.2 however hard it is pushed.
+        // A level of 0.2 comes out as 0.2 however hard it is pushed. At 0 the
+        // stage is out of circuit, and it is let in and taken out as a share
+        // of what goes in: a gain that slid to 0 would take the sound along.
         let push = 1.0 + 15.0 * p.drive * p.drive;
-        g.glide[PUSH] = if p.drive > 0.0 { push } else { 0.0 };
+        g.glide[PUSH] = push;
         g.glide[HOLD] = (1.0 + (0.2 * push).powi(2)).sqrt() / push;
+        g.glide[DRIVEN] = if p.drive > 0.0 { 1.0 } else { 0.0 };
         // Long tails gather more bend, so they get less of it a pass.
         let calm = (2.0 / ask.t60.max(2.0)).sqrt();
         g.glide[DEPTH] = (kind.drift * f64::from(p.motion).powi(2) * calm * fs) as f32;
-        let cut = f64::from(low_cut_hz(p.low_cut).unwrap_or(5.0));
+        // Off, it still keeps out what is no sound at all; and not lower than
+        // this, or it would ring on longer than the unit waits before it rests.
+        let cut = f64::from(low_cut_hz(p.low_cut).unwrap_or(12.0));
         let cut = butter((PI * cut / fs).tan(), true);
         let top = (kind.top * ask.bright).clamp(1_500.0, 0.42 * fs);
         let top = butter((PI * top / fs).tan(), false);
@@ -1597,12 +1725,15 @@ type Send = [Ring; 2];
 struct Diffuser {
     rings: Vec<Ring>,
     poles: [f32; CH],
+    /// The waits of each stage, and then the taps.
+    blends: [[Blend; CH]; 4],
 }
 
 impl Diffuser {
     fn new(fs: f64) -> Self {
         let longest = |st: usize| (DIFF_MAX[st] * 1.05 * fs) as usize + 8;
-        Self { rings: (0..3 * CH).map(|i| Ring::new(longest(i / CH))).collect(), poles: [0.0; CH] }
+        let rings = (0..3 * CH).map(|i| Ring::new(longest(i / CH))).collect();
+        Self { rings, poles: [0.0; CH], blends: Default::default() }
     }
 
     #[inline(always)]
@@ -1625,8 +1756,8 @@ impl Diffuser {
         if let Some((there, w0)) = turn.there {
             let mut b = [[0.0f32; C]; CH];
             Self::taps(send, there, &mut b);
-            for (a, b) in a.iter_mut().zip(&b) {
-                *a = fade_to(a, b, w0);
+            for ((a, b), blend) in a.iter_mut().zip(&b).zip(&mut self.blends[3]) {
+                *a = blend.fade((a, 1.0), (b, 1.0), w0);
             }
         }
         // The Plate has no poles here.
@@ -1656,8 +1787,9 @@ impl Diffuser {
             let n = &turn.here.diff[st];
             let mut held = [[0.0f32; C]; CH];
             if let Some((there, w0)) = turn.there {
-                for (i, held) in held.iter_mut().enumerate() {
-                    *held = fade_to(row(rings[i].win(n[i] as usize)), row(rings[i].win(there.diff[st][i] as usize)), w0);
+                for (i, (held, blend)) in held.iter_mut().zip(&mut self.blends[st]).enumerate() {
+                    let at = |n: u32| (row(rings[i].win(n as usize)), 1.0);
+                    *held = blend.fade(at(n[i]), at(there.diff[st][i]), w0);
                 }
             }
             let x: [&Row; CH] = std::array::from_fn(|i| if turn.there.is_some() { &held[i] } else { row(rings[i].win(n[i] as usize)) });
@@ -1669,6 +1801,17 @@ impl Diffuser {
                         let r = a[4][t] - a[5][t] + a[6][t] + a[7][t];
                         ears[0][t] += first[t] * (0.95 * l + 0.31 * r);
                         ears[1][t] += first[t] * (0.31 * l + 0.95 * r);
+                    }
+                    if turn.strays(CROSS, 0.0) {
+                        let cos = |s: &Slides| (1.0 - s.glide[CROSS].powi(2)).sqrt();
+                        let (c0, c1) = (cos(turn.from), cos(turn.to));
+                        let (near, far) = a.split_at_mut(CH / 2);
+                        for (p, q) in near.iter_mut().zip(far.iter_mut().rev()) {
+                            for t in 0..C {
+                                let (s, c) = (turn.at(CROSS, t), mla(c1 - c0, RAMP[t], c0));
+                                (p[t], q[t]) = (mla(c, p[t], s * q[t]), mla(c, q[t], -s * p[t]));
+                            }
+                        }
                     }
                 }
                 1 => h8(&x, &mut a),
@@ -1704,6 +1847,9 @@ struct Tank {
     low: [f32; LINES],
     al: f32,
     on: bool,
+    /// The lines, and the places on them that are heard.
+    blends: [Blend; LINES],
+    heard: [Blend; LINES / 2],
 }
 
 /// What the join and the feed do to each line: own half, other half, feed, for
@@ -1756,6 +1902,8 @@ impl Tank {
             low: [0.0; LINES],
             al: pole(LOW_HZ, plan.fs) as f32,
             on: true,
+            blends: Default::default(),
+            heard: Default::default(),
         }
     }
 
@@ -1777,14 +1925,14 @@ impl Tank {
                     let mut b = [0.0f32; C];
                     let n = there.line[i] as f32;
                     drift(&self.lines[i], n + d0, n + d1, &mut b);
-                    held[i] = fade_to(&held[i], &b, w0);
+                    held[i] = self.blends[i].fade((&held[i], 1.0), (&b, 1.0), w0);
                 }
             }
         }
         if let Some((there, w0)) = turn.there {
             for i in (usize::from(!still)..LINES).step_by(2 - usize::from(still)) {
-                let line = &self.lines[i];
-                held[i] = fade_to(row(line.win(here.line[i] as usize)), row(line.win(there.line[i] as usize)), w0);
+                let at = |p: &Places| (row(self.lines[i].win(p.line[i] as usize)), 1.0);
+                held[i] = self.blends[i].fade(at(here), at(there), w0);
             }
         }
         // The far ends, through their losses.
@@ -1817,13 +1965,10 @@ impl Tank {
             let odd = |j: usize| half * 8 + 2 * j + 1;
             let mut mid = [[0.0f32; C]; 4];
             if let Some((there, w0)) = turn.there {
-                for (j, m) in mid.iter_mut().enumerate() {
-                    let line = &self.lines[odd(j)];
-                    let (p, q) = (row(line.win(here.hear[odd(j)] as usize)), row(line.win(there.hear[odd(j)] as usize)));
-                    let (gp, gq) = (here.part[odd(j)], there.part[odd(j)]);
-                    for t in 0..C {
-                        m[t] = gp * p[t] + (gq * q[t] - gp * p[t]) * (w0 + (1.0 / FADE as f32) * RAMP[t]);
-                    }
+                for (j, held) in mid.iter_mut().enumerate() {
+                    let i = odd(j);
+                    let at = |p: &Places| (row(self.lines[i].win(p.hear[i] as usize)), p.part[i]);
+                    *held = self.heard[i / 2].fade(at(here), at(there), w0);
                 }
             }
             let fading = turn.there.is_some();
@@ -1870,18 +2015,19 @@ impl Tank {
     }
 }
 
-/// Three coils, each a loop of two trips. A trip is a plain wait and 136 first
-/// order allpasses at about 9.6 kHz, cut into eight parts so that all of them
-/// run side by side. In and out go through one linear phase filter.
+/// Three coils, each a loop of two trips. A trip is a plain wait and 64 second
+/// order allpasses at about 9.6 kHz with 8 of the first order, cut into eight
+/// parts so that all of them run side by side. In and out go through one linear
+/// phase filter.
 struct Coils {
     every: usize,
     phase: usize,
     fir: Vec<f32>,
     inp: [Vec<f32>; 2],
     out: [Vec<f32>; 2],
-    /// What stood at each joint of the chains one sample ago, sixteen parts
-    /// at a time, so that a section fits the machine's registers.
-    chains: Vec<[[f32; 16]; PART + 1]>,
+    /// What stood at each joint of the chains one sample ago and two, a few
+    /// parts at a time, so that a section fits the machine's registers.
+    chains: Vec<Chain>,
     between: [f32; COIL_LANES],
     /// The way there and then the way back, coil by coil.
     waits: Vec<[f32; COIL_WAIT]>,
@@ -1890,7 +2036,12 @@ struct Coils {
     low: [f32; 3],
     al: f32,
     on: bool,
+    blends: [Blend; 6],
 }
+
+/// Parts of a trip that are worked on in one go.
+const WIDE: usize = 16;
+type Chain = [[[f32; WIDE]; 2]; PAIRS + 2];
 
 impl Coils {
     fn new(fs: f64) -> Self {
@@ -1908,7 +2059,7 @@ impl Coils {
             fir: (0..n).map(|i| (fir(i) / whole) as f32).collect(),
             inp: [vec![0.0; n + C], vec![0.0; n + C]],
             out: [vec![0.0; n + C], vec![0.0; n + C]],
-            chains: vec![[[0.0; 16]; PART + 1]; COIL_LANES / 16],
+            chains: vec![[[[0.0; WIDE]; 2]; PAIRS + 2]; COIL_LANES / WIDE],
             between: [0.0; COIL_LANES],
             waits: vec![[0.0; COIL_WAIT]; 6],
             head: 0,
@@ -1916,13 +2067,14 @@ impl Coils {
             low: [0.0; 3],
             al: pole(LOW_HZ, fs / every as f64) as f32,
             on: false,
+            blends: Default::default(),
         }
     }
 
     fn clear(&mut self) {
         self.phase = 0;
         self.inp.iter_mut().chain(&mut self.out).for_each(|v| v.fill(0.0));
-        self.chains.fill([[0.0; 16]; PART + 1]);
+        self.chains.fill([[[0.0; WIDE]; 2]; PAIRS + 2]);
         self.between = [0.0; COIL_LANES];
         self.waits.fill([0.0; COIL_WAIT]);
         (self.top, self.low) = ([0.0; 3], [0.0; 3]);
@@ -1931,7 +2083,7 @@ impl Coils {
     /// One sample of the coils' own time: what goes in, and what has crossed.
     /// `trips` are the waits, those faded to, and how far the fade is.
     #[inline(always)]
-    fn sample(&mut self, x: [f32; 3], trips: (&[u32; 3], &[u32; 3], f32), bend: [f32; 3], g: &Slides) -> [f32; 3] {
+    fn sample(&mut self, x: [f32; 3], trips: (&[u32; 3], &[u32; 3], f32), wires: &[[f32; 2]; 3], g: &Slides) -> [f32; 3] {
         let (here, there, w) = trips;
         self.head = (self.head + 1) % COIL_WAIT;
         let mut v = [0.0f32; COIL_LANES];
@@ -1940,25 +2092,34 @@ impl Coils {
             for j in 0..3 {
                 let wait = &self.waits[way * 3 + j];
                 let read = |n: u32| wait[(self.head + COIL_WAIT - n as usize) % COIL_WAIT];
-                v[way * 3 + j] = if w > 0.0 { (1.0 - w) * read(here[j]) + w * read(there[j]) } else { read(here[j]) };
+                v[way * 3 + j] = if w > 0.0 {
+                    self.blends[way * 3 + j].step(read(here[j]), read(there[j]), w)
+                } else {
+                    read(here[j])
+                };
             }
         }
         // A coil drifts by its allpasses and not by its wait: their gain is
         // one whatever their coefficient, where reading a slow line between
         // its samples would take the top off every trip.
-        for (group, (v, joints)) in v.chunks_exact_mut(16).zip(&mut self.chains).enumerate() {
-            let a: [f32; 16] = std::array::from_fn(|l| bend[(group * 16 + l) % 3]);
-            let mut x: [f32; 16] = (&*v).try_into().unwrap();
-            let mut z = joints[0];
-            for s in 0..PART {
-                let next = joints[s + 1];
-                joints[s] = x;
-                for l in 0..16 {
-                    x[l] = mla(a[l], x[l] - next[l], z[l]);
+        for (group, (v, chain)) in v.chunks_exact_mut(WIDE).zip(&mut self.chains).enumerate() {
+            let [c, d]: [[f32; WIDE]; 2] = std::array::from_fn(|k| std::array::from_fn(|l| wires[(group * WIDE + l) % 3][k]));
+            let mut x: [f32; WIDE] = (&*v).try_into().unwrap();
+            let [mut x1, mut x2] = chain[0];
+            for s in 0..PAIRS {
+                let [y1, y2] = chain[s + 1];
+                chain[s] = [x, x1];
+                for l in 0..WIDE {
+                    x[l] = mla(d[l], x[l] - y2[l], mla(c[l], x1[l] - y1[l], x2[l]));
                 }
-                z = next;
+                (x1, x2) = (y1, y2);
             }
-            joints[PART] = x;
+            let [y1, _] = chain[PAIRS + 1];
+            chain[PAIRS] = [x, x1];
+            for l in 0..WIDE {
+                x[l] = mla(0.5 * c[l], x[l] - y1[l], x1[l]);
+            }
+            chain[PAIRS + 1][0] = x;
             v.copy_from_slice(&x);
         }
         self.between = v;
@@ -1983,11 +2144,24 @@ impl Coils {
             b.copy_within(C.., 0);
             b[n..].copy_from_slice(x);
         }
-        let a = turn.to.coil_bend;
-        // How much coefficient bends a trip by one frame of the engine's.
-        let lean = (1.0 + a) * (1.0 + a) / (2.0 * (PART * PARTS) as f32 * self.every as f32);
-        let deep = (turn.to.glide[DEPTH] * lean).min(0.04);
-        let bend = std::array::from_fn(|j| (a + deep * turn.sines.map_or(0.0, |s| s[j].0)).clamp(0.0, 0.78));
+        let bent = |s: &Slides| -> [[f32; 2]; 3] {
+            let [c, d] = s.wire;
+            // How far the poles go for a trip that is one frame of the
+            // engine's longer.
+            let lean = (1.0 + 0.5 * c).powi(2) / (2.0 * ((2 * PAIRS + 1) * PARTS * self.every) as f32);
+            let deep = (s.glide[DEPTH] * lean).min(0.04);
+            std::array::from_fn(|j| {
+                let by = deep * turn.sines.map_or(0.0, |s| s[j].0);
+                [c + 2.0 * by, d + by * (c + by)]
+            })
+        };
+        let mut wires = bent(turn.to);
+        let slides = turn.moving && turn.from.wire != turn.to.wire;
+        let from = if slides { bent(turn.from) } else { wires };
+        let to = wires;
+        if turn.there.is_some_and(|(_, w0)| w0 == 0.0) {
+            self.blends = Default::default();
+        }
         let mut t = self.phase;
         while t < C {
             let mut ears = [0.0f32; 2];
@@ -2004,7 +2178,11 @@ impl Coils {
             let into = std::array::from_fn(|j| COIL_IN[0][j] * ears[0] + COIL_IN[1][j] * ears[1]);
             let here = &turn.here.trip;
             let trips = turn.there.map_or((here, here, 0.0), |(p, w0)| (here, &p.trip, w0 + t as f32 / (C * FADE) as f32));
-            let far = self.sample(into, trips, bend, turn.to);
+            if slides {
+                let w = (t + 1) as f32 / C as f32;
+                wires = std::array::from_fn(|j| std::array::from_fn(|k| from[j][k] + w * (to[j][k] - from[j][k])));
+            }
+            let far = self.sample(into, trips, &wires, turn.to);
             for (o, pan) in self.out.iter_mut().zip(&COIL_OUT) {
                 let y = self.every as f32 * (pan[0] * far[0] + pan[1] * far[1] + pan[2] * far[2]);
                 for (o, h) in o[t..t + n].iter_mut().zip(&self.fir) {
@@ -2048,19 +2226,23 @@ const CHIRP_HZ: [f64; 16] = [
     5634.0,
 ];
 
-/// A set that is not wanted has the coefficient 1, which is a plain wire.
-fn chirp_coefs(v: f32, fs: f64) -> [f32; 32] {
+/// How long each allpass makes the lowest notes wait, frames. A set that is not
+/// wanted is a plain wire: no wait at all.
+fn chirp_waits(v: f32, fs: f64) -> [f32; 32] {
     let v = f64::from(v);
     let wide = [2.0 * v, 2.0 * v - 1.0].map(|v| v.clamp(0.0, 1.0));
     std::array::from_fn(|i| {
         let w = wide[i / 16];
         if w <= 0.0 {
-            return 1.0;
+            return 0.0;
         }
-        let t = (PI * (CHIRP_HZ[i % 16] / w).min(0.4995 * fs) / fs).tan();
-        ((t - 1.0) / (t + 1.0)) as f32
+        (1.0 / (PI * (CHIRP_HZ[i % 16] / w).min(0.4995 * fs) / fs).tan()) as f32
     })
 }
+
+/// How many frames of its low notes' wait the chirp may lose or gain in one
+/// chunk of 32.
+const ZIP: f32 = 2.5;
 
 impl Chirp {
     fn new() -> Self {
@@ -2069,20 +2251,41 @@ impl Chirp {
 
     #[inline(always)]
     fn chunk(&mut self, x: &mut [Row; 2], turn: &Turn<'_>) {
-        // At noon and under the second set is a wire, and is not run.
-        let both = turn.from.bend[16] != 1.0 || turn.to.bend[16] != 1.0;
-        match (both, turn.moving) {
-            (false, false) => self.run::<4, false>(x, turn),
-            (false, true) => self.run::<4, true>(x, turn),
-            (true, false) => self.run::<8, false>(x, turn),
-            (true, true) => self.run::<8, true>(x, turn),
+        // At noon and under the second set is a wire, and is not run; and at
+        // 0 neither is. Run as allpasses, wires have a pole on the unit
+        // circle: what rounding left there would go round in them for ever.
+        let runs = |set: usize| turn.from.bend[set] != 0.0 || turn.to.bend[set] != 0.0;
+        match (runs(0), runs(16), turn.moving) {
+            (false, false, _) => self.wire(x, turn),
+            (true, false, false) => self.run::<4, false>(x, turn),
+            (true, false, true) => self.run::<4, true>(x, turn),
+            (_, true, false) => self.run::<8, false>(x, turn),
+            (_, true, true) => self.run::<8, true>(x, turn),
+        }
+    }
+
+    /// Neither set: the three frames the lanes are apart, and no more.
+    fn wire(&mut self, x: &mut [Row; 2], turn: &Turn<'_>) {
+        for (e, x) in x.iter_mut().enumerate() {
+            let [h0, h1, h2] = self.hand[e];
+            let last = [x[C - 1], x[C - 2], x[C - 3], x[C - 4]];
+            let late: Row = std::array::from_fn(|t| [h2, h1, h0].get(t).copied().unwrap_or_else(|| x[t - 3]));
+            for (t, x) in x.iter_mut().enumerate() {
+                *x += turn.at(CHIRPED, t) * (late[t] - *x);
+            }
+            // What a wire holds, for when the dial comes up again.
+            self.hand[e].copy_from_slice(&last[..3]);
+            self.z.iter_mut().for_each(|z| z[e * 4..e * 4 + 4].copy_from_slice(&last));
         }
     }
 
     /// `R` rows of eight: 4 is one set, 8 is both.
     #[inline(never)]
     fn run<const R: usize, const M: bool>(&mut self, x: &mut [Row; 2], turn: &Turn<'_>) {
-        let lay = |c: &[f32; 32]| -> [[f32; 8]; R] { std::array::from_fn(|r| std::array::from_fn(|l| c[r * 4 + l % 4])) };
+        // An allpass whose lowest notes wait `w` frames.
+        let lay = |w: &[f32; 32]| -> [[f32; 8]; R] {
+            std::array::from_fn(|r| std::array::from_fn(|l| w[r * 4 + l % 4]).map(|w: f32| (1.0 - w) / (1.0 + w)))
+        };
         let (mut c, e) = (lay(&turn.from.bend), lay(&turn.to.bend));
         let d: [[f32; 8]; R] = std::array::from_fn(|r| std::array::from_fn(|l| (e[r][l] - c[r][l]) * (1.0 / C as f32)));
         let (mut z, mut h) = (self.z, self.hand);
@@ -2186,8 +2389,10 @@ struct Engine {
     /// The newest wish, while a fade runs or an old place is kept.
     waiting: Box<Places>,
     waits: bool,
-    /// Chunks into the fade from `here` to `there`; 0 when none runs.
+    /// Chunks into the fade from `here` to `there`; 0 when none runs. And
+    /// chunks until another may begin.
     fade: usize,
+    pause: usize,
     /// Chunks an old place is still kept, because the new one says nothing yet.
     keep: usize,
     /// Chunks a tank or a set of coils that is fed no more may still be heard.
@@ -2199,6 +2404,8 @@ struct Engine {
     diffuser: Diffuser,
     tank: Tank,
     coils: Coils,
+    /// The coils' PRE-DELAY, a side each.
+    waits_in: [Blend; 2],
     chirp: Chirp,
     wheels: Wheels,
     enter: Pair,
@@ -2228,6 +2435,7 @@ impl Engine {
             here: Box::new(here),
             waits: false,
             fade: 0,
+            pause: 0,
             keep: 0,
             ring: 0,
             moving: 0,
@@ -2236,6 +2444,7 @@ impl Engine {
             diffuser: Diffuser::new(fs),
             tank: Tank::new(&plan),
             coils: Coils::new(fs),
+            waits_in: Default::default(),
             chirp: Chirp::new(),
             wheels: Wheels::new(fs),
             enter: Pair::default(),
@@ -2288,10 +2497,11 @@ impl Engine {
         if now != SPRING && self.coils.on {
             let old = &self.goal;
             (g.coil_top, g.coil_mid, g.coil_low) = (old.coil_top, old.coil_mid, old.coil_low);
-            g.coil_bend = old.coil_bend;
+            g.wire = old.wire;
             s.trip = newest.trip;
         }
         if was != now {
+            self.pause = 0;
             let chunks = |seconds: f64| (seconds * self.plan.fs) as usize / C;
             // A gate or a swell has nothing in it that could ring out, so it
             // is kept until the new place has begun to fill.
@@ -2307,7 +2517,7 @@ impl Engine {
                 (self.here.trip, self.there.trip) = (s.trip, s.trip);
                 let l = &mut self.live;
                 (l.coil_top, l.coil_mid, l.coil_low) = (g.coil_top, g.coil_mid, g.coil_low);
-                l.coil_bend = g.coil_bend;
+                l.wire = g.wire;
                 self.coils.on = true;
                 // The coils say nothing until the sound has crossed them.
                 self.keep = chunks(1.1 * trip_s(p.size) + f64::from(predelay_s(p.predelay)) + SPEAK_S);
@@ -2317,9 +2527,20 @@ impl Engine {
         }
         self.goal = g;
         if moved {
+            // What is already on its way may have further to go now.
+            self.longest = self.longest.max(self.reach(&s));
             *self.waiting = s;
             self.waits = true;
         }
+    }
+
+    /// The longest anything that went in can still be under way to where it is
+    /// heard or goes round, chunks.
+    fn reach(&self, p: &Places) -> usize {
+        let most = |v: &[u32]| v.iter().fold(0, |m, v| m.max(*v)) as usize;
+        let diffuser: usize = p.diff.iter().map(|d| most(d)).sum();
+        let trips = p.pre as usize + 2 * self.coils.every * (most(&p.trip) + PARTS);
+        (p.farthest as usize + diffuser + most(&p.line).max(trips)) / C + 24
     }
 
     /// While nothing sounds, dials land where they point.
@@ -2330,7 +2551,7 @@ impl Engine {
         self.live = goal.clone();
         self.goal = goal;
         self.waits = false;
-        (self.fade, self.keep, self.ring, self.moving) = (0, 0, 0, 0);
+        (self.fade, self.pause, self.keep, self.ring, self.moving) = (0, 0, 0, 0, 0);
         self.tank.on = kind_of(self.want.kind) <= PLATE;
         self.coils.on = kind_of(self.want.kind) == SPRING;
     }
@@ -2356,7 +2577,9 @@ impl Engine {
         let (keeps, rings, now) = (self.keep > 0, self.ring > 0, kind_of(self.want.kind));
         self.keep = self.keep.saturating_sub(1);
         self.ring = self.ring.saturating_sub(1);
-        if !rings {
+        // The Plate's chirp may be longer on its way than all the others.
+        let bends = self.moving == 1 && self.live.bend.iter().zip(&self.goal.bend).any(|(l, g)| (l - g).abs() > 1.0e-3);
+        if !rings && !bends {
             self.moving -= 1;
         }
         (*self.was).clone_from(&self.live);
@@ -2369,7 +2592,7 @@ impl Engine {
             };
             // The old place goes on as it was, with the Plate's chirp or
             // without, and goes on feeding an old tank, not a new one.
-            let kept = matches!(i, E1 | E3 | CHIRPED) || i == FEED && now > PLATE;
+            let kept = matches!(i, E1 | E3 | CHIRPED | CROSS) || i == FEED && now > PLATE;
             if (left && rings) || (kept && keeps) {
                 continue;
             }
@@ -2377,9 +2600,10 @@ impl Engine {
             *l = if d.abs() < 1.0e-5 { *g } else { *l + if left { 0.5 * EASE } else { EASE } * d };
         }
         if self.moving == 0 {
-            let glide = self.live.glide;
+            // All of them: a glide of a twentieth that starts from more than 1
+            // is not within 1e-5 yet, and the Dome's tank, waiting for an
+            // exact 0 to be switched off, would run on empty for ever.
             self.live.clone_from(&self.goal);
-            self.live.glide = glide;
         } else {
             self.live.ease(&self.goal, !keeps);
         }
@@ -2391,7 +2615,8 @@ impl Engine {
             self.take();
         }
         self.count = self.count.wrapping_add(1);
-        if self.fade == 0 && self.waits && self.keep == 0 {
+        self.pause = self.pause.saturating_sub(1);
+        if self.fade == 0 && self.waits && self.keep == 0 && self.pause == 0 {
             std::mem::swap(&mut self.there, &mut self.waiting);
             self.waits = false;
             self.fade = 1;
@@ -2428,7 +2653,7 @@ impl Engine {
         } else {
             self.enter.run::<false>(&mut v, &from.way_in, &self.live.way_in);
         }
-        if turn.strays(PUSH, 0.0) {
+        if turn.strays(DRIVEN, 0.0) {
             for (v, last) in v.iter_mut().zip(&mut self.pushed) {
                 let mut u = [last.0; C + 1];
                 let mut r = [last.1; C + 1];
@@ -2439,7 +2664,8 @@ impl Engine {
                 // The curve's mean over the frame, which for this curve is no
                 // harder than the curve: it folds back far less.
                 for t in 0..C {
-                    v[t] = (u[t + 1] + u[t]) / (r[t + 1] + r[t]) * turn.at(HOLD, t);
+                    let hit = (u[t + 1] + u[t]) / (r[t + 1] + r[t]) * turn.at(HOLD, t);
+                    v[t] = mla(turn.at(DRIVEN, t), hit - v[t], v[t]);
                 }
                 *last = (u[C], r[C]);
             }
@@ -2465,7 +2691,9 @@ impl Engine {
         if self.coils.on {
             let into: [Row; 2] = std::array::from_fn(|e| {
                 let old = row(self.send[e].win(turn.here.pre as usize));
-                let mut x = turn.there.map_or(*old, |(p, w0)| fade_to(old, row(self.send[e].win(p.pre as usize)), w0));
+                let mut x = turn.there.map_or(*old, |(p, w0)| {
+                    self.waits_in[e].fade((old, 1.0), (row(self.send[e].win(p.pre as usize)), 1.0), w0)
+                });
                 for (t, x) in x.iter_mut().enumerate() {
                     *x *= turn.at(COILS_IN, t);
                 }
@@ -2509,20 +2737,24 @@ impl Engine {
             self.fade += 1;
             if self.fade > FADE {
                 self.fade = 0;
+                self.pause = PAUSE;
                 std::mem::swap(&mut self.here, &mut self.there);
             }
         }
         // Judged on what is still inside, not on what is heard.
         if quiet && round < FLOOR {
             if self.still == 0 {
-                let p = &self.here;
-                let most = |v: &[u32]| v.iter().fold(0, |m, v| m.max(*v)) as usize;
-                let diffuser: usize = p.diff.iter().map(|d| most(d)).sum();
-                let trips = 2 * self.coils.every * (most(&p.trip) + PARTS);
-                self.longest = (p.farthest as usize + diffuser + most(&p.line).max(trips)) / C + 24;
+                self.longest = self.reach(&self.here);
+                if self.fade > 0 {
+                    self.longest = self.longest.max(self.reach(&self.there));
+                }
+                if self.waits {
+                    self.longest = self.longest.max(self.reach(&self.waiting));
+                }
             }
             self.still += 1;
-            return self.still > self.longest;
+            // A dial that has not been taken up yet may ask for longer.
+            return self.still > self.longest && self.asked == self.want;
         }
         self.still = 0;
         false
@@ -2603,6 +2835,10 @@ impl Halver {
     }
 }
 
+/// What a sound may need besides to get through it, seconds: down the wire of
+/// a spring, or along the walls and round the tank once.
+const REACHES_S: f32 = 0.5;
+
 /// The unit: any block size, any rate, the dry straight through.
 pub struct Verb {
     engine: Box<Engine>,
@@ -2619,6 +2855,13 @@ pub struct Verb {
     asleep: bool,
     /// Its delay lines have been fetched ([`Verb::warm`]).
     warm: bool,
+    /// Asleep: the dials have moved since they were last worked out, and
+    /// nothing has needed that yet.
+    late: bool,
+    /// Asleep: what MIX lets in of the sound that goes by, and for how many
+    /// frames there has been none at all.
+    lets: f32,
+    hush: usize,
 }
 
 impl Verb {
@@ -2643,6 +2886,11 @@ impl Verb {
         self.warm
     }
 
+    /// Whether there is nothing in it.
+    pub fn is_asleep(&self) -> bool {
+        self.asleep
+    }
+
     /// **One for a bay that is switched off**: the same unit in every way,
     /// its delay lines asked for and not touched, so that two megabytes are a
     /// few pages until somebody wants to hear it. Played as it is, it would
@@ -2657,19 +2905,34 @@ impl Verb {
         let over = 1 << halves.len();
         let engine = Box::new(Engine::new(Plan::new(rate / over as f64)));
         let z = || [vec![0.0; C * over], vec![0.0; C * over]];
-        let mut unit = Self { engine, halves, over, fill: 0, inp: z(), wet: z(), dry: (1.0, 1.0), asleep: true, warm: false };
+        let (inp, wet, dry) = (z(), z(), (1.0, 1.0));
+        let mut unit =
+            Self { engine, halves, over, fill: 0, inp, wet, dry, asleep: true, warm: false, late: false, lets: 1.0, hush: 0 };
         unit.clear();
         unit
     }
 
     /// New settings. While it sounds, what can slide starts sliding within
-    /// four chunks and what cannot is faded; asleep, it takes them at once.
+    /// four chunks and what cannot is faded. Asleep, it stands on them when
+    /// something wakes it, and until then they cost nothing: a curve may move
+    /// a dial in every block of a silent track.
     pub fn set(&mut self, p: &VerbParams) {
         self.engine.asked = p.washed();
-        if self.asleep {
-            self.engine.settle();
-            self.dry = [self.engine.live.glide[DRY]; 2].into();
-        }
+        self.late = self.asleep;
+    }
+
+    /// How long it can go on after the last sound into it, seconds, until a
+    /// full-scale one is 80 dB down: whoever stops running it when nothing
+    /// feeds it waits that long first.
+    pub fn rings_s(&self) -> f32 {
+        let p = &self.engine.asked;
+        let kind = kind_of(p.kind);
+        let falls = match kind {
+            GATED | REVERSE => time_s(kind, p.time) + edge_s(p.edge),
+            // TIME is 60 dB of the middle, and the bottom may last longer.
+            _ => time_s(kind, p.time) * bass_at(p.bass).max(1.0) * 80.0 / 60.0,
+        };
+        predelay_s(p.predelay) + falls + REACHES_S
     }
 
     /// Every sound in it let go, and every setting landed.
@@ -2678,14 +2941,45 @@ impl Verb {
         self.halves.iter_mut().for_each(Halver::clear);
         self.inp.iter_mut().chain(&mut self.wet).for_each(|v| v.fill(0.0));
         self.fill = 0;
-        self.dry = [self.engine.live.glide[DRY]; 2].into();
+        let glide = &self.engine.live.glide;
+        (self.dry, self.lets) = ((glide[DRY], glide[DRY]), glide[SEND]);
         self.asleep = true;
+        self.late = false;
+        self.hush = usize::MAX;
     }
 
-    /// A dial turned while nobody can hear the unit: what was ringing is let
-    /// go, and everything stands where it was asked to.
+    /// Nobody can hear the unit: what was ringing is let go, and when it is
+    /// heard again everything stands where it was asked to. Called for every
+    /// point of a curve on a bay that is switched off, so a unit that is empty
+    /// already does nothing here.
     pub fn land(&mut self) {
-        self.clear();
+        if self.asleep {
+            self.hush = usize::MAX;
+        } else {
+            self.clear();
+        }
+    }
+
+    /// Asleep, with dials that have moved. Only MIX matters to what goes by:
+    /// it lands if nothing does, and if something does the unit gets up, to
+    /// glide.
+    fn stir(&mut self) {
+        let (dry, lets) = mix_gains(self.engine.asked.mix);
+        if dry != self.dry.1 && self.hush < 2 * C * self.over {
+            self.wake();
+            let e = &mut self.engine;
+            (e.live.glide[DRY], e.live.glide[SEND]) = (self.dry.1, self.lets);
+            e.moving = LANDING;
+        } else {
+            (self.dry, self.lets) = ((dry, dry), lets);
+        }
+    }
+
+    fn wake(&mut self) {
+        if std::mem::take(&mut self.late) {
+            self.engine.settle();
+        }
+        self.asleep = false;
     }
 
     /// Two ears in place, any number of frames.
@@ -2693,13 +2987,16 @@ impl Verb {
         let frames = left.len().min(right.len());
         let whole = C * self.over;
         let mut at = 0;
+        if self.late {
+            self.stir();
+        }
         while at < frames {
             if self.asleep {
                 at += self.doze(&mut left[at..frames], &mut right[at..frames]);
                 if at == frames {
                     return;
                 }
-                self.asleep = false;
+                self.wake();
             }
             let f = self.fill;
             let n = (frames - at).min(whole - f);
@@ -2773,13 +3070,22 @@ impl Verb {
         }
     }
 
-    /// Nothing but the dry's gain until something arrives. How many frames
-    /// that took.
-    fn doze(&self, l: &mut [f32], r: &mut [f32]) -> usize {
-        const WAKE: f32 = 1.0e-7;
+    /// Nothing but the dry's gain until something arrives that is worth
+    /// waking for: as loud, once MIX has let it in, as what the unit goes to
+    /// sleep under. How many frames that took.
+    fn doze(&mut self, l: &mut [f32], r: &mut [f32]) -> usize {
+        /// Under this nothing goes by at all.
+        const NOBODY: f32 = 1.0e-7;
         let peak = l.iter().chain(&*r).fold(0.0f32, |m, v| m.max(v.abs()));
-        let arrives = || l.iter().zip(&*r).position(|(a, b)| a.abs().max(b.abs()) >= WAKE);
-        let first = if peak < WAKE { l.len() } else { arrives().unwrap_or(l.len()) };
+        let loud = |v: f32| v * self.lets >= FLOOR;
+        let arrives = || l.iter().zip(&*r).position(|(a, b)| loud(a.abs().max(b.abs())));
+        let first = if loud(peak) { arrives().unwrap_or(l.len()) } else { l.len() };
+        self.hush = if peak < NOBODY {
+            self.hush.saturating_add(first)
+        } else {
+            let last = l[..first].iter().zip(&r[..first]).rposition(|(a, b)| a.abs().max(b.abs()) >= NOBODY);
+            last.map_or(self.hush.saturating_add(first), |i| first - 1 - i)
+        };
         if self.dry.1 != 1.0 {
             l[..first].iter_mut().chain(&mut r[..first]).for_each(|v| *v *= self.dry.1);
         }
@@ -2818,15 +3124,43 @@ pub const PICTURE_SPAN: [f32; 7] = [3.0, 8.5, 21.0, 8.5, 8.5, 1.7, 2.7];
 /// What silence is drawn at once a tail has shut, dB.
 const PICTURE_FLOOR: f64 = -120.0;
 
-/// The tail as the settings make it, for the glass: `3 + 3 x 96 + 3 n`
+/// How long 4 kHz last where the middle lasts `t60`, with the losses a line of
+/// middling length or a coil really has. TONE names the pitch that lasts half
+/// as long and 700 Hz are held too, and between and past those one pole gives
+/// what it gives.
+fn top_lasts(k: usize, p: &VerbParams, t60: f64) -> f64 {
+    let half = f64::from(tone_hz(k, p.tone));
+    // What a pass takes at 700 Hz, at that pitch and at 4 kHz, seconds.
+    let (fs, half, [mid, at_half, top]) = if k == SPRING {
+        let fs = 9_600.0;
+        let of = wire(f64::from(p.chirp), fs);
+        let half = half.min(0.44 * fs);
+        let plain = (trip_s(p.size) * fs - wire_waits(of, 0.0, fs)).max(1.0);
+        (fs, half, [700.0, half, 4_000.0].map(|hz| 2.0 * (plain + wire_waits(of, hz, fs)) / fs))
+    } else {
+        let (lo, hi) = KINDS[k].lines;
+        let grow = f64::from(size_at(k, p.size) / SIZE_NOON[k]).powf(KINDS[k].grow);
+        (48_000.0, half, [(lo * hi).sqrt() * grow; 3])
+    };
+    let (open, ..) = Loss::new(t60, t60, half, pole(LOW_HZ, fs), fs).of(mid, at_half);
+    let q = 1.0 - open;
+    let leaves = |hz: f64| 1.0 - 2.0 * q * (TAU * hz / fs).cos() + q * q;
+    let lost = 60.0 * mid / t60 + 10.0 * (leaves(4_000.0) / leaves(700.0)).log10();
+    60.0 * top / lost
+}
+
+/// The tail as the settings make it, for the glass: `4 + 3 x 96 + 3 n`
 /// numbers.
 ///
 /// `[0]` is the span in seconds, `[1]` and `[2]` the wet's and the dry's
-/// level from MIX in dB, -60 at the least. Then three lines of 96 columns in
-/// dB: the middle, 4 kHz and 125 Hz, column `i` standing at
-/// `span x ((i + 0.5) / 96)^2`. Then `n` strokes, three numbers each: the
-/// time of the foot in seconds, the level in dB, the time of the head. 0 dB
-/// is the dry sound; what lies under -60 or over 0 is for the glass to cut.
+/// level from MIX in dB, -60 at the least, and `[3]` how long after PRE-DELAY
+/// the first of the reverb is heard, seconds: the way to the nearest wall, or
+/// down the spring. Then three lines of 96 columns in dB: the middle, 4 kHz and
+/// 125 Hz, column `i` standing at `span x ((i + 0.5) / 96)^2`; they fall from
+/// where PRE-DELAY ends, and until the first of it is heard they read -60. Then
+/// `n` strokes, three numbers each: the time of the foot in seconds, the level
+/// in dB, the time of the head. 0 dB is the dry sound; what lies under -60 or
+/// over 0 is for the glass to cut.
 #[cfg_attr(not(feature = "recorder"), allow(dead_code))]
 pub fn picture(p: &VerbParams) -> Vec<f32> {
     let p = &p.washed();
@@ -2845,7 +3179,13 @@ pub fn picture(p: &VerbParams) -> Vec<f32> {
     let lines = if k >= GATED {
         [(t60, 0.0), (t60, 10.0 * (1.0 + dull).log10()), (t60, cut - f64::from(bass_db(p.bass)))]
     } else {
-        [(t60, 0.0), (t60 / (1.0 + dull), 0.0), (t60 * (0.35 + 0.65 * bottom), cut)]
+        [(t60, 0.0), (top_lasts(k, p, t60), 0.0), (t60 * (0.35 + 0.65 * bottom), cut)]
+    };
+    let metres = f64::from(size_at(k, p.size) / SIZE_NOON[k]);
+    let first = match k {
+        ROOM | HALL | DOME => WALLS[k].left.iter().fold(f64::MAX, |m, b| m.min(b.t)) * metres,
+        SPRING => trip_s(p.size),
+        _ => 0.0,
     };
     let level = |t: f64, lower: f64, s: f64| -> f64 {
         let line = match k {
@@ -2863,18 +3203,20 @@ pub fn picture(p: &VerbParams) -> Vec<f32> {
                 if shut >= 1.0 {
                     return PICTURE_FLOOR;
                 }
-                let lean = shape * (s / t - if k == GATED { 0.5 } else { 1.0 });
+                // What rises has risen by TIME.
+                let far = if shape > 0.0 { s.min(t) } else { s } / t;
+                let lean = shape * (far - if k == GATED { 0.5 } else { 1.0 });
                 lean + 2.0 * db((0.5 * PI * shut.max(0.0)).cos())
             }
             _ => -60.0 * s / t,
         };
         (top + line - lower).max(PICTURE_FLOOR)
     };
-    let mut out = vec![PICTURE_SPAN[k], wet as f32, dry as f32];
+    let mut out = vec![PICTURE_SPAN[k], wet as f32, dry as f32, first as f32];
     for (t, lower) in lines {
         out.extend((0..PICTURE_COLUMNS).map(|i| {
             let s = span * ((i as f64 + 0.5) / PICTURE_COLUMNS as f64).powi(2) - pre;
-            if s < 0.0 { -60.0 } else { level(t, lower, s) as f32 }
+            if s < first { -60.0 } else { level(t, lower, s) as f32 }
         }));
     }
     let mut stroke = |foot: f64, level: f64, head: f64| {
@@ -2882,12 +3224,11 @@ pub fn picture(p: &VerbParams) -> Vec<f32> {
     };
     match k {
         ROOM | HALL | DOME => {
-            let metres = f64::from(size_at(k, p.size) / SIZE_NOON[k]);
             let walls = &WALLS[k].left;
             let loudest = walls.iter().fold(0.0, |m: f64, b| m.max(b.g));
-            let first = 10.0 * ((1.0 - near).powf(1.3) + 0.03).log10();
+            let near = 10.0 * ((1.0 - near).powf(1.3) + 0.03).log10();
             for b in walls {
-                stroke(b.t * metres, top + db(b.g / loudest) + first, b.t * metres);
+                stroke(b.t * metres, top + db(b.g / loudest) + near, b.t * metres);
             }
             if k == DOME {
                 let (round, echo) = (dome_round_s(metres), f64::from(p.echo));
@@ -2898,10 +3239,13 @@ pub fn picture(p: &VerbParams) -> Vec<f32> {
         }
         PLATE => stroke(0.040 * f64::from(p.chirp), top, 0.0),
         SPRING => {
-            let trip = trip_s(p.size);
+            // The head is 3 kHz, which every trip leaves that much further
+            // behind.
+            let (trip, of) = (trip_s(p.size), wire(f64::from(p.chirp), 9_600.0));
+            let late = (wire_waits(of, 3_000.0, 9_600.0) - wire_waits(of, 0.0, 9_600.0)).max(0.0) / 9_600.0;
             for n in 0..6 {
-                let s = trip * f64::from(2 * n + 1);
-                stroke(s, top - 60.0 * s / t60 + 3.0, s + 0.6 * trip * f64::from(p.chirp));
+                let n = f64::from(2 * n + 1);
+                stroke(trip * n, top - 60.0 * trip * n / t60 + 3.0, (trip + late) * n);
             }
         }
         _ => {}
@@ -3128,6 +3472,10 @@ mod tests {
     /// How long 60 dB take, by backward integration, from the slope between
     /// -5 and -35 dB. What the recording's end cuts off is put back.
     fn t60(y: &[Vec<f64>; 2], rate: f64) -> f64 {
+        t60_down_to(35.0, y, rate)
+    }
+
+    fn t60_down_to(low: f64, y: &[Vec<f64>; 2], rate: f64) -> f64 {
         let hop = (0.002 * rate) as usize;
         let e: Vec<f64> = (0..y[0].len() / hop)
             .map(|i| y.iter().flat_map(|y| &y[i * hop..(i + 1) * hop]).map(|v| v * v).sum())
@@ -3139,7 +3487,7 @@ mod tests {
             let mut fall: Vec<f64> = e.iter().rev().map(|v| { sum += v; db(sum) }).collect();
             fall.reverse();
             let at = |down: f64| fall.iter().position(|v| *v < fall[0] - down).expect("it falls that far");
-            t = -60.0 * 0.002 / line(&fall[at(5.0)..at(35.0)]).0;
+            t = -60.0 * 0.002 / line(&fall[at(5.0)..at(low)]).0;
         }
         t
     }
@@ -3230,8 +3578,12 @@ mod tests {
             for time in [0.1, 0.5, 0.7] {
                 for size in [0.0, 0.5, 1.0] {
                     let p = wet(kind, &[(TIME, time), (SIZE, size)]);
-                    let y = Spectrum::of(&click(FS, &p, long_enough(&p), 1.0, 1.0), FS);
-                    let off = 100.0 * (t60(&y.band(500.0, 1_000.0), FS) / f64::from(time_s(kind, time)) - 1.0);
+                    // Where a trip is a sixth of the whole tail it falls in
+                    // stairs of 18 dB, and 30 dB would be two of them: there it
+                    // is taken over 60.
+                    let (long, low) = if kind == SPRING && time < 0.2 && size > 0.9 { (2.0, 65.0) } else { (1.0, 35.0) };
+                    let y = Spectrum::of(&click(FS, &p, long * long_enough(&p), 1.0, 1.0), FS);
+                    let off = 100.0 * (t60_down_to(low, &y.band(500.0, 1_000.0), FS) / f64::from(time_s(kind, time)) - 1.0);
                     let at = format!("{} at TIME {time}, SIZE {size}: {off:+.1}", KIND_LABELS[kind]);
                     match kind {
                         // A trip is a sixth of the whole tail.
@@ -3299,7 +3651,11 @@ mod tests {
         let noon: Vec<f64> = (0..7).map(|k| level(k, &[])).collect();
         let mean = noon.iter().sum::<f64>() / 7.0;
         let mut worst = Worst::new();
-        noon.iter().zip(KIND_LABELS).for_each(|(v, k)| worst.see((v - mean).abs(), format!("{k}: {:+.2}", v - mean)));
+        for (v, k) in noon.iter().zip(KIND_LABELS) {
+            let at = format!("{k}: {:+.2}", v - mean);
+            println!("{at}");
+            worst.see((v - mean).abs(), at);
+        }
         worst.under("dB between a category and their mean at noon", 0.3);
         for (id, name, most) in [(TIME, "TIME", 0.9), (SIZE, "SIZE", 0.9), (BASS, "BASS", 0.9), (DISTANCE, "DISTANCE", 1.4), (TONE, "TONE", 2.0)] {
             let mut worst = Worst::new();
@@ -3408,7 +3764,8 @@ mod tests {
 
     /// Law 7. Thick soon, and no beat in it.
     /// Red without the diffuser's third stage: Gated has a quarter of noise's
-    /// density at 50 ms.
+    /// density at 50 ms; and with 160 taps whatever TIME is: 0.65 in a Reverse
+    /// of 2 s.
     #[test]
     fn it_is_thick_and_does_not_flutter() {
         let (mut early, mut late, mut beats) = (Worst::new(), Worst::new(), Worst::new());
@@ -3417,8 +3774,10 @@ mod tests {
                 continue;
             }
             let (mut at_50, mut at_200) = (0.0, 0.0);
+            // The Dome's returns are single arrivals and mean to be, and the
+            // first is due about now; what is thick is the tail they stand in.
             for size in [0.44, 0.48, 0.52, 0.56] {
-                let y = click(FS, &wet(kind, &[(SIZE, size)]), 0.3, 1.0, 1.0);
+                let y = click(FS, &wet(kind, &[(SIZE, size), (8, 0.0)]), 0.3, 1.0, 1.0);
                 at_50 += density(&y, 0.05) / 4.0;
                 at_200 += density(&y, 0.2) / 4.0;
             }
@@ -3448,6 +3807,16 @@ mod tests {
         }
         early.under("short of noise's density at 50 ms", 0.10);
         late.under("short of noise's density at 200 ms", 0.12);
+        // A gate and a swell are as thick when they last long.
+        let mut long = Worst::new();
+        for (kind, time) in [(GATED, 0.75), (GATED, 1.0), (REVERSE, 0.75), (REVERSE, 0.89), (REVERSE, 1.0)] {
+            let t = f64::from(time_s(kind, time));
+            let y = click(FS, &wet(kind, &[(TIME, time)]), t + 0.2, 1.0, 1.0);
+            let mut at: Vec<f64> = (0..15).map(|i| density(&y, t * (0.25 + 0.65 * f64::from(i) / 14.0))).collect();
+            at.sort_by(f64::total_cmp);
+            long.see(1.0 - at[7], format!("{} of {t:.2} s: {:.2}", KIND_LABELS[kind], at[7]));
+        }
+        long.under("short of noise's density in a long one", 0.12);
         beats.under("the envelope's likeness to itself later on", 0.25);
     }
 
@@ -3472,6 +3841,98 @@ mod tests {
         let mut worst = Worst::new();
         (3..20).for_each(|i| worst.see(db(e[i] / e[i - 1]), format!("{} ms", 10 * i)));
         worst.under("dB a step rises over the one before it", 0.6);
+    }
+
+    /// The Dome comes round: at rest its first return stands over the tail about
+    /// it, for that is what the category is for.
+    /// Red with ECHO at rest where it was, 0.35: 1.7 dB.
+    #[test]
+    fn the_dome_comes_round() {
+        let y = click(FS, &wet(DOME, &[]), 0.6, 1.0, 1.0);
+        let round = dome_round_s(1.0);
+        let near = |t: f64, half: f64| power(&span(&y, ((t - half) * FS) as usize, ((t + half) * FS) as usize)) / half;
+        let back = (0..40).map(|i| near(round - 0.010 + 0.001_2 * f64::from(i), 0.005)).fold(0.0, f64::max);
+        let over = db(back / (0.5 * (near(round - 0.055, 0.03) + near(round + 0.085, 0.03))));
+        println!("the first return stands {over:.1} dB over the tail");
+        assert!(over >= 4.0, "only {over:.1} dB");
+    }
+
+    /// The Spring's CHIRP goes one way: the more of it, the later the high notes
+    /// of a trip are behind the low ones, to the end of the dial, and as much in
+    /// a session at 44.1 kHz, whose coils run at another rate.
+    /// Red with one pole pushed on past noon: 3 kHz come 2.1 ms behind at the end
+    /// and 4.7 at noon; and red at 44.1 kHz, where noon was 8 ms and not 16 at 4 kHz.
+    #[test]
+    fn more_chirp_is_later_every_time() {
+        const HZ: [f64; 4] = [2_700.0, 3_000.0, 3_400.0, 4_000.0];
+        let behind = |rate: f64, chirp: f32| {
+            // SIZE nearly full, so that one trip is alone.
+            let y = click(rate, &wet(SPRING, &[(9, chirp), (SIZE, 0.9), (TONE, 1.0)]), 0.21, 1.0, 1.0);
+            let both = y[0].iter().zip(&y[1]).map(|(a, b)| a + b).collect::<Vec<f32>>();
+            let y = Spectrum::of(&[both, vec![0.0; y[0].len()]], rate);
+            let at = |hz: f64| {
+                let e = &y.band(hz / 1.06, hz * 1.06)[0][(0.06 * rate) as usize..(0.19 * rate) as usize];
+                let (sum, when) = e.iter().enumerate().fold((0.0, 0.0), |(s, w), (i, v)| (s + v * v, w + i as f64 * v * v));
+                1_000.0 * when / sum / rate
+            };
+            HZ.map(|hz| at(hz) - at(1_000.0))
+        };
+        let mut apart = Worst::new();
+        let mut last = [f64::MIN; 4];
+        for chirp in [0.0, 0.25, 0.5, 0.65, 0.85, 1.0] {
+            let (a, b) = (behind(FS, chirp), behind(44_100.0, chirp));
+            println!("CHIRP {chirp}: {a:.1?} ms behind 1 kHz, {b:.1?} at 44.1 kHz");
+            for i in 0..4 {
+                assert!(a[i] > last[i] + 0.4, "{} Hz comes no later at CHIRP {chirp}: {:.1} ms after {:.1}", HZ[i], a[i], last[i]);
+                apart.see((a[i] - b[i]).abs(), format!("{} Hz at CHIRP {chirp}", HZ[i]));
+            }
+            last = a;
+        }
+        apart.under("ms a trip's high notes are elsewhere at 44.1 kHz", 2.0);
+    }
+
+    /// A sound in the middle has its spring in the middle: neither ear hears it
+    /// first.
+    /// Red with the left coil the shortest: 4 to 8 dB to the left for 3 ms.
+    #[test]
+    fn a_spring_speaks_from_the_middle() {
+        let mut worst = Worst::new();
+        for (size, chirp) in [(0.5, 0.5), (0.62, 0.85), (0.75, 0.25), (0.9, 0.65)] {
+            let p = wet(SPRING, &[(SIZE, size), (9, chirp)]);
+            let from = (0.85 * trip_s(size) * FS) as usize;
+            let mut ears = [0.0f64; 2];
+            for seed in 1..9 {
+                let mut x = quiet(from + 4_800);
+                let hit = pink(96, 7_919 * seed);
+                x.iter_mut().for_each(|x| x[..96].copy_from_slice(&hit));
+                let y = run(&mut unit(FS, &p), &x, 256);
+                let e = steps(&[y[0][from..].to_vec(), y[1][from..].to_vec()], 48);
+                let top = e.iter().fold(0.0, |m: f64, v| m.max(*v));
+                let first = from + 48 * e.iter().position(|v| *v > 0.03 * top).expect("a spring");
+                (0..2).for_each(|e| ears[e] += power(&[&y[e][first..first + 144]]));
+            }
+            worst.see(db(ears[0] / ears[1]).abs(), format!("SIZE {size}, CHIRP {chirp}"));
+        }
+        worst.under("dB one ear is ahead in a spring's first 3 ms", 1.0);
+    }
+
+    /// The Spring's three coils are three, and SIZE is their trip, however short
+    /// and however plain.
+    /// Red with the allpasses let be: with SIZE and CHIRP at 0 every coil takes
+    /// 15 ms, and one coil flutters.
+    #[test]
+    fn a_short_spring_is_still_three() {
+        for rate in [44_100.0, 48_000.0] {
+            let fs = rate / coil_every(rate) as f64;
+            for (size, chirp) in [(0.0, 0.0), (0.0, 0.1), (0.08, 0.0), (0.0, 0.5), (0.2, 0.0)] {
+                let (s, g) = Plan::new(rate).make(&wet(SPRING, &[(SIZE, size), (9, chirp)]));
+                let of = (f64::from(g.wire[0]), f64::from(g.wire[1]));
+                for (n, m) in s.trip.iter().zip(TRIPS) {
+                    let (got, want) = ((f64::from(*n) + wire_waits(of, 0.0, fs)) / fs, trip_s(size) * m);
+                    assert!((got / want - 1.0).abs() < 0.02, "SIZE {size}, CHIRP {chirp}: {got:.4} s and not {want:.4}");
+                }
+            }
+        }
     }
 
     /// Law 9. A gate is a list of places that ends, and so is a reverse: no
@@ -3504,6 +3965,36 @@ mod tests {
                 assert!(off.abs() <= if i < open { 0.05 } else { 0.5 }, "{off:+.2} dB at {} ms", 50 * i);
             }
         }
+    }
+
+    /// Law 9. A swell has come when TIME says so, however soft its EDGE is: what
+    /// rises stops rising there, and the edge only falls.
+    /// Red with the lean carried on through the edge: the top of a Reverse of a
+    /// quarter of a second is 390 ms late.
+    #[test]
+    fn a_swell_is_over_at_time() {
+        let mut late = Worst::new();
+        let ends = [(REVERSE, 0.5), (REVERSE, 0.27), (REVERSE, 0.0), (GATED, 0.5)];
+        for ((kind, time), edge) in ends.into_iter().flat_map(|k| [0.4, 0.8, 0.9, 1.0].map(|e| (k, e))) {
+            let set = [(TIME, time), (SHAPE, if kind == GATED { 1.0 } else { 0.5 }), (11, edge)];
+            let (t, shut) = (f64::from(time_s(kind, time)), f64::from(edge_s(edge)));
+            let e = nine(kind, &set, t + shut + 0.3);
+            // 40 ms at a time: the taps are few enough to tell apart in ten.
+            let sums: Vec<f64> = e.windows(4).map(|w| w.iter().sum()).collect();
+            let top = (0..sums.len()).max_by(|a, b| sums[*a].total_cmp(&sums[*b])).expect("a top");
+            let off = 10.0 * top as f64 + 20.0 - 1_000.0 * t;
+            // The edge has taken 1.4 dB by its first quarter: up to there it is
+            // a flat top, and which of its taps is the loudest is chance.
+            late.see(off / (20.0 + 250.0 * shut), format!("{} of {t:.2} s, EDGE {shut:.2} s: {off:+.0} ms", KIND_LABELS[kind]));
+            // What the picture says of the same.
+            let p = wet(kind, &set);
+            let v = picture(&p);
+            let line = &v[4..4 + PICTURE_COLUMNS];
+            let i = (0..PICTURE_COLUMNS).max_by(|a, b| line[*a].total_cmp(&line[*b])).expect("a top");
+            let at = |i: usize| f64::from(v[0]) * ((i as f64 + 0.5) / PICTURE_COLUMNS as f64).powi(2);
+            assert!(at(i.max(1) - 1) <= t, "the top is drawn at {:.2} s and TIME is {t:.2}", at(i));
+        }
+        late.under("of 20 ms and a quarter of EDGE: how long after TIME the top comes", 1.0);
     }
 
     /// Law 10. MOTION at 0 is a wall, and a little of it is not a wobble.
@@ -3584,12 +4075,20 @@ mod tests {
         let (mut loud, mut long, mut coils, mut ends) = (Worst::new(), Worst::new(), Worst::new(), Worst::new());
         for kind in 0..7 {
             let p = wet(kind, &[]);
+            // An edge of 18 ms is a handful of taps in any one octave, and how
+            // they fall there is chance: its slope is the mean of eight SIZEs.
+            let sizes: &[f32] = if kind >= GATED { &[0.42, 0.44, 0.46, 0.48, 0.5, 0.52, 0.54, 0.56] } else { &[0.5] };
             let heard = |rate: f64| {
-                let y = Spectrum::of(&click(rate, &p, long_enough(&p), 1.0, 1.0), rate);
-                HZ.map(|hz| {
-                    let b = y.octave(hz);
-                    (t60(&b, rate), db(b.iter().flatten().map(|v| v * v).sum::<f64>() * rate / FS))
-                })
+                let mut sum = [(0.0, 0.0); 5];
+                for size in sizes {
+                    let y = Spectrum::of(&click(rate, &VerbParams { size: *size, ..p }, long_enough(&p), 1.0, 1.0), rate);
+                    for (sum, hz) in sum.iter_mut().zip(HZ) {
+                        let b = y.octave(hz);
+                        sum.0 += t60(&b, rate) / sizes.len() as f64;
+                        sum.1 += db(b.iter().flatten().map(|v| v * v).sum::<f64>() * rate / FS) / sizes.len() as f64;
+                    }
+                }
+                sum
             };
             let want = heard(FS);
             for rate in [44_100.0, 88_200.0, 96_000.0, 192_000.0] {
@@ -3648,8 +4147,9 @@ mod tests {
     /// Law 13. No key and no dial ticks under a held chord, and under noise no
     /// key leaves a hole.
     /// Red with the lines moved without the fade (-25 dB), with the Plate's chirp
-    /// let in while the old place still sounds (-60 dB), and with the old place
-    /// let go at once on the way into the Spring (a dip of 38 dB).
+    /// let in while the old place still sounds (-60 dB), with the old place let
+    /// go at once on the way into the Spring (a dip of 38 dB), and with DRIVE's
+    /// gain slid to 0 instead of its share (-32 dB from 0.05 to 0).
     #[test]
     fn nothing_ticks_and_nothing_drops_out() {
         const AT: usize = 57_600;
@@ -3675,14 +4175,117 @@ mod tests {
                 long.see(10.0 * under.iter().filter(|v| **v < -6.0).count() as f64, &at);
             }
             for id in 1..16 {
-                let y = turned(&chord, AT, &wet(a, &[(id, 0.15)]), &wet(a, &[(id, 0.85)]));
-                dials.see(tick(&y, AT), format!("dial {id} in {}", KIND_LABELS[a]));
+                // From the ends too: what a dial takes out of circuit at 0
+                // goes out by its own way. But DRIVE full on makes a top of
+                // its own, and is meant to.
+                let full = if id == 12 { 0.5 } else { 1.0 };
+                for (from, to) in [(0.15, 0.85), (0.0, 0.05), (0.05, 0.0), (0.0, full), (full, 0.0)] {
+                    let y = turned(&chord, AT, &wet(a, &[(id, from)]), &wet(a, &[(id, to)]));
+                    // LOW CUT at 800 Hz has taken the chord away: a dial that
+                    // makes it louder is held to what it makes.
+                    let level = |a: usize, b: usize| db(power(&span(&y, a, b)) / (b - a) as f64);
+                    let up = level(y[0].len() - 4_800, y[0].len()) - level(AT - 14_400, AT);
+                    let ends = from == 0.0 || to == 0.0;
+                    let loud = tick(&y, AT) - if ends { up.max(0.0) } else { 0.0 };
+                    dials.see(loud, format!("dial {id} from {from} to {to} in {}", KIND_LABELS[a]));
+                }
             }
         }
         keys.under("dB over 5 kHz when a key is pressed", -64.0);
         dials.under("dB over 5 kHz when a dial is thrown", -60.0);
         deep.under("dB a change dips", 11.0);
         long.under("ms a change is under 6 dB", 40.0);
+    }
+
+    /// Law 13: a dial that lets go of something takes nothing else with it. A hit
+    /// just after DRIVE is turned off has its whole reverb.
+    /// Red with DRIVE's gain slid to 0: 15 dB under for 60 ms.
+    #[test]
+    fn drive_let_go_leaves_no_hole() {
+        const AT: usize = 24_000;
+        let x = pink(AT + 9_600, 5);
+        let mut worst = Worst::new();
+        for (kind, name) in KIND_LABELS.iter().enumerate() {
+            let [on, off] = [0.1, 0.0].map(|v| wet(kind, &[(TIME, 0.1), (12, v)]));
+            let [got, want] = [turned(&x, AT, &on, &off), turned(&x, AT, &off, &off)].map(|y| steps(&y, 480));
+            for (i, (a, b)) in got[AT / 480..].iter().zip(&want[AT / 480..]).enumerate() {
+                worst.see(db(a / b).abs(), format!("{name}, {} ms after", 10 * i));
+            }
+        }
+        worst.under("dB the reverb is off by after DRIVE goes to 0", 0.8);
+    }
+
+    /// Law 13: a hand on a dial does not turn the reverb down. Under noise the
+    /// level stays while SIZE, PRE-DELAY or a gate's TIME moves for two seconds,
+    /// and a tail that is ringing is as loud afterwards as if nobody had.
+    /// Red with every fade in a straight line: 1.6 dB under while they move, and
+    /// 4.8 dB off a ringing tail.
+    #[test]
+    fn a_moving_dial_does_not_turn_it_down() {
+        let n = (5.0 * FS) as usize;
+        let x = [pink(n, 3), pink(n, 4)];
+        let swept = |x: &Ears, at: &dyn Fn(f64) -> VerbParams| {
+            let mut v = unit(FS, &at(0.0));
+            let mut y = x.clone();
+            let [l, r] = &mut y;
+            for (i, (l, r)) in l.chunks_mut(128).zip(r.chunks_mut(128)).enumerate() {
+                v.set(&at(i as f64 * 128.0 / FS));
+                v.process(l, r);
+            }
+            y
+        };
+        let level = |y: &Ears, from: f64, to: f64| power(&span(y, (from * FS) as usize, (to * FS) as usize));
+        let mut held = Worst::new();
+        let moves = [ROOM, HALL, DOME, PLATE, SPRING].map(|k| (SIZE, k)).into_iter();
+        let moves = moves.chain([ROOM, HALL, PLATE, GATED].map(|k| (3, k))).chain([GATED, REVERSE].map(|k| (TIME, k)));
+        for (id, kind) in moves {
+            let at = |v: f32| wet(kind, &[(id, v)]);
+            let y = swept(&x, &|s| at(0.4 + 0.2 * ((s - 2.5) / 2.0).clamp(0.0, 1.0) as f32));
+            let still = [0.4, 0.5, 0.6].map(|v| level(&run(&mut unit(FS, &at(v)), &x, 128), 2.7, 4.5));
+            let off = db(level(&y, 2.7, 4.5) / (still.iter().sum::<f64>() / 3.0));
+            held.see(off.abs(), format!("dial {id} in {}: {off:+.2}", KIND_LABELS[kind]));
+        }
+        held.under("dB the level is off while a dial moves", 0.6);
+        // Half a second of noise, and SIZE turned in what rings after it.
+        let hit = [&x[0], &x[1]].map(|x| x.iter().take(24_000).copied().chain(std::iter::repeat(0.0)).take(120_000).collect::<Vec<f32>>());
+        let mut rings = Worst::new();
+        for (kind, time) in [(HALL, 0.75), (PLATE, 0.75), (DOME, 0.85), (ROOM, 0.8), (SPRING, 0.75)] {
+            let tail = |to: f32| {
+                let y = swept(&hit, &|s| wet(kind, &[(TIME, time), (SIZE, 0.5 + to * ((s - 0.7) / 1.5).clamp(0.0, 1.0) as f32)]));
+                level(&y, 2.2, 2.5)
+            };
+            for to in [0.1, 0.3] {
+                let off = db(tail(to) / tail(0.0));
+                rings.see(off.abs(), format!("{} to {to}: {off:+.2}", KIND_LABELS[kind]));
+            }
+        }
+        rings.under("dB a ringing tail is off after SIZE has moved", 2.0);
+    }
+
+    /// Law 13: a sheet let go is no slide whistle. The Plate's CHIRP dropped at
+    /// once bends a held note by what cannot be told from the note.
+    /// Red with its corners slid at the pace of every other dial: -22 dB.
+    #[test]
+    fn a_chirp_let_go_does_not_zip() {
+        const AT: usize = 57_600;
+        let x: Vec<f32> = (0..AT + 36_000)
+            .map(|i| {
+                let t = i as f64 / FS;
+                let g = (4.0 * t).min(1.0);
+                (0.14 * g * g * (3.0 - 2.0 * g) * ((TAU * 98.0 * t).sin() + (TAU * 196.0 * t).sin())) as f32
+            })
+            .collect();
+        let mut worst = Worst::new();
+        for (from, to) in [(0.5, 0.0), (1.0, 0.0), (0.85, 0.5), (0.0, 1.0)] {
+            let y = turned(&x, AT, &wet(PLATE, &[(9, from)]), &wet(PLATE, &[(9, to)]));
+            let before = power(&span(&y, AT - 14_400, AT)) / 28_800.0;
+            // From before the change on, so that the band does not hear a start.
+            let from_here = [0, 1].map(|e| y[e][AT - 9_600..].to_vec());
+            let up = Spectrum::of(&from_here, FS).band(280.0, 4_000.0);
+            let loudest = up.iter().flat_map(|y| y[9_600..y.len() - 4_800].chunks_exact(240)).map(|c| c.iter().map(|v| v * v).sum::<f64>() / 240.0);
+            worst.see(db(loudest.fold(0.0, f64::max) / before), format!("CHIRP {from} to {to}"));
+        }
+        worst.under("dB over 280 Hz from two notes under 200 when CHIRP is thrown", -40.0);
     }
 
     /// Law 13, the other way: nothing bursts either. A dial thrown from one end
@@ -3825,6 +4428,159 @@ mod tests {
         }
     }
 
+    /// Law 15. What is on its way is heard, whatever is turned meanwhile: a unit
+    /// that may rest leaves out nothing that one kept awake has.
+    /// Red with the wait worked out once, when the sound stops, from the places
+    /// as they were: a Reverse turned from 0.29 s to 1.5 is cut off at -20 dB.
+    #[test]
+    fn it_never_rests_on_a_tail_that_is_still_coming() {
+        let mut lost = Worst::new();
+        let hit: Ears = [3, 8].map(|seed| pink(960, seed).iter().map(|v| 4.0 * v).chain(std::iter::repeat(0.0)).take((3.2 * FS) as usize).collect());
+        let mut see = |from: VerbParams, to: VerbParams, when: f64, at: String| {
+            let heard = |awake: bool| {
+                let mut v = unit(FS, &from);
+                let mut y = hit.clone();
+                let [l, r] = &mut y;
+                let (turn, mut was) = ((when * FS) as usize / 128, false);
+                for (i, (l, r)) in l.chunks_mut(128).zip(r.chunks_mut(128)).enumerate() {
+                    if i == turn {
+                        was = v.asleep;
+                        v.set(&to);
+                    }
+                    if awake {
+                        v.engine.still = 0;
+                    }
+                    v.process(l, r);
+                }
+                (y, was, v.asleep)
+            };
+            let ((a, was, rests), (b, ..)) = (heard(false), heard(true));
+            // One that was over before the turn has nothing coming.
+            if !was {
+                let apart: Ears = [0, 1].map(|e| a[e].iter().zip(&b[e]).map(|(a, b)| a - b).collect());
+                lost.see(db(steps(&apart, 480).into_iter().fold(0.0, f64::max) / 960.0), &at);
+            }
+            assert!(rests, "{at}: it never rests");
+        };
+        see(wet(REVERSE, &[(TIME, 0.3)]), wet(REVERSE, &[(TIME, 0.9)]), 0.1, "a Reverse made longer".into());
+        see(wet(REVERSE, &[]), wet(REVERSE, &[(3, 1.0)]), 0.1, "a Reverse put off".into());
+        see(wet(GATED, &[(TIME, 0.2)]), wet(GATED, &[(TIME, 1.0)]), 0.1, "a gate made longer".into());
+        see(wet(GATED, &[(TIME, 1.0)]), wet(REVERSE, &[(TIME, 1.0)]), 0.3, "a gated hit and then REVERSE".into());
+        let mut r = Rng(4_711);
+        for i in 0..40 {
+            let kind = GATED + i % 2;
+            let [a, b, c, d, e, f] = [0; 6].map(|_| r.unit() as f32);
+            let when = 0.03 + 0.3 * r.unit();
+            let (from, to) = (wet(kind, &[(TIME, a), (3, c), (11, e)]), wet(kind, &[(TIME, b), (3, d), (11, f)]));
+            see(from, to, when, format!("{}: TIME {a:.2} to {b:.2}, PRE-DELAY {c:.2} to {d:.2} after {when:.2} s", KIND_LABELS[kind]));
+        }
+        lost.under("dBFS, the loudest a rest has cut off", -80.0);
+    }
+
+    /// Law 15. It says how long it can be heard, and that is what it is: a
+    /// desk that has stopped may stop running it then.
+    /// Red with the bottom, which outlasts TIME, left out: a Dome at BASS 1 is
+    /// still at -65 dBFS.
+    #[test]
+    fn it_says_how_long_it_rings() {
+        let mut left = Worst::new();
+        for (kind, name) in KIND_LABELS.iter().enumerate() {
+            for (time, size, bass, pre) in [(0.3, 0.5, 0.5, 0.0), (0.4, 1.0, 1.0, 1.0), (0.1, 1.0, 0.0, 0.5), (0.5, 0.2, 0.7, 0.2)] {
+                let p = wet(kind, &[(TIME, time), (SIZE, size), (BASS, bass), (3, pre), (DISTANCE, 1.0)]);
+                let mut v = unit(FS, &p);
+                let says = f64::from(v.rings_s());
+                run(&mut v, &[3, 8].map(|seed| pink(24_000, seed)), 128);
+                run(&mut v, &quiet((says * FS) as usize), 512);
+                let y = run(&mut v, &quiet(9_600), 512);
+                left.see(db(power(&span(&y, 0, 9_600)) / 19_200.0), format!("{name} at TIME {time}, SIZE {size}, BASS {bass}, {says:.1} s"));
+            }
+        }
+        left.under("dBFS, what is left when it says it is over", -80.0);
+    }
+
+    /// Law 15. It rests in every category, wherever the dials stand, and what
+    /// has been left behind for another category is switched off.
+    /// Red with the Plate's allpasses run at CHIRP 0 (a pole on the unit circle:
+    /// the last bits go round for ever), and with the glides left where 1e-5 of
+    /// them was still to go (the Dome's tank is on for good).
+    #[test]
+    fn nothing_goes_round_for_nothing() {
+        let x = [pink(48_000, 1), pink(48_000, 2)];
+        for (kind, name) in KIND_LABELS.iter().enumerate() {
+            for (id, v) in [(9, 0.0), (9, 1.0), (12, 1.0), (MOVES, 1.0), (DISTANCE, 1.0), (8, 1.0)] {
+                let mut v0 = unit(FS, &wet(kind, &[(TIME, 0.1), (id, v)]));
+                run(&mut v0, &x, 512);
+                run(&mut v0, &quiet(4 * 48_000), 512);
+                assert!(v0.asleep, "{name} with dial {id} at {v} does not rest");
+            }
+        }
+        // Loud, so that rounding has something to leave behind.
+        let mut v = unit(FS, &wet(PLATE, &[(TIME, 0.1), (9, 0.0), (TONE, 1.0)]));
+        run(&mut v, &[3, 4].map(|seed| pink(10 * 48_000, seed).iter().map(|v| 60.0 * v).collect()), 512);
+        run(&mut v, &quiet(4 * 48_000), 512);
+        assert!(v.asleep, "the Plate at CHIRP 0 goes on and on");
+        for (from, to) in (0..49).map(|i| (i / 7, i % 7)).filter(|(a, b)| a != b) {
+            // DISTANCE at its end: the furthest a glide has to come down.
+            let mut v = unit(FS, &wet(from, &[(DISTANCE, 1.0)]));
+            run(&mut v, &x, 512);
+            v.set(&wet(to, &[(DISTANCE, 1.0)]));
+            run(&mut v, &x, 512);
+            let (a, b) = (&KIND_LABELS[from], &KIND_LABELS[to]);
+            assert_eq!(v.engine.tank.on, to <= PLATE, "{a} to {b}: the tank");
+            assert_eq!(v.engine.coils.on, to == SPRING, "{a} to {b}: the coils");
+        }
+    }
+
+    /// Law 15. Asleep it costs nothing to turn: no plan is made until something
+    /// is heard, and then it sounds like a fresh one. What goes by under the
+    /// floor, or where MIX lets nothing in, wakes nobody; and MIX turned up
+    /// under a sound that goes by does it smoothly.
+    /// Red with the plan made at every point of a curve, with hiss at -130 dB
+    /// taken for a sound, and with MIX landing at once.
+    #[test]
+    fn asleep_it_is_left_alone() {
+        const AT: usize = 24_000;
+        let mut late = quiet(24_000);
+        (late[0][7], late[1][7]) = (0.5, 0.5);
+        for (kind, name) in KIND_LABELS.iter().enumerate() {
+            let mut v = unit(FS, &wet(kind, &[]));
+            v.clear();
+            let stood = v.engine.want;
+            let curve = |i: u8| wet(kind, &[(TIME, 0.01 * f32::from(i)), (SIZE, 0.3)]);
+            for i in 0..100 {
+                v.set(&curve(i));
+                if i % 2 == 0 {
+                    v.land();
+                }
+                run(&mut v, &quiet(128), 128);
+            }
+            assert!(v.asleep && v.engine.want == stood, "{name} was worked out for nobody");
+            // The fresh one is as many frames into its chunk.
+            let mut fresh = unit(FS, &curve(99));
+            run(&mut fresh, &quiet(12_800), 128);
+            assert!(same(&run(&mut v, &late, 128), &run(&mut fresh, &late, 128)), "{name} wakes elsewhere");
+
+            let hiss: Ears = [5, 6].map(|s| pink(9_600, s).iter().map(|v| 3.0e-6 * v).collect());
+            let mut v = unit(FS, &wet(kind, &[(MIX, 0.25)]));
+            run(&mut v, &hiss, 128);
+            assert!(v.asleep, "{name} is up for hiss at -130 dB");
+            let x = [pink(9_600, 5), pink(9_600, 6)];
+            let mut v = unit(FS, &wet(kind, &[(MIX, 0.0)]));
+            assert!(same(&run(&mut v, &x, 128), &x) && v.asleep, "{name} is up at MIX 0");
+        }
+        // Three notes go by, and MIX comes up under them.
+        let chord: Vec<f32> = (0..AT + 9_600)
+            .map(|i| {
+                let t = i as f64 / FS;
+                let g = (4.0 * t).min(1.0);
+                (0.1 * g * g * (3.0 - 2.0 * g) * ((TAU * 196.0 * t).sin() + 0.6 * (TAU * 246.9 * t).sin())) as f32
+            })
+            .collect();
+        let y = turned(&chord, AT, &wet(ROOM, &[(MIX, 0.0)]), &wet(ROOM, &[(MIX, 1.0)]));
+        let loud = tick(&y, AT);
+        assert!(loud < -64.0, "MIX comes up with a tick of {loud:.0} dB");
+    }
+
     /// Law 16. 280 corners one after another, and then what is no number.
     /// Red without the guard on the way in.
     #[test]
@@ -3900,10 +4656,10 @@ mod tests {
                 let set = [(TIME, time), (3, pre), (DISTANCE, near), (SHAPE, 0.9), (11, 0.5)];
                 let p = VerbParams { mix: 0.25, ..wet(kind, &set) };
                 let v = picture(&p);
-                assert_eq!((v.len() - 3) % 3, 0);
+                assert_eq!((v.len() - 4) % 3, 0);
                 let span = f64::from(v[0]);
                 let at = |i: usize| span * ((i as f64 + 0.5) / PICTURE_COLUMNS as f64).powi(2);
-                let line = &v[3..3 + PICTURE_COLUMNS];
+                let line = &v[4..4 + PICTURE_COLUMNS];
                 let start = f64::from(predelay_s(pre));
                 let end = start + f64::from(time_s(kind, time));
                 let first = (0..PICTURE_COLUMNS).find(|i| at(*i) >= start).expect("a start");
@@ -3921,9 +4677,53 @@ mod tests {
                 let (dry, wet) = mix_gains(0.25);
                 assert!((v[1] - 20.0 * wet.log10()).abs() + (v[2] - 20.0 * dry.log10()).abs() < 1.0e-3);
                 // Every stroke is on the glass's own clock.
-                assert!(v[3 + 3 * PICTURE_COLUMNS..].chunks(3).all(|s| s[0] >= start as f32 - 1.0e-6 && s[2] >= start as f32 - 1.0e-6));
+                assert!(v[4 + 3 * PICTURE_COLUMNS..].chunks(3).all(|s| s[0] >= start as f32 - 1.0e-6 && s[2] >= start as f32 - 1.0e-6));
             }
         }
+    }
+
+    /// Law 19, its other two lines: the top and the bottom of the tail fall on
+    /// the glass as they do in the ear.
+    /// Red with the top drawn as TIME over one and TONE's square, whatever the
+    /// line: the Spring at rest is drawn half as long as it is heard.
+    #[test]
+    fn the_top_and_the_bottom_are_drawn_as_they_fall() {
+        let mut high = Worst::new();
+        let mut low = Worst::new();
+        let more = [
+            // The spring of a small amplifier, one in a big tin, the stairs,
+            // the long hall, the deep dome.
+            (SPRING, [0.48, 0.50, 0.50, 0.50, 0.50]),
+            (SPRING, [0.18, 0.08, 0.30, 0.50, 0.35]),
+            (SPRING, [0.68, 0.75, 0.35, 0.50, 0.25]),
+            (SPRING, [0.75, 0.90, 0.60, 0.50, 0.65]),
+            (HALL, [0.82, 0.80, 0.12, 0.60, 0.50]),
+            (DOME, [0.60, 0.45, 0.20, 0.50, 0.50]),
+        ];
+        let plain = (ROOM..GATED).flat_map(|k| [0.25, 0.5, 0.8].map(|tone| (k, [0.5, 0.5, tone, 0.5, 0.5])));
+        let bass = (ROOM..GATED).flat_map(|k| [0.2, 0.8].map(|bass| (k, [0.5, 0.5, 0.5, bass, 0.5])));
+        for (kind, [time, size, tone, bass, chirp]) in plain.chain(bass).chain(more) {
+            let p = wet(kind, &[(TIME, time), (SIZE, size), (TONE, tone), (BASS, bass), (9, chirp)]);
+            let y = Spectrum::of(&click(FS, &p, 1.3 * long_enough(&p) + 0.5, 1.0, 1.0), FS);
+            let v = picture(&p);
+            let at = |i: usize| f64::from(v[0]) * ((i as f64 + 0.5) / PICTURE_COLUMNS as f64).powi(2);
+            for (row, hz, worst) in [(1, 4_000.0, &mut high), (2, 125.0, &mut low)] {
+                let line = &v[4 + row * PICTURE_COLUMNS..][..PICTURE_COLUMNS];
+                let first = (0..PICTURE_COLUMNS).find(|i| line[*i] != -60.0).expect("it is drawn");
+                let falls = |down: f64| {
+                    let to = f64::from(line[first]) - down;
+                    let i = (first..PICTURE_COLUMNS).find(|i| f64::from(line[*i]) <= to).expect("it falls");
+                    let (a, b) = (f64::from(line[i - 1]), f64::from(line[i]));
+                    at(i - 1) + (at(i) - at(i - 1)) * (a - to) / (a - b)
+                };
+                let (drawn, heard) = (2.0 * (falls(35.0) - falls(5.0)), t60(&y.octave(hz), FS));
+                let said = format!("{}, TIME {time} SIZE {size} TONE {tone} BASS {bass} CHIRP {chirp}: {hz} Hz last {heard:.2} s, drawn {drawn:.2}", KIND_LABELS[kind]);
+                println!("{said}");
+                worst.see((heard / drawn).log2().abs(), said);
+            }
+        }
+        high.under("octaves the top is drawn off", 0.35);
+        low.under("octaves the bottom is drawn off", 0.35);
     }
 
     // ── the tables, the memory and the cost ──
@@ -3951,9 +4751,9 @@ mod tests {
         const WANT: [([u32; LINES], u64); 7] = [
             ([2580, 3802, 4559, 5372, 3239, 3409, 3630, 5209, 2290, 4067, 2699, 3060, 4396, 2853, 2444, 4823], 0xF9FB_612D_A1E4_2C6B),
             ([6829, 8619, 5510, 7755, 4851, 8059, 4563, 5721, 6471, 7127, 6049, 4426, 5123, 9665, 9020, 4204], 0xD4F9_3580_1DB9_02DA),
-            ([4558, 4935, 5233, 5765, 6719, 7181, 7716, 8648, 5678, 6002, 6583, 7395, 8013, 9274, 9700, 11238], 0xC2D4_0BB3_C277_1A3F),
+            ([4558, 4935, 5233, 5765, 6719, 7181, 7716, 8648, 5678, 6002, 6583, 7395, 8013, 9274, 9700, 11238], 0x9140_47F7_31DD_D6CD),
             ([4414, 6506, 4175, 5393, 8795, 7786, 5655, 4947, 7281, 3615, 4826, 3996, 8396, 6035, 3510, 6922], 0x13F3_2520_F454_23C2),
-            ([2000; LINES], 0x05D1_91C7_E8B9_E55F),
+            ([2000; LINES], 0x778A_AB85_8410_F413),
             ([2000; LINES], 0xF7ED_0C1A_3B0B_352E),
             ([2000; LINES], 0xAE7B_31D0_4E24_FE4B),
         ];

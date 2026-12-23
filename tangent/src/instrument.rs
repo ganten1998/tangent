@@ -6685,6 +6685,19 @@ impl Rack {
         bits
     }
 
+    /// **How long its reverbs can be heard after the last sound into them**,
+    /// seconds, one after the other (`BuiltinUnit::rings_s`).
+    fn rings_s(&self) -> f64 {
+        let bay = |s: &PluginBox| match &s.0 {
+            Some(h) => match &h.backend {
+                Backend::Builtin(unit) => unit.rings_s(),
+                _ => 0.0,
+            },
+            None => 0.0,
+        };
+        self.slots.iter().map(bay).sum()
+    }
+
     /// **Is every bay empty or one of Tangent's own effects?** Such a rack
     /// walks forward through the same frames however its spans are cut
     /// (`a_grain_that_is_not_a_whole_number_of_blocks_is_the_same_audio`),
@@ -6707,8 +6720,10 @@ impl Rack {
 /// for any lane carrying clips, deliberately not "under the playhead" and not
 /// "while rolling", so that a reverb tail is not cut in half at every gap or
 /// chopped the instant the transport stops — see `clip_lanes`. Eight seconds
-/// is past the tail of any reverb anybody mixes with; what is left after it
-/// is not a tail, it is the chain idling.
+/// is past the tail of most reverbs; what is left after it is not a tail, it
+/// is the chain idling. A rack with a Tangent Verb whose tail is longer than
+/// that waits for as long as the Verb's dials say, and only while it can be
+/// heard ([`rings_on`]).
 ///
 /// **And idling is not free or silent.** The owner's bass DI carries an amp
 /// simulation, and an amp simulation fed digital silence emits the hiss and
@@ -6867,6 +6882,15 @@ fn park_lane(
     *quiet = quiet.saturating_add(frames as u64);
     let wait = if holds_voice { VOICE_PARK_S } else { RACK_PARK_S };
     *quiet as f64 >= wait * rate.max(1.0)
+}
+
+/// **Whether an effect chain that has waited [`RACK_PARK_S`] is still ringing
+/// out**: it can be heard, and one of its own reverbs was asked for a tail
+/// longer than that wait. After as long as the dials say, `rings_s`, the lane
+/// parks whatever is heard: behind an amp that hisses there is always
+/// something.
+fn rings_on(loud: bool, quiet: u64, rings_s: f64, rate: f64) -> bool {
+    loud && (quiet as f64) < rings_s * rate.max(1.0)
 }
 
 /// Run a rack over one channel's PLANAR audio, in place.
@@ -24525,6 +24549,12 @@ impl Renderer {
                     live_now,
                     frames,
                     rate,
+                ) && !rings_on(
+                    lane.loud,
+                    lane.quiet,
+                    // An amp's pedals ring in front of it.
+                    lane.chains.iter().chain(&lane.board).map(Rack::rings_s).sum(),
+                    rate,
                 );
                 // **A parked voice is still told a new tempo.** A hosted
                 // plugin keeps the context it was last handed
@@ -38697,6 +38727,13 @@ mod tests {
 
         // A lane with no counter answers rather than panicking.
         assert!(!park_lane(None, false, false, false, frames, rate));
+
+        // ── a long reverb: until it is not heard, or its dials' time is up ─
+        let at = |s: f64| (s * rate) as u64;
+        assert!(rings_on(true, at(9.0), 20.0, rate), "a tail of twenty seconds was cut at nine");
+        assert!(!rings_on(false, at(9.0), 20.0, rate), "a rack went on that nobody hears");
+        assert!(!rings_on(true, at(20.5), 20.0, rate), "a hissing amp kept its reverb running for good");
+        assert!(!rings_on(true, at(RACK_PARK_S), 0.0, rate), "a rack with no long reverb waited longer than eight seconds");
     }
 
     /// **A settled fader's one step is the walk it skips, bit for bit**

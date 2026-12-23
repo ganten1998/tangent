@@ -278,6 +278,28 @@ fn a_verb_out_of_circuit_is_made_whole_when_it_comes_in() {
     assert_eq!(rests(&e), Some(false));
 }
 
+/// **A long preset rings out on a stopped desk**, though the reverb it rings
+/// in is a pedal of the amp's and not a bay of the track's: Empty Planetarium
+/// is heard until it is under the desk's own idea of silence, and its lane
+/// rests after that.
+///
+/// Undone (the board left out of the racks whose reverbs are waited for), it
+/// stops dead 8.0 s after the stop.
+#[test]
+fn a_long_preset_rings_out_on_a_stopped_desk() {
+    let (mut e, seats) = amp_and_pedals_playing(chord(6.0));
+    let sounds = amp_sounds();
+    load_amp_preset(&mut e, &seats, sounds.iter().find(|s| s.name == "Empty Planetarium").expect("it"));
+    heard(&mut e, 4 * 48_000);
+    e.set_rolling(false);
+    let rang = heard(&mut e, 30 * 48_000);
+    let until = rang.iter().rposition(|v| *v != 0.0).expect("it does not ring at all") / 2;
+    let last = &rang[2 * (until - 14_400)..2 * (until - 4_800)];
+    let last = 10.0 * (last.iter().map(|v| v * v).sum::<f32>() / last.len() as f32).max(1.0e-18).log10();
+    println!("it is over {:.1} s after the stop, at {last:.1} dB", until as f32 / 48_000.0);
+    assert!(until > 9 * 48_000 && last < -76.0, "cut off at {last:.1} dB, {:.1} s after the stop", until as f32 / 48_000.0);
+}
+
 /// **What an amp costs with no pedal on**, for a person to read: the
 /// instructions of a block of 128 frames through the amp's lane with seven
 /// pedals switched off, the last a Plate and the last a Verb, against the amp

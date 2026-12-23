@@ -98,9 +98,10 @@ fn the_picture_the_face_is_tested_with_is_the_kernels() {
         assert_eq!(kernels.len(), tests.len(), "{at:?}");
         assert!(face::Picture::read(&kernels).is_some(), "the face will not read {at:?}");
         for (i, (k, t)) in kernels.iter().zip(&tests).enumerate() {
-            // Seconds in the span and in the strokes' feet and heads, dB in
-            // everything else.
-            let seconds = i == 0 || (i >= 3 + 3 * verb::PICTURE_COLUMNS && i % 3 != 1);
+            // Seconds in the span, in the wait for the first of it and in the
+            // strokes' feet and heads, dB in everything else.
+            let strokes = 4 + 3 * verb::PICTURE_COLUMNS;
+            let seconds = i == 0 || i == 3 || (i >= strokes && (i - strokes) % 3 != 1);
             let near = if seconds { 1.0e-4 } else { 0.05 };
             assert!((k - t).abs() < near, "{at:?}: number {i} is {k} and the tests draw {t}");
         }
