@@ -100,6 +100,32 @@ gain is a fader and still rides. And Settings > Reset > The Desk, which
 empties every channel in place, waits as Remove Track does, under an
 export or an arrangement record.
 
+**Where a render ends** (`tail.rs` is the rule, `tail_desk.rs` reads the desk
+for it, `pass.rs` writes the files). Every road, the full-speed export, the
+realtime one and a track's freeze, renders its span to the END and then goes
+on until every file it writes, the mix and each stem, has been under 2^-24 of
+full scale for longer than the longest gap the desk can leave: the longest
+road through it, each unit's own longest delay and each hosted plugin's
+reported tail added up, with a quarter on top and never under three seconds.
+What was rendered to wait for that is cut off again (`WavWriter::cut`), so a
+file is as long as its span or as its last sound and five milliseconds of
+zeros. On the END itself the engine stops the song (`Engine::set_song_end`):
+clips fade over 256 frames, notes are let go, automation and tempo rest on the
+last frame that played, and nothing after it is read. For as long as a pass
+runs no lane is parked before its rack has put out nothing at all for that
+long (`Engine::set_whole_tail`); the live desk parks at -80 dBFS and eight
+seconds, which cut every long tail of its own accord. A sound that never gets
+quiet, not one decibel lower from ten seconds to the next twice running, is
+faded over two seconds and the receipt says so, and so is a tail at ten
+minutes. A realtime pass writes from a tap of its own, the mix and the stems
+in one frame (`Engine::arm_pass`), opened by the first chunk that rolls from
+the pass's locate and stopped by the same rule. A pass at another rate than
+the desk's reads each impulse response at the rate that keeps its length and
+its pitch (`Engine::set_desk_rate`, `BuiltinUnit::settle_for_a_pass`): the
+convolver plays one sample for sample. **A glue is not a pass**: it
+welds clips and renders no rack, so it has no tail and its length is its
+clips'.
+
 **Clip operations, v1, with their gestures (all owner-specified):**
 
 - **Move** — mouse-drag the clip body along its lane.

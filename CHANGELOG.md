@@ -177,6 +177,44 @@ Versions 1.x are the original Python/Qt app; 2.x is the Rust rewrite.
 
 ### Fixed
 
+- **An export holds the whole reverb, down to digital silence.** Every export
+  used to stop two seconds after the end, whatever was still sounding, so a
+  long hall, a dome or a slow echo was cut off in the file. Now it goes on
+  until everything it writes is digital silence, what a 24-bit file holds as
+  zero, and stops there: the mix and every stem, wet or dry, at full speed and
+  in realtime, and a frozen track, whose clip is as long as its tail. A pause
+  in what rings is not taken for the end: a repeat that comes back after
+  seconds of nothing is in the file, and a drum sample with a hole in it plays
+  to its own end. A song that is dry when it ends now ends right there,
+  without the two seconds of nothing it used to be given, and the stems and
+  the mix of one export are always the same length.
+- **A part of the song exported on its own ends with its own tail.** Choose a
+  range with music going on after it, and the two seconds past its end held
+  the next bars. Nothing after the end is played now: the clips stop there
+  without a click, held notes are let go, the automation rests where it stood
+  and the effects ring out.
+- **What never gets quiet is faded out, and you are told.** Tape hiss, a hum
+  or an echo that feeds itself has no end to wait for, so when it has stopped
+  falling the export fades it out over two seconds, about half a minute after
+  the end, and the message that says where your files are says that too. The
+  same goes for a tail still ringing after ten minutes. While a tail rings out
+  the export window says so, with the seconds so far.
+- **A realtime export writes the files a full-speed one does.** Its mix was
+  cut from the take it was recorded in, always at 24 bits and not quite in
+  line with its stems. The mix and the stems now come from the same place in
+  the same moment, begin on the start you chose, and stop when the sound
+  does and not by the clock. If the computer cannot keep up and some of the
+  audio is lost, the export says so and leaves no file with a piece missing.
+- **A Tangent IR reverb is as long at 96 kHz as it is on the desk.** It played
+  its impulse one sample after another whatever the rate of the file, so an
+  export at 96 kHz of a song heard at 48 had half the reverb, an octave up,
+  and one at 44.1 a little too much of it, a little low. And a song that
+  begins with a hit through a Tangent IR had the first hundredth of a second
+  of it faded up in every full-speed export. Both are whole now, and an
+  export that cannot read a file or a setting the desk is playing says which.
+- **Stems exported with the varispeed turned are at its speed, like the mix.**
+  They were written at the song's own speed, so they were longer or shorter
+  than the mix and in another key. A frozen track is no longer varied twice.
 - **The reed pianos' Reed knob does something.** On Reed 200 and Reed Amp it
   could be turned from end to end and hardly be heard. Turned down, the note
   is now round and hollow, close to a bare fundamental; turned up, you hear
