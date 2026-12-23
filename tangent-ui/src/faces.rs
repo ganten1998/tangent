@@ -969,7 +969,7 @@ const PRESET_TIGHT_NAME: f32 = 48.0;
 /// **The longest name that ships.** The menu asks for the room this one takes,
 /// whatever name it says, so that its arrows stay where they are.
 /// `factory::tests` has the names and holds this to them.
-pub const LONGEST_SHIPPED: &str = "Lost Property Office";
+pub const LONGEST_SHIPPED: &str = "Fairground in the Rain";
 
 /// What the menu takes of the room the two of them share. More than half: it
 /// is the part of the strip that is read and pressed most, and the field is

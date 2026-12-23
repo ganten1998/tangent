@@ -20,6 +20,11 @@
 
 use std::path::Path;
 
+/// The one time a preset already in a folder is written again.
+mod renew;
+#[cfg(test)]
+pub(crate) use renew::as_it_was;
+
 use crate::units::unit_presets::CATEGORIES as BY_PLACE;
 use crate::units::{unit_presets_a as first_six, unit_presets_b as second_six};
 use tangent_ui::preset::{
@@ -227,6 +232,12 @@ impl Shelf {
     }
 }
 
+/// Everything that ships, for whichever unit.
+#[cfg(test)]
+pub(crate) fn everything() -> Vec<Sound> {
+    TABLES.iter().flat_map(|t| (t.sounds)()).collect()
+}
+
 fn keys_sounds() -> Vec<Sound> {
     crate::keys::presets::FACTORY
         .iter()
@@ -343,12 +354,16 @@ fn verb_sounds() -> Vec<Sound> {
 /// one counts as handed over, whether the name is the file's or the one
 /// inside a file called something else: the menu lists the name inside, and
 /// two rows of one name are a question nobody can answer.
+///
+/// What it handed over in an earlier build and nobody has touched since is
+/// brought up to date first ([`renew`]), and is not counted.
 pub fn seed(unit: &str, dir: &Path) -> usize {
     let Some(table) = TABLES.iter().find(|t| (t.owns)(unit)) else {
         return 0;
     };
     let mut ledger = crate::shipped::Ledger::of(dir, table.before_the_stamp.iter().map(|n| file_of(n)).collect());
     let mut due = (table.sounds)();
+    renew::go_through(&due, &mut ledger);
     due.retain(|s| ledger.owes(&s.file()));
     if due.is_empty() {
         return 0;
@@ -378,14 +393,14 @@ mod tests {
     const VERB: &str = crate::builtin_fx::VERB_PATH;
 
     /// The amp's first seventeen, in the order their table had them.
-    const FIRST: [&str; 17] = [
+    pub(super) const FIRST: [&str; 17] = [
         "Room Twelve", "Morning Downbeat", "Seventeenth Floor", "Ticket Gate", "Parking Level Two",
         "Saturday Market", "Afternoon Shade", "Downstairs Bar", "Ceiling Fan", "Cabin Lights", "Outer Loop",
         "Arcade Floor", "Dry Lake", "Gravel Turnout", "Hillside Drive", "Long Shadows", "Standing Room",
     ];
 
     /// A folder of this test's own, not made yet.
-    fn scratch(tag: &str) -> PathBuf {
+    pub(super) fn scratch(tag: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!(
             "tangent-factory-{tag}-{}-{:?}",
             std::process::id(),
@@ -395,7 +410,11 @@ mod tests {
         dir
     }
 
-    fn preset_files(dir: &Path) -> Vec<PathBuf> {
+    pub(super) fn file_text(path: &Path) -> String {
+        std::fs::read_to_string(path).unwrap_or_else(|e| panic!("{}: {e}", path.display()))
+    }
+
+    pub(super) fn preset_files(dir: &Path) -> Vec<PathBuf> {
         let mut out: Vec<PathBuf> = std::fs::read_dir(dir)
             .expect("the folder")
             .filter_map(|e| e.ok().map(|e| e.path()))
@@ -405,7 +424,7 @@ mod tests {
         out
     }
 
-    fn all(unit: &str) -> Vec<Sound> {
+    pub(super) fn all(unit: &str) -> Vec<Sound> {
         (TABLES.iter().find(|t| (t.owns)(unit)).expect("a table").sounds)()
     }
 
@@ -592,7 +611,10 @@ mod tests {
     /// the build before a fresh amp had a preset of its own to open on. By
     /// name and in the order they had, so it goes on guarding their sound
     /// wherever a later one is put among them, and with the category left
-    /// out, which is a line about the menu they did not have that day.
+    /// out, which is a line about the menu they did not have that day. Those
+    /// with no reverb pedal on had a Plate at the end of the board, switched
+    /// off, where the Verb is now, and are read in those words
+    /// (`renew::as_it_was`, which has a test of its own).
     ///
     /// Undone (`at_rest` left out of `amp_sounds`, so that a knob a preset
     /// does not name follows the amp's defaults to the new one), it fails.
@@ -601,9 +623,10 @@ mod tests {
         let ships = all(AMP);
         let mut print = 0xcbf2_9ce4_8422_2325_u64;
         for name in FIRST {
-            let mut p = ships.iter().find(|s| s.name == name).unwrap_or_else(|| panic!("{name} is gone")).preset();
+            let s = ships.iter().find(|s| s.name == name).unwrap_or_else(|| panic!("{name} is gone"));
+            let mut p = s.preset();
             assert!(p.extra.remove(CATEGORY_LINE).is_some(), "{name} has no category to leave out");
-            for b in p.to_json().bytes() {
+            for b in renew::as_it_was(s).into_iter().next().unwrap_or_else(|| p.to_json()).bytes() {
                 print = (print ^ u64::from(b)).wrapping_mul(0x0000_0100_0000_01b3);
             }
         }

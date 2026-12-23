@@ -1558,7 +1558,7 @@ mod tests {
         let p = crate::recorder_panel::palette(&set);
         let st = FaceStyle::new(p.bg, p.lcd, p.lcd_face);
         let names = [
-            "comp", "wah", "drive", "chorus", "trem", "echo", "plate",
+            "comp", "wah", "drive", "chorus", "trem", "echo", "verb",
         ];
         for width in (150..=620).step_by(5).map(|w| w as f32) {
             let mut live = FaceLive {
@@ -2635,7 +2635,7 @@ mod shot {
                     "@tangent-phaser",
                     "@tangent-bitcrush",
                     "",
-                    "@tangent-plate",
+                    crate::faces_verb::VERB_PATH,
                 ]);
                 live.pedals_off = [false, false, true, false, false, false, true];
             }
