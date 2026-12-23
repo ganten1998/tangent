@@ -148,7 +148,7 @@ pub struct PluginInfo {
 /// atom types to mean the same thing across them.
 struct Catalog {
     world: livi::World,
-    features: std::sync::Arc<livi::Features>,
+    features: Arc<livi::Features>,
 }
 
 // SAFETY: `livi::World` owns a `lilv::World`, which is not marked `Sync` by
