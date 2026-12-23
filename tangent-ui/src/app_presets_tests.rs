@@ -820,7 +820,7 @@ fn assigned(app: &mut TangentApp, source: Source, target: ControlName, way: Way)
 
 /// What the host does with a message, between two frames.
 fn heard(ctx: &egui::Context, app: &mut TangentApp, bytes: [u8; 3]) {
-    app.hear_control(0, 1, &bytes);
+    app.hear_control(0, 1, &bytes, false);
     app.move_controls(ctx);
 }
 

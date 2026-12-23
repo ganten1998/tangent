@@ -193,8 +193,9 @@ mod tests {
     /// other.
     ///
     /// Undone (`is_pathed_for_tests` left out), the host's file of tests counts
-    /// as shipped; with the look at the line above the path left out, so does
-    /// nothing that is declared by a path.
+    /// as shipped; with the look at the line above the path left out, nothing
+    /// that is declared by a path does; with the folders left out, the players
+    /// among the engine's tests count as shipped.
     #[test]
     fn a_file_of_tests_is_known_however_it_is_declared() {
         let dir = std::env::temp_dir().join(format!("tangent-scan-{}", std::process::id()));
@@ -205,14 +206,21 @@ mod tests {
         // The same file for the tests of one and in the build of another.
         put("two.rs", "#[cfg(test)]\n#[path = \"both.rs\"]\nmod tests;\n");
         put("three.rs", "\n#[path = \"both.rs\"]\nmod both;\n");
+        // A folder that hangs from tests written out in the file above it, and
+        // one that hangs from what ships.
+        put("four.rs", "#[cfg(test)]\nmod tests {\n    mod deep;\n}\nmod parts {\n    mod deep;\n}\n");
+        for folder in ["four/tests", "four/parts"] {
+            std::fs::create_dir_all(dir.join(folder)).expect("a folder");
+            put(&format!("{folder}/deep.rs"), "fn f() { std::thread::spawn(|| ()); }\n");
+        }
         for name in ["named.rs", "shipped.rs", "one_tests.rs", "odd.rs", "both.rs", "nobody.rs"] {
             put(name, "fn f() { std::thread::spawn(|| ()); }\n");
         }
         let known = |name: &str| is_a_test_module(&dir, &dir.join(name));
-        let tests = ["named.rs", "one_tests.rs"].map(known);
-        let shipped = ["shipped.rs", "odd.rs", "both.rs", "nobody.rs", "one.rs"].map(known);
+        let tests = ["named.rs", "one_tests.rs", "four/tests/deep.rs"].map(known);
+        let shipped = ["shipped.rs", "odd.rs", "both.rs", "nobody.rs", "one.rs", "four/parts/deep.rs"].map(known);
         let _ = std::fs::remove_dir_all(&dir);
-        assert_eq!((tests, shipped), ([true; 2], [false; 5]));
+        assert_eq!((tests, shipped), ([true; 3], [false; 6]));
     }
 
     /// **Every thread says how much it matters, or is on the list of those
@@ -304,10 +312,12 @@ mod tests {
     }
 
     /// Whether whoever declares this file as a module does it for tests
-    /// alone: by its name from the file above, or by its path from one beside
-    /// it.
+    /// alone: by its name from the file above, by its path from one beside it,
+    /// or by standing in the folder of a module that is there for tests.
     fn is_a_test_module(root: &std::path::Path, path: &std::path::Path) -> bool {
-        is_named_for_tests(root, path) || is_pathed_for_tests(root, path)
+        let named = |path: &std::path::Path| is_named_for_tests(root, path);
+        let folders = path.ancestors().skip(1).take_while(|dir| *dir != root);
+        named(path) || is_pathed_for_tests(root, path) || folders.into_iter().any(named)
     }
 
     /// `#[cfg(test)]`, `#[path = "this.rs"]`, `mod tests;` in a file beside it,
@@ -332,7 +342,9 @@ mod tests {
     fn is_named_for_tests(root: &std::path::Path, path: &std::path::Path) -> bool {
         let stem = path.file_stem().unwrap_or_default().to_string_lossy().into_owned();
         let dir = path.parent().unwrap_or(root);
-        let declares = format!("mod {stem};");
+        // In a file of its own, or written out where it is declared, which is
+        // what a folder of tests hangs from.
+        let declares = [format!("mod {stem};"), format!("mod {stem} {{")];
         [dir.join("main.rs"), dir.join("lib.rs"), dir.join("mod.rs"), dir.with_extension("rs")]
             .iter()
             .filter(|up| up.as_path() != path)
@@ -340,8 +352,8 @@ mod tests {
             .any(|text| {
                 let lines: Vec<&str> = text.lines().map(str::trim).collect();
                 (1..lines.len()).any(|i| {
-                    lines[i].trim_start_matches("pub(crate) ").trim_start_matches("pub ") == declares
-                        && for_tests(lines[i - 1])
+                    let line = lines[i].trim_start_matches("pub(crate) ").trim_start_matches("pub ");
+                    declares.iter().any(|d| line == d) && for_tests(lines[i - 1])
                 })
             })
     }

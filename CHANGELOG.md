@@ -62,8 +62,8 @@ Versions 1.x are the original Python/Qt app; 2.x is the Rust rewrite.
   and clicking second works too. While you assign, a click picks and does
   nothing else, on Record as well. It goes for the faders, pans, sends and
   buttons of every track, the band's knobs, the transport, the tempo and the
-  master, the knobs of a drum pad, Tangent Keys, Tangent's own effects and
-  the plugins you have from others: those show no lights, so touch a knob in
+  master, the knobs of a drum pad, Tangent Keys, Tangent's own effects, the
+  arrows that step their presets, and the plugins you have from others: those show no lights, so touch a knob in
   the plugin's window and that one is picked, and click its place on the desk
   for its bypass. A knob takes hold when it reaches where its control stands,
   so nothing jumps, and until then a mark beside the control shows you where

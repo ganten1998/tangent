@@ -281,7 +281,14 @@ channel of each device, atomics as well:
   An open window follows.
 - Pads: by track and pad, whatever the panel shows. An empty pad has no knobs
   there and none here.
-- Presets: one step along the unit's list (`tie_presets`).
+- Presets: one step along the unit's list, the way the arrow in its window
+  goes, with the window open or shut (`tie_presets`). The arrows of every
+  effect's window and of the Keys' light up and are picked. A run of presses is
+  one undo, and a preset stepped to while a knob is moving is a step of its own.
+  A frozen track, an empty bay and a hosted plugin answer that nothing happened.
+  So do Tangent FM and the drums, and their arrows do not light: a patch and a
+  kit are stepped by what their own window has open, its bank and what is typed
+  in its box.
 - A frozen track refuses in silence for what is in its rack: that is in the
   file it plays. Its fader, pan and switches are live, as under a hand.
 - An armed row is written while the transport rolls, also for a plugin's knob,
@@ -455,8 +462,8 @@ window as an effect does.
 
 ## What the rest has to do
 
-- **Presets**: `tie_presets` answers that nothing happened until a unit's
-  presets can be stepped through with its window shut.
+- **Tangent FM and the drums**: a patch and a kit would need a list that is
+  there with the window shut before a controller can step them.
 
 ## Tests
 
