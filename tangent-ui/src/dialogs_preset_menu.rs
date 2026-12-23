@@ -37,7 +37,7 @@ impl Window {
         Window {
             ctx,
             dialog: Some(dialog),
-            face: p.bg,
+            face: crate::recorder_panel::panel_face(set),
             size: body + Vec2::new(0.0, crate::shell::CHROME_BAR_H),
             stacked: false,
             clock: 0.0,
@@ -357,21 +357,21 @@ fn escape_shuts_the_list_before_the_window() {
 /// its narrowest, the Imager, the Analog and the Keys, each shut, open, with a
 /// category lit, a preset and an arrow under the pointer, and over an empty
 /// folder; with somebody's own among them; and every other window shut and
-/// open. On two themes with a dark panel and two with a pale one. (A panel is
-/// the theme's one colour in light mode and in dark.)
+/// open. On two themes whose windows are pale and two whose windows are dark,
+/// one of each in dark mode, which darkens both.
 ///
 ///     TANGENT_ROWS_OUT=<file> cargo test -p tangent every_menu_written_out -- --ignored
 ///     TANGENT_SHOT_ROWS=<file> TANGENT_SHOT_DIR=<folder> cargo test -p tangent-ui \
 ///         the_preset_menus_pictures -- --ignored
 ///
 /// `TANGENT_SHOT_ONLY=<part of a name>` draws fewer, `TANGENT_SHOT_THEMES` is a
-/// list with commas, `TANGENT_SHOT_FONT` one of the three fonts' keys.
+/// list with commas, a theme and `:dark` for its dark mode, `TANGENT_SHOT_FONT` one of the three fonts' keys.
 #[test]
 #[ignore = "writes pictures for a person to look at"]
 fn the_preset_menus_pictures() {
     let var = |k: &str| std::env::var(format!("TANGENT_SHOT_{k}")).ok();
     let only = var("ONLY").unwrap_or_default();
-    let themes = var("THEMES").unwrap_or_else(|| "Default,Urushi,Stillwater,Squall".to_owned());
+    let themes = var("THEMES").unwrap_or_else(|| "Default,Sandstone:dark,Urushi:dark,Stillwater".to_owned());
     let font = var("FONT").and_then(|k| fit::FONTS.into_iter().find(|f| f.key() == k)).unwrap_or_default();
     // Somebody's own: as short as a name gets and longer than the menu is wide.
     let few = ["Kick", "My bus", "The one from the second evening, with the window open"].map(str::to_owned).to_vec();
@@ -379,8 +379,10 @@ fn the_preset_menus_pictures() {
     let none = Vec::new();
     let (amp, comp, imager) = (crate::faces_amp::AMP_PATH, "@tangent-comp", "@tangent-imager");
     for theme in themes.split(',') {
-        let set = settings_of(theme);
-        let dress = theme.to_lowercase();
+        let (theme, mode) = theme.split_once(':').unwrap_or((theme, ""));
+        let mut set = settings_of(theme);
+        set.dark_mode = mode == "dark";
+        let dress = format!("{}{}", theme.to_lowercase(), if set.dark_mode { "-dark" } else { "" });
         for (name, path, own, on, group, over) in [
             ("amp-600", amp, &none, "Hillside Drive", "Ambient", "Far Platform"),
             ("amp-600-many", amp, &many, "Take 12", "Experimental", "Culvert After Rain"),
@@ -452,7 +454,7 @@ fn keys_pictures(font: fonts::FontChoice, set: &crate::settings::Settings, title
     let ctx = fit::a_ctx(font);
     ctx.style_mut(|s| s.animation_time = 0.0);
     ctx.set_pixels_per_point(fit::SHOT_SCALE);
-    let face = crate::recorder_panel::palette(set).bg;
+    let face = crate::recorder_panel::panel_face(set);
     // The electric piano, which has the most of any of the ten.
     let sound = 1;
     let (_, rows) = shipped(&crate::preset::keys_unit(sound));

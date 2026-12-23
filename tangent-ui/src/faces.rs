@@ -821,7 +821,8 @@ impl Standing<'_> {
 /// going to be rather than guessing. See [`preset_foot_height`].
 ///
 /// Its menu says which preset the panel is on ([`Standing`]), and "load…"
-/// while it is on none. The menu and the arrows either side of it are
+/// while it is on none, or on the IR the impulse that plays, which is what the
+/// arrows step there. The menu and the arrows either side of it are
 /// [`crate::preset_menu`]'s; the strip puts them on a row with the name to
 /// save under, Save and Init, all of one height and along one line.
 pub(crate) fn preset_bar_on(
@@ -858,11 +859,13 @@ pub(crate) fn preset_bar_on(
         } else {
             LOAD
         };
+        let plays = on.arrows.filter(|a| on.name.is_empty() && !a.on.is_empty()).map(|a| a.on);
         let menu = Menu {
             rows,
             on: on.row(rows),
             says,
             short: if rows.is_empty() { NONE_YET } else { "" },
+            plays: plays.map(|p| (p, if rows.is_empty() { "no presets saved yet" } else { "on none of the saved presets" })),
             start: on.start,
             delete: verbs.delete,
             width: menu_w,
@@ -5117,6 +5120,63 @@ mod tests {
         }
     }
 
+    /// **The words between the IR's arrows change with a press**: on no preset
+    /// the menu says the impulse that plays, which is what the arrows step, and
+    /// on hover that there is no preset. On a preset it says the preset, as
+    /// every other panel does; with no impulse, what every other panel says
+    /// there; and a unit whose arrows step presets says nothing of an impulse.
+    ///
+    /// Undone (`plays` left at nothing), it says "none saved yet" between two
+    /// arrows that work, whichever impulse is heard.
+    #[test]
+    fn the_irs_menu_says_the_impulse_that_plays() {
+        let st = a_test_style();
+        let rows = [PresetRow { name: "My Room".to_owned(), path: "/p/room".to_owned(), ..Default::default() }];
+        for (path, impulse, rows, on, says, hover) in [
+            ("@tangent-ir", "/m/IRs/cab-03.wav", &[][..], "", "cab-03", Some("no presets saved yet")),
+            ("@tangent-ir", "/m/IRs/cab-04.wav", &rows[..], "", "cab-04", Some("on none of the saved presets")),
+            ("@tangent-ir", "/m/IRs/cab-04.wav", &rows[..], "My Room", "My Room", None),
+            ("@tangent-ir", "", &rows[..], "", LOAD, None),
+            ("@tangent-ir", "", &[][..], "", NONE_SAVED, None),
+            ("@tangent-eq", "/m/IRs/cab-03.wav", &rows[..], "", LOAD, None),
+        ] {
+            let ctx = a_test_ctx();
+            ctx.style_mut(|s| {
+                s.interaction.tooltip_delay = 0.0;
+                s.interaction.show_tooltips_only_when_still = false;
+            });
+            let mut live = a_full_face(path, 2);
+            live.preset_rows = rows.to_vec();
+            live.preset_on = on.to_owned();
+            live.face.extra = vec![("ir_path".to_owned(), impulse.to_owned())];
+            let mut clock = 0.0;
+            let mut frame = |events: Vec<egui::Event>| -> Vec<(String, egui::Pos2)> {
+                clock += 0.1;
+                let screen_rect = Some(Rect::from_min_size(egui::pos2(0.0, 0.0), Vec2::new(520.0, 200.0)));
+                let input = egui::RawInput { screen_rect, time: Some(clock), events, ..Default::default() };
+                let out = ctx.run(input, |ctx| {
+                    egui::CentralPanel::default().frame(egui::Frame::NONE).show(ctx, |ui| {
+                        let _ = preset_strip(ui, &st, &mut live);
+                    });
+                });
+                let word = |cs: &egui::epaint::ClippedShape| match &cs.shape {
+                    egui::Shape::Text(t) => Some((t.galley.text().to_owned(), Rect::from_min_size(t.pos, t.galley.rect.size()).center())),
+                    _ => None,
+                };
+                out.shapes.iter().filter_map(word).collect()
+            };
+            let words = frame(Vec::new());
+            let at = words.iter().find(|(w, _)| w == says).unwrap_or_else(|| panic!("{path} {on:?}: {words:?}")).1;
+            for _ in 0..3 {
+                frame(vec![egui::Event::PointerMoved(at)]);
+            }
+            let words = frame(Vec::new());
+            for note in ["no presets saved yet", "on none of the saved presets"] {
+                assert_eq!(words.iter().any(|(w, _)| w == note), hover == Some(note), "{path} {says}: {words:?}");
+            }
+        }
+    }
+
     /// **The menu marks the row the panel is on by its file**: of two presets
     /// of one name the second is the one marked when it is the one loaded.
     #[test]
@@ -5246,8 +5306,7 @@ mod tests {
                 let mut set = crate::settings::Settings::default();
                 theme.apply(&mut set);
                 set.dark_mode = dark;
-                let p = crate::recorder_panel::palette(&set);
-                let s = FaceStyle::new(p.bg, p.lcd, p.lcd_face).s;
+                let s = crate::recorder_panel::surface_of(crate::recorder_panel::panel_face(&set));
                 for (strip, verbs) in [("a face's", FACE_VERBS), ("the Keys window's", KEYS_VERBS)] {
                     // A menu of its own per case, so no case finds the last
                     // one's open.

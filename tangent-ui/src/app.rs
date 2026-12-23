@@ -34720,13 +34720,7 @@ fn matches_stock(d: &crate::arrangement::DeskSnap, shipped: &[(usize, &str)]) ->
     /// panel is made of: the menus, the dialogs, the help card, the hover
     /// card. One resolution, so they cannot drift apart again.
     pub fn panel_face(&self) -> egui::Color32 {
-        if !self.settings.dark_mode {
-            return self.settings.fx_strip_color.to_color32();
-        }
-        self.settings.dark_role("fx_strip").map_or_else(
-            || crate::mixer_panel::shade_face(self.settings.fx_strip_color.to_color32(), 0.88),
-            |c| c.to_color32(),
-        )
+        recorder_panel::panel_face(&self.settings)
     }
 
     /// Where the pointer is during a file drag, pushed in by the host.
