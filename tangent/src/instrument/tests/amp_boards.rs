@@ -13,7 +13,12 @@ const DESK_FRAME: usize = 800;
 /// `sound` (stereo, interleaved) playing through them from the first frame:
 /// the engine, and the eight seats from the amp on.
 pub(super) fn amp_and_pedals_playing(sound: Vec<f32>) -> (Engine, Vec<usize>) {
-    let mut e = Engine::offline(48_000, Timebase::new()).expect("offline");
+    amp_and_pedals_at(48_000, sound)
+}
+
+/// The same in an engine at another rate, which is the sound's.
+pub(super) fn amp_and_pedals_at(rate: u32, sound: Vec<f32>) -> (Engine, Vec<usize>) {
+    let mut e = Engine::offline(rate, Timebase::new()).expect("offline");
     let seats: Vec<usize> =
         std::iter::once(0).chain((0..7).map(|p| tangent_ui::desk_legacy::amp_pedal_seat(0, p))).collect();
     for (seat, path) in seats.iter().zip([AMP_PATH].into_iter().chain(AMP_DEFAULT_BOARD)) {
@@ -21,14 +26,14 @@ pub(super) fn amp_and_pedals_playing(sound: Vec<f32>) -> (Engine, Vec<usize>) {
     }
     let mut clip = flat_clip(0, 0.0);
     clip.len = sound.len() as u64 / 2;
-    clip.clip = Arc::new(tangent_record::decode::Clip { samples: sound, rate: 48_000, source: PathBuf::from("chord.wav") });
+    clip.clip = Arc::new(tangent_record::decode::Clip { samples: sound, rate, source: PathBuf::from("chord.wav") });
     e.set_clips(vec![clip]);
     e.set_transport(1, 0);
     e.set_rolling(true);
     (e, seats)
 }
 
-fn heard(e: &mut Engine, frames: usize) -> Vec<f32> {
+pub(super) fn heard(e: &mut Engine, frames: usize) -> Vec<f32> {
     let mut got = Vec::with_capacity(frames * 2);
     for _ in 0..frames / 160 {
         let mut out = vec![0.0f32; 160 * 2];
@@ -213,6 +218,123 @@ fn one_pedal_in_anothers_place_does_not_click() {
     }
     println!("the worst: {:.2} times, {}", worst.0, worst.1);
     assert!(worst.0 < 3.0, "it clicked: {:.1} times the sharpest there is, {}", worst.0, worst.1);
+}
+
+/// Every pedal of ours that the rack crosses over when its switch is thrown.
+const PEDALS: [&str; 11] = [
+    fx::COMP_PATH, fx::DRIVE_PATH, fx::CHORUS_PATH, fx::TREM_PATH, fx::ECHO_PATH, PLATE_PATH, fx::WAH_PATH, VERB_PATH,
+    fx::PHASER_PATH, fx::EQ_PATH, fx::BITCRUSH_PATH,
+];
+
+/// An engine that plays three seconds of a chord on the track `seat` is of.
+fn a_chord_under(seat: usize) -> Engine {
+    let mut e = Engine::offline(48_000, Timebase::new()).expect("offline");
+    let mut clip = flat_clip(seat, 0.0);
+    let sound = chord(3.0);
+    clip.len = sound.len() as u64 / 2;
+    clip.clip = Arc::new(tangent_record::decode::Clip { samples: sound, rate: 48_000, source: PathBuf::from("c.wav") });
+    e.set_clips(vec![clip]);
+    e.set_transport(1, 0);
+    e.set_rolling(true);
+    e
+}
+
+/// The furthest two sounds are from each other.
+fn apart(a: &[f32], b: &[f32]) -> f32 {
+    a.iter().zip(b).map(|(a, b)| (a - b).abs()).fold(0.0f32, f32::max)
+}
+
+/// **A pedal goes out of the sound as it stood**, whatever the preset that
+/// took it out leaves its knobs at: with every knob turned to the other end in
+/// the same breath as the switch, what is heard is the same to the bit as with
+/// the switch alone. And no turn is lost by waiting: switched in again, before
+/// it was out or after, the pedal plays where its knobs were left.
+///
+/// Undone (the turns given to it while it goes), each of the eleven goes out as
+/// another sound. Undone the other way (the turns dropped), each comes back as
+/// it left.
+#[test]
+fn a_pedal_goes_out_as_it_stood_and_comes_back_as_it_was_set() {
+    let seat = 0;
+    let mut wrong = Vec::new();
+    for path in PEDALS {
+        let spec = spec_for(path).expect("a unit");
+        // Every knob a third of the way up, and then every knob at two.
+        let state = state_text(spec, &vec![0.34; spec.params.len()], &[]);
+        let run = |turn: bool, back_after: usize| {
+            let mut e = a_chord_under(seat);
+            e.load_insert(seat, 0, Some(Path::new(path)), Some(state.as_bytes())).expect("it").expect("a bay");
+            heard(&mut e, 48_000);
+            e.set_insert_bypass(&[(seat, 0)]);
+            if turn {
+                for p in spec.params {
+                    assert!(e.set_insert_param(seat, 0, p.id, 0.67));
+                }
+            }
+            let going = heard(&mut e, back_after);
+            e.set_insert_bypass(&[]);
+            (going, heard(&mut e, 48_000))
+        };
+        for back_after in [480, 4_800] {
+            let ((still, as_it_was), (turned, set)) = (run(false, back_after), run(true, back_after));
+            if still != turned {
+                wrong.push(format!("{} went out as another sound", spec.path));
+            }
+            if apart(&as_it_was[48_000..], &set[48_000..]) < 1.0e-3 {
+                wrong.push(format!("{} came back as it had left, after {back_after} frames", spec.path));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// **A pedal comes in as it was set**: switched in and turned in one breath,
+/// as a preset does both, it is to the bit the pedal whose knobs were turned
+/// while it was still off. And an echo whose knobs come a moment after its
+/// switch, from a desk that was busy, gives back the same repeats.
+///
+/// Undone (the turns travelling from where the knobs stood), six of the
+/// eleven are another sound, and the echo's tape runs to its new time for a
+/// quarter of a second with the first repeats on it, an octave up.
+#[test]
+fn a_pedal_comes_in_as_it_was_set() {
+    let seat = 0;
+    let mut wrong = Vec::new();
+    for path in PEDALS {
+        let spec = spec_for(path).expect("a unit");
+        let state = state_text(spec, &vec![0.67; spec.params.len()], &[]);
+        // The knobs `early` frames before the switch, or after it.
+        let run = |early: i32| {
+            let mut e = a_chord_under(seat);
+            e.set_insert_bypass(&[(seat, 0)]);
+            e.load_insert(seat, 0, Some(Path::new(path)), Some(state.as_bytes())).expect("it").expect("a bay");
+            let turn = |e: &mut Engine| spec.params.iter().for_each(|p| assert!(e.set_insert_param(seat, 0, p.id, 0.34)));
+            heard(&mut e, 9_600 - early.max(0) as usize);
+            if early > 0 {
+                turn(&mut e);
+                heard(&mut e, early as usize);
+            }
+            e.set_insert_bypass(&[]);
+            let mut got = heard(&mut e, (-early).max(0) as usize);
+            if early <= 0 {
+                turn(&mut e);
+            }
+            got.extend(heard(&mut e, 48_000 - (-early).max(0) as usize));
+            got
+        };
+        let (before, together) = (run(1_600), run(0));
+        if before != together {
+            wrong.push(format!("{path} came in as another sound: off by {}", apart(&before, &together)));
+        }
+        if path == fx::ECHO_PATH {
+            let off = apart(&before, &run(-320));
+            println!("the echo's knobs 320 frames after its switch: off by {off:.6}");
+            if off > 1.0e-3 {
+                wrong.push(format!("the echo ran to its time while it was heard: off by {off}"));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
 /// **A new unit does not wait on a rack that nothing runs**: the bay of a

@@ -66,10 +66,17 @@ another's place is a trade (`instrument::Trade`): the one there is crossed over 
 what arrives, the other is fed, and is crossed over to when it can have answered,
 which for a Tape on its Deep range is 26 ms later. The place says what it delays by
 at the moment the two change, and not when the host sends the new one. Going down
-all forty under a held chord, the sharpest corner is 5.4 times the chord's own. A
+all forty under a held chord, the sharpest corner is 3.8 times the chord's own. A
 hosted plugin is still put in and taken out at once. **The other tracks skip once
-here too**, for up to 26 ms, onto Airing Cupboard, Houseboat Lounge, Storm Behind
-Glass and Boiler House and off them again: those four have a Tape on.
+here too**, for up to 26 ms, onto Airing Cupboard, Houseboat Lounge and Storm Behind
+Glass and off them again: those three have a Tape on.
+
+**A pedal that stays is turned where nobody hears it.** A preset throws switches and
+turns knobs in one breath, and a switch takes twenty milliseconds. A pedal on its way
+out keeps its knobs until it is out (`instrument::kept_turns`), and one on its way in
+has them at once while it is still only being fed. An echo is why: its tape runs to a
+new time like a motor, which was heard as a chirp when a preset left an echo behind
+and as a first repeat an octave up when one brought it.
 
 A sampler's or an IR's file builds the unit again. A preset that comes while one is
 waiting for that goes in through the displaced shelf, and `board::bind_lines` puts

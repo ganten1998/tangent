@@ -2057,12 +2057,20 @@ impl BuiltinUnit {
             return;
         }
         self.apply(points);
+        self.settle();
+    }
+
+    /// Every knob where it was put, at once, on a unit nobody hears.
+    pub fn settle(&mut self) {
         match self {
             BuiltinUnit::Comp(u) => u.knobs.settle(),
             BuiltinUnit::Drive(u) => u.knobs.settle(),
             BuiltinUnit::Trem(u) => u.knobs.settle(),
             BuiltinUnit::Chorus(u) => u.knobs.settle(),
-            BuiltinUnit::Echo(u) => u.knobs.settle(),
+            BuiltinUnit::Echo(u) => {
+                u.knobs.settle();
+                u.kernel.unheard();
+            }
             BuiltinUnit::Plate(u) => u.knobs.settle(),
             BuiltinUnit::Wah(u) => u.knobs.settle(),
             BuiltinUnit::Verb(u) => u.land(),

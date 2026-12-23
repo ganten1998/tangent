@@ -241,6 +241,7 @@ use crate::desk_plan::{DeskPlan, PickId, PlanInputs, Slot};
 use crate::lane_bank::Spine;
 use crate::laneset::LaneSet;
 use crate::rtwork::{LanePool, RtPlan, Workgroup};
+
 use std::time::{Duration, Instant};
 
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
@@ -257,6 +258,9 @@ use tangent_record::clock::Nanos;
 #[allow(unused_imports)]
 use tangent_ui::recorder::SLOTS;
 use rtrb::{Consumer, Producer, RingBuffer};
+
+mod kept_turns;
+use kept_turns::KeptTurns;
 
 // ───────────────────────────────────────────────────────────────────────────
 // Constants
@@ -5823,6 +5827,8 @@ struct Hosted {
     /// with the box on the host, for a voice only; `None` for an effect, and
     /// for a test's hand-built box, which then layers without aligning.
     align: Option<Box<Align>>,
+    /// The knobs turned on one of our own units while it is on its way out.
+    kept: KeptTurns,
 }
 
 /// **The longest wait a layered instrument's alignment can hold**, frames:
@@ -13273,6 +13279,9 @@ fn run_rack(
             // delay opts in with one arm in that function, or its lane plays
             // early while it is out, because its figure stays in the graph.
             if let Backend::Builtin(u) = &mut p.backend {
+                if p.kept.give(u) {
+                    u.settle();
+                }
                 u.apply_unheard(params.get(bay).copied().unwrap_or(&[]));
                 if u.keeps_its_delay_when_bypassed() {
                     u.bypassed(planar, frames, out);
@@ -13318,7 +13327,21 @@ fn run_rack(
             }
             continue;
         }
-        let bay_params = params.get(bay).copied().unwrap_or(&[]);
+        let mut bay_params = params.get(bay).copied().unwrap_or(&[]);
+        // **On its way out it stands as it was, and on its way in it is as it
+        // was set** ([`kept_turns`]): a preset throws a switch and turns the
+        // knobs in one breath, and until it is heard they need not travel.
+        if to < from {
+            bay_params = p.kept.keep(bay_params);
+        } else if let Backend::Builtin(u) = &mut p.backend {
+            let waited = p.kept.give(u);
+            if to > from && switch_gains(from).1 == 0.0 {
+                u.apply_unheard(std::mem::take(&mut bay_params));
+                if waited {
+                    u.settle();
+                }
+            }
+        }
         // **Where this bay is in the song.** An effect hears the signal as
         // late as the chain ahead of it in this rack has made it
         // (`Layer::carried`, the pedalboard included on a lane's own rack);
@@ -31515,6 +31538,7 @@ impl Engine {
                 channels,
                 voice,
                 align: voice.then(|| Box::new(Align::new())),
+                kept: KeptTurns::with_room(builtin_bay.as_ref().map_or(0, |b| b.spec.params.len())),
             }))),
         ) {
             // **The seat never took it, so nothing here may say it did.**
@@ -33112,7 +33136,8 @@ impl Engine {
             b.rests = false;
             let backend = Backend::Builtin(b.spec.create(rate, &b.values));
             let bufs = vec![vec![0.0; MAX_BLOCK as usize]; TAP_CHANNELS];
-            let whole = Hosted { backend, bufs, channels: TAP_CHANNELS, voice: false, align: None };
+            let kept = KeptTurns::with_room(b.spec.params.len());
+            let whole = Hosted { backend, bufs, channels: TAP_CHANNELS, voice: false, align: None, kept };
             drop(self.hand_off_insert(seat, bay, PluginBox(Some(Box::new(whole)))));
         }
     }
@@ -43160,6 +43185,8 @@ mod tests {
 
     /// The board of the amp and what a preset lands on it.
     mod amp_boards;
+    /// Any walk through its presets, as a list says it.
+    mod amp_player;
     use amp_boards::{amp_and_pedals_playing, load_amp_preset};
 
     /// **Going down the amp's presets under a held chord does not tick**:
@@ -43172,17 +43199,16 @@ mod tests {
     /// The one a fresh amp opens on heads the list and is walked onto last
     /// here, and then off onto the one after it, so that every other is
     /// loaded at the very moment of the chord it was measured at. What a load
-    /// makes depends on that moment: started from 24 others, Parking Level
-    /// Two and Saturday Market come to between 1 and 9.5 on the build before
-    /// there was a start, past the 8 this holds them to at six of them. The
-    /// ones added since come after all of that, for the same reason.
+    /// makes depends on that moment. The ones added since come after all of
+    /// that, for the same reason.
     ///
     /// Measured: six times at the most. Seen to fail with the pedals' knobs
     /// and the switches stepping, as they did (86 times, loading Ticket Gate),
     /// and with a unit crossed to without being fed first (42 times: Parking
     /// Level Two's echo playing back where it began to record). With all forty:
-    /// 5.4 at the most, onto Parking Level Two. Seen to fail with a unit put
-    /// in another's place at full (208 times,
+    /// 3.8 at the most, onto Storm Behind Glass; it was 5.4, onto Parking Level
+    /// Two, while an echo's tape ran to the preset's time with the first repeat
+    /// on it. Seen to fail with a unit put in another's place at full (208 times,
     /// loading Houseboat Lounge, whose tape says nothing for its first 26 ms).
     #[test]
     fn going_down_the_amps_presets_under_a_held_chord_does_not_tick() {
@@ -43223,7 +43249,7 @@ mod tests {
                 worst = (there, s.name);
             }
         }
-        assert!(worst.0 < 8.0, "loading {} ticked: {:.1} times the chord's own corner", worst.1, worst.0);
+        assert!(worst.0 < 5.0, "loading {} ticked: {:.1} times the chord's own corner", worst.1, worst.0);
     }
 
     /// **A preset comes back empty.** A chord on it, a dry preset, silence,
@@ -52365,6 +52391,7 @@ mod slot_engine {
                 channels: TAP_CHANNELS,
                 voice: true,
                 align: None,
+                kept: KeptTurns::default(),
             })));
             let part = |lane: usize, pedal: bool| SlotPlacedMidi {
                 slot: Slot(lane as u32),
@@ -55007,6 +55034,7 @@ mod slot_engine {
                 channels: TAP_CHANNELS,
                 voice: false,
                 align: None,
+                kept: KeptTurns::default(),
             }
         }
 
@@ -60891,6 +60919,7 @@ mod slot_engine {
                     channels: TAP_CHANNELS,
                     voice,
                     align: None,
+                    kept: KeptTurns::default(),
                 })));
                 e.set_lane_levels(Slot(lane as u32), 1.0, 0.0, 0.0);
                 e.set_transport(1, 0);
@@ -61923,6 +61952,7 @@ mod sampler_road {
             channels: TAP_CHANNELS,
             voice: spec.voice,
             align: None,
+            kept: KeptTurns::default(),
         })));
         rack
     }
@@ -62013,6 +62043,7 @@ mod sampler_road {
             channels: TAP_CHANNELS,
             voice: spec.voice,
             align: None,
+            kept: KeptTurns::default(),
         })));
         Rack {
             slots,
@@ -67366,6 +67397,7 @@ mod tape_motor {
                 channels: TAP_CHANNELS,
                 voice: false,
                 align: None,
+                kept: KeptTurns::default(),
             })));
         };
         for lanes in [4usize, 16] {
@@ -69664,6 +69696,7 @@ mod strikes {
                     channels: TAP_CHANNELS,
                     voice: true,
                     align: None,
+                    kept: KeptTurns::default(),
                 })));
             }
             Rack::Kit => {
@@ -69989,6 +70022,7 @@ mod clip_wheel {
                     channels: TAP_CHANNELS,
                     voice: true,
                     align: None,
+                    kept: KeptTurns::default(),
                 })));
             }
         }
@@ -71105,6 +71139,7 @@ mod grain_blocks {
             channels: TAP_CHANNELS,
             voice: seat == Seat::Instrument,
             align: None,
+            kept: KeptTurns::default(),
         })));
         match seat {
             Seat::Effect => e.set_clips(vec![tone()]),
@@ -71395,6 +71430,7 @@ mod late_blocks {
             channels: TAP_CHANNELS,
             voice: false,
             align: None,
+            kept: KeptTurns::default(),
         })));
         (e, OutputCall::new(*r, 2, f64::from(RATE)), asked)
     }
@@ -71615,6 +71651,7 @@ mod late_blocks {
                             channels: TAP_CHANNELS,
                             voice: false,
                             align: None,
+                            kept: KeptTurns::default(),
                         })));
                     }
                 }
