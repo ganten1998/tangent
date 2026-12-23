@@ -40,7 +40,6 @@ pub(crate) struct Steps<'a> {
 ///
 /// The colours are the surface's, so a panel need not have dressed its `Ui`
 /// first.
-#[allow(dead_code)] // worn by the panels that have no preset strip, on lane/presets-odd
 pub(crate) fn arrows(ui: &mut egui::Ui, s: &Surface, height: f32, steps: &Steps<'_>) -> Option<i32> {
     arrows_round(ui, s, height, 0.0, steps, |_, _| {})
 }
@@ -389,6 +388,8 @@ struct Open {
     rolls: u8,
     /// Bring the lit row into the right column's view this frame.
     reveal: bool,
+    /// Whether the list hangs down from its strip this frame.
+    hangs: bool,
 }
 
 impl Open {
@@ -402,6 +403,7 @@ impl Open {
             moved: 0.0,
             rolls: 0,
             reveal: true,
+            hangs: false,
         }
     }
 
@@ -640,13 +642,15 @@ fn closed_menu(ui: &mut egui::Ui, s: &Surface, rect: Rect, id: Id, m: &Menu<'_>,
     if whole || open.is_some() { hit } else { hit.on_hover_text(m.says) }
 }
 
-/// Where the list goes: along the control's left edge, over it where there is
-/// room and under it where there is more, inside the window, and never over
-/// the control itself.
+/// Where the list goes: along the control's left edge, on the side of it with
+/// more room, inside the window, and never over the control itself. A strip at
+/// the foot of its window has its list over it. One in the middle, under the
+/// few knobs of a Trem, has it underneath, or the list would hide the knobs,
+/// and the window's own bar, with nothing at all below it.
 fn place(window: Rect, control: Rect, want: Vec2) -> Rect {
     let above = control.top() - window.top() - EDGE;
     let below = window.bottom() - control.bottom() - EDGE;
-    let up = above >= want.y || above >= below;
+    let up = above >= below;
     // A line's width over the control, so the two share one.
     let h = want.y.min(window.height() - 24.0).min(1.0 + if up { above } else { below }).max(0.0).floor();
     let x = control.left().min(window.right() - EDGE - want.x).max(window.left() + EDGE);
@@ -662,6 +666,7 @@ fn list(ui: &egui::Ui, s: &Surface, m: &Menu<'_>, id: Id, control: Rect, open: &
         open.shelf = Arc::new(open.shelf.flattened());
         at = place(ctx.content_rect(), control, open.shelf.want());
     }
+    open.hangs = at.top() > control.top();
     // **The list wears the strip's own style**, the one its window dressed it
     // in. egui builds a popup from the CONTEXT's style, which this app never
     // themes, so without it the scroll bar and everything else egui draws in
@@ -799,7 +804,7 @@ fn columns(ui: &mut egui::Ui, s: &Surface, m: &Menu<'_>, id: Id, rect: Rect, ope
                 egui::WidgetInfo::selected(egui::WidgetType::SelectableLabel, true, open.group == c, &g.name)
             });
             if !whole {
-                beside(&hit, rect, |ui| {
+                beside(&hit, rect, open.hangs, |ui| {
                     ui.label(&g.name);
                 });
             }
@@ -911,7 +916,7 @@ fn preset(
     // **What the preset is, on hover**, when its file says, and the whole of a
     // name that was cut.
     if !on_delete && !(whole && row_.about.is_empty()) {
-        beside(&hit, list, |ui| {
+        beside(&hit, list, open.hangs, |ui| {
             if !whole {
                 ui.label(&row_.name);
             }
@@ -927,12 +932,16 @@ fn preset(
 /// under the row**, which is where the next one to read is: over the list, or
 /// under it where it hangs down from its strip. In one place for every row, so
 /// they are read like a line above it as the pointer goes down.
-fn beside(hit: &Response, list: Rect, words: impl FnOnce(&mut egui::Ui)) {
+fn beside(hit: &Response, list: Rect, hangs: bool, words: impl FnOnce(&mut egui::Ui)) {
     use egui::RectAlign;
-    const PLACES: [RectAlign; 4] =
-        [RectAlign::TOP_START, RectAlign::BOTTOM_START, RectAlign::RIGHT_START, RectAlign::LEFT_START];
+    let (first, other) = if hangs {
+        (RectAlign::BOTTOM_START, RectAlign::TOP_START)
+    } else {
+        (RectAlign::TOP_START, RectAlign::BOTTOM_START)
+    };
+    let others = [other, RectAlign::RIGHT_START, RectAlign::LEFT_START];
     let mut tip = egui::Tooltip::for_enabled(hit);
-    tip.popup = tip.popup.anchor(list).align(PLACES[0]).align_alternatives(&PLACES[1..]);
+    tip.popup = tip.popup.anchor(list).align(first).align_alternatives(&others);
     let margin = hit.ctx.style().spacing.menu_margin.sum().x + 2.0;
     tip.show(|ui| {
         ui.set_max_width(list.width() - margin);
@@ -1584,8 +1593,7 @@ mod tests {
     }
 
     /// **The list is inside its window and off its control, at every size a
-    /// face can be dragged to**, wherever the strip stands in it: over the
-    /// control where there is room and under it where there is more. It is
+    /// face can be dragged to**, wherever the strip stands in it. It is
     /// never taller than the window less 24, and what does not fit scrolls: the
     /// lit preset is in view.
     ///
@@ -1712,6 +1720,33 @@ mod tests {
         h.moves(at);
         h.go(Vec::new());
         assert!(h.word("Delete").is_none());
+    }
+
+    /// **The list opens where there is more room, and the words about a preset
+    /// stand at its far end from the strip**: a strip in the middle of its
+    /// window has the list hanging down and the words under it, so neither
+    /// the knobs over the strip nor the strip itself is covered; one at the
+    /// foot has both over it.
+    ///
+    /// Undone (`place` putting the list over the strip wherever it fits), it
+    /// covers the knobs; with `beside` trying over the list first, the words
+    /// about a hanging one stand on the strip.
+    #[test]
+    fn the_list_hangs_down_from_a_strip_with_room_under_it() {
+        for (top, hangs) in [(200.0, true), (446.0, false)] {
+            let mut h = Hand::at(FontChoice::default(), bone(), Vec2::new(400.0, 480.0));
+            (h.top, h.on) = (top, Some(0));
+            h.rows.truncate(8);
+            h.open();
+            let at = h.at_word("Long Shadows");
+            for _ in 0..4 {
+                h.moves(at);
+            }
+            let (list, strip) = (h.list(), h.control().shrink(1.5));
+            let about = h.word("what Long Shadows is").unwrap_or_else(|| panic!("{:?}", h.texts())).at;
+            let order = if hangs { [strip, list, about] } else { [about, list, strip] };
+            assert!(order.windows(2).all(|p| p[0].bottom() <= p[1].top()), "strip at {top}: {order:?} from the top");
+        }
     }
 
     /// **What a preset is, on hover, inside a category too**; and of a name
