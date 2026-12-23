@@ -42754,3 +42754,9 @@ mod kits_owed {
         assert!(!DesktopApp::deliver_kits(None, &bridge, &mut app, &mut cache), "no engine: not delivered, so retried");
     }
 }
+
+/// **What a first evening with a guitar on a PC met** and nothing here can
+/// hear (`first_guitar_tests.rs`).
+#[cfg(all(test, feature = "recorder"))]
+#[path = "first_guitar_tests.rs"]
+mod first_guitar_tests;
