@@ -192,19 +192,36 @@ Versions 1.x are the original Python/Qt app; 2.x is the Rust rewrite.
   range with music going on after it, and the two seconds past its end held
   the next bars. Nothing after the end is played now: the clips stop there
   without a click, held notes are let go, the automation rests where it stood
-  and the effects ring out.
+  and the effects ring out. The bar you chose has all of its own notes and none
+  of the next bar's, at every tempo. A frozen track holds its own reverb in one
+  file with the bars after it, so there it stops with the range, and the
+  export tells you; unfreeze it to hear it ring.
 - **What never gets quiet is faded out, and you are told.** Tape hiss, a hum
   or an echo that feeds itself has no end to wait for, so when it has stopped
   falling the export fades it out over two seconds, about half a minute after
-  the end, and the message that says where your files are says that too. The
-  same goes for a tail still ringing after ten minutes. While a tail rings out
-  the export window says so, with the seconds so far.
+  the end, and the message that says where your files are says that too. An
+  echo you can still hear over the hiss is not cut with it, and a sound that
+  sinks very slowly but does get to silence is kept whole, and so is a pad or
+  a one-shot sample that stays level to its own end. A tail still ringing after
+  ten minutes is faded out there, and said as well. While a tail rings out the
+  export window says so, with the seconds so far.
 - **A realtime export writes the files a full-speed one does.** Its mix was
   cut from the take it was recorded in, always at 24 bits and not quite in
   line with its stems. The mix and the stems now come from the same place in
   the same moment, begin on the start you chose, and stop when the sound
   does and not by the clock. If the computer cannot keep up and some of the
   audio is lost, the export says so and leaves no file with a piece missing.
+- **An export that is not whole never says only "Exported".** A clip, a pad or
+  a sample whose file could not be read was silence in the file, and a stem or
+  a mix that found no room on the disk was left out of the folder, without a
+  word. The message that says where your files are now names what is missing
+  from them, and one that could not be put in its place is an export that
+  failed, with where the whole file still is.
+- **An mp3 has the last of its song.** Tangent left the last twentieth of a
+  second out of every mp3 it made on a Mac.
+- **No export or freeze starts on a song that is still being read.** Pressed
+  straight after opening a long song, it could leave out what had not been
+  read yet. It now asks you to try again in a moment.
 - **A Tangent IR reverb is as long at 96 kHz as it is on the desk.** It played
   its impulse one sample after another whatever the rate of the file, so an
   export at 96 kHz of a song heard at 48 had half the reverb, an octave up,
