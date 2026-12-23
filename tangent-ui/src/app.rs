@@ -11369,6 +11369,7 @@ impl TangentApp {
             // The tape's start and stop: the live desk says it, as every
             // late field, so a save always writes it.
             start_stop: Some(s.start_stop),
+            controls: &s.desk_midi_controls,
             click: Some(crate::arrangement::ClickRef {
                 div: s.metronome_div,
                 in_take: s.metronome_in_take,

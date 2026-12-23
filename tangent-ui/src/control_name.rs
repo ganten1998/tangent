@@ -222,6 +222,55 @@ impl ControlName {
         }
     }
 
+    /// **The same control, when a row's id has changed and it is the same
+    /// row** (`rekey_rows`): every track it names, taken across.
+    pub(crate) fn rekeyed(self, rekey: &crate::settings::Rekey) -> Self {
+        let track = |t: TrackId| match rekey.node(Node::Track(t)) {
+            Node::Track(t) => t,
+            _ => t,
+        };
+        match self {
+            ControlName::Strip(node, control) => ControlName::Strip(rekey.node(node), control),
+            ControlName::Send { from, to } => ControlName::Send { from: rekey.node(from), to: rekey.node(to) },
+            ControlName::Route { from, to } => ControlName::Route { from: rekey.node(from), to: rekey.node(to) },
+            ControlName::Keys { track: t, sound, knob } => ControlName::Keys { track: track(t), sound, knob },
+            ControlName::Pad { track: t, pad, knob } => ControlName::Pad { track: track(t), pad, knob },
+            ControlName::Param { bay, .. }
+            | ControlName::Bypass(bay)
+            | ControlName::PresetNext(bay)
+            | ControlName::PresetPrev(bay) => self.in_bay(rekey.bay(bay)),
+            ControlName::Do(_)
+            | ControlName::Tempo
+            | ControlName::Master
+            | ControlName::Pitch
+            | ControlName::Fx(_)
+            | ControlName::MetLevel => self,
+        }
+    }
+
+    /// The same control of the plugin, now that it stands in `to`. Anything
+    /// that is in no bay stays itself.
+    #[must_use]
+    pub const fn in_bay(self, to: SeatBay) -> Self {
+        match self {
+            ControlName::Param { id, .. } => ControlName::Param { bay: to, id },
+            ControlName::Bypass(_) => ControlName::Bypass(to),
+            ControlName::PresetNext(_) => ControlName::PresetNext(to),
+            ControlName::PresetPrev(_) => ControlName::PresetPrev(to),
+            ControlName::Do(_)
+            | ControlName::Tempo
+            | ControlName::Master
+            | ControlName::Pitch
+            | ControlName::Fx(_)
+            | ControlName::MetLevel
+            | ControlName::Strip(..)
+            | ControlName::Send { .. }
+            | ControlName::Route { .. }
+            | ControlName::Keys { .. }
+            | ControlName::Pad { .. } => self,
+        }
+    }
+
     /// The bay it is in, for the controls of a plugin: whose tenant is
     /// remembered beside the name, and which moves when the plugin does.
     pub const fn bay(self) -> Option<SeatBay> {
@@ -394,11 +443,17 @@ impl Assignment {
 
     /// Whether two assignments are the same knob on the same control,
     /// however it behaves: what a second go at assigning it replaces.
+    ///
+    /// The control of a plugin is that plugin's: the same number in the same
+    /// bay for another one is another control. Without the tenant here, a
+    /// knob given to parameter 3 of the unit in the bay now would throw away
+    /// what waits for the one that stood there before.
     pub fn same_pair(&self, other: &Self) -> bool {
         self.device == other.device
             && self.channel == other.channel
             && self.source == other.source
             && self.target == other.target
+            && self.tenant == other.tenant
     }
 
     /// One entry of the list in a file. The keys this build does not know

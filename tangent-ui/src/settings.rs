@@ -1761,6 +1761,18 @@ pub struct Settings {
     /// as the model, in whole centiseconds, for the reason the varispeed is:
     /// a hand-edited file goes through its setters on the way in.
     pub start_stop: crate::motor::StartStop,
+    /// **What is assigned on every song's controls**: the tempo, Play, the
+    /// master (`control_name::Home::App`). A fact about this desk and the
+    /// controller beside it, so it stays when another project opens.
+    pub midi_controls: crate::control_map::ControlList,
+    /// **What is assigned on this project's controls**: its tracks, sends and
+    /// plugins (`control_name::Home::Project`).
+    ///
+    /// **Per project, and undoable**, like the tracks it names: it travels in
+    /// the document (`DeskSnap::controls`). It is here too because the
+    /// settings are the live desk of the project that is open, which a launch
+    /// goes on from without reading the document again.
+    pub desk_midi_controls: crate::control_map::ControlList,
     /// A short name for the audio interface, used on every one of its inputs.
     ///
     /// **One name for the box, not one per channel.** "Scarlett 18i20 USB  -
@@ -2498,6 +2510,8 @@ impl Default for Settings {
             lufs_window: crate::recorder::LoudnessWindow::default(),
             varispeed: crate::varispeed::Varispeed::default(),
             start_stop: crate::motor::StartStop::default(),
+            midi_controls: crate::control_map::ControlList::default(),
+            desk_midi_controls: crate::control_map::ControlList::default(),
             track_gain: 1.0,
             bus_effect: None,
             guitar_intervals: true,
@@ -4253,6 +4267,12 @@ impl Settings {
         if let Some(v) = map.shift_remove("start_stop") {
             s.start_stop = crate::motor::StartStop::from_json(&v);
         }
+        // **What a controller is assigned to**, the app's list and the open
+        // project's. An entry this build cannot read stays in its place and
+        // goes back into the file (`ControlList::read`).
+        s.midi_controls = crate::control_map::ControlList::read(map.shift_remove("midi_controls").as_ref());
+        s.desk_midi_controls =
+            crate::control_map::ControlList::read(map.shift_remove("desk_midi_controls").as_ref());
 
         // Whatever is left, in the order the FILE had it.
         //
@@ -6007,6 +6027,14 @@ impl Settings {
         if self.varispeed_color != theme_dial(&self.theme_name) {
             map.insert("varispeed_color".into(), Value::String(self.varispeed_color.to_hex()));
         }
+        // **What a controller is assigned to**, at the END like every
+        // additive key, and only when there is something, so a machine
+        // without a controller keeps its byte-for-byte file.
+        for (key, list) in [("midi_controls", &self.midi_controls), ("desk_midi_controls", &self.desk_midi_controls)] {
+            if !list.is_empty() {
+                map.insert(key.into(), list.to_value());
+            }
+        }
         for (k, v) in &self.extra {
             map.insert(k.clone(), v.clone());
         }
@@ -6459,6 +6487,9 @@ impl Settings {
         self.master_gain = fresh.master_gain;
         self.varispeed = fresh.varispeed;
         self.start_stop = fresh.start_stop;
+        // The project's assignments name tracks and bays this has just taken
+        // away. The app's are the hardware's (`take_devices`).
+        self.desk_midi_controls = fresh.desk_midi_controls.clone();
         self.lufs_window = fresh.lufs_window;
         self.track_gain = fresh.track_gain;
         self.drums_gain = fresh.drums_gain;
@@ -6534,6 +6565,8 @@ impl Settings {
         // machine streams through.
         self.device_send_enabled = fresh.device_send_enabled;
         self.device_send_name = fresh.device_send_name.clone();
+        // And which knob of which controller does what.
+        self.midi_controls = fresh.midi_controls.clone();
     }
 
     /// The size the main window should open at, if the user has chosen one.
@@ -8468,10 +8501,77 @@ mod tests {
         // The tape's start and stop, by hand for the same reason: written
         // only once it is moved off the shipped setting.
         out.start_stop = crate::motor::StartStop::new(true, 1.5, 3.0);
+        // What a controller is assigned to, by hand for the same reason:
+        // written only when there is something.
+        out.midi_controls = one_control("band:tempo");
+        out.desk_midi_controls = one_control("t1:gain");
         // The background switch, by hand for the same reason: written only
         // when OFF, so a first launch's map never shows it.
         out.background_meters = false;
         out
+    }
+
+    /// A list with one knob in it, on `target`.
+    fn one_control(target: &str) -> crate::control_map::ControlList {
+        use crate::control_name::{Assignment, Source, Way};
+        let mut list = crate::control_map::ControlList::default();
+        list.add(Assignment::new("Knobs", 0, Source::Cc(21), target.parse().expect("a control"), Way::Pickup));
+        list
+    }
+
+    /// **Assignments are written only when there are any**, at the end of the
+    /// file and ahead only of a newer build's keys, and read back whole with
+    /// what this build cannot read; a file from before them has none. The
+    /// project's go with the desk and the app's with the devices.
+    ///
+    /// Bites, each undone alone: with the writer's `is_empty` test gone an
+    /// untouched machine's file held both keys; with the reader gone both
+    /// came back empty; with the line in `take_desk` gone the desk's reset
+    /// left "t1:gain", and with the one in `take_devices` gone the devices'
+    /// left "band:tempo".
+    #[test]
+    fn assignments_are_in_the_file_only_when_there_are_any() {
+        use crate::control_map::ControlList;
+        const KEYS: [&str; 2] = ["midi_controls", "desk_midi_controls"];
+        let formats = [crate::desk_format::Format::Legacy, crate::desk_format::Format::V2];
+        let mut s = Settings::default();
+        for format in formats {
+            let map = s.to_map_as(format);
+            assert!(KEYS.iter().all(|k| !map.contains_key(*k)), "{format:?}: an untouched machine wrote a key");
+        }
+        s.start_stop = crate::motor::StartStop::new(true, 1.5, 3.0);
+        s.midi_controls = one_control("band:tempo");
+        // One entry of a later build among them.
+        let later = serde_json::json!({ "device": "Knobs", "target": "t1:warmth", "curve": [0, 0.5, 1] });
+        let mut file = one_control("t1:gain").to_value();
+        file.as_array_mut().expect("a list").insert(0, later);
+        s.desk_midi_controls = ControlList::read(Some(&file));
+        s.extra.insert("from_a_newer_build".into(), Value::from(1));
+        for format in formats {
+            let map = s.to_map_as(format);
+            let keys: Vec<&str> = map.keys().map(String::as_str).collect();
+            assert_eq!(&keys[keys.len() - 4..], ["start_stop", KEYS[0], KEYS[1], "from_a_newer_build"], "{format:?}");
+            assert_eq!(map[KEYS[1]].to_string(), file.to_string(), "{format:?}: the entry it cannot read was changed");
+            let back = Settings::from_map(map);
+            assert_eq!(back.midi_controls, s.midi_controls, "{format:?}");
+            assert_eq!(back.desk_midi_controls, s.desk_midi_controls, "{format:?}");
+            assert!(KEYS.iter().all(|k| !back.extra.contains_key(*k)), "{format:?}: carried as a stranger's");
+        }
+
+        // From before them, and a value that is no list.
+        let old = Settings::from_json("{}");
+        assert!(old.midi_controls.is_empty() && old.desk_midi_controls.is_empty());
+        let odd = Settings::from_json(r#"{"midi_controls": {"version": 2}, "desk_midi_controls": null}"#);
+        assert!(odd.midi_controls.iter().next().is_none() && odd.desk_midi_controls.is_empty());
+        let kept = &odd.to_map_as(crate::desk_format::Format::V2)[KEYS[0]];
+        assert_eq!(kept.to_string(), r#"[{"version":2}]"#, "what is no list was thrown away");
+
+        for scope in ResetScope::PARTS {
+            let mut r = s.clone();
+            r.reset(scope);
+            assert_eq!(r.midi_controls.is_empty(), scope == ResetScope::Devices, "the app's list after {scope:?}");
+            assert_eq!(r.desk_midi_controls.is_empty(), scope == ResetScope::Desk, "the project's list after {scope:?}");
+        }
     }
 
     /// The keys that are NOT settings: the version stamp and the flags

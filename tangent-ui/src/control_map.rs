@@ -12,7 +12,7 @@ use std::sync::Arc;
 use serde_json::Value;
 
 use crate::control_name::{Assignment, ControlName, Home, Source};
-use crate::desk_id::BayRelabel;
+use crate::desk_id::{BayRelabel, SeatBay};
 use crate::recorder::MIDI_SOURCES;
 
 /// One line of a list as a file holds it.
@@ -86,9 +86,75 @@ impl ControlList {
         self.entries.retain(|e| !matches!(e, Entry::Live(b) if b.same_pair(a)));
         self.entries.len() != before
     }
+
+    /// **The list under its key in a file**, whatever is there. A file
+    /// without the key has none, and a `null` is none.
+    ///
+    /// Something that is no list is kept whole as one line that stands idle.
+    /// No build has ever written such a thing, and if one does, a person sees
+    /// that something is there which this build cannot read, and it is still
+    /// in the file after the next save.
+    pub fn read(value: Option<&Value>) -> Self {
+        match value {
+            None | Some(Value::Null) => ControlList::default(),
+            Some(v) => Self::from_value(v)
+                .unwrap_or_else(|| ControlList { entries: vec![Entry::Idle(v.clone())] }),
+        }
+    }
+
+    /// **Plugins moved from bay to bay**: their assignments go with them.
+    /// `stands` says which plugin stands in a bay now, after the move.
+    ///
+    /// The set is applied together, as [`BayRelabel`] says, so a swap is a
+    /// swap. Only the assignments of the plugin that moved go: one that waits
+    /// in that bay for a plugin which stood there before goes on waiting
+    /// there, since that one has not moved anywhere.
+    pub fn relabel<'a>(&mut self, moves: &[BayRelabel], stands: impl Fn(SeatBay) -> Option<&'a str>) {
+        self.reaim(|a| {
+            let bay = a.target.bay()?;
+            let to = moves.iter().find(|m| m.from == bay)?.to;
+            (stands(to) == Some(a.tenant.as_str())).then(|| a.target.in_bay(to))
+        });
+    }
+
+    /// **A row has a new id and is the same row**: what is on its controls
+    /// stays on them. For `retarget_row`.
+    pub(crate) fn rekey(&mut self, rekey: &crate::settings::Rekey) {
+        self.reaim(|a| Some(a.target.rekeyed(rekey)));
+    }
+
+    /// Put each assignment on the control `to` answers, and leave it where it
+    /// is when that is `None`.
+    ///
+    /// One that lands where the same knob already is takes its place, so the
+    /// same knob is on the same control once here too.
+    fn reaim(&mut self, to: impl Fn(&Assignment) -> Option<ControlName>) {
+        let mut moved: Vec<Assignment> = Vec::new();
+        for e in &mut self.entries {
+            if let Entry::Live(a) = e {
+                if let Some(target) = to(a).filter(|t| *t != a.target) {
+                    a.target = target;
+                    moved.push(a.clone());
+                }
+            }
+        }
+        for m in moved {
+            // The one that moved is the last of them to have been put there.
+            let mut kept = false;
+            self.entries.retain(|e| match e {
+                Entry::Live(a) if a.same_pair(&m) => a == &m && !std::mem::replace(&mut kept, true),
+                _ => true,
+            });
+        }
+    }
 }
 
 /// **Both lists, and the table made from them.**
+///
+/// The lists here are copies. The settings hold the ones that are saved, that
+/// undo puts back and that a document brings with it
+/// (`Settings::midi_controls`, `Settings::desk_midi_controls`), and
+/// `TangentApp::adopt_controls` is the one road from there to here.
 #[derive(Debug, Default)]
 pub struct ControlMap {
     /// Kept in the settings: the things every song has ([`Home::App`]).
@@ -145,13 +211,6 @@ impl ControlMap {
     /// Not built yet: writes nothing, so nothing is assigned as far as the
     /// other threads know.
     pub fn publish(&self, _slots: &[String]) {}
-
-    /// **Plugins moved from bay to bay**: their assignments go with them.
-    /// The set is applied together, as `BayRelabel` says, so a swap is a
-    /// swap. For the relabel road, `retarget_bay_aims`.
-    ///
-    /// Not built yet: moves none.
-    pub fn relabel(&mut self, _moves: &[BayRelabel]) {}
 }
 
 /// Channels on one device.
@@ -338,6 +397,45 @@ mod tests {
         // However it behaves, it is the same pair.
         assert!(list.remove(&knob(1, "t1:gain")));
         assert_eq!(list.iter().count(), 2);
+    }
+
+    /// **A set of moves is one move**, so a swap is a swap, and only what was
+    /// made for the plugin that moved goes with it.
+    ///
+    /// Bites, each undone alone: with one move applied after the other both
+    /// knobs ended in the first bay; with the plugin not asked, the knob that
+    /// waits in the first bay for a third went too; without the last loop of
+    /// `reaim` one knob was on one control twice.
+    #[test]
+    fn what_is_on_a_plugin_goes_where_it_goes() {
+        let bay = |s: &str| s.parse::<SeatBay>().unwrap();
+        let (a, b) = (bay("t1-c0-b0"), bay("t2-c0-b1"));
+        let on = |n, target: &str, tenant: &str| Assignment { tenant: tenant.into(), ..knob(n, target) };
+        let mut list = ControlList::default();
+        for x in [
+            on(1, "t1-c0-b0:p:3", "amp"),
+            on(2, "t2-c0-b1:bypass", "tape"),
+            on(3, "t1-c0-b0:p:3", "echo"),
+            on(4, "t1:gain", ""),
+        ] {
+            list.add(x);
+        }
+        let moves = [BayRelabel { from: a, to: b }, BayRelabel { from: b, to: a }];
+        let targets = |l: &ControlList| l.iter().map(|a| a.target.to_string()).collect::<Vec<_>>();
+        let before = targets(&list);
+        // The amp stands in the second bay now and the tape in the first.
+        let now = |x| if x == a { Some("tape") } else if x == b { Some("amp") } else { None };
+        list.relabel(&moves, now);
+        assert_eq!(targets(&list), ["t2-c0-b1:p:3", "t1-c0-b0:bypass", "t1-c0-b0:p:3", "t1:gain"]);
+        list.relabel(&moves, |x| if x == a { Some("amp") } else if x == b { Some("tape") } else { None });
+        assert_eq!(targets(&list), before);
+
+        // The same knob waited for the same plugin where it has just come to.
+        let mut list = ControlList::default();
+        list.add(on(1, "t2-c0-b1:p:3", "amp"));
+        list.add(on(1, "t1-c0-b0:p:3", "amp"));
+        list.relabel(&moves[..1], now);
+        assert_eq!(targets(&list), ["t2-c0-b1:p:3"]);
     }
 
     /// Bites: with the app's list left out, the master had none.
