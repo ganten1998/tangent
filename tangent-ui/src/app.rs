@@ -78173,6 +78173,62 @@ mod tests {").expect("the tests module")];
         assert!(back, "the amp did not get the tap back when the pedal closed");
     }
 
+    /// **A pedal's window lists the presets of the unit standing in it**, as
+    /// that unit's own window on a track does, for each of the seven a new amp
+    /// arrives with: opening it asks the host about the pedal's bay and not
+    /// the amp's, and what the host then holds for that unit is on the
+    /// pedal's strip while the amp's strip goes on with the amp's.
+    ///
+    /// The host answers the ask with the unit's folder, which it finds by the
+    /// path in the bay (`desktop::push_preset_rows`); which rows those are is
+    /// held in the binary (`units::unit_presets_b`).
+    ///
+    /// Undone (the stacked window left out of `refreshed_face`), the first
+    /// pedal's list is empty.
+    #[test]
+    fn a_pedals_window_lists_the_presets_of_its_own_unit() {
+        let (ctx, mut app) = a_desk_with_an_amp_face();
+        let row = |unit: &str| crate::ports::PresetRow {
+            name: format!("one of {unit}'s"),
+            path: format!("/presets/{unit}"),
+            ..Default::default()
+        };
+        let names = |d: Option<&Dialog>| -> Vec<String> {
+            match d {
+                Some(Dialog::InsertFace { live, .. }) => live.preset_rows.iter().map(|r| r.name.clone()).collect(),
+                _ => panic!("no face is open"),
+            }
+        };
+        let units = recorder::AMP_DEFAULT_BOARD.into_iter().chain([crate::faces_amp::AMP_PATH]);
+        units.for_each(|unit| app.set_preset_rows(unit.to_owned(), vec![row(unit)]));
+        let amp = app.legacy_bay(0, 0).expect("the amp");
+        for (n, unit) in recorder::AMP_DEFAULT_BOARD.into_iter().enumerate() {
+            let seat = crate::desk_legacy::amp_pedal_seat(0, n);
+            app.set_insert(seat, 0, Some(unit));
+            app.set_builtin_face_at(seat, 0, crate::ports::BuiltinFace {
+                path: unit.to_owned(),
+                params: Vec::new(),
+                curve_db: Vec::new(),
+                extra: Vec::new(),
+                notes: Vec::new(),
+            });
+            while app.take_recorder_request().is_some() {}
+            app.open_pedal_window(amp, amp.seat.node, n, false, false);
+            let asked: Vec<Option<String>> = std::iter::from_fn(|| app.take_recorder_request())
+                .collect::<Vec<_>>()
+                .into_iter()
+                .filter_map(|r| match r {
+                    recorder::RecorderRequest::SetInsertTap { bay, on: true } => Some(app.plugin(bay).map(str::to_owned)),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(asked, [Some(unit.to_owned())], "opening {unit} asked for another unit's presets");
+            let _ = frame_words(&ctx, &mut app, egui::Modifiers::NONE, Vec::new());
+            assert_eq!(names(app.stacked_dialog()), [row(unit).name], "{unit}'s window");
+            assert_eq!(names(app.dialog.as_ref()), [row(crate::faces_amp::AMP_PATH).name], "the amp under {unit}");
+        }
+    }
+
     // ── several plugin faces at once ────────────────────────────────────
     //
     // In a bare context every one of these windows is embedded over one

@@ -3,12 +3,12 @@
 //!
 //! A unit's sounds are written in the source, beside the unit, in the words
 //! of its own panel (`keys::presets`, `analog::presets`,
-//! `units::amp_presets`, and `units::unit_presets_a` for the effects with a
-//! handful each). This is the one place that turns them into what a preset
-//! is everywhere else: an ordinary
-//! `.tangentpreset` file with every knob in it, a `factory` line so a reader
-//! can tell it from the user's own, and the `about` line the menu shows.
-//! Once it has landed it is the user's, to rename, delete or save over.
+//! `units::amp_presets`, and `units::unit_presets_a` and `_b` for the effects
+//! with a handful each). This is the one place that turns them into what a
+//! preset is everywhere else: an ordinary `.tangentpreset` file with every
+//! knob in it, a `factory` line so a reader can tell it from the user's own,
+//! and the `about` line the menu shows. Once it has landed it is the user's,
+//! to rename, delete or save over.
 //!
 //! **Once each, by name.** The folder's ledger (`shipped::Ledger`) holds what
 //! it has been handed, so a preset an update adds arrives in a folder that
@@ -21,7 +21,7 @@
 use std::path::Path;
 
 use crate::units::unit_presets::CATEGORIES as BY_PLACE;
-use crate::units::unit_presets_a as first_six;
+use crate::units::{unit_presets_a as first_six, unit_presets_b as second_six};
 use tangent_ui::preset::{
     board_key, keys_sound, keys_unit, keys_values, BoardSeat, Preset, CATEGORY_LINE, PRESET_EXT, PRESET_VERSION,
 };
@@ -106,6 +106,13 @@ pub struct Table {
     sounds: fn() -> Vec<Sound>,
 }
 
+/// The table of an effect with a handful of presets: it shipped none before
+/// these, so a folder with no stamp in it is owed all of them, and a fresh one
+/// opens on its own defaults and on none of them.
+const fn small(owns: fn(&str) -> bool, sounds: fn() -> Vec<Sound>) -> Table {
+    Table { owns, before_the_stamp: &[], start: None, categories: &BY_PLACE, sounds }
+}
+
 pub const TABLES: &[Table] = &[
     // The ten Keys sounds keep one drawer, so any of them brings the whole
     // set: the drawer is filled once, not a sound at a time.
@@ -123,6 +130,20 @@ pub const TABLES: &[Table] = &[
         categories: &crate::analog::presets::CATEGORIES,
         sounds: analog_sounds,
     },
+    // The effects with a handful each: a fresh EQ is flat and a fresh Echo
+    // stands where it always has, whatever presets lie beside it.
+    small(|unit| unit == first_six::EQ.path, || first_six::EQ.sounds()),
+    small(|unit| unit == first_six::IMAGER.path, || first_six::IMAGER.sounds()),
+    small(|unit| unit == first_six::TAPE.path, || first_six::TAPE.sounds()),
+    small(|unit| unit == first_six::COMP.path, || first_six::COMP.sounds()),
+    small(|unit| unit == first_six::DENOISE.path, || first_six::DENOISE.sounds()),
+    small(|unit| unit == first_six::DRIVE.path, || first_six::DRIVE.sounds()),
+    small(|unit| unit == second_six::TREM.path, || second_six::TREM.sounds()),
+    small(|unit| unit == second_six::CHORUS.path, || second_six::CHORUS.sounds()),
+    small(|unit| unit == second_six::ECHO.path, || second_six::ECHO.sounds()),
+    small(|unit| unit == second_six::PLATE.path, || second_six::PLATE.sounds()),
+    small(|unit| unit == second_six::WAH.path, || second_six::WAH.sounds()),
+    small(|unit| unit == second_six::BITCRUSH.path, || second_six::BITCRUSH.sounds()),
     // The amp shipped none before these, so a folder with no stamp in it is
     // the user's own saves and is owed all of them.
     Table {
@@ -131,50 +152,6 @@ pub const TABLES: &[Table] = &[
         start: Some(crate::units::amp_presets::START),
         categories: &crate::units::amp_presets::CATEGORIES,
         sounds: amp_sounds,
-    },
-    // The first six of the effects with a handful each. They shipped none
-    // before these either, and none of them opens on one: a fresh EQ is flat.
-    Table {
-        owns: |unit| unit == first_six::EQ.path,
-        before_the_stamp: &[],
-        start: None,
-        categories: &BY_PLACE,
-        sounds: || first_six::EQ.sounds(),
-    },
-    Table {
-        owns: |unit| unit == first_six::IMAGER.path,
-        before_the_stamp: &[],
-        start: None,
-        categories: &BY_PLACE,
-        sounds: || first_six::IMAGER.sounds(),
-    },
-    Table {
-        owns: |unit| unit == first_six::TAPE.path,
-        before_the_stamp: &[],
-        start: None,
-        categories: &BY_PLACE,
-        sounds: || first_six::TAPE.sounds(),
-    },
-    Table {
-        owns: |unit| unit == first_six::COMP.path,
-        before_the_stamp: &[],
-        start: None,
-        categories: &BY_PLACE,
-        sounds: || first_six::COMP.sounds(),
-    },
-    Table {
-        owns: |unit| unit == first_six::DENOISE.path,
-        before_the_stamp: &[],
-        start: None,
-        categories: &BY_PLACE,
-        sounds: || first_six::DENOISE.sounds(),
-    },
-    Table {
-        owns: |unit| unit == first_six::DRIVE.path,
-        before_the_stamp: &[],
-        start: None,
-        categories: &BY_PLACE,
-        sounds: || first_six::DRIVE.sounds(),
     },
 ];
 
