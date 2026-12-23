@@ -189,6 +189,32 @@ mod tests {
         ("tangent/src/record.rs", "tangent-instrument-writer", Class::UserInitiated),
     ];
 
+    /// The scan below passes a file of tests by, however it is declared, and no
+    /// other.
+    ///
+    /// Undone (`is_pathed_for_tests` left out), the host's file of tests counts
+    /// as shipped; with the look at the line above the path left out, so does
+    /// nothing that is declared by a path.
+    #[test]
+    fn a_file_of_tests_is_known_however_it_is_declared() {
+        let dir = std::env::temp_dir().join(format!("tangent-scan-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("a folder");
+        let put = |name: &str, text: &str| std::fs::write(dir.join(name), text).expect("a file");
+        put("lib.rs", "#[cfg(test)]\nmod named;\nmod shipped;\n");
+        put("one.rs", "#[cfg(test)]\n#[path = \"one_tests.rs\"]\nmod tests;\n#[path = \"odd.rs\"]\nmod odd;\n");
+        // The same file for the tests of one and in the build of another.
+        put("two.rs", "#[cfg(test)]\n#[path = \"both.rs\"]\nmod tests;\n");
+        put("three.rs", "\n#[path = \"both.rs\"]\nmod both;\n");
+        for name in ["named.rs", "shipped.rs", "one_tests.rs", "odd.rs", "both.rs", "nobody.rs"] {
+            put(name, "fn f() { std::thread::spawn(|| ()); }\n");
+        }
+        let known = |name: &str| is_a_test_module(&dir, &dir.join(name));
+        let tests = ["named.rs", "one_tests.rs"].map(known);
+        let shipped = ["shipped.rs", "odd.rs", "both.rs", "nobody.rs", "one.rs"].map(known);
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!((tests, shipped), ([true; 2], [false; 5]));
+    }
+
     /// **Every thread says how much it matters, or is on the list of those
     /// that need not.** A source scan of every crate's shipped code: a bare
     /// `thread::spawn` compiles, runs and competes with the window for the
@@ -278,8 +304,32 @@ mod tests {
     }
 
     /// Whether whoever declares this file as a module does it for tests
-    /// alone.
+    /// alone: by its name from the file above, or by its path from one beside
+    /// it.
     fn is_a_test_module(root: &std::path::Path, path: &std::path::Path) -> bool {
+        is_named_for_tests(root, path) || is_pathed_for_tests(root, path)
+    }
+
+    /// `#[cfg(test)]`, `#[path = "this.rs"]`, `mod tests;` in a file beside it,
+    /// and nobody there who names the path without the first of them.
+    fn is_pathed_for_tests(root: &std::path::Path, path: &std::path::Path) -> bool {
+        let file = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
+        let names = format!("#[path = \"{file}\"]");
+        let mut beside = Vec::new();
+        for up in std::fs::read_dir(path.parent().unwrap_or(root)).into_iter().flatten().flatten() {
+            if up.path() != path && up.path().extension().is_some_and(|e| e == "rs") {
+                beside.extend(std::fs::read_to_string(up.path()).ok());
+            }
+        }
+        let mut said = beside.iter().flat_map(|text| {
+            let lines: Vec<&str> = text.lines().map(str::trim).collect();
+            let at = (0..lines.len()).filter(|i| lines[*i] == names);
+            at.map(|i| i > 0 && for_tests(lines[i - 1])).collect::<Vec<_>>()
+        });
+        said.next().is_some_and(|first| first && said.all(|s| s))
+    }
+
+    fn is_named_for_tests(root: &std::path::Path, path: &std::path::Path) -> bool {
         let stem = path.file_stem().unwrap_or_default().to_string_lossy().into_owned();
         let dir = path.parent().unwrap_or(root);
         let declares = format!("mod {stem};");
