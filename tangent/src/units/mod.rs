@@ -47,6 +47,8 @@ pub mod trem;
 /// beside it, and `crate::factory` writes them out.
 #[cfg(feature = "recorder")]
 pub mod unit_presets;
+#[cfg(feature = "recorder")]
+pub mod unit_presets_a;
 pub(crate) mod valve;
 pub mod wah;
 /// Not an insert: the pitch wheel the three built-in instruments share.
