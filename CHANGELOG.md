@@ -203,6 +203,14 @@ Versions 1.x are the original Python/Qt app; 2.x is the Rust rewrite.
   gets already, so turning the knob down leaves that one alone. In the middle,
   where it ships, both sounds are exactly what they were, and so is every
   song and preset that never touched it.
+- **A soft high note on the reed pianos no longer jumps when you strike it
+  again hard.** On Reed 200 and Reed Amp a high note played softly, and
+  struck hard while it still rang, came out far louder than the same strike
+  by itself: by 16 dB on the C two octaves above middle C on Reed 200, and by
+  8 on Reed Amp. It was a crack at the front of a trill or a repeated note
+  with an accent in it. Such a strike is now as loud as it is on its own, or
+  as what was ringing, and speaks as fast. A note struck when nothing is
+  ringing sounds exactly as it did.
 - **A plugin's window drags as smoothly as Melody's, on macOS.** Most plugin
   windows lagged behind a drag. Each was tied to the main window, so that it
   stays in front of it, and watched, so that macOS could not move it between

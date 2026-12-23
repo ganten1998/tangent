@@ -160,6 +160,15 @@ const DAMP_HANDOVER_DB: f32 = -30.0;
 /// further the plate is driven, which is timbre.
 const LANDING_CAP: f32 = 1.15;
 
+/// How far a landing strike's gain has to fall for it to come in beside
+/// what is ringing ([`Landing`]), dB, by key. From C5 up any fall does.
+/// Under it a fall this small was no spike: of 1,132 random strikes there
+/// that fell by less, 30 peaked over 1.5 dB above the louder of the two
+/// sounds, and 28 did with them mended as well, which only took up to 1.1 dB
+/// from the peak of strikes that were right. They are what they were, to
+/// the bit.
+const LANDING_FALL_DB: &[(f32, f32)] = &[(71.0, 3.0), (72.0, 0.0)];
+
 /// The damper's pad landing, as a fraction of the level it lands on.
 const DAMPER_THUD: f32 = 0.05;
 
@@ -1159,6 +1168,47 @@ struct Ctl {
     peak: f32,
 }
 
+/// A strike landing on a reed that still rings, while its hammer is on it:
+/// the ringing motion on its own, going out as the strike comes in.
+///
+/// **What was ringing is heard at the gain it had, and the strike at its
+/// own.** The gain holds the note's level to its swing, and in the treble
+/// the two part: a C6 swings 27 dB further at v110 than at v40 for 6.5 dB
+/// of level, so the soft note's gain stands 20 dB over the loud one's. One
+/// gain served both, and went from the one to the other over the control
+/// block after the strike, 128 frames, where the hammer has the new swing
+/// in the reed in 30: the loud strike was read at the soft note's gain and
+/// peaked 16 dB over what it does from silence. Now the plate is read at
+/// the strike's gain from its first frame, and what is ringing under it is
+/// read once more on its own, to make up what it loses by that; the hammer
+/// takes that part over by the share of the pulse it has given, so nothing
+/// steps when it lands and nothing is left over when it leaves.
+///
+/// Only a gain that has to come down needs it. One that goes up (a soft
+/// strike on what is left of a loud note, most strikes under C5) holds the
+/// strike back for that block, which is no spike, and stays as it was, and
+/// so does one that comes down by little under C5 ([`LANDING_FALL_DB`]).
+#[derive(Clone, Copy, Default)]
+struct Landing {
+    on: bool,
+    /// How much of its pulse the hammer has given, 0..1.
+    given: f32,
+    /// The ringing motion as the hammer met it, let run on alone, and its
+    /// swing then.
+    reed: Fundamental,
+    met: f32,
+    /// What it was heard at: the gain on the plate, and on the displacement
+    /// (the bloom, less what the build-up held back).
+    gain: f32,
+    direct: f32,
+    /// The load's memory of it, as the voice's own (`hp_*`, `xh_*`).
+    hp: [f32; 2],
+    xh: [f32; 2],
+    /// How much of what the strike leaves each of the bar's own modes was
+    /// ringing already.
+    metal: [f32; 2],
+}
+
 /// One key of the reed piano.
 pub struct WurliVoice {
     rate: f32,
@@ -1240,6 +1290,8 @@ pub struct WurliVoice {
     /// hammer is still on the reed.
     a_strike: f32,
     first_block: bool,
+    /// The strike landing on what still rings, while its hammer is on it.
+    landing: Landing,
     /// The plate's value at rest, for the load's first sample.
     rest: f32,
     hp_x1: f32,
@@ -1360,6 +1412,7 @@ impl WurliVoice {
             ln_k: 0.0,
             a_strike: 0.0,
             first_block: true,
+            landing: Landing::default(),
             rest: 0.0,
             hp_x1: 0.0,
             hp_y1: 0.0,
@@ -1431,6 +1484,7 @@ impl WurliVoice {
         let f0 = 440.0 * 2.0_f32.powf((key - 69.0) / 12.0);
         let v = velocity.clamp(0.0, 1.0);
         let landing = !self.done;
+        let ringing = self.ringing();
         self.key = key;
         self.f0 = f0;
 
@@ -1559,6 +1613,13 @@ impl WurliVoice {
         self.k_lvl = target / a_post.max(1e-9);
         self.beta = curve(HOLD_H1, key);
         self.ln_k = self.k_lvl.max(1e-30).ln() + self.beta * (h1.abs().max(1e-12) / rms).ln();
+        // One whose gain is lower than the one in effect comes in beside
+        // what is ringing, and not under its gain; so does any that lands
+        // while the last such hammer is still on the reed, whose ringing
+        // note is only partly handed over.
+        let spare = gain_of(curve(LANDING_FALL_DB, key));
+        let falls = landing && (self.landing.on || self.gain.max(ringing.gain) > self.gain_at(a_post) * spare);
+        self.landing = Landing { on: falls, ..ringing };
         let g = target / rms;
         if !landing {
             self.gain = g;
@@ -1598,9 +1659,23 @@ impl WurliVoice {
             let ring = ot_t60 * curve(METAL_RING, key);
             for (i, (f, t60)) in [(f0 * bar.f2, ring), (f0 * bar.f3, ring * METAL_THIRD_RING)].into_iter().enumerate() {
                 let want = scale * gain_of(curve(METAL_DB[i], key) + touch);
-                let has = self.metal[i].amplitude();
-                let add = (want * want - has * has).max(0.0).sqrt();
-                self.metal[i].kick_add(f, t60, self.rate, if add.is_finite() { add } else { 0.0 });
+                let mode = &mut self.metal[i];
+                let has = mode.amplitude();
+                if self.landing.on && want.is_finite() && want > has {
+                    // It has all of it at once, and is let into the swing
+                    // with the hammer (`Landing::metal`).
+                    if has > want * 1e-6 {
+                        mode.scale(want / has);
+                        mode.set_ring(f, t60, self.rate);
+                        self.landing.metal[i] = has / want;
+                    } else {
+                        mode.kick(f, t60, self.rate, want);
+                        self.landing.metal[i] = 0.0;
+                    }
+                } else {
+                    let add = (want * want - has * has).max(0.0).sqrt();
+                    mode.kick_add(f, t60, self.rate, if add.is_finite() { add } else { 0.0 });
+                }
             }
             self.metal_on = true;
             self.metal_floor = a_post * METAL_FLOOR;
@@ -1767,6 +1842,34 @@ impl WurliVoice {
         self.done = false;
     }
 
+    /// What rings now and what it is heard at, for a strike about to land on
+    /// it (between two control blocks).
+    fn ringing(&self) -> Landing {
+        let held = if self.bu_u < 1.0 { self.bu * (1.0 - self.bu_u * self.bu_u * (3.0 - 2.0 * self.bu_u)) } else { 0.0 };
+        let mut gain = self.gain * (1.0 - self.on);
+        let mut direct = (self.bloom_k - held * self.bloom_h1 * self.k_lvl) * (1.0 - self.on);
+        let last = self.landing;
+        if last.on {
+            // Struck again before the last hammer has left: one gain for the
+            // two motions under it, each by its share of the swing.
+            let new = self.a_strike * last.given;
+            let share = new / (last.met * (1.0 - last.given) + new).max(1e-20);
+            gain = last.gain + (gain - last.gain) * share;
+            direct = last.direct + (direct - last.direct) * share;
+        }
+        Landing {
+            on: false,
+            given: 0.0,
+            reed: self.fund,
+            met: self.fund.amplitude(),
+            gain,
+            direct,
+            hp: [self.hp_x1, self.hp_y1],
+            xh: [self.xh_x1, self.xh_y1],
+            metal: [1.0; 2],
+        }
+    }
+
     /// The plate's rms at swing `a`, from the strike's table: piecewise
     /// linear in log-log, the plate's own small-signal law below its end.
     fn plate_rms(&self, a: f32) -> f32 {
@@ -1814,6 +1917,7 @@ impl WurliVoice {
         self.env = 0.0;
         self.done = true;
         self.ctl = Ctl::default();
+        self.landing = Landing::default();
     }
 
     pub fn release(&mut self, pedal: bool) {
@@ -1899,6 +2003,8 @@ impl WurliVoice {
     /// `ctl`, at the block's first frame; its clocks move at its end
     /// (`end_block`), by the frames it ran.
     fn begin_block(&mut self, n: usize) {
+        // A landing hammer's last block ends where it leaves the reed.
+        let n = if self.landing.on { n.min(self.onset_left) } else { n };
         let a = self.fund.amplitude();
         // The two-stage decay as an instantaneous rate: the sum of two
         // exponentials decays at their amplitude-weighted rate.
@@ -1931,8 +2037,8 @@ impl WurliVoice {
         // The bloom: starts against the plate's fundamental and swells
         // through it ([`BLOOM_0`]).
         let b = BLOOM_INF - (BLOOM_INF + BLOOM_0) * (-self.bloom_t / BLOOM_TAU).exp();
-        let k0 = self.bloom_k;
         let k1 = self.bloom_amt * b * self.bloom_h1 * self.k_lvl;
+        let k0 = if self.landing.on { k1 } else { self.bloom_k };
         // The level, from the swing the reed has now — or, in the block the
         // hammer is still delivering the strike, the swing it is about to.
         // Every such block, not the first only: a host's call shorter than
@@ -1941,6 +2047,10 @@ impl WurliVoice {
         let a_lvl = if self.first_block || self.onset_left > 0 { self.a_strike } else { a };
         self.first_block = false;
         let g_to = self.gain_at(a_lvl);
+        // Under a landing hammer, the strike's own from its first frame.
+        if self.landing.on {
+            self.gain = g_to;
+        }
         self.ctl = Ctl {
             len: n,
             done: 0,
@@ -2051,8 +2161,24 @@ impl WurliVoice {
     /// The next `out.len()` frames of the control block, at most what is
     /// left of it.
     fn run(&mut self, out: &mut [f32]) {
+        if self.landing.on {
+            self.run_as::<true>(out);
+            self.landing.on = self.onset_left > 0;
+        } else {
+            self.run_as::<false>(out);
+        }
+    }
+
+    /// [`Self::run`], made twice: for a reed ringing by itself, which pays
+    /// nothing for the other, and for the frames a landing hammer is on it
+    /// ([`Landing`]).
+    fn run_as<const LANDING: bool>(&mut self, out: &mut [f32]) {
         let n = out.len();
         let Ctl { done: from, k0, dk, step, dg, .. } = self.ctl;
+        let mut land = self.landing;
+        // What was ringing, alone, and what is left of it to make up for.
+        let mut was = [0.0_f32; BLOCK];
+        let mut left = [0.0_f32; BLOCK];
         let mut x = [0.0_f32; BLOCK];
         let mut post = [0.0_f32; BLOCK];
         let mut knm = [0.0_f32; BLOCK];
@@ -2068,12 +2194,22 @@ impl WurliVoice {
                 }
                 self.kn_mode.nudge(self.kn_pending.unit * self.kn_pending.amp * w);
                 self.onset_left -= 1;
+                if LANDING {
+                    land.given = (land.given + w).min(1.0);
+                    left[i] = 1.0 - land.given;
+                }
             }
             if step < 1.0 {
                 self.fund.scale(step);
                 for m in [OVER, HAZE] {
                     self.modes[m].scale(step);
                 }
+                if LANDING {
+                    land.reed.scale(step);
+                }
+            }
+            if LANDING {
+                was[i] = land.reed.tick();
             }
             x[i] = self.fund.tick();
             post[i] = self.modes[OVER].tick() + self.modes[THUD].tick() + self.modes[HAZE].tick();
@@ -2082,18 +2218,37 @@ impl WurliVoice {
         // The plate, memoryless: a loop the compiler can run four wide.
         let mut p = [0.0_f32; BLOCK];
         let plate = self.plate;
+        let mut read = was;
         if self.metal_on {
             // The reed as the plate sees it, the bar's own modes on its
             // swing; `x` stays the swing alone, which the bloom and the
             // build-up are taken from.
             let mut seen = x;
-            Mode::add_pair(&mut self.metal, step, &mut seen[..n]);
+            if LANDING {
+                for (m, had) in self.metal.iter_mut().zip(land.metal) {
+                    for i in 0..n {
+                        if step < 1.0 {
+                            m.scale(step);
+                        }
+                        let v = m.tick();
+                        seen[i] += v * (1.0 - (1.0 - had) * left[i]);
+                        read[i] += v * had;
+                    }
+                }
+            } else {
+                Mode::add_pair(&mut self.metal, step, &mut seen[..n]);
+            }
             for i in 0..n {
                 p[i] = plate.read(seen[i]);
             }
         } else {
             for i in 0..n {
                 p[i] = plate.read(x[i]);
+            }
+        }
+        if LANDING {
+            for r in &mut read[..n] {
+                *r = plate.read(*r);
             }
         }
         // The load, the gain, the bloom and the build-up, the phase stage,
@@ -2122,6 +2277,15 @@ impl WurliVoice {
             bu_u += bu_du;
             let kb = k0 + dk * (from + i) as f32 - held * hk;
             let mut s = (hp * g + kb * xh) * (1.0 - on);
+            if LANDING {
+                let through = |z: &mut [f32; 2], v: f32| {
+                    *z = [v, ha * (z[1] + v - z[0])];
+                    z[1]
+                };
+                let plate = (land.gain - g * (1.0 - on)) * through(&mut land.hp, read[i]);
+                let direct = (land.direct - kb * (1.0 - on)) * through(&mut land.xh, was[i]);
+                s += left[i] * (plate + direct);
+            }
             on *= ond;
             if self.ap_on {
                 let y = self.ap_a * s + self.ap_x1 - self.ap_a * self.ap_y1;
@@ -2173,6 +2337,9 @@ impl WurliVoice {
             peak = peak.max(o.abs());
         }
         self.gain = g;
+        if LANDING {
+            self.landing = land;
+        }
         self.hp_x1 = hx;
         self.hp_y1 = hy;
         self.xh_x1 = xx;
@@ -3990,7 +4157,9 @@ mod tests {
     /// before Reed had anything to do (2026-12-22), once for each profile:
     /// the reed pianos round a last bit differently in a test build and an
     /// optimised one, and did before (`sine_apart` has the measurement), so
-    /// each build is held to what the old voice gave in that build.
+    /// each build is held to what the old voice gave in that build. Two of
+    /// its strikes land on a ringing C4, which [`Landing`] leaves alone
+    /// ([`LANDING_FALL_DB`]).
     #[test]
     #[cfg_attr(
         not(all(target_arch = "aarch64", target_os = "macos")),
@@ -4271,6 +4440,418 @@ mod tests {
                     })
                     .sum();
                 assert!((o - want).abs() < 1e-6, "step {step}, sample {i}: {o} for {want}");
+            }
+        }
+    }
+
+    // ---- a strike on a reed that still rings ----------------------------
+
+    /// A key struck at `v1` and again `gap` seconds later at `v2`, and the
+    /// two sounds that is made of: `ring`, the first strike with nothing
+    /// after it, and `alone`, the second from silence at the same frame.
+    /// `i` is that frame, and all three end 60 ms after it.
+    struct Restrike {
+        rate: f32,
+        i: usize,
+        both: Vec<f32>,
+        ring: Vec<f32>,
+        alone: Vec<f32>,
+    }
+
+    /// `n` more frames of a voice, mono, in calls of `call`.
+    fn frames(v: &mut WurliVoice, mut n: usize, call: usize) -> Vec<f32> {
+        let mut out = Vec::with_capacity(n);
+        while n > 0 {
+            let m = n.min(call).min(BLOCK);
+            let (mut l, mut r, mut d) = ([0.0_f32; BLOCK], [0.0_f32; BLOCK], [0.0_f32; BLOCK]);
+            v.render(&mut l[..m], &mut r[..m], &mut d[..m]);
+            out.extend((0..m).map(|i| 0.5 * (l[i] + r[i])));
+            n -= m;
+        }
+        out
+    }
+
+    impl Restrike {
+        fn new(rate: f32, base: &WurliBase, k: &WurliKnobs, key: u8, v1: u8, v2: u8, gap: f32) -> Self {
+            let i = (gap * rate) as usize;
+            let after = (0.06 * rate) as usize;
+            let mut v = WurliVoice::new(rate);
+            v.strike_knobs(key, vel(v1), k, base);
+            let ring = frames(&mut v, i + after, BLOCK);
+            let mut v = WurliVoice::new(rate);
+            v.strike_knobs(key, vel(v1), k, base);
+            let mut both = frames(&mut v, i, BLOCK);
+            v.strike_knobs(key, vel(v2), k, base);
+            both.extend(frames(&mut v, after, BLOCK));
+            let mut v = WurliVoice::new(rate);
+            v.strike_knobs(key, vel(v2), k, base);
+            let mut alone = vec![0.0; i];
+            alone.extend(frames(&mut v, after, BLOCK));
+            Self { rate, i, both, ring, alone }
+        }
+
+        fn top(x: &[f32]) -> f32 {
+            x.iter().fold(0.0_f32, |m, v| m.max(v.abs()))
+        }
+
+        /// The strike's peak over the louder of the two: what rang in the
+        /// 20 ms before it, and what it makes from silence. In dB.
+        fn over(&self) -> f64 {
+            let before = &self.ring[self.i - (0.02 * self.rate) as usize..self.i];
+            db(f64::from(Self::top(&self.both[self.i..]) / Self::top(before).max(Self::top(&self.alone))))
+        }
+
+        /// The same over the peak of the two sounds added up, which is where
+        /// two that meet in step stand with nothing wrong at all.
+        fn over_the_sum(&self) -> f64 {
+            let sum: Vec<f32> = self.ring[self.i..].iter().zip(&self.alone[self.i..]).map(|(a, b)| a + b).collect();
+            let before = &self.ring[self.i - (0.02 * self.rate) as usize..self.i];
+            db(f64::from(Self::top(&self.both[self.i..]) / Self::top(before).max(Self::top(&self.alone)).max(Self::top(&sum))))
+        }
+
+        /// The largest move from one sample to the next in the 4 ms from the
+        /// strike, the one into its first sample with it, over the largest
+        /// either of the two makes alone, in dB.
+        fn step(&self) -> f64 {
+            let w = self.i - 1..self.i + (0.004 * self.rate) as usize;
+            let before = &self.ring[self.i - (0.02 * self.rate) as usize..self.i];
+            db(f64::from(largest_step(&self.both[w]) / largest_step(&self.alone[self.i - 1..]).max(largest_step(before))))
+        }
+
+        /// How far the strike's first frame is from the two sounds added up,
+        /// as a share of the ringing note's peak: what is ringing may not
+        /// jump before the hammer has moved anything. A note further down
+        /// than 30 dB under the strike counts as one that is there: under it
+        /// the strike's own jitter is the larger.
+        fn join(&self) -> f32 {
+            let before = &self.ring[self.i - (0.02 * self.rate) as usize..self.i];
+            let ringing = Self::top(before).max(0.03 * Self::top(&self.alone));
+            (self.both[self.i] - self.ring[self.i] - self.alone[self.i]).abs() / ringing
+        }
+
+        /// The first 3 ms of the strike against the same from silence, rms,
+        /// in dB.
+        fn attack(&self) -> f64 {
+            let w = self.i..self.i + (0.003 * self.rate) as usize;
+            let rms = |x: &[f32]| (x.iter().map(|v| f64::from(*v).powi(2)).sum::<f64>() / x.len() as f64).sqrt();
+            db(rms(&self.both[w.clone()]) / rms(&self.alone[w]))
+        }
+    }
+
+    /// The panel's knobs by their places, 0..1, the rest at their defaults.
+    fn panel(set: &[(usize, f32)]) -> WurliKnobs {
+        let mut p = Patch::Wurli200.defaults();
+        for (i, v) in set {
+            p[*i] = *v;
+        }
+        WurliKnobs::from_params(&p)
+    }
+
+    /// Soft notes struck harder, the same again, and loud ones struck softly.
+    const TOUCHES: [(u8, u8); 7] = [(20, 127), (40, 110), (60, 100), (80, 80), (110, 110), (110, 40), (127, 20)];
+
+    /// **A strike on a note that still rings is as loud as the louder of the
+    /// two**, C4 to C8, a hard one on a soft note, the same again and a soft
+    /// one on a loud note, from 30 ms after it to 1.5 s. Every harder strike
+    /// is within 1.8 dB, an A4 at v100 on v60, whose two sounds meet in step
+    /// and would read 0.4 more added up on paper; a C6 is within 0.6. The
+    /// same strike twice is up to 2.5 over, an A4 again and in step again.
+    /// Against the peak of the two added up nothing is over 2.1. Seen to
+    /// fail on the voice before [`Landing`]: 18.3 dB on the 200, an A6 at
+    /// v110 on v40, and 18.0 over the two added up.
+    #[test]
+    fn a_strike_on_a_ringing_note_is_no_louder_than_the_louder_of_the_two() {
+        let (mut worst, mut sum, mut bad) = ([(-99.0, String::new()), (-99.0, String::new())], (-99.0, String::new()), Vec::new());
+        for (name, base) in BASES {
+            for key in (60_u8..=108).step_by(3) {
+                for (v1, v2) in TOUCHES {
+                    for gap in [0.03_f32, 0.12, 0.4, 1.5] {
+                        let r = Restrike::new(RATE, &base, &shipped(), key, v1, v2, gap);
+                        let (over, added) = (r.over(), r.over_the_sum());
+                        let what = format!("{name} {key}, v{v2} on v{v1} after {gap} s");
+                        let w = &mut worst[usize::from(v2 <= v1)];
+                        if over > w.0 {
+                            *w = (over, what.clone());
+                        }
+                        if added > sum.0 {
+                            sum = (added, what.clone());
+                        }
+                        if over > if v2 > v1 { 1.9 } else { 2.6 } || added > 2.2 {
+                            bad.push(format!("{what}: {over:+.1} dB over the louder of the two, {added:+.1} over their sum"));
+                        }
+                    }
+                }
+            }
+        }
+        println!("  harder {worst:?}\n  over the sum {sum:?}");
+        assert!(bad.is_empty(), "{} strikes spike:\n{}", bad.len(), bad[..bad.len().min(12)].join("\n"));
+    }
+
+    /// **At both ends of every knob the strike reads, and at every rate**: a
+    /// harder strike on a softer note, C#5 to E7, within 1.9 dB of the louder
+    /// of the two. With Reed at 0 a C#5 is 2.9 over on the 200: the strike
+    /// from silence it is held against builds its fundamental up under the
+    /// knock, and one on a ringing reed has it at once. Seen to fail on the
+    /// voice before [`Landing`], by 17.8 dB with the knobs at their middles.
+    #[test]
+    fn a_strike_on_a_ringing_note_does_not_spike_at_any_setting_or_rate() {
+        let mut bad = Vec::new();
+        let ends: [&[(usize, f32)]; 9] =
+            [&[], &[(0, 0.0)], &[(0, 1.0)], &[(2, 0.0)], &[(2, 1.0)], &[(3, 0.0)], &[(3, 1.0)], &[(4, 0.0)], &[(4, 1.0)]];
+        for (name, base) in BASES {
+            for rate in [44_100.0_f32, 48_000.0, 96_000.0] {
+                for set in ends {
+                    let mut worst = (-99.0, String::new());
+                    for key in [73_u8, 78, 84, 91, 100] {
+                        for (v1, v2) in [(20, 127), (40, 110), (60, 100), (90, 100)] {
+                            for gap in [0.03_f32, 0.3] {
+                                let r = Restrike::new(rate, &base, &panel(set), key, v1, v2, gap);
+                                let (over, added) = (r.over(), r.over_the_sum());
+                                let what = format!("{name} at {rate}, {set:?}, {key}, v{v2} on v{v1} after {gap} s");
+                                if over > worst.0 {
+                                    worst = (over, what.clone());
+                                }
+                                if over > if set == [(3, 0.0)] { 3.0 } else { 2.0 } {
+                                    bad.push(format!("{what}: {over:+.1} dB over the louder of the two, {added:+.1} over their sum"));
+                                }
+                            }
+                        }
+                    }
+                    println!("  {:+.2} {}", worst.0, worst.1);
+                }
+            }
+        }
+        assert!(bad.is_empty(), "{} strikes spike:\n{}", bad.len(), bad[..bad.len().min(12)].join("\n"));
+    }
+
+    /// **And so do the two sounds a player has**, through `Keys` and the
+    /// amp, with the amp's throb stopped: it runs on under a ringing note
+    /// and starts at a strike from silence, which is 3 dB between the two
+    /// that no strike made. At the most +1.6 dB, a C5 on Reed Amp. Seen to
+    /// fail on the voice before [`Landing`]: 17.7 dB on Reed 200 and 9.3 on
+    /// Reed Amp.
+    #[test]
+    fn a_soft_note_struck_hard_does_not_jump_on_the_reed_pianos() {
+        use super::super::Keys;
+        let mut bad = Vec::new();
+        for patch in [Patch::Wurli200, Patch::Wurli140] {
+            // Two strikes on one key, a rest where the touch is 0.
+            let take = |key: u8, touches: [u8; 2], t: f64| {
+                let mut keys = Keys::new(RATE);
+                keys.set_patch(patch);
+                keys.set_param(5, 0.0);
+                let mut out = Vec::new();
+                for (v, n) in touches.into_iter().zip([at(t), at(0.06)]) {
+                    if v > 0 {
+                        keys.note_on(key, vel(v));
+                    }
+                    let mut x = vec![0.0_f32; 2 * n];
+                    for block in x.chunks_mut(2 * BLOCK) {
+                        keys.render(block, block.len() / 2, 2);
+                    }
+                    out.extend(x.chunks_exact(2).map(|f| 0.5 * (f[0] + f[1])));
+                }
+                out
+            };
+            let mut worst = (-99.0, String::new());
+            for key in [60_u8, 72, 79, 84, 91, 96] {
+                for (v1, v2) in [(20, 127), (40, 110), (60, 100)] {
+                    for t in [0.03, 0.3] {
+                        let (both, alone) = (take(key, [v1, v2], t), take(key, [0, v2], t));
+                        let over = db(peak(&both, t, t + 0.06) / peak(&both, t - 0.02, t).max(peak(&alone, t, t + 0.06)));
+                        let what = format!("{patch:?} {key}, v{v2} on v{v1} after {t} s: {over:+.1} dB");
+                        if over > 1.8 {
+                            bad.push(what.clone());
+                        }
+                        if over > worst.0 {
+                            worst = (over, what);
+                        }
+                    }
+                }
+            }
+            println!("  {}", worst.1);
+        }
+        assert!(bad.is_empty(), "{} strikes jump:\n{}", bad.len(), bad.join("\n"));
+    }
+
+    /// **And it neither ticks nor waits.** From one sample to the next the
+    /// first 4 ms move no more than 2.8 dB further than the most either
+    /// sound does alone, the step into the strike's first sample with them
+    /// (a D#4 at v40 on what 1.5 s have left of a v110, whose gain rises and
+    /// which is as it was); and the first 3 ms are as strong as the strike's
+    /// from silence, 1.3 dB under it at the least, a C5 at v127 on what is
+    /// left of a v20, which is as it was too. The strike's first frame is
+    /// the two sounds added up, to a tenth of what was ringing. Seen to fail
+    /// on the voice before [`Landing`], a step of 19.0 dB, a C8 at v110 on
+    /// v40; and with what is ringing read at the strike's gain from the first
+    /// frame and not made up for, by its first frame.
+    #[test]
+    fn a_strike_on_a_ringing_note_does_not_tick_and_speaks_at_once() {
+        let (mut most, mut least, mut apart, mut bad) = ((-99.0, String::new()), (99.0, String::new()), (0.0, String::new()), Vec::new());
+        for (name, base) in BASES {
+            for key in (60_u8..=108).step_by(3) {
+                for (v1, v2) in TOUCHES {
+                    for gap in [0.03_f32, 0.12, 0.4, 1.5] {
+                        let r = Restrike::new(RATE, &base, &shipped(), key, v1, v2, gap);
+                        let (step, attack, join) = (r.step(), r.attack(), r.join());
+                        let what = format!("{name} {key}, v{v2} on v{v1} after {gap} s");
+                        if step > most.0 {
+                            most = (step, what.clone());
+                        }
+                        if attack < least.0 {
+                            least = (attack, what.clone());
+                        }
+                        if join > apart.0 {
+                            apart = (join, what.clone());
+                        }
+                        if step > 3.0 || attack < -1.5 || join > 0.1 {
+                            bad.push(format!(
+                                "{what}: a step {step:+.1} dB over the two alone, the first 3 ms {attack:+.1} dB against the strike from silence, the first frame {join:.2} of the ringing peak off"
+                            ));
+                        }
+                    }
+                }
+            }
+        }
+        println!("  step {most:?}\n  attack {least:?}\n  first frame {apart:?}");
+        assert!(bad.is_empty(), "{} strikes tick or wait:\n{}", bad.len(), bad[..bad.len().min(12)].join("\n"));
+    }
+
+    /// **A strike from silence is the voice it was, to the bit**: every third
+    /// key at four touches, at the shipped knobs and five other settings, at
+    /// three rates, struck and damped. Pinned on the voice before [`Landing`]
+    /// (2026-12-22), which gave the same in a test build and an optimised
+    /// one: the voice alone, without the frame, rounds alike in both. Seen to
+    /// fail with the strike from silence sent through [`Landing`] as well.
+    #[test]
+    #[cfg_attr(
+        not(all(target_arch = "aarch64", target_os = "macos")),
+        ignore = "the hashes are aarch64 macOS floats"
+    )]
+    fn a_strike_from_silence_is_the_voice_it_was() {
+        let sets: [&[(usize, f32)]; 6] =
+            [&[], &[(0, 0.0), (4, 1.0)], &[(0, 1.0), (2, 0.2)], &[(3, 0.0), (2, 0.8)], &[(3, 1.0)], &[(3, 0.8), (4, 0.1), (7, 1.0)]];
+        let got = BASES.map(|(_, base)| {
+            let mut h = 0xcbf2_9ce4_8422_2325_u64;
+            for rate in [44_100.0_f32, 48_000.0, 96_000.0] {
+                for set in sets {
+                    for key in (21_u8..=108).step_by(3) {
+                        for v in [1_u8, 40, 80, 127] {
+                            let mut voice = WurliVoice::new(rate);
+                            voice.strike_knobs(key, vel(v), &panel(set), &base);
+                            let mut out = frames(&mut voice, 1_500, BLOCK);
+                            voice.damp();
+                            out.extend(frames(&mut voice, 500, BLOCK));
+                            for b in out.iter().flat_map(|x| x.to_bits().to_le_bytes()) {
+                                h = (h ^ u64::from(b)).wrapping_mul(0x0000_0100_0000_01b3);
+                            }
+                        }
+                    }
+                }
+            }
+            h
+        });
+        assert_eq!(got, [2_364_527_236_259_802_556, 8_589_768_649_748_959_462], "a strike from silence moved");
+    }
+
+    /// **And under C5 so is one on a note that still rings**, C2 to B4, the
+    /// key held and the knobs at their middles, to the bit: no gain there
+    /// falls by as much as [`LANDING_FALL_DB`], and what falls by less was no
+    /// spike. Pinned on the voice before [`Landing`], alike in both builds.
+    /// Seen to fail with every fall mended there, as it was at first.
+    #[test]
+    #[cfg_attr(
+        not(all(target_arch = "aarch64", target_os = "macos")),
+        ignore = "the hashes are aarch64 macOS floats"
+    )]
+    fn a_strike_on_a_ringing_note_under_c5_is_what_it_was() {
+        let got = BASES.map(|(_, base)| {
+            let mut h = 0xcbf2_9ce4_8422_2325_u64;
+            for key in [36_u8, 43, 48, 55, 60, 64, 67, 71] {
+                for (v1, v2) in TOUCHES {
+                    for gap in [0.03_f32, 0.4] {
+                        let r = Restrike::new(RATE, &base, &shipped(), key, v1, v2, gap);
+                        for b in r.both.iter().flat_map(|x| x.to_bits().to_le_bytes()) {
+                            h = (h ^ u64::from(b)).wrapping_mul(0x0000_0100_0000_01b3);
+                        }
+                    }
+                }
+            }
+            h
+        });
+        assert_eq!(got, [1_701_770_743_437_793_071, 3_934_390_679_116_461_933], "a strike on a ringing note under C5 moved");
+    }
+
+    /// **A strike under the last one's hammer does not step either**: a
+    /// damped soft note, a hard strike on it, and 27 frames later, that
+    /// hammer still on the reed, a harder one. The third starts where the
+    /// sound was, to 0.06 of the peak round it at the most, a D#5 on Reed
+    /// Amp. No hand plays that; a doubled note does. Seen to fail with the
+    /// third judged by its gain alone, which let go of a ringing note only
+    /// partly handed over: 0.15, a C6 on Reed 200. The voice before
+    /// [`Landing`] reads 0.12.
+    #[test]
+    fn a_strike_under_a_landing_hammer_does_not_step() {
+        let (mut worst, mut bad) = ((0.0_f32, String::new()), Vec::new());
+        for (name, base) in BASES {
+            for (touches, from) in [([27_u8, 85, 120], 72_u8), ([3, 72, 119], 75)] {
+                for key in from..=96 {
+                    let take = |third: bool| {
+                        let mut v = WurliVoice::new(RATE);
+                        v.strike_knobs(key, vel(touches[0]), &shipped(), &base);
+                        let mut out = frames(&mut v, 11_000, BLOCK);
+                        v.damp();
+                        out.extend(frames(&mut v, 4_000, BLOCK));
+                        v.strike_knobs(key, vel(touches[1]), &shipped(), &base);
+                        out.extend(frames(&mut v, 27, BLOCK));
+                        if third {
+                            v.strike_knobs(key, vel(touches[2]), &shipped(), &base);
+                        }
+                        out.extend(frames(&mut v, 192, BLOCK));
+                        out
+                    };
+                    let (with, without) = (take(true), take(false));
+                    let t = 15_027;
+                    let step = (with[t] - without[t]).abs() / Restrike::top(&without[t - 192..t + 192]);
+                    let what = format!("{name} {key}, {touches:?}: {step:.3}");
+                    if step > worst.0 {
+                        worst = (step, what.clone());
+                    }
+                    if step > 0.07 {
+                        bad.push(what);
+                    }
+                }
+            }
+        }
+        println!("  {}", worst.1);
+        assert!(bad.is_empty(), "{} strikes step:\n{}", bad.len(), bad[..bad.len().min(12)].join("\n"));
+    }
+
+    /// **The host's block is not in it**: a soft note, a hard strike on it, a
+    /// harder one 11 frames later with that hammer still on the reed, and a
+    /// softer one, in calls of 1, 5, 37 and 64 frames, the same to the bit as
+    /// in 128s. Seen to fail with the hammer's block ending at the host's
+    /// call and not at the frame it leaves the reed.
+    #[test]
+    fn a_strike_on_a_ringing_note_is_the_same_however_short_the_calls() {
+        for (name, base) in BASES {
+            for (rate, key, reed) in [(44_100.0, 84_u8, 0.5), (48_000.0, 73, 1.0), (96_000.0, 91, 0.5)] {
+                let take = |call: usize| {
+                    let mut v = WurliVoice::new(rate);
+                    let mut out = Vec::new();
+                    // The third lands while the second's hammer is still on
+                    // the reed.
+                    for (touch, n) in [(40_u8, 3_001), (110, 11), (120, 2_000), (60, 2_000)] {
+                        v.strike_knobs(key, vel(touch), &reed_at(reed), &base);
+                        out.extend(frames(&mut v, n, call).iter().map(|x| x.to_bits()));
+                    }
+                    out
+                };
+                let whole = take(BLOCK);
+                for call in [1, 5, 37, 64] {
+                    let differ = whole.iter().zip(take(call)).filter(|(a, b)| **a != *b).count();
+                    assert_eq!(differ, 0, "{name} {key} at {rate}, calls of {call} frames: {differ} samples differ");
+                }
             }
         }
     }
