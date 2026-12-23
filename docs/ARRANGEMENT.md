@@ -147,7 +147,7 @@ pass, the desk's, where the frame's push takes it from the pass every frame and
 drops it with the pass, whatever ends it (`thaw::standing`). A track that lacks
 something it is heard through (a plugin, a file, an impulse, a cartridge, a loop
 that is down, any loop at full speed) plays its file, whole, and the receipt
-names it and why. Everywhere else a frozen lane plays its file. A realtime pass
+names it and why, if it is in any of the files at all. Everywhere else a frozen lane plays its file. A realtime pass
 wakes the lanes before anything of it is armed, empties their racks of what they
 held since they were frozen (`Engine::hush_lane`), and empties them again when
 it lays them back. A realtime pass writes from a tap

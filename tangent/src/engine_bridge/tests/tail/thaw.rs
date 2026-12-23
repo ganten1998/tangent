@@ -107,7 +107,7 @@ fn as_unfrozen_by_hand(what: &str, make: impl FnOnce() -> Desk, tracks: &[usize]
         alike(what, &d.pass(&app, spec, None), want);
         let said = d.build(&app, spec, None).1;
         assert_eq!(said.thaw.live().len(), tracks.len(), "{what}");
-        assert_eq!(pass_word(&app, &said.thaw, &said.refused, &said.unread), None, "{what}");
+        assert_eq!(pass_word(&app, spec, &said.thaw, &said.refused, &said.unread), None, "{what}");
     }
     assert!(before == song(), "{what}: the export changed the song");
     assert!(on_disk == std::fs::read(tangent_ui::arrangement::doc_in(&d.dir)).expect("the document"), "{what}: the document was written");
@@ -452,7 +452,7 @@ fn a_frozen_track_that_cannot_be_live_plays_its_file_and_says_so() {
         let (_, said) = d.build(&app, spec, None);
         assert_eq!((said.refused, said.unread), (vec![], vec![]), "{what}: said to be missing from a file that has it");
         assert_eq!(said.thaw.live().iter().copied().collect::<Vec<_>>(), [app.track_ids()[1]], "{what}");
-        let word = pass_word(&app, &said.thaw, &[], &[]).unwrap_or_else(|| panic!("{what}: nothing said"));
+        let word = pass_word(&app, spec, &said.thaw, &[], &[]).unwrap_or_else(|| panic!("{what}: nothing said"));
         let opens = format!("{} is frozen and could not be played live, because ", app.channel_display_name(0));
         assert!(word.starts_with(&opens) && word.contains(why), "{what}: {word}");
         assert!(word.ends_with("so its own reverb and echo stop at the end of the span."), "{what}: {word}");
@@ -497,6 +497,40 @@ fn a_file_two_tracks_play_is_asked_about_for_each() {
     let app = d.opened();
     let (_, said) = d.build(&app, &both_stems(RATE)[0], None);
     assert!(said.thaw.any() && said.refused.is_empty(), "{:?}", said.refused);
+}
+
+/// **Of a frozen track that is in none of the export's files nothing is said**:
+/// a mix of selected tracks that leaves it out, or stems of others. A stem that
+/// carries it, a bus's or that of a track it plays into, is spoken of like the
+/// track itself. Red with every track held said, whichever files were asked for.
+#[test]
+fn a_track_that_is_in_no_file_is_not_spoken_of() {
+    let mut d = reverbed();
+    d.corpus.settings.rows[2].name = "Bus".to_owned();
+    kind(&mut d.corpus.settings, &[2], ChannelKind::Bus);
+    drop(d.frozen(&[0]));
+    bay(&mut d.corpus.settings, 0, 2, "/nowhere/Gone.vst3");
+    let mut said = |of: &[usize], master: bool| {
+        let app = d.opened();
+        let ids = app.track_ids();
+        let spec = ProjectExportSpec { master, tracks: Some(of.iter().map(|r| ids[*r]).collect()), ..both_stems(RATE)[0].clone() };
+        let (_, said) = d.build(&app, &spec, None);
+        assert!(!said.thaw.any(), "fixture: played live without its plugin");
+        pass_word(&app, &spec, &said.thaw, &said.refused, &said.unread)
+    };
+    assert_eq!(said(&[1], true), None, "a mix without it");
+    assert_eq!(said(&[1, 2], true), None, "a mix without it, and a bus");
+    assert_eq!(said(&[1], false), None, "the stem of another track");
+    for (of, master) in [(&[0usize, 1][..], true), (&[0], false), (&[2], false)] {
+        let word = said(of, master).unwrap_or_else(|| panic!("{of:?}: nothing said of what is in it"));
+        assert!(word.starts_with("Lead is frozen and could not be played live"), "{word}");
+    }
+    let (from, into) = (row(&d.corpus.settings, 0), row(&d.corpus.settings, 1));
+    d.corpus.settings.routes.add(Route::new(from, Target::Node(into)));
+    let app = d.opened();
+    let spec = ProjectExportSpec { master: false, tracks: Some([app.track_ids()[1]].into()), ..both_stems(RATE)[0].clone() };
+    let (_, held) = d.build(&app, &spec, None);
+    assert!(pass_word(&app, &spec, &held.thaw, &[], &[]).is_some(), "the track it plays into");
 }
 
 /// **A frozen track's outboard gear holds up no export**: its file plays, so
@@ -913,7 +947,7 @@ fn a_realtime_pass_leaves_a_track_the_desk_cannot_play_on_its_file() {
         let mut thaw = Thaw::read(app, PART);
         assert!(thaw.any(), "fixture: nothing to hold");
         thaw.hold_what_the_desk_lacks(app, &e, &b, refused);
-        thaw.word(app)
+        thaw.word(app, &both_stems(RATE)[0])
     };
     for (what, make, lose, why) in LACKS {
         let mut d = make();

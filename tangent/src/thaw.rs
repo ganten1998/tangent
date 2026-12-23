@@ -20,12 +20,14 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use crate::desktop::{leaf_of, unread_file, DesktopApp};
-use crate::engine_bridge::{desk_bays, hw_inserts_in_circuit, row_holds, Bridge, Synced};
+use crate::engine_bridge::{desk_bays, hw_inserts_in_circuit, row_holds, stem_files, Bridge, Synced};
 use crate::instrument::Engine;
 use tangent_ui::app::TangentApp;
 use tangent_ui::arrangement::{Arrangement, ClipKind, FrozenLane};
-use tangent_ui::desk_id::{SeatBay, TrackId};
+use tangent_ui::desk_id::{Node, SeatBay, TrackId};
 use tangent_ui::dialogs::{BUILTIN_PATH, DRUMPAD_PATH};
+use tangent_ui::ports::ProjectExportSpec;
+use tangent_ui::routing::Target;
 
 /// The frozen tracks one pass plays live, by identity, and the ones it would
 /// have and could not, each with why. Empty for everything that is not a pass
@@ -152,9 +154,10 @@ impl Thaw {
     /// **What the receipt says of the frozen tracks that could not be played
     /// live**, or `None`: which, and why, the ones with one reason together.
     /// Their own ring stops with the range, and nothing is cut without a word.
-    pub fn word(&self, app: &TangentApp) -> Option<String> {
+    /// Of a track that is in none of the pass's files there is nothing to say.
+    pub fn word(&self, app: &TangentApp, spec: &ProjectExportSpec) -> Option<String> {
         let mut said: Vec<(&str, Vec<String>)> = Vec::new();
-        for (id, why) in &self.held {
+        for (id, why) in self.held.iter().filter(|(id, _)| !in_no_file(app, spec, *id)) {
             let name = name_of(app, *id);
             match said.iter_mut().find(|(w, _)| w == why) {
                 Some((_, names)) => names.push(name),
@@ -186,6 +189,21 @@ impl Thaw {
         let way = if outboard { "" } else { "; a full-speed export has no such limit" };
         (!names.is_empty()).then(|| format!("{} {is} frozen and {was} played live for this range{way}", listed(&names)))
     }
+}
+
+/// **Whether an export of selected tracks has nothing of `id` in any file.** A
+/// mix leaves the others out whole (`engine_bridge::export_left_out`). Stems
+/// alone are cut from the whole desk, where a bus still carries what every track
+/// sends it, and a track what another plays into it.
+fn in_no_file(app: &TangentApp, spec: &ProjectExportSpec, id: TrackId) -> bool {
+    if spec.tracks.as_ref().is_none_or(|only| only.contains(&id)) {
+        return false;
+    }
+    let carries = |row: usize| {
+        let into = app.track_at(row).map(|id| Target::Node(Node::Track(id)));
+        app.is_bus(row) || app.routes().0.iter().any(|r| Some(r.target) == into)
+    };
+    spec.master || !stem_files(app, spec).iter().any(|(row, _)| carries(*row))
 }
 
 fn name_of(app: &TangentApp, id: TrackId) -> String {

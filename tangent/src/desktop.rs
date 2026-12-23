@@ -5210,6 +5210,7 @@ pub(crate) fn unread_file(what: &str, path: &std::path::Path, why: &str) -> Stri
 #[cfg(feature = "recorder")]
 pub(crate) fn pass_word(
     app: &TangentApp,
+    spec: &tangent_ui::ports::ProjectExportSpec,
     thaw: &crate::thaw::Thaw,
     refused: &[String],
     unread: &[String],
@@ -5221,7 +5222,7 @@ pub(crate) fn pass_word(
         1 => format!("Missing from it: {first}, and one more."),
         n => format!("Missing from it: {first}, and {n} more."),
     });
-    let said: Vec<String> = missing.into_iter().chain(thaw.word(app)).collect();
+    let said: Vec<String> = missing.into_iter().chain(thaw.word(app, spec)).collect();
     (!said.is_empty()).then(|| said.join(" "))
 }
 
@@ -12614,7 +12615,7 @@ impl DesktopApp {
         let mut unread: Vec<String> = missed.map(|(path, why)| unread_file("a clip's file", path, why)).collect();
         unread.sort();
         let files = crate::pass::PassFiles::new(master, stem_writers, delivery.mono, watch)
-            .with_word(pass_word(&self.app, self.bridge.thaw(), &[], &unread))
+            .with_word(pass_word(&self.app, delivery, self.bridge.thaw(), &[], &unread))
             .with_limit(self.bridge.thaw().too_much(&self.app));
         Ok((files, stem_dir, slots, own, plan))
     }
@@ -13074,7 +13075,7 @@ impl DesktopApp {
             };
             self.app.notify(Kind::Error, format!("export: {first}{more}"));
         }
-        let word = pass_word(&self.app, &thaw, &refused, &unread);
+        let word = pass_word(&self.app, &spec, &thaw, &refused, &unread);
         // A freeze is rendered at the song's own speed: its clip is varied with
         // the song it plays in.
         let ratio = if freeze.is_some() { 1.0 } else { f64::from(self.app.varispeed_ratio()).clamp(0.5, 2.0) };
@@ -35183,7 +35184,7 @@ mod tests {
             body("fn realtime_files("),
             &[
                 "crate::thaw::idle_files(&self.app, e, &self.bridge);",
-                "pass_word(&self.app, self.bridge.thaw(), &[], &unread)",
+                "pass_word(&self.app, delivery, self.bridge.thaw(), &[], &unread)",
                 ".with_limit(self.bridge.thaw().too_much(&self.app))",
             ],
         );
@@ -35195,7 +35196,7 @@ mod tests {
                 "None => crate::thaw::Thaw::at_full_speed(&self.app, spec.span),",
                 "self.melody_book(thaw.songbook(&self.app).as_deref());",
                 "Furnish { refused, unread, thaw, .. } = furnish;",
-                "pass_word(&self.app, &thaw, &refused, &unread);",
+                "pass_word(&self.app, &spec, &thaw, &refused, &unread);",
             ],
         );
         // A loop on a track that plays its file carries nothing of the pass.
