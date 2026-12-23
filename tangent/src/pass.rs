@@ -120,6 +120,8 @@ pub struct PassFiles {
     block: Vec<f32>,
     tapped: Vec<f32>,
     failed: Option<String>,
+    /// What the pass has to say whatever becomes of its tail.
+    word: Option<String>,
 }
 
 impl PassFiles {
@@ -145,7 +147,14 @@ impl PassFiles {
             block: Vec::new(),
             tapped: Vec::new(),
             failed: None,
+            word: None,
         }
+    }
+
+    /// With something to say when it is over ([`said`](Self::said)).
+    pub fn with_word(mut self, word: Option<String>) -> Self {
+        self.word = word;
+        self
     }
 
     /// How many files a pass writes.
@@ -176,6 +185,9 @@ impl PassFiles {
         if !self.stems.is_empty() {
             e.drain_stems(&mut tapped);
         }
+        if e.one_shots_playing() {
+            self.watch.busy_to(self.watch.at() + n as u64);
+        }
         self.feed(e, &mut block, &tapped);
         self.block = block;
         self.tapped = tapped;
@@ -184,7 +196,9 @@ impl PassFiles {
 
     /// **Take what a live engine's tap holds** (`Engine::arm_pass` with the
     /// master's pair first in each frame), in as many pieces as the watch asks
-    /// for. What was played after the pass was over is let go.
+    /// for. What was played after the pass was over is let go, and so is what
+    /// was lost after it. A pass that was still listening when the ring ran
+    /// full is not whole, and fails.
     pub fn take_tap(&mut self, e: &mut Engine) {
         if self.done() {
             return;
@@ -193,10 +207,16 @@ impl PassFiles {
         tapped.clear();
         e.drain_stems(&mut tapped);
         let wide = e.stem_frame_width().max(2);
+        // Both read after the frames they speak of, and counted in them: the
+        // window may come round long after a frame was played, so what plays
+        // now is no word on it.
+        self.watch.busy_to(e.one_shots_to());
+        let whole = e.stem_lost_at().unwrap_or(u64::MAX);
         let mut block = std::mem::take(&mut self.block);
         let mut rest = &tapped[..];
         while !rest.is_empty() && !self.done() {
-            let n = (self.watch.room().min(BLOCK as u64) as usize).min(rest.len() / wide);
+            let left = whole.saturating_sub(self.watch.at()).min(BLOCK as u64);
+            let n = (self.watch.room().min(left) as usize).min(rest.len() / wide);
             if n == 0 {
                 break;
             }
@@ -208,7 +228,7 @@ impl PassFiles {
         }
         self.block = block;
         self.tapped = tapped;
-        if e.stem_frames_lost() > 0 {
+        if !self.done() && self.watch.at() >= whole {
             self.fail("the export could not keep up with the audio, and some of it is missing");
         }
     }
@@ -235,9 +255,6 @@ impl PassFiles {
         let written = n - drop;
         let mut fold = std::mem::take(&mut self.fold);
         let mut wrong = None;
-        if e.one_shots_playing() {
-            self.watch.busy(written as u64);
-        }
         self.watch.fade(&mut mix[drop * 2..], 2);
         self.mix_wave.push(&mix[drop * 2..], 2);
         let mut file = 0;
@@ -312,6 +329,13 @@ impl PassFiles {
     /// How the pass came out, once it is over.
     pub fn over(&self) -> Option<Over> {
         self.watch.over()
+    }
+
+    /// **What the receipt says of the pass**, when it has anything to say: how
+    /// it ended, if not of itself, and what it was given to say.
+    pub fn said(&self) -> Option<String> {
+        let said: Vec<String> = self.over().and_then(|o| o.said()).into_iter().chain(self.word.clone()).collect();
+        (!said.is_empty()).then(|| said.join(" "))
     }
 
     /// **Why the pass cannot be kept**: something is missing from its files.

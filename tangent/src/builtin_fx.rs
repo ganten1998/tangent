@@ -3667,9 +3667,10 @@ pub struct SamplerUnit {
 }
 
 impl SamplerUnit {
-    /// Whether a voice of it is still playing the sample.
+    /// Whether a voice of it is still playing the sample and will come to the
+    /// end of it. One that loops for ever is waited for like any other hum.
     pub(crate) fn playing(&self) -> bool {
-        self.kernel.active() > 0
+        self.kernel.ending()
     }
 
     fn new(sample_rate: f32) -> Self {

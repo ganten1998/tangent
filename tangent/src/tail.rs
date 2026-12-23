@@ -52,6 +52,17 @@ pub const FALL_DB: f64 = 1.0;
 /// one that never ends.
 pub const STEADY_WINDOWS: u32 = 2;
 
+/// The moment the loudest thing in a stretch is measured over, in seconds: a
+/// short echo over a hiss is most of what is heard and next to nothing of the
+/// stretch's energy.
+const MOMENT_S: f64 = 0.01;
+
+/// How many stretches a sound may go without being quieter than it has yet
+/// been before it is taken for one that never ends: three minutes. What only
+/// goes up and down (a hiss through a slow sweep) falls in every other
+/// stretch, and would hold a pass for the whole ten minutes.
+const NO_LOWER_WINDOWS: u32 = 18;
+
 /// The fade that ends a sound that never does, in seconds.
 pub const FADE_S: f64 = 2.0;
 
@@ -153,17 +164,76 @@ impl Over {
     }
 }
 
+/// How loud one stretch of one file was: the energy of all of it, and of the
+/// loudest [`MOMENT_S`] in it. None is looked for in the first half of the
+/// first stretch: what the song leaves there, a click on its last frame, is
+/// louder than any hiss, and would make the hiss a fall.
+#[derive(Debug, Clone, Copy, Default)]
+struct Loud {
+    whole: f64,
+    moment: f64,
+}
+
+impl Loud {
+    /// Whether this one is [`FALL_DB`] under `was`, as a whole or at its
+    /// loudest. A level that is no number is under nothing.
+    fn under(self, was: Self) -> bool {
+        let fall = 10f64.powf(-FALL_DB / 10.0);
+        let under = |now: f64, was: f64| was > 0.0 && was.is_finite() && now <= was * fall;
+        under(self.whole, was.whole) || under(self.moment, was.moment)
+    }
+}
+
 /// The level of one file, stretch by stretch.
 #[derive(Debug, Clone, Copy, Default)]
 struct Level {
-    /// The energy of the stretch so far, and whether anything in it was over
-    /// [`SILENCE`].
-    energy: f64,
-    sounds: bool,
-    /// The stretch before, once there is one.
-    before: Option<f64>,
+    /// The stretch so far, the moment being measured, and the highest sample.
+    now: Loud,
+    moment: f64,
+    peak: f32,
+    /// The stretch before and the one before that, once there are any.
+    before: Option<Loud>,
+    second: Option<Loud>,
     /// How many stretches in a row did not fall.
     flat: u32,
+    /// The quietest stretch yet that sounded, and how many have sounded since.
+    low: Option<Loud>,
+    since: u32,
+}
+
+impl Level {
+    /// **A stretch is over**: whether the file still sounds, and whether it has
+    /// stopped falling. `left_s` is how long a tail may still take.
+    fn turn(&mut self, left_s: f64) -> (bool, bool) {
+        let sounds = !(self.peak < SILENCE);
+        let now = Loud { whole: self.now.whole, moment: self.now.moment.max(self.moment) };
+        self.flat = match self.before {
+            Some(before) if sounds && !now.under(before) => self.flat + 1,
+            _ => 0,
+        };
+        let there = self.gets_there(now, left_s);
+        if sounds {
+            if self.low.is_none_or(|low| now.under(low)) {
+                (self.low, self.since) = (Some(now), 0);
+            } else if !there {
+                self.since += 1;
+            }
+        }
+        let steady = (self.flat >= STEADY_WINDOWS && !there) || self.since >= NO_LOWER_WINDOWS;
+        *self = Self { second: self.before, before: Some(now), flat: self.flat, low: self.low, since: self.since, ..Self::default() };
+        (sounds, sounds && steady)
+    }
+
+    /// **Whether it is on its way to silence all the same**: falling, too
+    /// slowly for [`FALL_DB`], and there within `left_s` at the rate of the
+    /// last two stretches, a quarter allowed for how roughly that says it. A
+    /// long string or the end of a long reverb does; a hiss does not.
+    fn gets_there(&self, now: Loud, left_s: f64) -> bool {
+        let Some(then) = self.second else { return false };
+        let fell = 10.0 * (then.whole / now.whole).log10();
+        let over = 20.0 * f64::from(self.peak / SILENCE).log10();
+        fell > 0.0 && over / fell * 2.0 * WINDOW_S <= left_s * 1.25
+    }
 }
 
 /// **One pass, watched.** Fed in the order the files are written:
@@ -181,6 +251,7 @@ pub struct TailWatch {
     end: u64,
     hold: u64,
     window: u64,
+    moment: u64,
     fade: u64,
     cap: u64,
     zeros: u64,
@@ -189,7 +260,7 @@ pub struct TailWatch {
     /// the END itself while there is none.
     loud_to: u64,
     /// One past the last frame a one-shot was still playing on, silent or not
-    /// ([`busy`](Self::busy)): the silence is counted from there.
+    /// ([`busy_to`](Self::busy_to)): the silence is counted from there.
     busy_to: u64,
     files: Vec<Level>,
     /// The frame the fade began on, and why.
@@ -209,6 +280,7 @@ impl TailWatch {
             end,
             hold: frames(hold_s(gap_s)),
             window: frames(WINDOW_S),
+            moment: frames(MOMENT_S),
             fade: frames(FADE_S),
             cap: frames(CAP_S),
             zeros: frames(ZEROS_S),
@@ -264,11 +336,17 @@ impl TailWatch {
         }
         let Some(level) = self.files.get_mut(file) else { return };
         for (i, frame) in samples.chunks(channels.max(1)).enumerate() {
+            let into = self.at - self.end + i as u64;
+            if into % self.moment == 0 {
+                level.now.moment = level.now.moment.max(std::mem::take(&mut level.moment));
+            }
             for &s in frame {
-                level.energy += f64::from(s) * f64::from(s);
+                let energy = f64::from(s) * f64::from(s);
+                level.now.whole += energy;
+                level.moment += if into * 2 >= self.window { energy } else { 0.0 };
                 // Written so that a sample that is not a number is loud.
                 if !(s.abs() < SILENCE) {
-                    level.sounds = true;
+                    level.peak = if s.is_nan() { f32::INFINITY } else { level.peak.max(s.abs()) };
                     self.loud_to = self.loud_to.max(self.at + i as u64 + 1);
                 }
             }
@@ -310,41 +388,43 @@ impl TailWatch {
         }
     }
 
+    /// How far the pass goes on whatever it sounds like ([`busy_to`](Self::busy_to)).
+    #[cfg(test)]
+    pub fn waits_to(&self) -> u64 {
+        self.busy_to
+    }
+
     /// Where the silence that is being waited out began.
     fn quiet_from(&self) -> u64 {
         self.loud_to.max(self.busy_to)
     }
 
-    /// **The next `frames` frames still have a one-shot playing in them**: a
-    /// recording with a hole in it is silent there and is not over, however
-    /// long the hole. Said before [`advance`](Self::advance). It holds the pass
-    /// open and never makes a file longer: only sound does.
-    pub fn busy(&mut self, frames: u64) {
-        self.busy_to = self.busy_to.max(self.at + frames);
+    /// **Something is still playing up to frame `at`**, silent or not: a
+    /// recording with a hole in it is not over, however long the hole, and one
+    /// that stays level has its own end. Said before [`advance`](Self::advance)
+    /// has passed it. It holds the pass open and never makes a file longer:
+    /// only sound does.
+    pub fn busy_to(&mut self, at: u64) {
+        self.busy_to = self.busy_to.max(at);
     }
 
     /// A stretch is over: how each file's level moved, and whether everything
     /// that still sounds has stopped falling. A file that falls holds the pass
-    /// open for the ones that do not.
+    /// open for the ones that do not, and so does what was still playing in the
+    /// stretch: it ends by itself, however level it is.
     fn stretch_over(&mut self) -> bool {
-        let fall = 10f64.powf(-FALL_DB / 10.0);
+        let plays = self.at - self.window < self.busy_to;
+        let left_s = (self.end + self.cap - self.fade).saturating_sub(self.at) as f64 / self.rate;
         let (mut sounding, mut steady) = (0, 0);
         for l in &mut self.files {
-            match l.before {
-                // Not at least that much under it. A level that is not a
-                // number does not fall either.
-                Some(before) if l.sounds && !(l.energy <= before * fall) => l.flat += 1,
-                _ => l.flat = 0,
+            let (sounds, stays) = l.turn(left_s);
+            if plays {
+                (l.flat, l.since) = (0, 0);
             }
-            if l.sounds {
-                sounding += 1;
-                steady += u32::from(l.flat >= STEADY_WINDOWS);
-            }
-            l.before = Some(l.energy);
-            l.energy = 0.0;
-            l.sounds = false;
+            sounding += u32::from(sounds);
+            steady += u32::from(stays);
         }
-        sounding > 0 && steady == sounding
+        sounding > 0 && steady == sounding && !plays
     }
 
     /// The person ended the pass here.
@@ -516,7 +596,7 @@ mod tests {
 
     /// **A hole in a one-shot is not the end**, however long: a pad that is
     /// still playing holds the pass open through it, and adds nothing to the
-    /// file when it was only silence. Red with `busy` doing nothing.
+    /// file when it was only silence. Red with `busy_to` doing nothing.
     #[test]
     fn a_hole_in_a_one_shot_is_not_the_end() {
         // A knock 8 s after the END, out of a sample that lasts 12.
@@ -527,7 +607,7 @@ mod tests {
                 let buf: Vec<f32> = (0..n).map(|i| if w.at() + i == knock { 0.5 } else { 0.0 }).collect();
                 w.hear(0, &buf, 1);
                 if w.at() < 13_000 {
-                    w.busy(n);
+                    w.busy_to(w.at() + n);
                 }
                 w.advance(n);
             }
@@ -537,6 +617,27 @@ mod tests {
         assert_eq!((over.keep, over.ending), (9_001, Ending::Quiet), "the sound after the hole was lost");
         let over = run(u64::MAX);
         assert_eq!((over.keep, over.len), (1_000, 1_000), "a silent one-shot made the file longer");
+    }
+
+    /// **A one-shot that does not fall is not a hiss**: it has an end of its
+    /// own, and the pass waits for it. Red with a level sound faded whatever
+    /// is still playing: a drone of a minute was gone at thirty seconds.
+    #[test]
+    fn a_level_one_shot_plays_to_its_own_end() {
+        // Over on the edge of a stretch, and within one.
+        for to in [61_000, 60_000] {
+            let mut w = TailWatch::new(1, 1_000, RATE, 0.0);
+            while w.over().is_none() {
+                let n = w.room().min(64).min(if w.at() < to { to - w.at() } else { 64 });
+                let buf = vec![if w.at() < to { 0.1 } else { 0.0 }; n as usize];
+                w.hear(0, &buf, 1);
+                if w.at() < to {
+                    w.busy_to(w.at() + n);
+                }
+                w.advance(n);
+            }
+            assert_eq!(w.over().map(|o| (o.keep, o.ending)), Some((to, Ending::Quiet)));
+        }
     }
 
     /// **All files of a pass are one length**, the longest any of them needs.
@@ -601,6 +702,70 @@ mod tests {
         // The falling one crosses the limit 96 s in; the hiss is faded at the
         // stretch after that.
         assert!(over.tail_s > 96.0 && over.tail_s < 113.0, "{}", over.tail_s);
+    }
+
+    /// **A repeat that still stands out of the hiss it falls into is still
+    /// falling**, however little of the stretch it is. Red with the energy of
+    /// the whole stretch alone asked: the hiss outweighed the repeats and they
+    /// were faded with it, nineteen decibels over it.
+    #[test]
+    fn a_short_echo_falling_into_a_hiss_is_not_faded_while_it_is_heard() {
+        // Every second and a half, 4 ms long, a third of a decibel down each
+        // time, over a hiss at -80.
+        let repeat = |t: u64| -40.0 - 0.33 * (t / 1_500) as f64;
+        let sound = |_: usize, t: u64| (noise(t) * (db(-80.0) + if t % 1_500 < 4 { db(repeat(t)) } else { 0.0 })) as f32;
+        let (over, _) = run(1, 0, 1.5, 512, sound);
+        assert_eq!(over.ending, Ending::Steady);
+        let left = repeat((over.tail_s * RATE) as u64 - 2_000);
+        assert!(left < -77.0, "a repeat at {left} dB over a hiss at -80 was faded {} s in", over.tail_s);
+    }
+
+    /// **A level that falls by less than a decibel in ten seconds and does get
+    /// to silence is a tail**, whole: the owner's words before the rule's
+    /// number. Red with [`Level::gets_there`] always false: half a decibel in
+    /// ten seconds was faded at thirty.
+    #[test]
+    fn a_slow_fall_that_reaches_silence_is_not_faded() {
+        for per_ten in [0.5f64, 0.7, 0.95] {
+            // From 20 dB over the limit.
+            let sound = |_: usize, t: u64| (noise(t) * db(-124.5 - per_ten * t as f64 / 10_000.0)) as f32;
+            let (over, _) = run(1, 0, 0.0, 4_096, sound);
+            assert_eq!(over.ending, Ending::Quiet, "{per_ten}: {over:?}");
+            assert!((over.tail_s - 200.0 / per_ten).abs() < 25.0, "{per_ten}: {}", over.tail_s);
+        }
+        // And one that would take an hour is a hiss.
+        let (over, _) = run(1, 0, 0.0, 4_096, |_, t| (noise(t) * db(-60.0 - 0.2 * t as f64 / 10_000.0)) as f32);
+        assert_eq!(over.ending, Ending::Steady);
+        assert!(over.tail_s < 40.0, "{}", over.tail_s);
+    }
+
+    /// **The end of the song does not make the hiss under it a tail**: with a
+    /// click at the END and without, it is faded at the same place. Red with
+    /// the loudest moment looked for from the END on: ten seconds more of hiss.
+    #[test]
+    fn a_click_at_the_end_does_not_make_a_hiss_longer() {
+        let last = |loud: f64| {
+            let sound = move |_: usize, t: u64| (noise(t) * if t < 60 { loud } else { db(-70.0) }) as f32;
+            run(1, 20, 0.0, 512, sound).0
+        };
+        let (click, bare) = (last(0.002), last(db(-70.0)));
+        assert_eq!(bare.ending, Ending::Steady);
+        assert_eq!((click.keep, click.ending), (bare.keep, bare.ending));
+    }
+
+    /// **What only goes up and down never gets quiet either**: a hiss through a
+    /// sweep of twenty seconds falls in every other stretch. Three minutes
+    /// with no new low, and it is faded. Red with [`Level::since`] never
+    /// counted: ten minutes of it, in real time on that road.
+    #[test]
+    fn a_hiss_that_swells_and_falls_for_ever_is_faded_out() {
+        let sound = |_: usize, t: u64| {
+            let sweep = (std::f64::consts::TAU * t as f64 / 20_000.0).sin();
+            (noise(t) * db(-70.0 + 12.0 * sweep)) as f32
+        };
+        let (over, _) = run(1, 0, 0.0, 4_096, sound);
+        assert_eq!(over.ending, Ending::Steady);
+        assert!(over.tail_s < 420.0, "{}", over.tail_s);
     }
 
     /// **Ten minutes is the most**, fade and all, and it is said.

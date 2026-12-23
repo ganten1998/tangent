@@ -419,6 +419,13 @@ impl Sampler {
         self.voices.iter().filter(|v| v.sounding()).count()
     }
 
+    /// **Whether a voice is sounding that will come to an end of its own.** A
+    /// one-shot over a loop hears no note off and never does.
+    pub fn ending(&self) -> bool {
+        let looping = self.params[P_LOOP as usize] >= 0.5;
+        self.voices.iter().any(|v| v.sounding() && !(looping && v.oneshot))
+    }
+
     /// Every byte of `Vec` capacity in the kernel, for the test that proves
     /// `render` never allocates: equal before and after means no buffer so
     /// much as considered growing. The convolver's and the denoise's own

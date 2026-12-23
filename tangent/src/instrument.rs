@@ -3916,13 +3916,17 @@ struct Shared {
     /// while it is not, no lane stands down before its rack is digital
     /// silence for that long (`Engine::set_whole_tail`).
     whole_tail: AtomicU64,
-    /// Whether a one-shot is still playing on a lane, as the last chunk of a
-    /// pass left it: a sample with a hole in it is silent and not over
-    /// (`Engine::one_shots_playing`).
+    /// Whether a one-shot is still playing on a lane somebody hears, as the
+    /// last chunk of a pass left it: a sample with a hole in it is silent and
+    /// not over (`Engine::one_shots_playing`).
     one_shots: AtomicBool,
-    /// Frames the stem tap could not hand over for want of room in its ring,
-    /// since it was armed (`Engine::stem_frames_lost`).
-    stem_lost: AtomicU64,
+    /// The same, for whoever reads the tap long after it was filled: how many
+    /// of its frames, counted since it was armed, had a one-shot playing under
+    /// them (`Engine::one_shots_to`).
+    one_shots_to: AtomicU64,
+    /// How many frames the armed tap had handed over when one first found no
+    /// room in its ring, `u64::MAX` while none has (`Engine::stem_lost_at`).
+    stem_lost_at: AtomicU64,
     /// A backing track has been handed over, playing or not.
     ///
     /// For the UI thread, which cannot see the clip list the audio thread
@@ -5030,7 +5034,8 @@ impl Shared {
             song_end: AtomicU64::new(u64::MAX),
             whole_tail: AtomicU64::new(0),
             one_shots: AtomicBool::new(false),
-            stem_lost: AtomicU64::new(0),
+            one_shots_to: AtomicU64::new(0),
+            stem_lost_at: AtomicU64::new(u64::MAX),
             track_loaded: AtomicBool::new(false),
             monitor_on: AtomicBool::new(false),
             reastream_on: AtomicBool::new(false),
@@ -26794,8 +26799,8 @@ impl Renderer {
 
     /// **Push the pass's stems**, beside its other taps (`push_taps`), as many
     /// whole frames as the ring has room for: a nearly full ring takes whole
-    /// frames or none and no frame after it is shifted. What did not fit is
-    /// counted (`Shared::stem_lost`).
+    /// frames or none and no frame after it is shifted. Where the first frame
+    /// that did not fit belonged is kept (`Shared::stem_lost_at`).
     ///
     /// **In device frames, as the master's own tap is.** A chunk's columns were
     /// pushed where they were filled, in program frames, so under the
@@ -26834,6 +26839,11 @@ impl Renderer {
         let wide = cols + if tap.master { TAP_CHANNELS } else { 0 };
         let want = frames.saturating_sub(first);
         let take = want.min(tap.tx.slots() / wide.max(1));
+        tap.pushed += take as u64;
+        // Before the frames themselves, so whoever has read them can read this.
+        if self.shared.one_shots.load(Ordering::Relaxed) {
+            self.shared.one_shots_to.store(tap.pushed, Ordering::Release);
+        }
         for f in first..first + take {
             if tap.master {
                 let at = f * TAP_CHANNELS;
@@ -26843,19 +26853,25 @@ impl Renderer {
                 let _ = tap.tx.push_entire_slice(frame);
             }
         }
-        if take < want {
-            self.shared.stem_lost.fetch_add((want - take) as u64, Ordering::Relaxed);
+        // Before any later frame: the ones from here on are not the next ones.
+        if take < want && self.shared.stem_lost_at.load(Ordering::Relaxed) == u64::MAX {
+            self.shared.stem_lost_at.store(tap.pushed, Ordering::Release);
         }
     }
 
-    /// **Whether a one-shot is still playing on any lane** (`Shared::one_shots`),
-    /// asked in a pass alone.
+    /// **Whether a one-shot is still playing on a lane somebody hears**
+    /// (`Shared::one_shots`), asked in a pass alone. One on a muted track, or
+    /// on a track an export leaves out, is in none of its files and holds
+    /// nothing open.
     fn note_one_shots(&self) {
         if self.whole_tail == 0 {
             return;
         }
-        let plays = self.spine.lanes.iter().flatten().any(|l| {
-            let b = l.peek();
+        let ext = &self.spine.ext;
+        let plays = self.spine.lanes.iter().enumerate().any(|(ch, l)| {
+            let Some(b) = l.as_ref().filter(|_| ext.heard.get(ch).copied().unwrap_or(false)).map(|l| l.peek()) else {
+                return false;
+            };
             b.pads.as_deref().is_some_and(|p| p.voices.iter().any(PadVoice::active))
                 || b.chains.iter().any(Rack::sampler_plays)
         });
@@ -28698,6 +28714,8 @@ struct StemTap {
     open: bool,
     /// Program frames of this callback from before the tap opened.
     skip: usize,
+    /// Frames handed over since it was armed.
+    pushed: u64,
 }
 
 /// What a pass taps besides the stems' own columns ([`Engine::arm_pass`]).
@@ -28740,6 +28758,7 @@ impl StemTap {
             from: how.from,
             open: how.from == 0,
             skip: 0,
+            pushed: 0,
         }
     }
 
@@ -34064,7 +34083,7 @@ impl Engine {
     /// up to thirty and never past 64 MB: that pass runs against a clock while
     /// the window that drains it can be held up, and what does not fit is
     /// music missing from a file. It is counted either way
-    /// ([`Engine::stem_frames_lost`]).
+    /// ([`Engine::stem_lost_at`]).
     pub fn arm_pass(&self, slots: &[Slot], own: &[Slot], how: PassTap) {
         let pairs = (slots.len() + usize::from(how.master)).max(1);
         let rate = self.output.sample_rate;
@@ -34078,14 +34097,16 @@ impl Engine {
         *self.stem_rx.borrow_mut() = Some(rx);
         *self.stem_slots.borrow_mut() = slots.to_vec();
         self.stem_master.set(how.master);
-        self.shared.stem_lost.store(0, Ordering::Relaxed);
+        self.shared.stem_lost_at.store(u64::MAX, Ordering::Relaxed);
+        self.shared.one_shots_to.store(0, Ordering::Relaxed);
         self.send_stem_tap(Some(StemTap::pass(tx, slots, own, how)));
     }
 
-    /// Frames of the armed tap that found no room in its ring, since it was
-    /// armed: music that is in none of the pass's files.
-    pub fn stem_frames_lost(&self) -> u64 {
-        self.shared.stem_lost.load(Ordering::Relaxed)
+    /// **How many frames of the armed tap are whole**, when one after them
+    /// found no room in its ring: what follows them there is not what was
+    /// played next, and what is between is in none of the pass's files.
+    pub fn stem_lost_at(&self) -> Option<u64> {
+        Some(self.shared.stem_lost_at.load(Ordering::Acquire)).filter(|at| *at != u64::MAX)
     }
 
     /// **The song ends on frame `at` by itself**, or nowhere: a pass's END.
@@ -34114,9 +34135,17 @@ impl Engine {
     }
 
     /// Whether a pad or a sampler is still playing its sample, in a pass: a
-    /// recording with a hole in it is silent there and is not over.
+    /// recording with a hole in it is silent there and is not over. As of the
+    /// last block rendered: a reader of the tap is behind that, and asks
+    /// [`one_shots_to`](Self::one_shots_to).
     pub fn one_shots_playing(&self) -> bool {
         self.shared.one_shots.load(Ordering::Relaxed)
+    }
+
+    /// Up to which of the armed tap's frames, counted since it was armed, a
+    /// one-shot was still playing.
+    pub fn one_shots_to(&self) -> u64 {
+        self.shared.one_shots_to.load(Ordering::Acquire)
     }
 
     /// **One bay's tenant taken for a hosted plugin that says it rings for

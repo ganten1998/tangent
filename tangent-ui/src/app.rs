@@ -38519,7 +38519,7 @@ fn matches_stock(d: &crate::arrangement::DeskSnap, shipped: &[(usize, &str)]) ->
     }
 
     /// The plugin in [`Self::row_bay`], if any.
-    fn row_plugin(&self, n: usize, bay: usize) -> Option<&str> {
+    pub fn row_plugin(&self, n: usize, bay: usize) -> Option<&str> {
         self.plugin(self.row_bay(n, bay)?)
     }
 

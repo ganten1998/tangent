@@ -90,6 +90,9 @@ pub fn desk_gap_s(app: &TangentApp, engine: &Engine, bridge: &Bridge) -> f64 {
                 Target::Node(to) => row_of(to),
                 Target::Hardware { .. } => None,
             }));
+            // **A sidechain is a road too**: what it keys is let through, or
+            // held back, by a sound that may come that much later.
+            into.extend(app.insert_keys().0.iter().filter(|k| row_of(k.from) == Some(row)).filter_map(|k| row_of(k.seat.seat.node)));
             Hop { gap_s: own[row], into }
         })
         .collect();
@@ -98,24 +101,62 @@ pub fn desk_gap_s(app: &TangentApp, engine: &Engine, bridge: &Bridge) -> f64 {
     crate::tail::longest_gap_s(&lanes) + latency
 }
 
-/// **Where the song stops playing by itself**, in seconds, for a pass whose
-/// END is `to_s`: the END, for a span with music after it. A span that ends
-/// with the song or later goes on through what was drawn past the last clip: a
-/// frozen track's file, which is as long as its tail, and an automation curve,
-/// which may be what takes a tail down.
-pub fn song_rests_s(app: &TangentApp, to_s: f64) -> f64 {
-    let song = app.arr_span_s();
-    if to_s < song {
-        return to_s;
+/// How near the song's last sound a span may end and still end with the song:
+/// the two are worked out apart, and a thousandth of a second between them is
+/// arithmetic or a typed number and not a place to cut.
+const WITH_THE_SONG_S: f64 = 1.0e-3;
+
+/// Whether a span to `to_s` has any of the song after it.
+fn cuts_the_song(app: &TangentApp, to_s: f64) -> bool {
+    to_s < app.arr_span_s() - WITH_THE_SONG_S
+}
+
+/// **The frame the song stops playing on by itself**, for a pass whose END is
+/// `to_s`: the END, for a span with music after it.
+///
+/// A span that ends with the song or later goes on through what was drawn past
+/// the last clip: a frozen track's file, which is as long as its tail, and an
+/// automation curve that still moves, which may be what takes a tail down. The
+/// files listen at least that far (`PassPlan::watch`).
+fn song_rests(app: &TangentApp, to_s: f64, rate: f64) -> u64 {
+    if cuts_the_song(app, to_s) {
+        return crate::desktop::whole_frames(to_s * rate);
     }
     let frozen = app.frozen_lanes().iter().map(|z| z.len_s).fold(0.0, f64::max);
-    let drawn = app
-        .engine_automation()
-        .curves()
+    let automation = app.engine_automation();
+    let moves = |c: &tangent_ui::automation::Curve| {
+        let p = c.points();
+        (1..p.len()).rev().find(|&i| p[i].value != p[i - 1].value).map(|i| p[i].at_s)
+    };
+    let drawn = automation.curves().iter().filter_map(moves).fold(0.0, f64::max);
+    // A curve rests on the last frame before this one, so what it comes to has
+    // to be played: a mute that lifts there lifted nothing.
+    let drawn = crate::desktop::whole_frames(drawn * rate) + 1;
+    crate::desktop::whole_frames(to_s.max(app.arr_span_s()).max(frozen) * rate).max(drawn)
+}
+
+/// **What a pass of `span` has to say about the frozen tracks in it**, or
+/// `None`. A frozen track plays its file, with the ring of its own rack already
+/// in it: past the END of a span with music after it nothing can tell that ring
+/// from the next bar, so both stop there. Nothing is cut without a word.
+pub fn frozen_word(app: &TangentApp, span: Option<(f64, f64)>) -> Option<String> {
+    let (_, to_s) = crate::desktop::export_bounds(span, app.arr_span_s());
+    if !cuts_the_song(app, to_s) {
+        return None;
+    }
+    let cut: Vec<String> = app
+        .frozen_lanes()
         .iter()
-        .filter_map(|c| c.points().last().map(|p| p.at_s))
-        .fold(0.0, f64::max);
-    to_s.max(frozen).max(drawn)
+        .filter(|z| z.len_s > to_s && (0..tangent_ui::recorder::INSERTS).any(|b| app.row_plugin(z.lane, b).is_some()))
+        .map(|z| app.channel_display_name(z.lane).to_owned())
+        .collect();
+    let (name, more) = (cut.first()?, cut.len() - 1);
+    let (who, is, its) = match more {
+        0 => (name.clone(), "is", "its own reverb and echo stop"),
+        1 => (format!("{name} and one other track"), "are", "their own reverb and echo stop"),
+        n => (format!("{name} and {n} other tracks"), "are", "their own reverb and echo stop"),
+    };
+    Some(format!("{who} {is} frozen, so {its} at the end of the span. Unfreeze to have them ring out."))
 }
 
 /// **Where one pass begins, where it ends, and how long it listens after
@@ -126,7 +167,7 @@ pub fn song_rests_s(app: &TangentApp, to_s: f64) -> f64 {
 pub struct PassPlan {
     /// The song's frame the pass begins on.
     pub first: u64,
-    /// The song's frame it comes to rest on ([`song_rests_s`]).
+    /// The song's frame it comes to rest on ([`song_rests`]).
     rests: u64,
     /// The file's frames up to the END, at the varispeed's rate.
     end: u64,
@@ -143,12 +184,11 @@ impl PassPlan {
     pub fn read(app: &TangentApp, engine: &Engine, bridge: &Bridge, span: Option<(f64, f64)>, ratio: f64) -> Self {
         let song = app.arr_span_s();
         let rate = engine.output().sample_rate;
-        let (from_s, to_s) = crate::desktop::export_bounds(span, song);
+        let (_, to_s) = crate::desktop::export_bounds(span, song);
         let (first, end) = crate::desktop::export_frames(span, song, rate, ratio);
-        let on = (song_rests_s(app, to_s) - from_s) * f64::from(rate);
         Self {
             first,
-            rests: first + crate::desktop::whole_frames(on),
+            rests: song_rests(app, to_s, f64::from(rate)),
             end,
             gap_s: desk_gap_s(app, engine, bridge),
             ratio,
@@ -157,9 +197,10 @@ impl PassPlan {
     }
 
     /// The same plan begun on another frame: the transport's locate cuts a
-    /// second into frames where this rounds.
+    /// second into frames where this rounds. It rests where it did, which is
+    /// where the next bar begins.
     pub fn starting_on(self, first: u64) -> Self {
-        Self { first, rests: first + (self.rests - self.first), ..self }
+        Self { first, ..self }
     }
 
     /// The silence the files are heard for, in seconds of the file.
@@ -175,7 +216,11 @@ impl PassPlan {
         engine.set_whole_tail(Some(self.heard_s() * self.ratio));
     }
 
+    /// The song is playing until it rests, silent or not: a frozen file with a
+    /// hole in it, or a fader that comes back up on what still rings.
     pub fn watch(&self, files: usize) -> TailWatch {
-        TailWatch::new(files, self.end, self.rate, self.gap_s / self.ratio)
+        let mut watch = TailWatch::new(files, self.end, self.rate, self.gap_s / self.ratio);
+        watch.busy_to((self.rests.saturating_sub(self.first) as f64 / self.ratio).ceil() as u64);
+        watch
     }
 }
