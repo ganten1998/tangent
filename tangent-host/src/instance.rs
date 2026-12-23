@@ -3760,7 +3760,7 @@ mod tests {
     /// in a block where nothing moved, one where they all did, and one whose
     /// list is full.
     ///
-    /// Bites: with the values collected into a `Vec` first, 200 touches.
+    /// Bites: with a `Vec` made on each walk, 60 touches.
     #[test]
     fn taking_the_edits_of_a_block_does_not_touch_the_allocator() {
         use crate::params::{By, Edits};

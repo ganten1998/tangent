@@ -91,8 +91,8 @@ fn the_last_value_of_a_sweep_is_the_one_that_plays() {
 /// **A value the block had no room for waits for the next one.** More
 /// parameters move at once than one block's list can carry.
 ///
-/// Bites: with `*had = seq` outside the `if give(…)` the ninth of forty and
-/// every later one that did not fit was never delivered.
+/// Bites: with a place counted as taken when `give` had refused it, parameter
+/// 24 was never delivered.
 #[test]
 fn more_values_than_a_block_carries_arrive_over_the_next_ones() {
     let (mut inst, own) = plugin(false, &many(40));
@@ -112,8 +112,8 @@ fn more_values_than_a_block_carries_arrive_over_the_next_ones() {
 /// **Nothing moves for a parameter that is not there to be moved**, or for a
 /// value that is no number, and a value past the end is the end.
 ///
-/// Bites: without the look into `known` the hidden and the unknown one were
-/// both told and played; without `is_finite` the NaN reached the plugin.
+/// Bites: without the look into `known` the hidden one was set; without
+/// `is_finite` the NaN was.
 #[test]
 fn what_cannot_be_moved_is_refused_in_both_halves() {
     let hidden = Knob { flags: Flags::kIsHidden as u32, ..Knob::new(8, "Hidden") };
@@ -255,8 +255,8 @@ fn a_plugin_that_corrects_a_value_plays_its_own() {
 
 /// **The knob a hand took last**, answered once.
 ///
-/// Bites: without the touch in `beginEdit` nothing was answered; without
-/// `replace` the same touch was answered for ever.
+/// Bites: without the touch in `beginEdit` the knob that only followed, 3, was
+/// answered; without `replace` one touch was answered twice.
 #[test]
 fn the_knob_a_hand_took_last_is_answered_once() {
     let (inst, own) = plugin(false, &many(4));
@@ -346,8 +346,8 @@ fn a_plugin_that_changes_its_parameters_is_asked_again() {
 /// window each take new parameters at the same time, and every parameter ends
 /// with its own value.
 ///
-/// Bites: with the exchange made a plain load and store, parameters came back
-/// with the other thread's value.
+/// Bites: with the exchange made a plain load and store, parameters 1, 3 and 5
+/// had lost their places to the other thread's.
 #[test]
 fn two_writers_do_not_take_the_same_place() {
     for _ in 0..50 {
