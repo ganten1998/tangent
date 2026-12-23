@@ -1,0 +1,79 @@
+Source for the ffmpeg build in Tangent's Windows download
+=========================================================
+
+Tangent's Windows download (the setup.exe and the portable zip) carries
+tangent-ffmpeg.exe, which is ffmpeg.exe from BtbN's build
+
+  ffmpeg-n8.1.4-43-gfc652537fd-win64-gpl-8.1.zip
+  sha256 e0611ff845b475241e7a56532984a27f2ef43052e8c09dfae3fe18fe6b11e2c9
+  from https://github.com/BtbN/FFmpeg-Builds/releases/tag/autobuild-2026-12-22-12-44
+
+renamed and, in signed Tangent builds, carrying Tangent's Authenticode
+signature (appended; the program code is BtbN's, byte for byte). It is
+licensed under the GNU GPL version 3 (the build is configured with
+--enable-gpl --enable-version3). This release holds the source it was built
+from, so it stays available after BtbN prunes that dated release, which it
+does within weeks.
+
+Every file here, and where it came from. SHA256SUMS.txt lists each archive's
+sha256 and the exact commit or revision it was taken at.
+
+  ffmpeg-8.1.4.tar.xz, ffmpeg-8.1.4.tar.xz.asc
+      FFmpeg 8.1.4, the release tarball from https://ffmpeg.org/releases/,
+      with its detached signature. Verified: good signature from the FFmpeg
+      release signing key FCF986EA15E6E293A5644F10B4322F04D67658D8. The
+      build is this release plus the 43 commits that followed it on its
+      release branch, which the next archive holds.
+
+  ffmpeg-n8.1.4-43-gfc652537fd-git.tar.xz
+      FFmpeg as BtbN's build checked it out: https://git.ffmpeg.org/ffmpeg.git
+      at commit fc652537fd46691a7f29c9dcd2de4aaca45cec6f on release/8.1, 43
+      commits after tag n8.1.4, hence the build's name.
+
+  FFmpeg-Builds-ffcad35d070bd4931eca7d11357d5bf17a106f5a.tar.xz
+      BtbN's build scripts (https://github.com/BtbN/FFmpeg-Builds) at commit
+      ffcad35d070bd4931eca7d11357d5bf17a106f5a: the scripts used to control
+      compilation and installation, the per-library configure options
+      (scripts.d/), the patches applied, and the Docker images' recipes
+      (images/). The build is `./build.sh win64 gpl 8.1`. That commit is the
+      one the tag autobuild-2026-12-22-12-44 pointed to on 2026-12-23, and the
+      head_sha of BtbN's scheduled "Build FFmpeg" workflow run 51053458427,
+      whose "Publish release" job began at 12:44:27 UTC on 2026-12-22.
+
+  deps/*.tar.xz, deps/*.tar.gz
+      The source of every library those scripts build, one archive per pin,
+      named <stage>-<commit or tag>. Each is the repository the stage's
+      SCRIPT_REPO names at its SCRIPT_COMMIT (or SCRIPT_REV, for the two
+      Subversion repositories, LAME and Xvid), with submodules where BtbN's
+      download step fetches them. deps/PINS.tsv lists every pin. All 133
+      stages with a source pin are here, including ones this Windows build
+      does not link (the X11, PulseAudio and fdk-aac stages), because more
+      source than needed harms nobody and less does.
+      Also here, because BtbN's download step fetches them beyond a plain
+      checkout:
+        47-vulkan_50-shaderc-dep-*     the repositories shaderc's DEPS pins
+                                       (utils/git-sync-deps)
+        50-libopus-opus_data-*.tar.gz  Opus's DNN model data, fetched by
+                                       autogen.sh by its sha256 (verified)
+        50-librsvg_10-glib-subproject-proxy-libintl-0.5.tar.gz
+                                       glib's proxy-libintl subproject, by
+                                       its .wrap sha256 (verified)
+        50-librsvg_99-librsvg-*-cargo-vendor.tar.xz
+        50-rav1e-*-cargo-vendor.tar.xz every Rust crate librsvg's and rav1e's
+                                       Cargo.lock pins (cargo vendor --locked)
+
+What is not here, and why:
+
+  - The compilers and build tools (GCC, binutils, NASM, meson, Rust's
+    toolchain and so on) that BtbN's Docker images install. The GPL's
+    "Corresponding Source" excludes general-purpose tools used to build a
+    work. Their runtime pieces linked into the program are libgcc,
+    libstdc++ and libatomic (under the GCC Runtime Library Exception, which
+    places no source obligation on the program) and the Rust standard
+    library (MIT or Apache-2.0); mingw-w64's runtime, including winpthreads,
+    is in deps/ as 10-mingw.
+  - Generated files a build step creates from these sources (for example
+    the configure scripts LAME's `autoreconf -i` writes).
+
+Tangent itself is MIT licensed and does not link ffmpeg; it starts it as a
+separate program. Tangent's own source: https://github.com/ganten1998/tangent
