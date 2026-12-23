@@ -1865,6 +1865,10 @@ pub struct DesktopApp {
     /// arithmetic and the reason for it live.
     #[cfg(feature = "recorder")]
     insert_batch: Counted,
+    /// The bays whose plugin did not load, for the one message that names
+    /// them all (`say_missing`).
+    #[cfg(feature = "recorder")]
+    plugins_missing: MissingPlugins,
     /// The insert bay the last frame put on the cover, and this frame loads.
     ///
     /// The chunked walk's half of the two-phase sequence [`Chore`] keeps for
@@ -7963,6 +7967,7 @@ impl DesktopApp {
                     shelf: &shelf,
                     restoring: self.racks_restoring,
                     error: &mut self.recorder.engine_error,
+                    missing: &mut self.plugins_missing,
                 },
                 at,
                 wanted.get(&at).cloned(),
@@ -9343,7 +9348,8 @@ impl DesktopApp {
     /// The ledger says what is loaded from here on; the outgoing tenant's
     /// playing settings are shelved first and the incoming one is seated
     /// from the shelf, then its file; the app is told the bay's parameters
-    /// and faces; a failed load says so on the band.
+    /// and faces; a failed load empties the bay and is said until the plugin
+    /// is no longer missing.
     pub(crate) fn load_bay(road: BayRoad<'_>, at: crate::engine_bridge::EngineBay, want: Option<String>) {
         let BayRoad {
             app,
@@ -9354,6 +9360,7 @@ impl DesktopApp {
             shelf,
             restoring,
             error,
+            missing,
         } = road;
         let inserts = tangent_ui::desk_id::BAYS;
         let (rack, bay) = at;
@@ -9419,6 +9426,14 @@ impl DesktopApp {
                 incoming_state(displaced, &(sb, p.to_owned()), || crate::shelf::read_state(shelf, sb, p))
             });
         if let Some(e) = engine {
+            // **What did not load is said for as long as it is missing**, and
+            // no longer: this bay is being tried again, and a bay the ledger
+            // names something else in has moved on. Every load that worked
+            // used to wipe the sentence, so a missing plugin was named until
+            // the next bay loaded and no longer.
+            missing.remove(&at);
+            missing.retain(|at, (plugin, _)| ledger.get(at) == Some(plugin));
+            *error = say_missing(app, missing);
             // **A built-in INSTRUMENT is not a bundle.** Its sentinel
             // path rides in the bay like any plugin's — that is what lets
             // it be picked, saved and named by the same code — but the
@@ -9442,7 +9457,6 @@ impl DesktopApp {
             };
             match seated {
                 Ok(loaded) => {
-                    *error = None;
                     // **Whether it plays notes is known from here on**, which
                     // is what its track may be waiting to be told
                     // (`app_seat_rule.rs`).
@@ -9486,6 +9500,14 @@ impl DesktopApp {
                     }
                 }
                 Err(err) => {
+                    // **The bay is emptied, as a removal empties it.** The
+                    // engine refuses before it takes the old tenant out, so
+                    // what played here went on playing under the missing
+                    // plugin's name: the last song's effect, or its
+                    // instrument. The ledger goes on naming the plugin the
+                    // desk wants, so the song keeps it and it is not tried
+                    // again every frame.
+                    let _ = e.load_insert_at(rack, bay, None, None);
                     if let Some(sb) = sb {
                         // The auto-open belongs to a load that happened,
                         // and so does what the plugin makes of its track.
@@ -9513,7 +9535,17 @@ impl DesktopApp {
                             tangent_ui::desk_id::Node::Master => None,
                         })
                         .map_or_else(|| "the master".to_owned(), |s| s.label());
-                    *error = Some(format!("{which} did not load on {channel}: {err}"));
+                    let why = format!("{which} did not load on {channel}: {err}");
+                    log::warn!("{why}");
+                    // A plugin somebody has just picked is answered even if
+                    // the message about another was clicked away.
+                    if !restoring {
+                        app.notify_lower(PLUGINS_MISSING);
+                    }
+                    if let Some(w) = want {
+                        missing.insert(at, (w, why));
+                    }
+                    *error = say_missing(app, missing);
                 }
             }
         }
@@ -14373,6 +14405,9 @@ impl DesktopApp {
         // bays the engine has nothing in, never over one still playing its
         // old instance (see `chain_bay_pending`).
         self.racks_restoring = true;
+        // What the last desk was missing is not this one's news.
+        self.plugins_missing.clear();
+        let _ = say_missing(&mut self.app, &self.plugins_missing);
         let wanted = Self::bays_wanted(&self.app, &self.bridge);
         let bays: std::collections::BTreeSet<crate::engine_bridge::EngineBay> =
             wanted.keys().chain(self.recorder.inserts_loaded.keys()).copied().collect();
@@ -16534,13 +16569,13 @@ impl DesktopApp {
         );
     }
 
-    /// **What the plugin in a bay is PLAYING**, asked of its track's lane.
+    /// **What `bundle` is PLAYING in its bay**, asked of its track's lane, and
+    /// what its file holds where something else is seated there or nothing is
+    /// (`desk_insert_state`): a plugin this computer does not have is copied
+    /// and pasted with its own settings, never with a neighbour's.
     #[cfg(feature = "recorder")]
-    fn live_state(&self, sb: tangent_ui::desk_id::SeatBay) -> Option<Vec<u8>> {
-        let at = self.bridge.engine_bay(sb)?;
-        let e = self.recorder.engine.as_ref()?;
-        let desk = Some((&self.app, &self.bridge));
-        crate::blockwatch::saving_state(|| seat_in_words(desk, e, at), || e.save_insert_state_at(at.0, at.1))
+    fn live_state(&self, sb: tangent_ui::desk_id::SeatBay, bundle: &str) -> Option<Vec<u8>> {
+        desk_insert_state(self.recorder.engine.as_ref().zip(self.bridge.engine_bay(sb)), Some(sb), bundle)
     }
 
     /// **Write a bay's state to the live shelf**, under its identity's
@@ -16636,7 +16671,7 @@ impl DesktopApp {
         // The state it is playing at, not the one on disk: a plugin somebody
         // has been turning knobs on has not written a sidecar since it
         // loaded.
-        if let Some(state) = self.live_state(from) {
+        if let Some(state) = self.live_state(from, &bundle) {
             self.write_bay_state(to_bay, &bundle, &state);
             // **The file just written is this bundle's newest word here**,
             // so whatever the shelf kept of an earlier one in this bay must
@@ -16741,7 +16776,7 @@ impl DesktopApp {
         // nothing here has to save it first: the reconcile asks the plugin
         // it tears down for the settings it is PLAYING, which is newer than
         // that file, and shelves them. See `displaced_states`.
-        if let Some(state) = self.live_state(from) {
+        if let Some(state) = self.live_state(from, &bundle) {
             self.write_bay_state(to, &bundle, &state);
             // Newer than anything shelved for it here - see `copy_insert`.
             self.forget_displaced(to, &bundle);
@@ -16823,15 +16858,47 @@ impl DesktopApp {
     /// somebody chose a preset, and it is also the moment they are most likely
     /// to then force-quit or unplug something.
     fn save_plugin_states(&mut self) {
+        if let Some(e) = self.recorder.engine.as_ref() {
+            let shelf = crate::shelf::global_dir();
+            Self::keep_states(&self.app, &self.bridge, e, &self.recorder.inserts_loaded, &shelf);
+        }
+    }
+
+    /// [`Self::save_plugin_states`] onto `shelf`, over what the caller lends.
+    ///
+    /// **Only where the ledger and the ENGINE both name the plugin the desk
+    /// has there.** A plugin this computer does not have is named by the desk
+    /// and seated nowhere, and a bay the reconcile has yet to reach still
+    /// holds the last song's: asked without looking, the plugin that was
+    /// playing had its settings filed under the missing one's name, over the
+    /// missing one's own. Where they do not agree the file on the shelf is
+    /// left as it is, and the project's copy is a mirror of the shelf.
+    #[cfg(feature = "recorder")]
+    pub(crate) fn keep_states(
+        app: &TangentApp,
+        bridge: &crate::engine_bridge::Bridge,
+        e: &crate::instrument::Engine,
+        ledger: &InsertLedger,
+        shelf: &std::path::Path,
+    ) {
         // EVERY bay the desk seats, by identity (W7-slot-gaps: it walked the
         // frozen map's seats, which stop at the thirty-second row, so a
         // track past it never had its knobs written on quit or when an
         // editor closed). Asked of each bay's own lane through the bridge.
-        let bays: Vec<(tangent_ui::desk_id::SeatBay, String)> =
-            self.app.plugins().iter().filter(|(_, p)| !p.is_empty()).map(|(sb, p)| (*sb, p.clone())).collect();
-        for (sb, bundle) in bays {
-            if let Some(state) = self.live_state(sb) {
-                self.write_bay_state(sb, &bundle, &state);
+        for (sb, bundle) in app.plugins() {
+            let Some(at) = bridge.engine_bay(*sb) else {
+                continue;
+            };
+            let seated = ledger.get(&at) == Some(bundle)
+                && e.insert_at(at.0, at.1).is_some_and(|l| l.bundle == std::path::Path::new(bundle));
+            if !seated {
+                continue;
+            }
+            let desk = Some((app, bridge));
+            let state =
+                crate::blockwatch::saving_state(|| seat_in_words(desk, e, at), || e.save_insert_state_at(at.0, at.1));
+            if let Some(state) = state {
+                crate::shelf::write_state_in(shelf, *sb, bundle, &state);
             }
         }
     }
@@ -20002,6 +20069,43 @@ pub(crate) struct BayRoad<'a> {
     pub(crate) restoring: bool,
     /// The engine's sentence on the band (`Recorder::engine_error`).
     pub(crate) error: &'a mut Option<String>,
+    /// The bays whose plugin did not load (`plugins_missing`).
+    pub(crate) missing: &'a mut MissingPlugins,
+}
+
+/// **The bays whose plugin is not there**, by the engine's names: the plugin
+/// the desk wants in each, as the ledger spells it, and the sentence its load
+/// failed with.
+#[cfg(feature = "recorder")]
+pub(crate) type MissingPlugins = std::collections::BTreeMap<crate::engine_bridge::EngineBay, (String, String)>;
+
+/// The standing message that says which plugins did not load.
+#[cfg(feature = "recorder")]
+const PLUGINS_MISSING: &str = "plugins-missing";
+
+/// **Say which plugins did not load, in one standing message**, and answer
+/// its words for the band: the load's own sentence where it is one bay, and
+/// every plugin's name, once each, where it is more. Taken down when nothing
+/// is missing any more.
+#[cfg(feature = "recorder")]
+fn say_missing(app: &mut TangentApp, missing: &MissingPlugins) -> Option<String> {
+    let mut names: Vec<String> = Vec::new();
+    for name in missing.values().map(|(plugin, _)| leaf_of(plugin)) {
+        if !names.contains(&name) {
+            names.push(name);
+        }
+    }
+    let Some((last, rest)) = names.split_last() else {
+        app.notify_lower(PLUGINS_MISSING);
+        return None;
+    };
+    let said = match missing.values().next() {
+        Some((_, why)) if missing.len() == 1 => why.clone(),
+        _ if rest.is_empty() => format!("{last} did not load"),
+        _ => format!("{} and {last} did not load", rest.join(", ")),
+    };
+    app.notify_raise(PLUGINS_MISSING, Kind::Error, said.clone());
+    Some(said)
 }
 
 /// **Is this string one of the app's ASKS rather than a path?**
@@ -23092,6 +23196,8 @@ impl DesktopApp {
             sampler_owed: false,
             #[cfg(feature = "recorder")]
             insert_batch: Counted::default(),
+            #[cfg(feature = "recorder")]
+            plugins_missing: MissingPlugins::new(),
             #[cfg(feature = "recorder")]
             insert_announced: None,
             #[cfg(feature = "recorder")]
