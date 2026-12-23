@@ -50,7 +50,7 @@ const THERE: f32 = 1.0e-6;
 const REST: f32 = 1.0e-7;
 
 /// The two sides of a stereo pair, which is all this runs.
-pub const CHANNELS: usize = 2;
+pub const PHASER_CHANNELS: usize = 2;
 
 // ── the parameters ──────────────────────────────────────────────────────────
 
@@ -188,7 +188,7 @@ const TAPS: usize = Stages::ALL.len();
 /// Both sides at once: the two do the same work, and side by side they are one
 /// piece of it to the machine.
 #[derive(Clone, Copy, PartialEq, Default)]
-struct Sides([f32; CHANNELS]);
+struct Sides([f32; PHASER_CHANNELS]);
 
 impl Sides {
     #[inline(always)]
@@ -254,7 +254,7 @@ struct Line {
 }
 
 impl Line {
-    const ZERO: Line = Line { a: [Sides([0.0; CHANNELS]); Stages::MAX], back: 0.0, dry: 0.0, wet: 0.0, taps: [0.0; TAPS] };
+    const ZERO: Line = Line { a: [Sides([0.0; PHASER_CHANNELS]); Stages::MAX], back: 0.0, dry: 0.0, wet: 0.0, taps: [0.0; TAPS] };
 
     /// The step a frame that takes `self` to `to` in one chunk.
     fn toward(&self, to: &Line) -> Line {
@@ -402,7 +402,7 @@ impl Phaser {
         if *params != self.asked {
             self.ask(params);
         }
-        let n = chans.iter().take(CHANNELS).fold(frames, |n, c| n.min(c.len()));
+        let n = chans.iter().take(PHASER_CHANNELS).fold(frames, |n, c| n.min(c.len()));
         match chans {
             [] => {}
             [only] => self.work([&mut only[..n]]),
