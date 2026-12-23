@@ -23,6 +23,8 @@ pub(super) struct Controls {
     /// The frame's messages, from [`TangentApp::hear_control`] until
     /// [`TangentApp::move_controls`] takes them.
     heard: Vec<Heard>,
+    /// What the movement in hand has put off, which `settle_controls` pays.
+    pub(super) owed: super::control_doors::Owed,
 }
 
 impl Controls {
@@ -40,12 +42,10 @@ impl Controls {
 
     /// **Whether what it has in hand is the tempo**, for which
     /// `retime_arrangement` puts off the save it makes at once otherwise: a
-    /// sweep would be a save and an undo step a value. It has to be true
-    /// BEFORE the first value goes through the door.
-    ///
-    /// Not built yet: never.
+    /// sweep would be a save and an undo step a value. The door raises it
+    /// before the first value, and `settle_controls` takes it down.
     pub(super) fn moves_tempo(&self) -> bool {
-        false
+        self.owed.tempo
     }
 }
 
@@ -102,7 +102,7 @@ impl TangentApp {
 
     /// **A movement ends here**, once a frame and before the frame's own
     /// commit: when the controller has rested for 600 ms, all it did becomes
-    /// one undo step and one save, the tempo's too (`arr_save_edits`). Until
+    /// one undo step and one save, the tempo's too (`settle_controls`). Until
     /// then this asks for the frame in which that will be so, because an idle
     /// window draws none.
     ///
