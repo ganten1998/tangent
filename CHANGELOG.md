@@ -18,7 +18,10 @@ Versions 1.x are the original Python/Qt app; 2.x is the Rust rewrite.
   export at any rate, stems, a freeze and a glue all play the moved notes,
   sample for sample at the rate you work at, and normalising measures them as
   they play. While a change is being worked out the clip goes on playing as
-  it last did, and never falls silent.
+  it last did, and never falls silent; the new sound then takes over without
+  a click, so a dial can be turned while the song plays. A note moved in
+  time, by hand or by the TIME dial, is never stretched where it begins, and
+  one you did not move is the recording itself, sample for sample.
   Bypass it or take it out and the track plays as it was recorded, at once;
   put it back and your notes are still there. A split, a copy, a trim, a
   move and a copied track all keep the notes. Gluing writes them into the new
@@ -287,6 +290,19 @@ Versions 1.x are the original Python/Qt app; 2.x is the Rust rewrite.
 - **The Sampler says which preset it is on**, as the other panels do, for as
   long as it plays that preset's file. The copy a load brings into your
   project counts as the file it was made from.
+- **Bypassing Tangent Amp bypasses its pedals.** The pedals in front of the
+  amp went on sounding with the amp switched off: only the amp itself was
+  taken out. Now the whole of it goes, wherever you hear it: playing through
+  it, a clip, a folder, an export, a freeze. Each pedal keeps its own switch,
+  so the ones that were on are on again when the amp is, and their lamps
+  show an ember while they wait. If a track has two amps, the pedals go out
+  when both are off. The amp's own switch no longer clicks either: the amp
+  was cut in and out mid-note, where Tangent's pedals already faded. Another
+  maker's plugin on the board, Denoise and IR are still switched at once.
+- **An amp in a track's second row of plugins plays its pedals.** They were
+  drawn there, with their lamps lit, and did nothing: only an amp in the
+  first row, or on a folder, ran them. A song with such an amp and pedals
+  switched on will sound them from now on.
 - **The reed pianos' Reed knob does something.** On Reed 200 and Reed Amp it
   could be turned from end to end and hardly be heard. Turned down, the note
   is now round and hollow, close to a bare fundamental; turned up, you hear

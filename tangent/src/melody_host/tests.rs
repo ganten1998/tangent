@@ -4,6 +4,7 @@
 
 use std::f64::consts::PI;
 
+use tangent_melody::clicks;
 use tangent_melody::model::GridSnap;
 use tangent_melody::synth::{sing, to_interleaved_stereo, VoiceSpec};
 use tangent_ui::arrangement::ClipKind;
@@ -345,10 +346,15 @@ fn a_plan_with_nothing_in_it_keeps_every_key_as_it_was() {
     let (late, sung) = key_of(&mut desk, &|e| assert!(e.move_notes(&[1], 1_200)));
     assert!(!late.2.contains("melody:") && late.2 != stretch.2, "{}", late.2);
     assert_eq!(sung.tag(RATE), "");
-    // Stretched whatever the clip's own quantize is: a slice leaves a hole
-    // where a note got longer.
+    // The voice's own time stage whatever the clip's own quantize is: a slice
+    // leaves a hole where a note got longer, and a warp a step. And under a
+    // name of its own, so no warp of the same map ever stands in for it.
     let sliced = ArrClip { warp_fit: "slice".to_owned(), ..clip.clone() };
-    assert_eq!(sung.clip(&sliced, RATE, 200_000).warp_fit, "stretch");
+    assert_eq!(sung.clip(&sliced, RATE, 200_000).warp_fit, sung.voice_fit());
+    assert!(sung.voice_fit().starts_with(VOICE_FIT));
+    let warp_key = |c: &ArrClip| warp_plan(c, path, RATE).expect("a map").0;
+    let moved = sung.clip(&clip, RATE, 200_000);
+    assert_ne!(warp_key(&moved), warp_key(&ArrClip { warp_fit: "stretch".to_owned(), ..moved.clone().into_owned() }));
     let (later, _) = key_of(&mut desk, &|e| assert!(e.move_notes(&[1], 1_201)));
     assert_ne!(late, later, "two timings share a render");
     // The same edit at another rate is another render.
@@ -383,6 +389,129 @@ fn moving_one_note_renders_its_region_and_no_other() {
     let back = desk.rest().remove(&id).expect("the clip");
     assert_eq!(desk.made(), regions + 1);
     assert_eq!(differ(a, &back.audio.audio().samples), None);
+}
+
+/// **Cranking the TIME dial puts no click in the voice**: the whole chain the
+/// desk plays and an export writes, at every stop of the dial, holds none that
+/// the take does not. It is the time stage's own answer to the bit, however
+/// many threads laid it; and the dial back at nothing plays the decode itself.
+/// Undone (`Sung::timed` answering `None`, so that the warp renders it), the
+/// first stop has four of them.
+#[test]
+fn the_time_dial_puts_no_click_in_a_voice() {
+    let mut desk = Desk::new("dial", vec![on_take(0.13)]);
+    let id = desk.id();
+    desk.rest();
+    let (_, decoded) = desk.source(&on_take(0.13));
+    let ear = |x: &[f32]| -> Vec<f32> { x.chunks_exact(2).map(|f| f[0]).collect() };
+    for (dial, center) in [(0.25f32, 0.0f32), (0.5, 0.0), (0.75, 0.0), (1.0, 0.0), (1.0, 1.0)] {
+        desk.turn(TrackMacros { quantize: dial, center, ..TrackMacros::default() });
+        let played = desk.rest().remove(&id).expect("the clip");
+        let sung = desk.host.singers[&id].sung.clone().expect("a turned dial");
+        assert!(!sung.plan.anchors.is_empty(), "the dial at {dial} moves nothing, so this proves nothing");
+        let render = &played.audio.audio().samples;
+        let voice = render::render(&decoded.audio().samples, STEREO, RATE, &sung.heard.analysis, &sung.plan, Backend::default());
+        let voice = voice.as_deref().unwrap_or(&decoded.audio().samples);
+        let whole = time::render(voice, STEREO, &sung.heard.analysis, &sung.plan.pitch, &sung.plan.anchors).expect("a moved voice");
+        assert_eq!(whole.len(), render.len(), "the dial at {dial}");
+        // And as long as the desk draws the clip before the render is there.
+        let map: Vec<Anchor> =
+            sung.plan.anchors.iter().map(|a| Anchor { from: a.src as usize, to: a.dst as usize }).collect();
+        assert_eq!(render.len() / STEREO, crate::warp::projected_frames(decoded.audio().frames(), &map), "the dial at {dial}");
+        let from = |n: usize| {
+            let mut last = (0.0, 0.0);
+            for a in &sung.plan.anchors {
+                let next = (a.dst as f64, a.src as f64);
+                if (n as f64) < next.0 {
+                    return last.1 + (n as f64 - last.0) * (next.1 - last.1) / (next.0 - last.0);
+                }
+                last = next;
+            }
+            last.1 + n as f64 - last.0
+        };
+        let found = clicks::added(&ear(voice), &ear(render), RATE, &from);
+        assert!(found.is_empty(), "the dial at {dial}: {} clicks, {found:?}", found.len());
+        assert_eq!(differ(&whole, render), None, "the dial at {dial}");
+    }
+    desk.turn(TrackMacros::default());
+    assert!(Arc::ptr_eq(desk.rest()[&id].audio.audio(), decoded.audio()));
+}
+
+/// **One note moved in time works out that note's moves**: the way into it and
+/// the way out of it. Every other path of a turned dial is kept, and moved back
+/// it asks for nothing.
+/// Undone (`Paths::get` answering `None`), the moved note works out six.
+#[test]
+fn moving_one_note_in_time_leaves_the_others_paths() {
+    let mut desk = Desk::new("paths", vec![on_take(0.13)]);
+    let id = desk.id();
+    desk.rest();
+    let made = |d: &Desk| d.host.patches.paths.made.load(Ordering::Relaxed);
+    desk.turn(TrackMacros { quantize: 0.6, ..TrackMacros::default() });
+    let before = desk.rest().remove(&id).expect("the clip");
+    let all = made(&desk);
+    assert!(all >= 5, "{all} moves for five notes off the grid");
+    desk.edit(id, |e| assert!(e.move_notes(&[2], 600)));
+    desk.rest();
+    let one = made(&desk) - all;
+    assert!((1..=3).contains(&one), "one note moved and {one} moves were worked out");
+    desk.edit(id, |e| assert!(e.move_notes(&[2], -600)));
+    let back = desk.rest().remove(&id).expect("the clip");
+    assert_eq!(made(&desk), all + one, "a note put back was worked out again");
+    assert_eq!(differ(&before.audio.audio().samples, &back.audio.audio().samples), None);
+}
+
+/// **A note moved in time alone is rendered from what its range hears**: how a
+/// voice is played longer is read off the melody, so a high voice heard as a
+/// bass, or as an instrument, is another render of the same moves, under
+/// another key, and the desk plays the one an export writes. Back on the first
+/// range it is the first render again. Undone (a fit that names nothing it
+/// heard), all three ranges share a key, the desk goes on with the first one's
+/// render, and the file holds other samples.
+#[test]
+fn a_new_range_is_another_render_of_the_same_moves() {
+    let mut desk = Desk::new("ranges in time", vec![on_take(0.0)]);
+    let notes = [(7_230.0, 0.40), (7_420.0, 0.35), (7_640.0, 0.45), (7_360.0, 0.30), (7_270.0, 0.50)];
+    desk.overwrite("take.wav", &to_interleaved_stereo(&sing(&VoiceSpec::new(RATE).rest(0.2).notes(&notes, 0.18)).0));
+    let id = desk.id();
+    desk.rest();
+    desk.edit(id, |e| {
+        let end = e.notes[1].t_end;
+        assert!(e.set_end(1, end + 7_000));
+        assert!(e.move_notes(&[3], 1_100));
+    });
+    let mut keys = Vec::new();
+    let mut heard = Vec::new();
+    for range in [Range::Voice, Range::Bass, Range::Instrument, Range::Voice] {
+        desk.turn(TrackMacros { range, ..TrackMacros::default() });
+        let played = desk.rest().remove(&id).expect("the clip");
+        assert!(played.settled, "{range:?}");
+        let sung = desk.host.singers[&id].sung.clone().expect("an edit");
+        assert_eq!((sung.heard.range, sung.pitch), (range, None), "a move in time alone, on the range that was asked for");
+        let file = desk.export(RATE);
+        assert_eq!(differ(&played.audio.audio().samples, &file[0].clip.samples), None, "{range:?}: the desk is not the file");
+        let clip = &desk.app.arrangement().clips[0];
+        keys.push(sung.key(clip, Path::new("take.wav"), RATE, 200_000).expect("a render"));
+        heard.push(played.audio.audio().samples.clone());
+    }
+    assert!(keys[0] != keys[1] && keys[0] != keys[2] && keys[1] != keys[2], "two ranges share a key");
+    assert_eq!(keys[0], keys[3]);
+    assert!(differ(&heard[0], &heard[1]).is_some(), "the ranges hear the same, so this proves nothing");
+    assert_eq!(differ(&heard[0], &heard[3]), None);
+}
+
+/// **The kept paths have a limit too**, and the ones in use outlive it.
+/// Undone (no `retain`), all 40,000 stay.
+#[test]
+fn the_kept_paths_stay_under_their_number() {
+    let key = |n: u64| PatchKey { content: 1, heard: 1, heard_at: RATE, rate: RATE, range: Range::Voice, region: n };
+    let paths = Paths::default();
+    for n in 0..(2 * MOST_PATHS as u64) {
+        paths.put(key(n), Arc::default());
+        assert!(paths.get(&key(0)).is_some(), "the path in use was thrown away at {n}");
+    }
+    let held = locked(&paths.kept).1.len();
+    assert!(held <= MOST_PATHS && held >= MOST_PATHS / 2, "{held}");
 }
 
 /// What the assembler lays down is the renderer's own whole-file answer, to
@@ -1021,7 +1150,7 @@ fn a_render_never_waits_for_a_listening() {
         range: Range::Voice,
         drifts: Drifts::default(),
     });
-    let plan = Plan { pitch: Vec::new(), anchors: vec![plan::TimeAnchor { src: 0, dst: 1 }] };
+    let plan = Plan { pitch: Vec::new(), anchors: vec![TimeAnchor { src: 0, dst: 1 }] };
     let sung = Sung::new(&heard, plan, &Arc::default()).expect("an edit");
     locked(&board.jobs).renders.push_back(Job::Render {
         key: (PathBuf::new(), 0, String::new()),
@@ -1056,7 +1185,7 @@ fn every_job_is_done_as_one_somebody_waits_for() {
         drifts: Drifts::default(),
     });
     let render = || {
-        let plan = Plan { pitch: Vec::new(), anchors: vec![plan::TimeAnchor { src: 0, dst: 1 }] };
+        let plan = Plan { pitch: Vec::new(), anchors: vec![TimeAnchor { src: 0, dst: 1 }] };
         let sung = Sung::new(&heard, plan, &Arc::default()).expect("an edit");
         sung.stop.store(true, Ordering::Relaxed);
         let key = (PathBuf::new(), 0, String::new());
@@ -1774,6 +1903,15 @@ fn three_minutes_of_voice() {
     for _ in 0..3 {
         app(&mut desk, "one note moved in time", &|e| assert!(e.move_notes(&[40], 400)));
     }
+    for dial in [0.4f32, 0.7, 1.0] {
+        desk.turn(TrackMacros { quantize: dial, ..TrackMacros::default() });
+        let t = Instant::now();
+        desk.rest();
+        println!("the time dial at {dial}, every note: {:.0} ms", t.elapsed().as_secs_f64() * 1_000.0);
+        app(&mut desk, "one note moved in time under it", &|e| assert!(e.move_notes(&[40], 100)));
+    }
+    desk.turn(TrackMacros::default());
+    desk.rest();
     desk.turn(centred(1.0));
     let t = Instant::now();
     desk.rest();

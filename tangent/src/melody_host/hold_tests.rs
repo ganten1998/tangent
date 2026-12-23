@@ -2,7 +2,7 @@
 //! of `melody_host::tests`: a real document, a real file and a singer whose
 //! every note is known.
 
-use tangent_melody::synth::{above, sing, to_interleaved_stereo, SynthNote, Vibrato, VoiceSpec};
+use tangent_melody::synth::{above, sing, to_interleaved_stereo, Event, Onset, SynthNote, Vibrato, VoiceSpec};
 use tangent_record::audio::Timebase;
 
 use super::*;
@@ -509,6 +509,72 @@ fn a_held_note_is_made_as_the_whole_take_is() {
             assert!(apart < -18.0 || what == "quantized and longer", "{what}: note {i} is not the song's: {apart:.0} dB apart");
         }
     }
+}
+
+/// **And with what stands close behind it**: a long note that ends long after
+/// the piece does, a few ms to a quarter of a second after the one that is
+/// held; or a breath, a short soft note and a loud one, which say between them
+/// how freely the breath gives time. The note is moved in time by a hand, by
+/// the clip's quantize or by both, and is the song's to the bit all the same.
+///
+/// Revert check, performed: with a note that ends behind the piece left out of
+/// it, 7 of the 100 are not the song's, the first by 0.0075 a quarter of a
+/// second in; with 100 ms of the take behind a move and not 220, 4 are, by up
+/// to 0.023.
+#[test]
+fn a_held_note_is_the_songs_whatever_is_close_behind_it() {
+    let begin = |cents: f32| VoiceSpec::new(RATE).rest(0.2).note(SynthNote::new(cents, 0.42).level(-14.0));
+    let mut voices: Vec<(String, VoiceSpec)> = Vec::new();
+    for low in [0.0, 1_300.0] {
+        for ms in [4, 8, 12, 20, 35, 60, 250] {
+            let long = begin(5_730.0 - low).rest(f64::from(ms) / 1_000.0).note(SynthNote::new(6_020.0 - low, 4.5));
+            voices.push((format!("{low} cents down, a long note {ms} ms behind"), long));
+        }
+        for level_db in [-26.0, -32.0, -38.0] {
+            let breath = begin(5_730.0 - low)
+                .event(Event::Breath { dur_s: 0.4, level_db })
+                .note(SynthNote::new(5_900.0 - low, 0.13).level(-14.0))
+                .note(SynthNote::new(6_100.0 - low, 0.8).onset(Onset::Legato(0.02)));
+            voices.push((format!("{low} cents down, a breath at {level_db} dB behind"), breath));
+        }
+    }
+    let mut wrong = Vec::new();
+    for (behind, voice) in voices {
+        let (x, truth) = sing(&voice.rest(0.4).note(SynthNote::new(5_860.0, 0.4)).rest(0.3));
+        let mut booth = Booth::of(to_interleaved_stereo(&x));
+        booth.heard = Arc::new(Listened { analysis: Arc::new(truth.to_analysis(RATE)), range: Range::default(), drifts: Drifts::default() });
+        let notes = booth.heard.analysis.notes.clone();
+        let edited = |go: &dyn Fn(&mut ClipEdits)| {
+            let mut e = ClipEdits::snapshot_from(&booth.heard.analysis);
+            go(&mut e);
+            Some(Arc::new(e))
+        };
+        let by_hand = edited(&|e| e.notes[0].t_start -= 1_900);
+        let shorter = edited(&|e| e.notes[0].t_end -= 1_900);
+        let last = edited(&|e| assert!(e.move_notes(&[notes.len() - 1], 1_200)));
+        let quantized = |by: i64| {
+            let mut warp = vec![(0, 0)];
+            warp.extend(notes.iter().enumerate().map(|(i, d)| (d.start, (d.start as i64 + if i % 2 == 0 { -by } else { by }) as u64)));
+            ArrClip { warp, warp_rate: RATE, ..on_take(0.0) }
+        };
+        for (what, clip, edits) in [
+            ("begun sooner", on_take(0.0), &by_hand),
+            ("ended sooner", on_take(0.0), &shorter),
+            ("quantized out with another note moved", quantized(1_200), &last),
+            ("quantized in with another note moved", quantized(-1_200), &last),
+            ("quantized and begun sooner", quantized(1_200), &by_hand),
+        ] {
+            let order = booth.order(&clip, edits.as_ref(), &TrackMacros::default(), 0);
+            let (song, held) = (booth.song(&order), booth.held(&order).sound);
+            let own = (held.wrap - RATE as usize * 45 / 1_000) * STEREO;
+            let (song, held) = (&song[..own], &held.samples[..own]);
+            if let Some(at) = song.iter().zip(held).position(|(a, b)| a.to_bits() != b.to_bits()) {
+                let most = song.iter().zip(held).fold(0.0f32, |m, (a, b)| m.max((a - b).abs()));
+                wrong.push(format!("{behind}, {what}: from sample {at} of {own}, by up to {most:.4}"));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{} are not the song's:\n{}", wrong.len(), wrong.join("\n"));
 }
 
 /// **A note held past its end is at the pitch it is tuned to**, whatever the

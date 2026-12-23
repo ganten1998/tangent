@@ -309,6 +309,9 @@ pub struct FaceLive {
     /// — `App::bay_gesture`, the one door every bay gesture comes through —
     /// and until now nothing on screen answered.
     pub pedals_off: [bool; crate::recorder::AMP_PEDALS],
+    /// **How many amps on this one's track are in circuit**, itself included:
+    /// they share the one board, which is out when none is.
+    pub amps_in: usize,
     // ── the sampler's own state ─────────────────────────────────────────
     // Appended at the END, this struct's law. Every field here is either
     // pushed by the app or a gesture the face keeps to itself — the same

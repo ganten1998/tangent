@@ -736,7 +736,7 @@ impl BlockWatch {
     }
 
     /// **What the lane pool did in the block being rendered**, told once a
-    /// render. The figures add up over a callback rendered in several passes.
+    /// callback, after its last pass.
     pub fn pool(&self, forks: u64, parks: u64, timeouts: u64, wait_ns: u64, longest_wait_ns: u64) {
         self.pool_told.store(true, Ordering::Relaxed);
         for (cell, n) in [(&self.forks, forks), (&self.parks, parks), (&self.timeouts, timeouts), (&self.wait_ns, wait_ns)] {

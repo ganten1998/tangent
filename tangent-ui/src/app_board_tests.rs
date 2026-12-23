@@ -372,3 +372,59 @@ fn a_row_opened_on_an_amps_knob_starts_where_the_knob_stands() {
     app.set_plugin(amp, Some(DRIVE));
     assert_eq!(app.auto_resting(lane, AutoParam::Plugin { bay: 0, id: 0 }), 0.5, "the last tenant's knob");
 }
+
+/// **A bypassed amp's pedals are out of circuit and their switches are where
+/// they were**: what the host publishes grows by the board, what the desk
+/// saves, draws and writes into a preset does not. A second amp on the track
+/// keeps the board in until it is out too; an amp where no board stands takes
+/// nothing with it, and neither does another track's.
+///
+/// Revert check, performed: with `out_of_circuit` answering the switches
+/// alone, the amp's bypass left the comp and the hosted plugin in circuit.
+#[test]
+fn a_bypassed_amp_stands_its_pedals_down_and_moves_no_switch() {
+    let (_ctx, mut app, amp, pedals) = an_amp_with_a_board();
+    let set = |bays: &[SeatBay]| bays.iter().copied().collect::<std::collections::BTreeSet<_>>();
+    assert_eq!(*app.out_of_circuit(), set(&[pedals[1]]), "with the amp in circuit only the switch counts");
+
+    app.toggle_bay_bypass(amp);
+    assert_eq!(*app.out_of_circuit(), set(&[amp, pedals[0], pedals[1], pedals[2]]), "the board stayed in without its amp");
+    assert_eq!(*app.bypass(), set(&[amp, pedals[1]]), "a pedal's own switch was moved");
+    while app.take_recorder_request().is_some() {}
+    app.apply_dialog_action(DialogAction::FaceSavePreset { bay: amp, name: "Mine".to_owned() });
+    let Some(recorder::RecorderRequest::SavePreset { extra, .. }) = app.take_recorder_request() else {
+        panic!("nothing was saved");
+    };
+    let word = |n: usize| extra.iter().find(|(k, _)| *k == board_key(n)).and_then(|(_, t)| t.lines().nth(1));
+    assert_eq!((word(0), word(1), word(2)), (Some("on"), Some("off"), Some("on")), "the preset took the amp's switch for the pedals'");
+
+    // A second amp in circuit is in front of the same board.
+    let second = app.strip_slot_bay(recorder::StripRef::Row(0), 1).expect("track 0's second bay");
+    app.set_plugin(second, Some(AMP_PATH));
+    assert_eq!(*app.out_of_circuit(), set(&[amp, pedals[1]]), "the board stood down under an amp in circuit");
+    app.toggle_bay_bypass(second);
+    assert!(app.out_of_circuit().contains(&pedals[0]), "both amps are out and the board is in");
+    app.toggle_bay_bypass(amp);
+    app.toggle_bay_bypass(second);
+    assert_eq!(*app.out_of_circuit(), set(&[pedals[1]]), "the pedals did not come back as they were");
+
+    // An amp in the second row stands behind the same board, on a plain
+    // track and on a folder.
+    let below = SeatBay::new(amp.seat.node, crate::desk_id::Rack::Chain(1), 0);
+    app.set_plugin(below, Some(AMP_PATH));
+    app.set_plugin(second, None);
+    app.toggle_bay_bypass(amp);
+    for folder in [false, true] {
+        app.settings.rows[0].folder = folder;
+        assert_eq!(*app.out_of_circuit(), set(&[amp, pedals[1]]), "folder {folder}: the second row's amp is in and its board is out");
+    }
+    app.settings.rows[0].folder = false;
+    app.set_plugin(below, None);
+    app.toggle_bay_bypass(amp);
+
+    // The master's amp has no board, and this one is not its.
+    let master = app.strip_slot_bay(recorder::StripRef::Master, 0).expect("the master's first bay");
+    app.set_plugin(master, Some(AMP_PATH));
+    app.toggle_bay_bypass(master);
+    assert_eq!(*app.out_of_circuit(), set(&[master, pedals[1]]), "another strip's amp took this board out");
+}

@@ -348,6 +348,11 @@ mod tests {
                             unit.bypassed(&input, frames, &mut out);
                             unit.bypassed(&input, frames, &mut out);
                             unit.process(&input, frames, &mut out);
+                            // Its switch thrown, and the unit out.
+                            if unit.dry_side(&input, frames, &mut out) {
+                                unit.process(&input, frames, &mut out);
+                                unit.leave();
+                            }
                         }
                     });
                     assert_eq!(

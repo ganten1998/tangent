@@ -2178,6 +2178,42 @@ impl BuiltinUnit {
         }
     }
 
+    /// **Whether the rack crosses this unit over when its switch is thrown**
+    /// (`instrument.rs`'s `SWITCH_FRAMES`): every unit whose bypass is the
+    /// untouched signal, and the amp, whose bypass is its input a few frames
+    /// late ([`BuiltinUnit::dry_side`]). Somebody plays through an amp while
+    /// they switch it, and cut dead it ticked on every press.
+    ///
+    /// Not the tape, which crosses by itself; nor the hardware insert, whose
+    /// loop is let go of at once. The denoise and the convolver still cut:
+    /// crossing them means feeding them for the whole of their own delay
+    /// first, and theirs is up to a tenth of a second.
+    pub fn crosses(&self) -> bool {
+        !self.keeps_its_delay_when_bypassed() || matches!(self, BuiltinUnit::Amp(_))
+    }
+
+    /// **The dry half of a crossing**, for a unit that keeps a delay: this
+    /// block's input, whole, as late as its bypass plays it, and remembered,
+    /// so that the block the unit then runs on, which the crossing has turned
+    /// down, is not. Answers whether it wrote `out`; a unit without a delay
+    /// has none to write, and what arrived is its dry side.
+    pub fn dry_side(&mut self, input: &[Vec<f32>], frames: usize, out: &mut [Vec<f32>]) -> bool {
+        let BuiltinUnit::Amp(u) = self else {
+            return false;
+        };
+        u.dry.ahead(input, frames, out, u.kernel.latency() as usize);
+        true
+    }
+
+    /// Out of circuit: what was in the unit goes, as [`BuiltinUnit::clear`]
+    /// has it, but not the line its bypass is playing from this moment.
+    pub fn leave(&mut self) {
+        match self {
+            BuiltinUnit::Amp(u) => u.kernel.clear(),
+            me => me.clear(),
+        }
+    }
+
     /// Drop whatever the unit remembers of the signal, the way every unit in
     /// `effects.rs` can. The trim remembers only where its slew is, and
     /// clearing that snaps the gain to its target.
@@ -2916,21 +2952,26 @@ impl CompUnit {
 /// unit writes its input here on every block, in circuit or out, and its
 /// bypass reads it back at the latency it reports. Sized once, at build, for
 /// the most that unit can ever report; nothing here allocates afterwards.
-/// The switch itself is the instant one it always was: what changes is that
-/// the dry side now lands where the processed side did.
+/// The dry side lands where the processed side did; whether the switch
+/// between them is a cut or a crossing is the rack's (`BuiltinUnit::crosses`).
 struct DryLine {
     line: [Vec<f32>; 2],
     at: usize,
+    /// This block's input is in already ([`DryLine::ahead`]).
+    taken: bool,
 }
 
 impl DryLine {
     fn new(max_late: usize) -> Self {
-        Self { line: [vec![0.0; max_late + 1], vec![0.0; max_late + 1]], at: 0 }
+        Self { line: [vec![0.0; max_late + 1], vec![0.0; max_late + 1]], at: 0, taken: false }
     }
 
     /// Remember this block's input, the in-circuit half: a bay switched out
     /// mid-song has its history ready.
     fn write(&mut self, input: &[Vec<f32>], frames: usize) {
+        if std::mem::take(&mut self.taken) {
+            return;
+        }
         let len = self.line[0].len();
         for f in 0..frames {
             for (ch, d) in self.line.iter_mut().enumerate() {
@@ -2964,11 +3005,20 @@ impl DryLine {
         }
     }
 
+    /// [`Self::pass`] ahead of the unit's own block, which remembers its
+    /// input with [`Self::write`] and is then handed one turned down: that
+    /// write is this one.
+    fn ahead(&mut self, input: &[Vec<f32>], frames: usize, out: &mut [Vec<f32>], late: usize) {
+        self.pass(input, frames, out, late);
+        self.taken = true;
+    }
+
     fn clear(&mut self) {
         for d in &mut self.line {
             d.fill(0.0);
         }
         self.at = 0;
+        self.taken = false;
     }
 }
 
