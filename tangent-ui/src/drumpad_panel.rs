@@ -1100,6 +1100,39 @@ pub fn hit_test(rect: Rect, view: &DrumpadView<'_>, pos: Pos2) -> Option<Hit> {
     }
 }
 
+/// **Every control of the panel that is there now**, where it is and what a
+/// press on it means. Not the title strip's empty run, which is no control:
+/// it is what the panel is carried by.
+pub fn targets(rect: Rect, view: &DrumpadView<'_>) -> Vec<(Rect, Hit)> {
+    let l = Layout::new(rect);
+    let sel = &view.pads[view.selected.min(DRUM_PAGE - 1)];
+    let has = sel.loaded || sel.missing;
+    let mut out = vec![
+        (l.close, Hit::Close),
+        (l.midi, Hit::Midi),
+        (l.def, Hit::Def),
+        (l.save_kit, Hit::SaveKit),
+        (l.load_kit, Hit::LoadKit),
+    ];
+    if view.window.is_some() {
+        out.push((l.win, Hit::Window));
+    }
+    out.extend(l.pads.iter().enumerate().map(|(i, r)| (*r, Hit::Pad(i))));
+    out.extend(l.banks.iter().enumerate().map(|(k, r)| (*r, Hit::Bank(k))));
+    // The inspector works on a sample, and an empty pad has none.
+    if has {
+        out.extend([Param::Gain, Param::Pan, Param::Tune].map(|p| (l.knob_of(p), Hit::Knob(p))));
+        out.extend([(l.choke, Hit::Choke), (l.clear, Hit::Clear)]);
+        out.extend(l.fx.iter().enumerate().map(|(i, r)| (*r, Hit::PadInsert(i))));
+    }
+    out.push((l.media_up, Hit::MediaUp));
+    // A row past the end of the listing is not a row (`MediaLayout::hit`).
+    let entries = view.media_scroll..view.media.len();
+    out.extend(l.media_rows().into_iter().zip(entries).map(|(r, i)| (r, Hit::MediaRow(i))));
+    out.retain(|(r, _)| r.is_positive());
+    out
+}
+
 /// The pad under `pos`, for drop targeting — pads only, nothing else.
 pub fn pad_at(rect: Rect, pos: Pos2) -> Option<usize> {
     let l = Layout::new(rect);

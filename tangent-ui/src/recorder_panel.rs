@@ -3245,6 +3245,19 @@ pub fn a11y_nodes(rect: Rect, view: &RecorderView<'_>) -> Vec<crate::a11y::Node>
     out
 }
 
+/// **Every control of the band that is there now**, where it is and what a
+/// press on it means, in the order a press is judged in. A control that is
+/// turned carries a value too, and that value means nothing here: this is
+/// which control it is, not where it stands.
+pub fn control_targets(rect: Rect, view: &RecorderView<'_>) -> Vec<(Rect, Hit)> {
+    Layout::new(rect, view)
+        .targets()
+        .into_iter()
+        .filter(|(r, _)| r.is_positive())
+        .map(|(r, k)| (r, k.control()))
+        .collect()
+}
+
 /// The targets that are SURFACES rather than controls.
 ///
 /// The meter you click to clear a clip light, the timeline you click to
@@ -14872,6 +14885,35 @@ pub fn met_popup_rect(screen: Rect, anchor: Rect) -> Rect {
 /// keep answering from the geometry rather than from what is under the hand.
 pub fn met_tempo_track(screen: Rect, anchor: Rect) -> Rect {
     MetLayout::track(MetLayout::new(screen, anchor).rows[0])
+}
+
+/// **Every control of the metronome's panel**, where it is and what a press
+/// in the middle of it means. The row of the tempo is its track: beside the
+/// track a press on that row is an end of it.
+pub fn met_targets(screen: Rect, anchor: Rect) -> Vec<(Rect, MetHit)> {
+    let l = MetLayout::new(screen, anchor);
+    let mut out = vec![
+        (l.close, MetHit::Close),
+        (MetLayout::track(l.rows[0]), MetHit::Tempo(0.5)),
+    ];
+    let mut row = |cells: Vec<Rect>, hits: &[Option<MetHit>]| {
+        out.extend(cells.into_iter().zip(hits).filter_map(|(r, hit)| hit.map(|h| (r, h))));
+    };
+    row(
+        MetLayout::cells(l.rows[1], 3),
+        &[Some(MetHit::Beats(-1)), Some(MetHit::Type(NumField::MetBeats)), Some(MetHit::Beats(1))],
+    );
+    row(
+        MetLayout::cells(l.rows[2], 3),
+        &[Some(MetHit::Unit(-1)), Some(MetHit::Type(NumField::MetUnit)), Some(MetHit::Unit(1))],
+    );
+    row(MetLayout::cells(l.rows[3], MET_DIVS.len()), &MET_DIVS.map(|(d, _)| Some(MetHit::Div(d))));
+    row(MetLayout::cells(l.rows[4], 2), &[Some(MetHit::SoundReset), Some(MetHit::SoundPick)]);
+    // The count between its two buttons is only read.
+    row(MetLayout::cells(l.rows[5], 3), &[Some(MetHit::CountIn(-1)), None, Some(MetHit::CountIn(1))]);
+    out.push((l.rows[6], MetHit::CountInInTake));
+    out.retain(|(r, _)| r.is_positive());
+    out
 }
 
 /// What is under `pos`. `None` is the panel's own chrome, which the caller
