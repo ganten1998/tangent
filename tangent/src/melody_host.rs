@@ -1312,12 +1312,13 @@ impl MelodyHost {
             self.look = None;
             owed = true;
         }
+        let out = app.out_of_circuit();
         let seats: Vec<(TrackId, bool)> = app
             .plugins()
             .iter()
             .filter(|(_, unit)| unit.as_str() == melody::UNIT)
             .filter_map(|(bay, _)| match bay.seat.node {
-                Node::Track(id) => Some((id, app.bypass().contains(bay))),
+                Node::Track(id) => Some((id, out.contains(bay))),
                 _ => None,
             })
             .collect();

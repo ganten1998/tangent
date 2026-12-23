@@ -13084,8 +13084,9 @@ fn run_rack(
         // after it is taken out, faded into what it was handed, and comes in
         // the same way; at rest either way it is the wire, or the unit, to
         // the bit. A unit that keeps its delay has its own dry line and its
-        // own arm below, and a hosted plugin's block is not run past the
-        // moment it was switched out.
+        // own arm below, and of those the amp is crossed over too, to that
+        // line (`BuiltinUnit::crosses`); a hosted plugin's block is not run
+        // past the moment it was switched out.
         let to = if shared
             .seat_cell(SeatKind::Bypass, seat * INSERTS + bay)
             .is_some_and(|c| c.load(Ordering::Relaxed) != 0)
@@ -13094,7 +13095,7 @@ fn run_rack(
         } else {
             1.0
         };
-        let fades = !p.voice && matches!(&p.backend, Backend::Builtin(u) if !u.keeps_its_delay_when_bypassed());
+        let fades = !p.voice && matches!(&p.backend, Backend::Builtin(u) if u.crosses());
         let from = if fades { rack.wet[bay].unwrap_or(to) } else { to };
         let wet_at = |f: usize| {
             let gone = f as f32 / SWITCH_FRAMES;
@@ -13253,13 +13254,25 @@ fn run_rack(
             }
         } else if {
             // While its switch is moving the unit is fed less than arrived,
-            // and what arrived is kept for the crossing below.
-            let mut arrived = [[0.0f32; MAX_BLOCK as usize]; TAP_CHANNELS];
+            // and what arrived is kept for the crossing below. As long as the
+            // longest span there is, a turn of the motor's way back and not a
+            // block (`MAX_TURN`): kept a block long, the end of a longer one
+            // was fed at full and crossed from nothing.
+            let mut arrived = [[0.0f32; MAX_TURN]; TAP_CHANNELS];
             let moving = from != to;
             if moving {
-                for (keep, ch) in arrived.iter_mut().zip(planar.iter_mut()) {
-                    for (f, (k, x)) in keep.iter_mut().zip(ch[..frames].iter_mut()).enumerate() {
+                // As late as the unit's bypass will play it, for one that
+                // keeps a delay.
+                let late = match &mut p.backend {
+                    Backend::Builtin(u) => u.dry_side(planar, frames, out),
+                    _ => false,
+                };
+                for (c, (keep, ch)) in arrived.iter_mut().zip(planar.iter_mut()).enumerate() {
+                    let dry = out.get(c).filter(|_| late).unwrap_or(&*ch);
+                    for (k, x) in keep.iter_mut().zip(&dry[..frames]) {
                         *k = *x;
+                    }
+                    for (f, x) in ch[..frames].iter_mut().enumerate() {
                         *x *= switch_gains(wet_at(f + 1)).0;
                     }
                 }
@@ -13412,7 +13425,7 @@ fn run_rack(
         // tape: seven microseconds at 48 kHz, twenty-five at 192.
         if to < from && wet_at(frames) == to {
             if let Backend::Builtin(u) = &mut p.backend {
-                u.clear();
+                u.leave();
             }
         }
         // **And the dry stem, for a voice only**, taken from `planar` for the
@@ -22824,7 +22837,7 @@ impl Renderer {
                     &ext.desk.frozen,
                     ch,
                     ext.folder_lat.get(ch).copied().unwrap_or(0),
-                    lane_pedal_latency(body, is_folder, &self.shared, &ext.desk.frozen, ch),
+                    lane_pedal_latency(body, &self.shared, &ext.desk.frozen, ch),
                     ext.sends_out.contains(ch) && !is_folder,
                     ext.send_lat.get(ch).copied().unwrap_or(0),
                     pdc_max,
@@ -23635,7 +23648,6 @@ impl Renderer {
                     lane.prep.folder_lat = self.spine.ext.folder_lat[ch];
                     lane.prep.pedal_latency = lane_pedal_latency(
                         lane,
-                        self.spine.ext.folder_is[ch],
                         &self.shared,
                         &self.spine.ext.desk.frozen,
                         ch,
@@ -24577,7 +24589,7 @@ impl Renderer {
                 let board_runs = rack_live
                     && !is_folder
                     && !room_owns
-                    && lane_board_arms(lane, is_folder)
+                    && lane_board_arms(lane)
                     && self.claim_board(ch, false);
                 lane.prep = LanePrep {
                     is_folder,
@@ -24591,7 +24603,6 @@ impl Renderer {
                     folder_lat: self.spine.ext.folder_lat[ch],
                     pedal_latency: lane_pedal_latency(
                         lane,
-                        is_folder,
                         &self.shared,
                         &self.spine.ext.desk.frozen,
                         ch,
@@ -25150,9 +25161,9 @@ impl Renderer {
     /// is a bus compressor, and the peak reported is the group's, so the
     /// meter finally moves.
     /// **Whether channel `ch`'s pedalboard is armed this chunk**, asked of
-    /// the racks that can hold the amp for that channel — its own, and, for
-    /// a FOLDER, the extra rack its bays 3..5 live in
-    /// (`desk_legacy::folder_extra_seat`).
+    /// the racks that can hold the amp for that channel — its own, and the
+    /// extra rack its bays 3..5 live in (`desk_legacy::folder_extra_seat`),
+    /// a folder's or a loose track's (`lane_board_arms`).
     ///
     /// One function because four places have to agree and used to be three
     /// spellings of `rack_holds_amp(&self.racks[ch])`: the lane pass, the
@@ -25167,7 +25178,7 @@ impl Renderer {
     /// hearing. Extending one site and not the other moves that error rather
     /// than removing it, which is precisely why it is one function.
     ///
-    /// A channel owns ONE board and a folder has two racks; both racks
+    /// A channel owns ONE board and has two racks; both racks
     /// therefore share it. See `desk_legacy::pedal_owner`, where that decision
     /// is written down, and `run_pedalboard`, which runs it once.
     /// **Every lane a live route lands on**, into [`Self::receives`]: a
@@ -25184,11 +25195,7 @@ impl Renderer {
     }
 
     fn amp_board_arms(&self, ch: usize) -> bool {
-        let is_folder = self.spine.ext.folder_is.get(ch).copied().unwrap_or(false);
-        self.spine.lanes
-            .get(ch)
-            .and_then(Option::as_deref)
-            .is_some_and(|l| lane_board_arms(l.peek(), is_folder))
+        self.spine.lanes.get(ch).and_then(Option::as_deref).is_some_and(|l| lane_board_arms(l.peek()))
     }
 
     /// What channel `ch`'s pedal racks add to its chain, in frames.
@@ -25211,9 +25218,8 @@ impl Renderer {
     /// which is the case they were written for. `amp_board_arms` is still
     /// the single arming question, so the two cannot drift.
     fn pedal_latency(&self, ch: usize) -> u32 {
-        let is_folder = self.spine.ext.folder_is.get(ch).copied().unwrap_or(false);
         self.spine.lanes.get(ch).and_then(Option::as_deref).map_or(0, |l| {
-            lane_pedal_latency(l.peek(), is_folder, &self.shared, &self.spine.ext.desk.frozen, ch)
+            lane_pedal_latency(l.peek(), &self.shared, &self.spine.ext.desk.frozen, ch)
         })
     }
 
@@ -25397,11 +25403,14 @@ fn lane_kit_alone(lane: &LaneBody, desk: &DeskLanes, ch: usize) -> bool {
 }
 
 /// **Whether `lane`'s pedalboard is armed this chunk**: a bay holding the
-/// amp in its own chain, or, for a FOLDER, in its extra chain too. See
-/// `Renderer::amp_board_arms`, which asks this of the lane in its slot; the
-/// decide walk asks it of the lane it is holding.
-fn lane_board_arms(lane: &LaneBody, is_folder: bool) -> bool {
-    rack_holds_amp(&lane.chains[CHAIN_OWN]) || (is_folder && rack_holds_amp(&lane.chains[CHAIN_EXTRA]))
+/// amp in either of its chains, on a folder, a bus and a loose track alike.
+/// A loose track's second chain was left out for as long as it did not run
+/// (`run_extra_rack`), and an amp there went on wearing a board, drawn and
+/// seeded, that nothing played. See `Renderer::amp_board_arms`, which asks
+/// this of the lane in its slot; the decide walk asks it of the lane it is
+/// holding.
+fn lane_board_arms(lane: &LaneBody) -> bool {
+    rack_holds_amp(&lane.chains[CHAIN_OWN]) || rack_holds_amp(&lane.chains[CHAIN_EXTRA])
 }
 
 /// What `lane`'s pedal racks add to its chain, in frames: zero when the
@@ -25409,12 +25418,11 @@ fn lane_board_arms(lane: &LaneBody, is_folder: bool) -> bool {
 /// of the board is not in this figure.
 fn lane_pedal_latency(
     lane: &LaneBody,
-    is_folder: bool,
     shared: &Shared,
     frozen: &LaneSet,
     ch: usize,
 ) -> u32 {
-    if !lane_board_arms(lane, is_folder) {
+    if !lane_board_arms(lane) {
         return 0;
     }
     (0..tangent_ui::recorder::AMP_PEDALS).fold(0u32, |acc, pedal| {
@@ -67047,6 +67055,49 @@ mod tape_motor {
                 assert!(most > MAX_BLOCK as usize, "{lanes} lanes at {pass} frames: no lane rendered a span past a block, so nothing was proved");
                 assert_eq!(allocs, 0, "{lanes} lanes at {pass} frames: the tape's start allocated {allocs} times on the callback, the longest span {most} frames");
             }
+        }
+    }
+
+    /// **A switch thrown in a span past a block is crossed over whole.** The
+    /// way back's turns run to [`MAX_TURN`], and what a unit was handed was
+    /// kept for its crossing a block long: past that it was fed at full and
+    /// crossed from nothing, and copied as a slice it was a panic on the
+    /// callback. Every plate's switch is thrown on every pass of a tape
+    /// start, faster than the crossing takes, so every span is one of them.
+    ///
+    /// Revert check, performed: with `arrived` a block long again there is a
+    /// step of 0.17 where the desk left alone has 0.08.
+    #[test]
+    fn a_switch_thrown_in_a_span_past_a_block_is_crossed_over_whole() {
+        for (lanes, pass) in [(4usize, 333usize), (4, 480), (16, 333)] {
+            // The plates thrown every pass, and never: the same desk but for
+            // the crossing, which has no step of its own.
+            let take = |thrown: bool| {
+                let (mut e, mut t) = plates_desk(lanes, BACK_GRAIN, 48_013);
+                e.set_grain_ms(-1.0);
+                let mut out = vec![0.0f32; pass * 2];
+                for _ in 0..30 {
+                    t.push(Some(&e));
+                    e.render_offline(&mut out);
+                }
+                t.toggle_play();
+                let (mut most, mut heard) = (0usize, Vec::new());
+                for k in 0..RATE as usize / pass {
+                    if thrown {
+                        let off: Vec<(usize, usize)> = (0..lanes).filter(|_| k % 2 == 0).map(|lane| (lane, 0)).collect();
+                        e.set_insert_bypass(&off);
+                    }
+                    t.push(Some(&e));
+                    e.render_offline(&mut out);
+                    most = most.max(longest(&e));
+                    heard.extend(out.chunks_exact(2).map(|f| f[0]));
+                }
+                assert!(most > MAX_BLOCK as usize, "{lanes} lanes at {pass} frames: no lane rendered a span past a block");
+                heard
+            };
+            let step = |v: &[f32]| v.windows(2).fold(0.0f32, |m, w| m.max((w[1] - w[0]).abs()));
+            let (still, thrown) = (step(&take(false)), step(&take(true)));
+            assert!(thrown <= still * 1.1, "{lanes} lanes at {pass} frames: a step of {thrown} where the desk left alone has {still}");
         }
     }
 
