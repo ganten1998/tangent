@@ -64,6 +64,9 @@ impl SettingsMove {
     }
 }
 
+/// What stood at the end of a new amp's board before the Verb.
+const PLATE_PATH: &str = "@tangent-plate";
+
 impl TangentApp {
     /// **The settings the host is to land**, taken once a frame, before it
     /// loads anything into a bay: on what is playing where the bay holds that
@@ -268,7 +271,8 @@ impl TangentApp {
     /// Whether landing `p` on the unit standing at `stands` would change
     /// nothing: its knobs, the impulse it names, the levels a denoiser had
     /// learned, the file a sampler plays, and an amp's pedals, those that are
-    /// out of circuit too, because a load puts them back as well.
+    /// out of circuit too, because a load puts them back as well. One of
+    /// those is passed over, the Plate of an older board.
     fn stands_on(&self, stands: &BaySettings, p: &PresetLoaded) -> bool {
         let knobs = |stands: &BaySettings, wants: &[(String, f64)]| {
             stands.values.iter().all(|(symbol, v)| {
@@ -279,6 +283,14 @@ impl TangentApp {
         let seat = |cell: SeatBay, seat: &SeatLoaded| {
             if seat.path.is_empty() {
                 return self.plugin(cell).is_none();
+            }
+            // **An amp from before the Verb.** The reverb at the end of a new
+            // amp's board was the Plate, and a song keeps the one it was saved
+            // with. Out of circuit in both, there is nothing between them to
+            // hear, so the amp is still on its preset.
+            let verb_waits = !seat.on && seat.path == crate::faces_verb::VERB_PATH;
+            if verb_waits && self.bay_bypassed(cell) && self.plugin(cell) == Some(PLATE_PATH) {
+                return true;
             }
             let there = self.plugin(cell) == Some(seat.path.as_str()) && self.bay_bypassed(cell) != seat.on;
             // A hosted plugin's knobs are its own and no preset holds them.

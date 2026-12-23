@@ -10,6 +10,9 @@
 //! collide in this file.
 
 pub mod amp;
+/// The bench the amp's presets are voiced on, out of a file and with no build.
+#[cfg(all(test, feature = "recorder"))]
+mod amp_bench;
 /// The amp's factory presets, as data; `crate::factory` writes them out.
 #[cfg(feature = "recorder")]
 pub mod amp_presets;
@@ -61,6 +64,13 @@ pub mod unit_presets_a;
 #[cfg(feature = "recorder")]
 pub mod unit_presets_b;
 pub(crate) mod valve;
+pub mod verb;
+/// The Verb's factory presets, as data; `crate::factory` writes them out.
+#[cfg(feature = "recorder")]
+pub mod verb_presets;
+/// Holds the Verb's face to the kernel, in the one crate that sees both.
+#[cfg(test)]
+mod verb_face;
 pub mod wah;
 /// Not an insert: the pitch wheel the three built-in instruments share.
 pub mod wheel;

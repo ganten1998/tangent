@@ -140,13 +140,41 @@ impl Ledger {
             self.note(name);
             return false;
         }
-        let part = self.root.join(format!(".{name}.part"));
-        if std::fs::write(&part, bytes).and_then(|()| std::fs::rename(&part, &target)).is_err() {
-            let _ = std::fs::remove_file(&part);
+        if self.put(name, bytes).is_err() {
             return false;
         }
         self.note(name);
         true
+    }
+
+    /// **Write `name` again where it is still, to the byte, one of `was`**:
+    /// what an earlier build put there and nobody has touched. Answers whether
+    /// it did. Anything else under the name is somebody's, a link among it,
+    /// and so is a name that is not there; those are no error. One is a file
+    /// that could not be read or written, which is then as it was.
+    pub fn renew(&self, name: &str, was: &[&[u8]], bytes: &[u8]) -> std::io::Result<bool> {
+        let target = self.root.join(name);
+        match target.symlink_metadata() {
+            Ok(m) if m.is_file() => {}
+            Ok(_) => return Ok(false),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+            Err(e) => return Err(e),
+        }
+        if !was.contains(&std::fs::read(&target)?.as_slice()) {
+            return Ok(false);
+        }
+        self.put(name, bytes).map(|()| true)
+    }
+
+    /// Written beside and renamed, so that what stands under `name` is always
+    /// a whole file.
+    fn put(&self, name: &str, bytes: &[u8]) -> std::io::Result<()> {
+        let part = self.root.join(format!(".{name}.part"));
+        let done = std::fs::write(&part, bytes).and_then(|()| std::fs::rename(&part, self.root.join(name)));
+        if done.is_err() {
+            let _ = std::fs::remove_file(&part);
+        }
+        done
     }
 
     /// Write `name` down as accounted for, and nothing else.

@@ -77850,7 +77850,7 @@ mod tests {").expect("the tests module")];
         assert_eq!(board.len(), AMP_PEDALS);
         assert!(board.iter().all(|p| p.starts_with("@tangent-")));
         assert_eq!(board[0], "@tangent-comp", "dynamics lead the chain");
-        assert_eq!(board[AMP_PEDALS - 1], "@tangent-plate", "the room comes last");
+        assert_eq!(board[AMP_PEDALS - 1], "@tangent-verb", "the room comes last");
         // ONE non-empty cell anywhere on the board - the seeded board itself
         // included - blocks a second seeding, first and last cells both
         // checked because the walk has two loops to get wrong.
@@ -97333,3 +97333,8 @@ mod step_tests;
 #[cfg(test)]
 #[path = "app_windrag_tests.rs"]
 mod windrag_tests;
+
+/// **Tangent Verb, from the picker to its window**, wherever a bay can be.
+#[cfg(test)]
+#[path = "app_verb_tests.rs"]
+mod verb_tests;

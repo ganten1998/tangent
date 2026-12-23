@@ -183,6 +183,12 @@ pub enum Phrase {
     Pairs,
     /// Whole chords across six strings, struck and left standing.
     Stand,
+    /// Two bars of a riff under the palm on the lowest string, fifths struck
+    /// between, and the last one held.
+    Riff,
+    /// A chord every four beats with the guitar's own volume turned up behind
+    /// the pick ([`guitar`] does the turning), so that no front is heard.
+    Swell,
 }
 
 /// F9 with a major seventh, G13, E minor 9, A minor 9: four, five, three,
@@ -576,6 +582,43 @@ impl Phrase {
                 }
                 p.score(1.2)
             }
+            Phrase::Riff => {
+                let mut p = Page::at(96.0);
+                // (step, how many steps it lasts, its fret on the low string
+                // and whether the two strings over it are struck as well)
+                let bar: [(u8, f32, u8, bool); 11] = [
+                    (0, 1.6, 40, true),
+                    (2, 0.5, 40, false),
+                    (3, 0.5, 40, false),
+                    (4, 1.4, 43, true),
+                    (6, 0.5, 40, false),
+                    (7, 0.5, 40, false),
+                    (8, 1.4, 45, true),
+                    (10, 0.5, 40, false),
+                    (11, 0.8, 46, false),
+                    (12, 1.4, 45, true),
+                    (14, 1.6, 43, true),
+                ];
+                for twice in 0..2u8 {
+                    for (step, long, low, fifth) in bar {
+                        let at = f32::from(twice) * 4.0 + f32::from(step) * 0.25;
+                        if fifth {
+                            p.strum(at, long * 0.25, &[low, low + 7, low + 12], 108, true);
+                        } else {
+                            p.note(at, long * 0.25, low, 92);
+                        }
+                    }
+                }
+                p.strum(8.0, 2.6, &[40, 47, 52], 110, true);
+                p.score(1.2)
+            }
+            Phrase::Swell => {
+                let mut p = Page::at(SWELL_BPM);
+                for (bar, keys) in [[45u8, 52, 59, 64, 67], [41, 52, 57, 60, 67]].iter().enumerate() {
+                    p.strum(bar as f32 * 4.0, 3.9, keys, 90, true);
+                }
+                p.score(1.6)
+            }
         }
     }
 
@@ -677,7 +720,7 @@ pub const ANALOG_PARTS: [(&str, Phrase); 37] = [
 ];
 
 /// See [`KEYS_PARTS`]: the amp's, each with the pickup it is played on.
-pub const AMP_PARTS: [(&str, Phrase, Pickup); 34] = [
+pub const AMP_PARTS: [(&str, Phrase, Pickup); 40] = [
     ("Front Door", Phrase::Solo, Pickup::Neck),
     ("Room Twelve", Phrase::Verse, Pickup::Neck),
     ("Morning Downbeat", Phrase::Rolling, Pickup::Bridge),
@@ -696,22 +739,28 @@ pub const AMP_PARTS: [(&str, Phrase, Pickup); 34] = [
     ("Hillside Drive", Phrase::Solo, Pickup::Neck),
     ("Long Shadows", Phrase::Solo, Pickup::Bridge),
     ("Standing Room", Phrase::Stand, Pickup::Bridge),
-    ("Rooftop Laundry", Phrase::Brush, Pickup::Neck),
-    ("Storm Shutters", Phrase::Solo, Pickup::Bridge),
-    ("Machine Shed", Phrase::Funk, Pickup::Bridge),
-    ("Grange Hall", Phrase::Brush, Pickup::Neck),
-    ("Back Booth", Phrase::Solo, Pickup::Neck),
-    ("Noon Ferry", Phrase::Chop, Pickup::Neck),
-    ("Frozen Canal", Phrase::Hold, Pickup::Neck),
-    ("Far Platform", Phrase::Pairs, Pickup::Neck),
-    ("Next Valley Over", Phrase::Solo, Pickup::Neck),
+    ("Drafting Room", Phrase::Chop, Pickup::Bridge),
+    ("Both Ends of the Sofa", Phrase::Brush, Pickup::Neck),
+    ("Quarry Gate", Phrase::Riff, Pickup::Bridge),
+    ("Heat off the Road", Phrase::Stand, Pickup::Bridge),
+    ("Upstairs Window", Phrase::Solo, Pickup::Bridge),
+    ("Airing Cupboard", Phrase::Under, Pickup::Neck),
+    ("Motel Pool in October", Phrase::Pairs, Pickup::Bridge),
+    ("Net Curtains", Phrase::Comp, Pickup::Neck),
+    ("Lighthouse Road", Phrase::Hold, Pickup::Neck),
+    ("Empty Planetarium", Phrase::Swell, Pickup::Neck),
+    ("Slow Thaw", Phrase::Hold, Pickup::Bridge),
+    ("Across the Reservoir", Phrase::Solo, Pickup::Neck),
+    ("Poplars in the Wind", Phrase::Rolling, Pickup::Neck),
+    ("Passing Carriages", Phrase::Double, Pickup::Neck),
+    ("Fairground in the Rain", Phrase::Under, Pickup::Bridge),
+    ("Houseboat Lounge", Phrase::Picked, Pickup::Neck),
     ("Rope Bridge", Phrase::Rolling, Pickup::Neck),
-    ("Vacancy Sign", Phrase::Stand, Pickup::Neck),
-    ("Spiral Ramp", Phrase::Under, Pickup::Bridge),
-    ("Lobby Intercom", Phrase::Double, Pickup::Neck),
-    ("Culvert After Rain", Phrase::Double, Pickup::Bridge),
-    ("Moving Walkway", Phrase::Hold, Pickup::Bridge),
-    ("Lost Property Office", Phrase::Pairs, Pickup::Bridge),
+    ("Storm Behind Glass", Phrase::Stand, Pickup::Neck),
+    ("Radio in the Shed", Phrase::Double, Pickup::Neck),
+    ("Coin Down a Well", Phrase::Hits, Pickup::Bridge),
+    ("Level Crossing", Phrase::Hold, Pickup::Bridge),
+    ("Boiler House", Phrase::Double, Pickup::Bridge),
 ];
 
 /// **The part every preset of one Keys sound is compared on**, by the
@@ -917,7 +966,7 @@ pub fn throb_db(channel: &[f32]) -> f32 {
 /// 12 kHz every 43 ms, in dB against the render's own loudness, each channel
 /// on its own, because a throb between two speakers is not there in their
 /// sum. Taken once and compared as often as it is needed.
-pub struct Picture(Vec<[f32; 25]>);
+pub struct Picture(pub Vec<[f32; 25]>);
 
 pub fn picture(stereo: &[f32]) -> Picture {
     let lufs = loudness(stereo);
@@ -1068,8 +1117,26 @@ const GUITAR_LUFS: f32 = -18.0;
 /// **A phrase on a plain electric guitar, straight in**: the same signal on
 /// both sides, as a mono track hands an insert.
 pub fn guitar(phrase: Phrase, pickup: Pickup) -> Vec<f32> {
-    plucked(&phrase.score(), pickup, GUITAR_LUFS)
+    let mut out = plucked(&phrase.score(), pickup, GUITAR_LUFS);
+    if phrase == Phrase::Swell {
+        // The little finger on the guitar's volume: shut for each chord's
+        // pick, and round to full over a second and a quarter behind it.
+        let bar = (4.0 * 60.0 / SWELL_BPM * RATE) as usize;
+        let open = |i: usize| {
+            let since = if i < 2 * bar { i % bar } else { i - bar };
+            let up = (since as f32 / (1.25 * RATE)).min(1.0);
+            let shut = if i < bar { ((bar - i % bar) as f32 / (0.03 * RATE)).min(1.0) } else { 1.0 };
+            up * up * (3.0 - 2.0 * up) * shut
+        };
+        out.chunks_exact_mut(2).enumerate().for_each(|(i, f)| f.iter_mut().for_each(|v| *v *= open(i)));
+        let gain = 10.0_f32.powf((GUITAR_LUFS - loudness(&out)) / 20.0);
+        out.iter_mut().for_each(|v| *v *= gain);
+    }
+    out
 }
+
+/// The pace of [`Phrase::Swell`], whose bars [`guitar`] has to find again.
+const SWELL_BPM: f32 = 66.0;
 
 /// **A guitar tuned down a fourth and played hard on its low strings**,
 /// straight in: the same player on [`Phrase::Bass`], and 3.7 dB louder than

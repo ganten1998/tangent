@@ -716,20 +716,21 @@ mod tests {
         }
     }
 
-    /// **A pedal brings its own presets.** The five of these an amp's board
-    /// arrives with are the plugins themselves in another place: the folder
+    /// **A pedal brings its own presets.** The four of these an amp's board
+    /// arrives with, and the Plate that stood where its Verb does, are the
+    /// plugins themselves in another place: the folder
     /// is found by the path in the pedal's bay, and what the host lists out of
     /// it for a pedal's window is this set, each row with its line and its
     /// category. (That the window asks, and shows what it is given, is held in
     /// the app: `a_pedals_window_lists_the_presets_of_its_own_unit`.)
     ///
-    /// Undone (one of the five out of `factory::TABLES`), its list is empty.
+    /// Undone (one of them out of `factory::TABLES`), its list is empty.
     #[test]
     fn a_pedal_on_an_amps_board_brings_the_same_set() {
         let board = tangent_ui::recorder::AMP_DEFAULT_BOARD;
         let mut held = 0;
         for shelf in LAWS.iter().map(|l| l.shelf) {
-            assert_eq!(board.contains(&shelf.path), shelf.path != BITCRUSH_PATH, "{}", shelf.path);
+            assert_eq!(board.contains(&shelf.path), ![BITCRUSH_PATH, PLATE_PATH].contains(&shelf.path), "{}", shelf.path);
             let tag = shelf.path.trim_start_matches('@');
             let dir = std::env::temp_dir().join(format!("tangent-pedal-{tag}-{}", std::process::id()));
             let _ = std::fs::remove_dir_all(&dir);

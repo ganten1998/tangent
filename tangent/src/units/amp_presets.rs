@@ -1,4 +1,4 @@
-//! **The amp's factory presets**: thirty-four tones, each one the amp and the
+//! **The amp's factory presets**: forty tones, each one the amp and the
 //! seven pedals in front of it, written in the words on their panels.
 //!
 //! **The first is the one a fresh amp opens on** ([`START`]): the amp clean
@@ -12,12 +12,27 @@
 //! the American radio of the same years. Clean first, because the amp is: a
 //! big tube combo with its volume where the notes stay clear, and what makes
 //! one of these different from the next is mostly the pedals, the microphone
-//! and the room. Seven of them push it, and only those break up on a chord.
+//! and the room. Ten of them push it, and only those break up on a chord.
+//!
+//! **The first eighteen use the seven pedals a new amp has, in their usual
+//! places, and the twenty-two after them use whatever the sound asks for**:
+//! an EQ, a tape, a phaser, an imager, a crusher, the Verb by any of its seven
+//! keys, and in a few of them another order, because there the order is the
+//! sound. No two of those have the same pedals in circuit, and
+//! `amp_variety.rs` counts the rest of what keeps them apart.
+//!
+//! **A place that nothing stands in is still filled**, with one of the usual
+//! pedals switched off, so that stepping from one to the next never leaves a
+//! hole in the board; the reverb that stands there is the Verb, as on a new
+//! amp's board. What a file says of a pedal is whether it is on. Of the amp it
+//! says no such thing: an amp switched off takes its board out with it, and
+//! loading a preset does not turn it back on.
 //!
 //! **A new one goes at the end of the table**, whatever its group: the menu
 //! sorts, and a test that walks the table loads each at a moment of a held
-//! chord that must not move. Voice it with `tools/amprig`, which reads a
-//! candidate from a file and says in seconds what the tests below will.
+//! chord that must not move. Voice it with the bench in `amp_bench.rs`, which
+//! reads a candidate from a file, any pedals in any order, and says in seconds
+//! what the tests below will.
 //!
 //! **A name is a place, an hour, a road or a room.** Never a player, a song,
 //! a record or anybody's product, nor a hint at one: the line under the name
@@ -107,11 +122,28 @@ const CHORUS: &str = "@tangent-chorus";
 const TREM: &str = "@tangent-trem";
 const ECHO: &str = "@tangent-echo";
 const PLATE: &str = "@tangent-plate";
+const EQ: &str = "@tangent-eq";
+const TAPE: &str = "@tangent-tape";
+const PHASER: &str = "@tangent-phaser";
+const IMAGER: &str = "@tangent-imager";
+const BITCRUSH: &str = "@tangent-bitcrush";
+const VERB: &str = "@tangent-verb";
 
 /// The cabinet knob's middle position; its last is two twelves.
 const ONE_TWELVE: f32 = 0.5;
 
-pub const FACTORY: [Factory; 34] = [
+/// The Verb's keys, as its first dial has them. A Room is where it rests.
+const KIND_HALL: f32 = 1.0 / 6.0;
+const KIND_DOME: f32 = 2.0 / 6.0;
+const KIND_PLATE: f32 = 3.0 / 6.0;
+const KIND_SPRING: f32 = 4.0 / 6.0;
+const KIND_GATED: f32 = 5.0 / 6.0;
+const KIND_REVERSE: f32 = 1.0;
+
+/// Six stages of a phaser, which is three notches.
+const SIX_STAGES: f32 = 2.0 / 3.0;
+
+pub const FACTORY: [Factory; 40] = [
     // Three decisions, all against the panel at noon, which hands the middle
     // of a guitar on about 20 dB under its top. The middle nearly up and the
     // other two nearly down is where this tone stack passes the most even
@@ -123,21 +155,21 @@ pub const FACTORY: [Factory; 34] = [
         category: "Clean",
         about: "the amp as it comes, clean and a little warm, a breath of spring: turn it from here",
         amp: &[("volume", 0.75), ("treble", 0.15), ("middle", 0.9), ("bass", 0.08), ("reverb", 0.1), ("cab", ONE_TWELVE), ("mic_pos", 0.85), ("mic_dist", 0.6), ("output", 0.625)],
-        board: [off(COMP), off(WAH), off(DRIVE), off(CHORUS), off(TREM), off(ECHO), off(PLATE)],
+        board: [off(COMP), off(WAH), off(DRIVE), off(CHORUS), off(TREM), off(ECHO), off(VERB)],
     },
     Factory {
         name: "Room Twelve",
         category: "Clean",
         about: "the amp and nothing else, a little spring behind it: for any part that wants to be plain",
         amp: &[("volume", 0.81), ("bass", 0.44), ("reverb", 0.26), ("output", 0.355)],
-        board: [off(COMP), off(WAH), off(DRIVE), off(CHORUS), off(TREM), off(ECHO), off(PLATE)],
+        board: [off(COMP), off(WAH), off(DRIVE), off(CHORUS), off(TREM), off(ECHO), off(VERB)],
     },
     Factory {
         name: "Morning Downbeat",
         category: "Clean",
         about: "compressed, close and dry, as if into the desk: for the take at ten in the morning",
         amp: &[("bright", 1.0), ("volume", 0.55), ("treble", 0.47), ("middle", 0.7), ("bass", 0.4), ("reverb", 0.0), ("cab", ONE_TWELVE), ("mic_dist", 0.05), ("output", 0.585)],
-        board: [on(COMP, &[("threshold", 0.62), ("release", 0.45), ("makeup", 0.62), ("key_hpf", 0.8)]), off(WAH), off(DRIVE), off(CHORUS), off(TREM), off(ECHO), off(PLATE)],
+        board: [on(COMP, &[("threshold", 0.62), ("release", 0.45), ("makeup", 0.62), ("key_hpf", 0.8)]), off(WAH), off(DRIVE), off(CHORUS), off(TREM), off(ECHO), off(VERB)],
     },
     Factory {
         name: "Seventeenth Floor",
@@ -151,21 +183,21 @@ pub const FACTORY: [Factory; 34] = [
         category: "Clean",
         about: "short, bright and held tight: for sixteenths high on the neck, on time to the second",
         amp: &[("bright", 1.0), ("volume", 0.58), ("treble", 0.65), ("middle", 0.35), ("bass", 0.52), ("reverb", 0.05), ("cab", ONE_TWELVE), ("mic_pos", 0.12), ("mic_dist", 0.08), ("output", 0.37)],
-        board: [on(COMP, &[("threshold", 0.6), ("ratio", 0.65), ("attack", 0.25), ("release", 0.3), ("makeup", 0.7), ("key_hpf", 1.0)]), off(WAH), off(DRIVE), off(CHORUS), off(TREM), off(ECHO), off(PLATE)],
+        board: [on(COMP, &[("threshold", 0.6), ("ratio", 0.65), ("attack", 0.25), ("release", 0.3), ("makeup", 0.7), ("key_hpf", 1.0)]), off(WAH), off(DRIVE), off(CHORUS), off(TREM), off(ECHO), off(VERB)],
     },
     Factory {
         name: "Parking Level Two",
         category: "Clean",
         about: "one hard repeat off a concrete wall: for a muted line that doubles the bass",
         amp: &[("volume", 0.6), ("treble", 0.6), ("middle", 0.65), ("bass", 0.4), ("reverb", 0.0), ("mic_pos", 0.3), ("output", 0.455)],
-        board: [on(COMP, &[("threshold", 0.6), ("ratio", 0.5), ("attack", 0.4), ("release", 0.35), ("makeup", 0.66), ("key_hpf", 0.8)]), off(WAH), off(DRIVE), off(CHORUS), off(TREM), on(ECHO, &[("time", 0.34), ("feedback", 0.08), ("tone", 0.7), ("mix", 0.6)]), off(PLATE)],
+        board: [on(COMP, &[("threshold", 0.6), ("ratio", 0.5), ("attack", 0.4), ("release", 0.35), ("makeup", 0.66), ("key_hpf", 0.8)]), off(WAH), off(DRIVE), off(CHORUS), off(TREM), on(ECHO, &[("time", 0.34), ("feedback", 0.08), ("tone", 0.7), ("mix", 0.6)]), off(VERB)],
     },
     Factory {
         name: "Saturday Market",
         category: "Warm/Classic",
         about: "dry, woody and forward, the middle up: for a samba with the thumb on the bass strings",
         amp: &[("volume", 0.65), ("treble", 0.35), ("middle", 0.95), ("bass", 0.15), ("reverb", 0.12), ("cab", ONE_TWELVE), ("mic_pos", 0.45), ("mic_dist", 0.3), ("output", 0.63)],
-        board: [off(COMP), off(WAH), off(DRIVE), off(CHORUS), off(TREM), off(ECHO), off(PLATE)],
+        board: [off(COMP), off(WAH), off(DRIVE), off(CHORUS), off(TREM), off(ECHO), off(VERB)],
     },
     Factory {
         name: "Afternoon Shade",
@@ -179,14 +211,14 @@ pub const FACTORY: [Factory; 34] = [
         category: "Warm/Classic",
         about: "a small combo in a low room, dark, the microphone at the edge: for walking under a singer",
         amp: &[("volume", 0.87), ("treble", 0.06), ("middle", 0.91), ("bass", 0.12), ("reverb", 0.18), ("cab", ONE_TWELVE), ("mic_pos", 1.0), ("mic_dist", 0.55), ("output", 0.45)],
-        board: [off(COMP), off(WAH), off(DRIVE), off(CHORUS), off(TREM), off(ECHO), off(PLATE)],
+        board: [off(COMP), off(WAH), off(DRIVE), off(CHORUS), off(TREM), off(ECHO), off(VERB)],
     },
     Factory {
         name: "Ceiling Fan",
         category: "Modulated",
         about: "the amp's own vibrato, slow and deep, and the spring up: for a ballad with room in it",
         amp: &[("volume", 0.66), ("treble", 0.47), ("bass", 0.13), ("vib_on", 1.0), ("vib_speed", 0.1), ("vib_depth", 0.55), ("reverb", 0.35), ("mic_pos", 0.36), ("mic_dist", 0.19), ("output", 0.775)],
-        board: [off(COMP), off(WAH), off(DRIVE), off(CHORUS), off(TREM), off(ECHO), off(PLATE)],
+        board: [off(COMP), off(WAH), off(DRIVE), off(CHORUS), off(TREM), off(ECHO), off(VERB)],
     },
     Factory {
         name: "Cabin Lights",
@@ -200,7 +232,7 @@ pub const FACTORY: [Factory; 34] = [
         category: "Ambient",
         about: "clean and wide, the echo a dotted eighth behind: for a line that drives itself at night",
         amp: &[("bright", 1.0), ("volume", 0.6), ("middle", 0.45), ("bass", 0.35), ("reverb", 0.1), ("output", 0.42)],
-        board: [on(COMP, &[("threshold", 0.65), ("ratio", 0.4), ("makeup", 0.62), ("key_hpf", 0.8)]), off(WAH), off(DRIVE), on(CHORUS, &[("rate", 0.15), ("depth", 0.5), ("width", 1.0), ("tone", 0.6), ("mix", 0.6)]), off(TREM), on(ECHO, &[("time", 0.663), ("feedback", 0.4), ("tone", 0.45), ("mix", 0.6)]), off(PLATE)],
+        board: [on(COMP, &[("threshold", 0.65), ("ratio", 0.4), ("makeup", 0.62), ("key_hpf", 0.8)]), off(WAH), off(DRIVE), on(CHORUS, &[("rate", 0.15), ("depth", 0.5), ("width", 1.0), ("tone", 0.6), ("mix", 0.6)]), off(TREM), on(ECHO, &[("time", 0.663), ("feedback", 0.4), ("tone", 0.45), ("mix", 0.6)]), off(VERB)],
     },
     // The compressor here holds the filter's follower down as well as the
     // peaks: the wah stands wide open from a level of about -15 dBFS, so with
@@ -211,28 +243,28 @@ pub const FACTORY: [Factory; 34] = [
         category: "Experimental",
         about: "a filter that opens as hard as you pick: for a funk part that talks back",
         amp: &[("volume", 0.82), ("treble", 0.36), ("middle", 0.62), ("bass", 0.41), ("reverb", 0.05), ("cab", ONE_TWELVE), ("mic_pos", 0.3), ("mic_dist", 0.13), ("output", 0.725)],
-        board: [on(COMP, &[("threshold", 0.8), ("release", 0.45), ("makeup", 0.42)]), on(WAH, &[("sens", 0.85), ("base", 0.36), ("q", 0.58), ("mix", 0.7)]), off(DRIVE), off(CHORUS), off(TREM), off(ECHO), off(PLATE)],
+        board: [on(COMP, &[("threshold", 0.8), ("release", 0.45), ("makeup", 0.42)]), on(WAH, &[("sens", 0.85), ("base", 0.36), ("q", 0.58), ("mix", 0.7)]), off(DRIVE), off(CHORUS), off(TREM), off(ECHO), off(VERB)],
     },
     Factory {
         name: "Dry Lake",
         category: "Ambient",
         about: "the spring turned well up and nothing in a hurry: for a slide, or two strings held to the horizon",
         amp: &[("treble", 0.6), ("middle", 0.6), ("bass", 0.25), ("reverb", 0.55), ("mic_pos", 0.2), ("mic_dist", 0.4), ("output", 0.495)],
-        board: [on(COMP, &[("threshold", 0.6), ("ratio", 0.4), ("release", 0.6), ("makeup", 0.62), ("key_hpf", 0.7)]), off(WAH), off(DRIVE), off(CHORUS), off(TREM), off(ECHO), off(PLATE)],
+        board: [on(COMP, &[("threshold", 0.6), ("ratio", 0.4), ("release", 0.6), ("makeup", 0.62), ("key_hpf", 0.7)]), off(WAH), off(DRIVE), off(CHORUS), off(TREM), off(ECHO), off(VERB)],
     },
     Factory {
         name: "Gravel Turnout",
         category: "Driven",
         about: "the amp up to where it starts to answer back: for eighths with the windows down",
         amp: &[("bright", 1.0), ("volume", 0.88), ("treble", 0.69), ("middle", 0.55), ("bass", 0.25), ("mic_pos", 0.29), ("output", 0.205)],
-        board: [on(COMP, &[("threshold", 0.68), ("ratio", 0.31), ("attack", 0.65), ("release", 0.45), ("makeup", 0.61), ("key_hpf", 0.89)]), off(WAH), off(DRIVE), off(CHORUS), off(TREM), off(ECHO), off(PLATE)],
+        board: [on(COMP, &[("threshold", 0.68), ("ratio", 0.31), ("attack", 0.65), ("release", 0.45), ("makeup", 0.61), ("key_hpf", 0.89)]), off(WAH), off(DRIVE), off(CHORUS), off(TREM), off(ECHO), off(VERB)],
     },
     Factory {
         name: "Hillside Drive",
         category: "Driven",
         about: "a little gain into an amp that is already full, one echo behind: for a solo that sings",
         amp: &[("volume", 0.86), ("treble", 0.49), ("middle", 0.7), ("bass", 0.35), ("reverb", 0.15), ("output", 0.345)],
-        board: [off(COMP), off(WAH), on(DRIVE, &[("drive", 0.12), ("tone", 0.55), ("level", 0.5)]), off(CHORUS), off(TREM), on(ECHO, &[("time", 0.62), ("feedback", 0.3), ("tone", 0.4), ("mix", 0.35)]), off(PLATE)],
+        board: [off(COMP), off(WAH), on(DRIVE, &[("drive", 0.12), ("tone", 0.55), ("level", 0.5)]), off(CHORUS), off(TREM), on(ECHO, &[("time", 0.62), ("feedback", 0.3), ("tone", 0.4), ("mix", 0.35)]), off(VERB)],
     },
     Factory {
         name: "Long Shadows",
@@ -246,143 +278,184 @@ pub const FACTORY: [Factory; 34] = [
         category: "Driven",
         about: "the volume all the way round and a clean push into it: for whole chords, late, with the drummer",
         amp: &[("volume", 1.0), ("middle", 0.7), ("bass", 0.27), ("reverb", 0.1), ("mic_dist", 0.24), ("output", 0.14)],
-        board: [on(COMP, &[("threshold", 1.0), ("ratio", 0.0), ("makeup", 0.69)]), off(WAH), off(DRIVE), off(CHORUS), off(TREM), off(ECHO), off(PLATE)],
+        board: [on(COMP, &[("threshold", 1.0), ("ratio", 0.0), ("makeup", 0.69)]), off(WAH), off(DRIVE), off(CHORUS), off(TREM), off(ECHO), off(VERB)],
     },
-    // ── the sixteen after them, group by group ──
-    // The shortest plate there is stands in for the room: with only the
-    // panel's air on it this was Ticket Gate with fewer strokes.
+    // ── the twenty-two after them, group by group ──
+    // With no cabinet there is no speaker to take the edge off the strings, so
+    // the EQ does what little of that is wanted.
     Factory {
-        name: "Rooftop Laundry",
+        name: "Drafting Room",
         category: "Clean",
-        about: "open chords strummed wide and even, all air: for the guitar that sits beside an acoustic",
-        amp: &[("bright", 1.0), ("volume", 0.55), ("treble", 0.6), ("middle", 0.4), ("bass", 0.27), ("reverb", 0.0), ("mic_pos", 0.12), ("mic_dist", 0.8), ("output", 0.525)],
-        board: [on(COMP, &[("threshold", 0.65), ("ratio", 0.35), ("attack", 0.75), ("release", 0.4), ("makeup", 0.6), ("key_hpf", 0.7)]), off(WAH), off(DRIVE), off(CHORUS), off(TREM), off(ECHO), on(PLATE, &[("decay", 0.05), ("width", 1.0), ("mix", 0.6)])],
+        about: "no speaker at all, straight into the desk, flat and quick: for sixteenths that have to be neat",
+        amp: &[("volume", 0.56), ("treble", 0.2), ("middle", 1.0), ("bass", 0.2), ("reverb", 0.0), ("cab", 0.0), ("output", 0.825)],
+        board: [on(COMP, &[("threshold", 0.63), ("ratio", 0.45), ("attack", 0.32), ("release", 0.36), ("makeup", 0.61), ("key_hpf", 0.6)]), on(EQ, &[("b2_on", 1.0), ("b2_freq", 0.434), ("b2_gain", 0.436), ("b4_on", 1.0), ("b4_freq", 0.727), ("b4_gain", 0.561), ("b5_on", 1.0), ("b5_kind", 0.8), ("b5_freq", 0.813)]), off(DRIVE), off(CHORUS), off(TREM), off(ECHO), off(VERB)],
     },
-    // Three gains one after another, the compressor's makeup, the pedal's and
-    // the amp's, and the top taken off at the microphone and not before it.
-    // With the top left on, 68 % of a held chord comes back as other notes and
-    // not 48, and it stands over the others: a wave that square is as loud on
-    // a verse as on the low strings.
     Factory {
-        name: "Storm Shutters",
+        name: "Both Ends of the Sofa",
+        category: "Clean",
+        about: "one guitar that sits on both sides of you, in a small room: for open chords strummed under a voice",
+        amp: &[("volume", 0.62), ("middle", 0.62), ("bass", 0.14), ("reverb", 0.0), ("mic_dist", 0.85), ("output", 0.67)],
+        board: [off(COMP), off(WAH), off(DRIVE), off(CHORUS), on(IMAGER, &[("ensemble", 0.75), ("mono_below", 0.4)]), off(ECHO), on(VERB, &[("time", 0.456), ("size", 0.42), ("predelay", 0.1), ("tone", 0.48), ("low_cut", 0.55), ("distance", 0.42), ("mix", 0.31)])],
+    },
+    // The Verb's gate, shut again before the next stroke.
+    Factory {
+        name: "Quarry Gate",
         category: "Driven",
-        about: "as heavy as this amp goes, dry and close: for one long note over everybody",
-        amp: &[("volume", 0.95), ("treble", 0.4), ("middle", 0.9), ("bass", 0.25), ("reverb", 0.0), ("mic_pos", 0.8), ("output", 0.12)],
-        board: [on(COMP, &[("threshold", 0.5), ("ratio", 0.6), ("makeup", 0.75), ("key_hpf", 0.6)]), off(WAH), on(DRIVE, &[("drive", 1.0), ("level", 0.85)]), off(CHORUS), off(TREM), off(ECHO), off(PLATE)],
+        about: "a slab of stone behind every stroke, then nothing: for a riff on the low strings with gaps in it",
+        amp: &[("volume", 0.6), ("middle", 0.6), ("bass", 0.75), ("reverb", 0.0), ("mic_pos", 0.25), ("mic_dist", 0.05), ("output", 0.45)],
+        board: [off(COMP), off(WAH), on(DRIVE, &[("drive", 0.2), ("tone", 0.55), ("level", 0.55), ("symmetry", 1.0)]), off(CHORUS), off(TREM), off(ECHO), on(VERB, &[("kind", KIND_GATED), ("time", 0.38), ("size", 0.25), ("predelay", 0.0), ("tone", 0.42), ("low_cut", 0.7), ("shape", 0.6), ("edge", 0.1), ("drive", 0.25), ("width", 1.0), ("mix", 0.4)])],
     },
     Factory {
-        name: "Machine Shed",
+        name: "Heat off the Road",
         category: "Driven",
-        about: "the pedal clipping more on one side than the other: for a riff on the low strings",
-        amp: &[("volume", 0.75), ("treble", 0.45), ("middle", 0.75), ("reverb", 0.0), ("cab", ONE_TWELVE), ("mic_pos", 0.25), ("mic_dist", 0.05), ("output", 0.295)],
-        board: [off(COMP), off(WAH), on(DRIVE, &[("drive", 0.3), ("level", 0.6), ("symmetry", 1.0)]), off(CHORUS), off(TREM), off(ECHO), off(PLATE)],
+        about: "a thick pedal and a slow phaser after it, three notches that ring: for whole chords held down",
+        amp: &[("volume", 0.62), ("middle", 0.7), ("bass", 0.55), ("reverb", 0.0), ("mic_pos", 0.42), ("output", 0.54)],
+        board: [off(COMP), off(WAH), on(DRIVE, &[("drive", 0.28), ("tone", 0.6), ("level", 0.5)]), on(PHASER, &[("rate", 0.283), ("depth", 0.78), ("feedback", 0.55), ("stages", SIX_STAGES), ("mix", 0.9)]), off(TREM), off(ECHO), off(VERB)],
+    },
+    // The EQ stands in front of the drive: it takes the floor out before the
+    // pedal can thicken it, and what is left is what breaks up.
+    Factory {
+        name: "Upstairs Window",
+        category: "Driven",
+        about: "the middle pushed hard into the pedal, all nose and no floor: for a lead that cuts through a band",
+        amp: &[("volume", 0.92), ("treble", 0.1), ("reverb", 0.0), ("cab", ONE_TWELVE), ("mic_dist", 0.0), ("output", 0.2)],
+        board: [off(COMP), on(EQ, &[("b1_on", 1.0), ("b1_kind", 0.6), ("b1_freq", 0.333), ("b1_q", 0.481), ("b3_on", 1.0), ("b3_freq", 0.58), ("b3_gain", 0.645), ("b3_q", 0.527)]), on(DRIVE, &[("drive", 0.95), ("level", 0.8), ("symmetry", 1.0)]), off(CHORUS), off(TREM), off(ECHO), off(VERB)],
     },
     Factory {
-        name: "Grange Hall",
+        name: "Airing Cupboard",
         category: "Warm/Classic",
-        about: "one short echo and the spring in a wooden room: for a bass string and a brush",
-        amp: &[("volume", 0.78), ("treble", 0.42), ("middle", 0.6), ("bass", 0.15), ("reverb", 0.32), ("cab", ONE_TWELVE), ("mic_pos", 0.5), ("mic_dist", 0.5), ("output", 0.485)],
-        board: [off(COMP), off(WAH), off(DRIVE), off(CHORUS), off(TREM), on(ECHO, &[("time", 0.375), ("feedback", 0.14), ("tone", 0.4), ("mix", 0.75)]), off(PLATE)],
+        about: "off a slow reel, soft at both ends and a little unsteady: for close chords in the evening",
+        amp: &[("middle", 0.88), ("bass", 0.07), ("reverb", 0.0), ("cab", ONE_TWELVE), ("mic_pos", 0.55), ("mic_dist", 0.3), ("output", 0.73)],
+        board: [off(COMP), off(WAH), off(DRIVE), off(CHORUS), off(TREM), on(TAPE, &[("drive", 0.56), ("bump", 0.45), ("roll", 0.15), ("wobble", 0.95), ("hiss", 0.0), ("speed", 0.0), ("flutter", 0.42), ("age", 0.14)]), off(VERB)],
     },
+    // The tremolo stands behind the spring, so the splash is chopped with the
+    // note. The other way about, the spring goes on ringing through the gaps.
     Factory {
-        name: "Back Booth",
+        name: "Motel Pool in October",
         category: "Warm/Classic",
-        about: "thick and close, the middle all the way up: for a slow blues with the band down low",
-        amp: &[("volume", 0.9), ("treble", 0.3), ("middle", 1.0), ("bass", 0.08), ("reverb", 0.2), ("cab", ONE_TWELVE), ("mic_pos", 0.5), ("mic_dist", 0.0), ("output", 0.595)],
-        board: [on(COMP, &[("threshold", 0.55), ("ratio", 0.55), ("makeup", 0.65), ("key_hpf", 0.3)]), off(WAH), off(DRIVE), off(CHORUS), off(TREM), off(ECHO), off(PLATE)],
+        about: "a long spring and then a tremolo, so that the splash throbs as well: for two strings and a slow song",
+        amp: &[("middle", 0.62), ("bass", 0.3), ("reverb", 0.0), ("cab", ONE_TWELVE), ("mic_pos", 0.32), ("mic_dist", 0.25), ("output", 0.64)],
+        board: [off(COMP), off(WAH), off(DRIVE), off(CHORUS), off(ECHO), on(VERB, &[("kind", KIND_SPRING), ("time", 0.63), ("size", 0.66), ("predelay", 0.0), ("tone", 0.62), ("low_cut", 0.65), ("chirp", 0.85), ("drive", 0.3), ("width", 0.7), ("mix", 0.45)]), on(TREM, &[("speed", 0.45)])],
     },
     Factory {
-        name: "Noon Ferry",
+        name: "Net Curtains",
         category: "Warm/Classic",
-        about: "no bottom, all bark, a splash of spring behind each stroke: for chords on the offbeat",
-        amp: &[("volume", 0.6), ("treble", 0.4), ("middle", 1.0), ("bass", 0.05), ("reverb", 0.36), ("mic_pos", 0.0), ("mic_dist", 0.0), ("output", 0.655)],
-        board: [on(COMP, &[("threshold", 0.6), ("ratio", 0.5), ("attack", 0.2), ("release", 0.3), ("makeup", 0.66), ("key_hpf", 0.9)]), off(WAH), off(DRIVE), off(CHORUS), off(TREM), off(ECHO), off(PLATE)],
-    },
-    // The compressor hears the low strings here as well: let past it, they
-    // leave the plate no room behind a held chord.
-    Factory {
-        name: "Frozen Canal",
-        category: "Ambient",
-        about: "the plate at its longest and a chorus that hardly moves: for a chord every other bar",
-        amp: &[("volume", 0.8), ("middle", 0.7), ("bass", 0.08), ("reverb", 0.0), ("mic_pos", 0.4), ("output", 0.63)],
-        board: [on(COMP, &[("threshold", 0.45), ("ratio", 0.55), ("attack", 0.0), ("release", 0.3), ("makeup", 0.72), ("key_hpf", 0.2)]), off(WAH), off(DRIVE), on(CHORUS, &[("rate", 0.03), ("depth", 0.9), ("width", 1.0), ("tone", 0.35)]), off(TREM), off(ECHO), on(PLATE, &[("decay", 1.0), ("predelay", 0.25), ("width", 1.0), ("mix", 0.9)])],
-    },
-    // The echo hands 0.75 of each repeat on to the next (Feedback 0.6 of the
-    // way to 1.25); at 0.8 of its travel it hands all of it on and never stops.
-    Factory {
-        name: "Far Platform",
-        category: "Ambient",
-        about: "the echo goes on saying what you played, a dozen times: leave room, and answer it",
-        amp: &[("volume", 0.75), ("middle", 0.7), ("bass", 0.08), ("reverb", 0.15), ("output", 0.685)],
-        board: [on(COMP, &[("threshold", 0.6), ("ratio", 0.4), ("attack", 0.3), ("makeup", 0.6), ("key_hpf", 0.4)]), off(WAH), off(DRIVE), off(CHORUS), off(TREM), on(ECHO, &[("time", 0.82), ("feedback", 0.6), ("tone", 0.25), ("mix", 0.8)]), off(PLATE)],
+        about: "round chords with two soft notches going by under them, once in a bar: for sevenths and a singer",
+        amp: &[("treble", 0.42), ("middle", 0.75), ("bass", 0.18), ("reverb", 0.0), ("cab", ONE_TWELVE), ("mic_pos", 0.5), ("mic_dist", 0.3), ("output", 0.73)],
+        board: [on(COMP, &[("threshold", 0.62), ("ratio", 0.4), ("attack", 0.45), ("makeup", 0.57), ("key_hpf", 0.4)]), off(WAH), off(DRIVE), on(PHASER, &[("rate", 0.375), ("feedback", 0.08), ("mix", 0.65)]), off(TREM), off(ECHO), off(VERB)],
     },
     Factory {
-        name: "Next Valley Over",
+        name: "Lighthouse Road",
         category: "Ambient",
-        about: "a lead heard across distance, soft at the front and slow to leave: for the end of the song",
-        amp: &[("treble", 0.4), ("middle", 0.8), ("bass", 0.3), ("reverb", 0.0), ("mic_pos", 0.5), ("output", 0.43)],
-        board: [on(COMP, &[("threshold", 0.5), ("ratio", 0.6), ("attack", 0.3), ("makeup", 0.65), ("key_hpf", 0.8)]), off(WAH), on(DRIVE, &[("drive", 0.4), ("tone", 0.35), ("level", 0.6)]), off(CHORUS), off(TREM), on(ECHO, &[("time", 0.75), ("feedback", 0.45), ("tone", 0.3), ("mix", 0.6)]), on(PLATE, &[("decay", 0.85), ("predelay", 0.4), ("width", 1.0), ("mix", 0.8)])],
+        about: "a phaser, one side up as the other goes down, and four seconds of hall: for a chord every two bars",
+        amp: &[("volume", 0.62), ("treble", 0.55), ("middle", 0.7), ("bass", 0.08), ("reverb", 0.0), ("output", 0.655)],
+        board: [off(COMP), off(WAH), off(DRIVE), on(PHASER, &[("rate", 0.273), ("depth", 0.66), ("feedback", 0.18), ("stereo", 1.0)]), off(TREM), off(ECHO), on(VERB, &[("kind", KIND_HALL), ("time", 0.75), ("size", 0.62), ("predelay", 0.4), ("bass", 0.4), ("low_cut", 0.62), ("distance", 0.7), ("width", 1.0), ("mix", 0.46)])],
     },
+    Factory {
+        name: "Empty Planetarium",
+        category: "Ambient",
+        about: "a dome ten seconds deep that hands the note back: turn the guitar's volume up behind each chord",
+        amp: &[("volume", 0.62), ("treble", 0.35), ("middle", 1.0), ("bass", 0.03), ("reverb", 0.0), ("mic_pos", 0.4), ("output", 0.7)],
+        board: [off(COMP), off(WAH), off(DRIVE), off(CHORUS), off(TREM), off(ECHO), on(VERB, &[("kind", KIND_DOME), ("time", 0.75), ("size", 0.62), ("predelay", 0.25), ("bass", 0.25), ("low_cut", 0.68), ("distance", 0.6), ("echo", 0.75), ("motion", 0.35), ("width", 1.0), ("mix", 0.47)])],
+    },
+    Factory {
+        name: "Slow Thaw",
+        category: "Ambient",
+        about: "each chord comes up out of nothing after the hand has gone, and shimmers: a pad with no pick in it",
+        amp: &[("volume", 0.62), ("treble", 0.45), ("middle", 0.7), ("bass", 0.12), ("reverb", 0.0), ("output", 0.695)],
+        board: [off(COMP), off(WAH), off(DRIVE), on(CHORUS, &[("rate", 0.07), ("depth", 0.85), ("width", 1.0), ("tone", 0.5), ("mix", 0.85)]), off(TREM), off(ECHO), on(VERB, &[("kind", KIND_REVERSE), ("time", 0.907), ("size", 0.88), ("tone", 0.45), ("low_cut", 0.54), ("shape", 0.16), ("edge", 0.92), ("width", 1.0), ("mix", 0.88)])],
+    },
+    Factory {
+        name: "Across the Reservoir",
+        category: "Ambient",
+        about: "a lead that has come a long way over water, dark, late and singing: for the end of the song",
+        amp: &[("volume", 0.62), ("treble", 0.4), ("middle", 0.85), ("bass", 0.25), ("reverb", 0.0), ("mic_pos", 0.6), ("output", 0.625)],
+        board: [on(COMP, &[("threshold", 0.67), ("ratio", 0.37), ("attack", 0.38), ("release", 0.55), ("makeup", 0.53), ("key_hpf", 0.7)]), off(WAH), on(DRIVE, &[("drive", 0.25), ("tone", 0.28), ("level", 0.52)]), off(CHORUS), off(TREM), on(ECHO, &[("time", 0.692), ("feedback", 0.36), ("tone", 0.11), ("mix", 0.38)]), on(VERB, &[("kind", KIND_PLATE), ("time", 0.75), ("size", 0.65), ("predelay", 0.65), ("tone", 0.18), ("bass", 0.38), ("low_cut", 0.62), ("width", 1.0), ("mix", 0.3)])],
+    },
+    Factory {
+        name: "Poplars in the Wind",
+        category: "Modulated",
+        about: "a phaser too quick and too shallow to follow, all shimmer: for chords picked apart high on the neck",
+        amp: &[("bright", 1.0), ("volume", 0.58), ("treble", 0.58), ("bass", 0.2), ("reverb", 0.0), ("mic_pos", 0.2), ("mic_dist", 0.65), ("output", 0.63)],
+        board: [off(COMP), off(WAH), off(DRIVE), on(PHASER, &[("rate", 0.885), ("depth", 0.24), ("feedback", 0.2), ("stages", 1.0), ("mix", 0.7)]), off(TREM), off(ECHO), off(VERB)],
+    },
+    // The phaser stands behind the echo: each repeat meets the notches
+    // somewhere else on their way.
+    Factory {
+        name: "Passing Carriages",
+        category: "Modulated",
+        about: "an echo into a phaser, so every repeat comes back another colour: for a muted line that drives",
+        amp: &[("volume", 0.65), ("treble", 0.55), ("middle", 0.6), ("bass", 0.15), ("reverb", 0.0), ("output", 0.58)],
+        board: [off(COMP), off(WAH), off(DRIVE), off(TREM), on(ECHO, &[("time", 0.6634), ("feedback", 0.5), ("tone", 0.65), ("mix", 0.66)]), on(PHASER, &[("rate", 0.36), ("depth", 0.65), ("feedback", 0.42), ("stages", SIX_STAGES), ("stereo", 0.28), ("mix", 0.88)]), off(VERB)],
+    },
+    // The phaser at two stages is the lean in pitch and tone of a horn going
+    // round, and the tremolo, thrown from side to side, is where it points.
+    Factory {
+        name: "Fairground in the Rain",
+        category: "Modulated",
+        about: "a horn that turns six times a second, with some growl in it: for an organ's part on a guitar",
+        amp: &[("volume", 0.84), ("treble", 0.45), ("middle", 0.8), ("bass", 0.36), ("reverb", 0.0), ("mic_pos", 0.4), ("mic_dist", 0.65), ("output", 0.365)],
+        board: [off(COMP), off(WAH), on(DRIVE, &[("drive", 0.04), ("level", 0.56)]), on(PHASER, &[("rate", 0.9402), ("feedback", 0.0), ("stages", 0.0), ("stereo", 0.5), ("mix", 0.8)]), on(TREM, &[("speed", 0.62), ("depth", 0.46), ("stereo", 1.0)]), off(ECHO), off(VERB)],
+    },
+    Factory {
+        name: "Houseboat Lounge",
+        category: "Modulated",
+        about: "the pitch itself leans over and comes back, in a low wooden room: for chords broken slowly",
+        amp: &[("volume", 0.68), ("middle", 0.7), ("bass", 0.2), ("reverb", 0.0), ("cab", ONE_TWELVE), ("mic_pos", 0.45), ("mic_dist", 0.3), ("output", 0.585)],
+        board: [off(COMP), off(WAH), off(DRIVE), off(CHORUS), off(TREM), on(TAPE, &[("drive", 0.42), ("wobble", 0.56), ("hiss", 0.0), ("flutter", 0.1), ("rate", 0.57), ("wow_range", 1.0)]), on(VERB, &[("time", 0.62), ("size", 0.45), ("predelay", 0.15), ("tone", 0.3), ("bass", 0.42), ("low_cut", 0.66), ("distance", 0.6), ("mix", 0.37)])],
+    },
+    // No pedal at all: this one is the amp's own vibrato.
     Factory {
         name: "Rope Bridge",
         category: "Modulated",
         about: "the amp's vibrato thrown from one speaker to the other: for chords with nothing else on",
-        amp: &[("volume", 0.72), ("middle", 0.6), ("bass", 0.15), ("vib_on", 1.0), ("vib_speed", 0.25), ("vib_depth", 0.55), ("vib_stereo", 1.0), ("reverb", 0.15), ("output", 0.685)],
-        board: [off(COMP), off(WAH), off(DRIVE), off(CHORUS), off(TREM), off(ECHO), off(PLATE)],
+        amp: &[("volume", 0.72), ("middle", 0.6), ("bass", 0.15), ("vib_on", 1.0), ("vib_speed", 0.22), ("vib_depth", 0.5), ("vib_stereo", 1.0), ("reverb", 0.0), ("output", 0.675)],
+        board: [off(COMP), off(WAH), off(DRIVE), off(CHORUS), off(TREM), off(ECHO), off(VERB)],
     },
+    // The Verb stands in front of the drive, so what gives way is the swell
+    // and not the pick, and the tape leans on the whole of it.
     Factory {
-        name: "Vacancy Sign",
-        category: "Modulated",
-        about: "the tremolo fast and nearly all the way down: for one chord that flickers through a verse",
-        amp: &[("volume", 0.95), ("middle", 0.7), ("bass", 0.12), ("reverb", 0.1), ("cab", ONE_TWELVE), ("mic_pos", 0.4), ("mic_dist", 0.6), ("output", 0.62)],
-        board: [off(COMP), off(WAH), off(DRIVE), off(CHORUS), on(TREM, &[("speed", 0.7), ("depth", 0.95)]), off(ECHO), off(PLATE)],
-    },
-    // The chorus at its fastest turns 3.2 times a second and the tremolo is set
-    // to the same, so pitch and side go round together, as they do when it is
-    // the horn that turns.
-    Factory {
-        name: "Spiral Ramp",
-        category: "Modulated",
-        about: "chorus and tremolo turning together, like a horn in a box: for an organ's part on a guitar",
-        amp: &[("volume", 0.85), ("treble", 0.42), ("middle", 0.8), ("bass", 0.1), ("reverb", 0.1), ("mic_pos", 0.5), ("output", 0.465)],
-        board: [off(COMP), off(WAH), off(DRIVE), on(CHORUS, &[("rate", 1.0), ("depth", 1.0), ("width", 1.0), ("tone", 0.6)]), on(TREM, &[("speed", 0.178), ("depth", 0.5), ("stereo", 1.0)]), off(ECHO), off(PLATE)],
-    },
-    // The compressor holds the wah's follower full, so the filter stands an
-    // octave and a half over its Base while anything sounds, and that is where
-    // a voice is.
-    Factory {
-        name: "Lobby Intercom",
+        name: "Storm Behind Glass",
         category: "Experimental",
-        about: "the wah stopped halfway and left there, a voice out of a wall: for a hook of four notes",
-        amp: &[("volume", 0.9), ("treble", 0.4), ("middle", 0.7), ("reverb", 0.0), ("cab", ONE_TWELVE), ("mic_pos", 0.5), ("output", 0.785)],
-        board: [on(COMP, &[("threshold", 0.4), ("ratio", 0.8), ("attack", 0.0), ("release", 0.3), ("makeup", 0.78)]), on(WAH, &[("sens", 0.0), ("base", 1.0), ("q", 0.6), ("mix", 0.75)]), off(DRIVE), off(CHORUS), off(TREM), off(ECHO), off(PLATE)],
+        about: "a backwards swell driven until it is one wall, and the wall leans: for slow chords, played loud",
+        amp: &[("treble", 0.45), ("middle", 0.7), ("bass", 0.35), ("reverb", 0.0), ("mic_pos", 0.45), ("output", 0.44)],
+        board: [off(COMP), off(WAH), off(CHORUS), off(TREM), on(VERB, &[("kind", KIND_REVERSE), ("time", 0.566), ("size", 0.7), ("predelay", 0.0), ("tone", 0.6), ("low_cut", 0.68), ("shape", 0.4), ("edge", 0.3), ("width", 1.0), ("mix", 0.58)]), on(DRIVE, &[("drive", 0.18), ("tone", 0.55), ("level", 0.55)]), on(TAPE, &[("drive", 0.4), ("wobble", 0.85), ("hiss", 0.0), ("flutter", 0.0), ("rate", 0.35), ("wow_range", 1.0)])],
     },
-    // The echo's loop gives back all it is given from a Feedback of 0.678 on,
-    // and there it goes on by itself: this is as near as it can stand and
-    // still end. See `every_echo_that_ships_dies_away_by_itself`.
+    // The spring is the last pedal and the amp a small one played close, so the
+    // box is around the crushed note and not crushed with it.
     Factory {
-        name: "Culvert After Rain",
+        name: "Radio in the Shed",
         category: "Experimental",
-        about: "an echo so short that it is the inside of a pipe: for muted notes, picked hard",
-        amp: &[("volume", 0.6), ("middle", 0.6), ("bass", 0.25), ("reverb", 0.25), ("output", 0.52)],
-        board: [on(COMP, &[("threshold", 0.6), ("ratio", 0.5), ("makeup", 0.6)]), off(WAH), off(DRIVE), off(CHORUS), off(TREM), on(ECHO, &[("time", 0.0), ("feedback", 0.65), ("tone", 0.7)]), off(PLATE)],
+        about: "four bits, a cheap speaker and a spring in a small tin box: for a hook of four notes, or the intro",
+        amp: &[("volume", 0.8), ("treble", 0.15), ("reverb", 0.0), ("cab", ONE_TWELVE), ("mic_pos", 0.4), ("mic_dist", 0.05), ("output", 0.63)],
+        board: [off(COMP), on(BITCRUSH, &[("bits", 0.128), ("rate", 0.713), ("drive", 0.48), ("mix", 0.72), ("output", 0.62), ("aa", 1.0)]), on(EQ, &[("b1_on", 1.0), ("b1_kind", 0.6), ("b1_freq", 0.406), ("b1_q", 0.419), ("b3_on", 1.0), ("b3_freq", 0.625), ("b3_gain", 0.582), ("b5_on", 1.0), ("b5_kind", 0.8), ("b5_freq", 0.746)]), off(CHORUS), off(TREM), off(ECHO), on(VERB, &[("kind", KIND_SPRING), ("time", 0.28), ("size", 0.12), ("predelay", 0.0), ("tone", 0.35), ("low_cut", 0.8), ("chirp", 0.35), ("drive", 0.4), ("width", 0.15), ("mix", 0.42)])],
     },
-    // Eighths of 300 ms and an echo of 450: one repeat falls between two cuts
-    // and the next on the one after. A tremolo in two speakers would cancel
-    // in the echo, whose tape is one track.
+    // The wah stands behind the echo and listens to it: each repeat is quieter
+    // than the last, and opens it less.
     Factory {
-        name: "Moving Walkway",
+        name: "Coin Down a Well",
         category: "Experimental",
-        about: "tremolo in eighths and an echo that answers between them from the left, at 100: hold a chord",
-        amp: &[("volume", 0.85), ("middle", 0.6), ("bass", 0.1), ("reverb", 0.0), ("output", 0.58)],
-        board: [off(COMP), off(WAH), off(DRIVE), off(CHORUS), on(TREM, &[("speed", 0.2075), ("depth", 1.0)]), on(ECHO, &[("time", 0.692), ("feedback", 0.45), ("tone", 0.2), ("mix", 0.9)]), off(PLATE)],
+        about: "an echo into a filter that listens, so each repeat is darker than the last: for a stab, then wait",
+        amp: &[("volume", 0.8), ("treble", 0.45), ("middle", 0.65), ("bass", 0.45), ("reverb", 0.0), ("mic_pos", 0.3), ("output", 0.505)],
+        board: [off(COMP), off(DRIVE), off(CHORUS), off(TREM), on(ECHO, &[("time", 0.6), ("feedback", 0.5), ("tone", 0.6), ("mix", 0.85)]), on(WAH, &[("sens", 0.52), ("base", 0.33), ("q", 0.6), ("mix", 0.8)]), off(VERB)],
     },
+    // The tremolo stands behind the hall, so it is the hall that goes on and off.
     Factory {
-        name: "Lost Property Office",
+        name: "Level Crossing",
         category: "Experimental",
-        about: "all seven pedals on at once: for two notes, held, and whatever comes back",
-        amp: &[("volume", 0.65), ("treble", 0.4), ("middle", 0.7), ("reverb", 0.0), ("mic_pos", 0.6), ("output", 0.515)],
-        board: [on(COMP, &[("threshold", 0.65), ("ratio", 0.4), ("makeup", 0.58)]), on(WAH, &[("sens", 0.6), ("base", 0.4), ("mix", 0.35)]), on(DRIVE, &[("drive", 0.15), ("level", 0.6)]), on(CHORUS, &[("rate", 0.5), ("depth", 0.9), ("width", 1.0), ("mix", 0.8)]), on(TREM, &[("speed", 0.2), ("depth", 0.5), ("stereo", 1.0)]), on(ECHO, &[("time", 0.66), ("feedback", 0.55), ("mix", 0.6)]), on(PLATE, &[("decay", 0.8), ("width", 1.0), ("mix", 0.7)])],
+        about: "a hall with a tremolo behind it, so the room goes on and off in eighths at 100: hold one chord",
+        amp: &[("volume", 0.85), ("middle", 0.6), ("bass", 0.2), ("reverb", 0.0), ("output", 0.785)],
+        board: [on(COMP, &[("threshold", 0.6), ("ratio", 0.35), ("attack", 0.1), ("release", 0.55), ("makeup", 0.6), ("key_hpf", 0.3)]), off(WAH), off(DRIVE), off(CHORUS), off(ECHO), on(VERB, &[("kind", KIND_HALL), ("time", 0.8), ("size", 0.7), ("predelay", 0.0), ("tone", 0.55), ("low_cut", 0.55), ("distance", 0.8), ("width", 1.0), ("mix", 0.72)]), on(TREM, &[("speed", 0.2075), ("depth", 1.0)])],
+    },
+    // The shortest echo there is, feeding itself, is a note of its own. From a
+    // Feedback of 0.678 on, its loop gives back all it is given and goes on by
+    // itself: see `every_echo_that_ships_dies_away_by_itself`.
+    Factory {
+        name: "Boiler House",
+        category: "Experimental",
+        about: "an echo so short that it rings like a pipe, and a door that shuts on it: for muted notes, hit hard",
+        amp: &[("volume", 0.65), ("middle", 0.6), ("bass", 0.4), ("reverb", 0.0), ("mic_dist", 0.05), ("output", 0.38)],
+        board: [off(COMP), off(WAH), off(DRIVE), off(CHORUS), off(TREM), on(ECHO, &[("time", 0.0), ("feedback", 0.65), ("tone", 0.7), ("mix", 0.7)]), on(VERB, &[("kind", KIND_GATED), ("time", 0.35), ("size", 0.3), ("predelay", 0.0), ("tone", 0.6), ("low_cut", 0.6), ("shape", 0.35), ("edge", 0.15), ("drive", 0.3), ("width", 1.0), ("mix", 0.36)])],
     },
 ];
 
@@ -398,9 +471,13 @@ mod tests {
     use crate::units::wah::{Wah, WahParams};
 
     /// The ones whose tone is the amp or a pedal giving way.
-    const PUSHED: [&str; 7] = [
-        "Hillside Drive", "Long Shadows", "Standing Room", "Storm Shutters", "Machine Shed", "Next Valley Over", "Lost Property Office",
+    const PUSHED: [&str; 10] = [
+        "Hillside Drive", "Long Shadows", "Standing Room", "Quarry Gate", "Heat off the Road", "Upstairs Window", "Across the Reservoir",
+        "Fairground in the Rain", "Storm Behind Glass", "Radio in the Shed",
     ];
+
+    /// How many of them were there first, and are what they were.
+    const FIRST: usize = 18;
 
     /// The units a shipped file asks for, in the order the signal meets
     /// them, read back out of what the file says as a load reads it. `still`
@@ -412,13 +489,13 @@ mod tests {
         assert_eq!(missing, Vec::<String>::new(), "{} asks for a pedal there is not", sound.name);
         let unit = |path: &str, values: &[(String, f64)]| {
             let values = crate::builtin_fx::preset_values(path, values).expect("a unit");
-            let sways = |knob: &str| still && ["vib_on", "reverb"].contains(&knob);
+            let sways = |knob: &str| still && ["vib_on", "reverb", "wobble", "flutter", "hiss"].contains(&knob);
             let values: Vec<f32> = values.iter().map(|(s, v)| if sways(s) { 0.0 } else { *v as f32 }).collect();
             spec_for(path).expect("a unit").create(RATE, &values)
         };
         let mut chain: Vec<BuiltinUnit> = board
             .iter()
-            .filter(|s| s.on && !(still && [CHORUS, TREM, ECHO, PLATE].contains(&s.path.as_str())))
+            .filter(|s| s.on && !(still && [CHORUS, PHASER, TREM, IMAGER, ECHO, PLATE, VERB].contains(&s.path.as_str())))
             .map(|s| unit(&s.path, &s.values))
             .collect();
         chain.push(unit(AMP_PATH, &sound.values));
@@ -446,11 +523,19 @@ mod tests {
 
     /// **Every preset is spelled in the panels' own words**: knobs that are
     /// there, each once, on the dial and away from where the unit ships
-    /// them; the seven pedals in the places a new amp has them; a part of
-    /// its own to be judged on; and a name for the menu that is nobody
-    /// else's, not another unit's preset, not a maker, not a player. And no
-    /// group of the menu is a corner: each has five or more to step through.
-    /// Seen to fail on that with the first eighteen alone: "Driven has only 4".
+    /// them; a part of its own to be judged on; and a name for the menu that
+    /// is nobody else's, not another unit's preset, not a maker, not a
+    /// player. And no group of the menu is a corner: each has five or more to
+    /// step through. Seen to fail on that with the first eighteen alone:
+    /// "Driven has only 4".
+    ///
+    /// **And the board is a board**: seven pedals, no two of a kind; those
+    /// that are off are the ones a new amp has, in the order it has them, so
+    /// nothing is there that is neither heard nor expected; the first
+    /// eighteen have all of them in the usual places. A Plate is there only
+    /// where it is on, because the reverb at the end of a new amp's board is
+    /// the Verb. Seen to fail with the Plate back in Front Door ("a Plate is
+    /// switched off").
     #[test]
     fn the_factory_turns_real_knobs_and_wears_nobodys_name() {
         let knobs = |name: &str, path: &str, set: &[(&str, f32)]| {
@@ -464,18 +549,28 @@ mod tests {
                 assert!(set[..i].iter().all(|(k, _)| k != knob), "{name}: {path} sets {knob} twice");
             }
         };
-        let theirs: Vec<&str> = crate::keys::presets::FACTORY
-            .iter()
-            .map(|f| f.name)
-            .chain(crate::analog::presets::FACTORY.iter().map(|f| f.name))
-            .collect();
+        let everything = crate::factory::everything();
+        let theirs: Vec<&str> = everything.iter().filter(|s| s.unit != AMP_PATH).map(|s| s.name).collect();
+        assert!(theirs.len() > 100 && theirs.contains(&crate::keys::presets::FACTORY[0].name));
+        let usual = tangent_ui::recorder::AMP_DEFAULT_BOARD;
         for (i, f) in FACTORY.iter().enumerate() {
             knobs(f.name, AMP_PATH, f.amp);
-            for (seat, path) in f.board.iter().zip([COMP, WAH, DRIVE, CHORUS, TREM, ECHO, PLATE]) {
-                assert_eq!(seat.path, path, "{}: a pedal out of its place", f.name);
-                assert!(seat.on || seat.set.is_empty(), "{}: {path} is set and switched off", f.name);
+            let mut out: Vec<usize> = Vec::new();
+            for (n, seat) in f.board.iter().enumerate() {
+                assert!(seat.on || seat.set.is_empty(), "{}: {} is set and switched off", f.name, seat.path);
+                assert!(f.board[..n].iter().all(|s| s.path != seat.path), "{}: {} is there twice", f.name, seat.path);
                 knobs(f.name, seat.path, seat.set);
+                if !seat.on {
+                    assert_ne!(seat.path, PLATE, "{}: a Plate is switched off", f.name);
+                    let place = usual.iter().position(|p| *p == seat.path);
+                    out.push(place.unwrap_or_else(|| panic!("{}: {} is off and no new amp has it", f.name, seat.path)));
+                }
+                if i < FIRST {
+                    let end = seat.on && seat.path == PLATE && n == 6;
+                    assert!(seat.path == usual[n] || end, "{}: {} out of its place", f.name, seat.path);
+                }
             }
+            assert!(out.windows(2).all(|w| w[0] < w[1]), "{}: the pedals that are off are out of order", f.name);
             assert_eq!(AMP_PARTS[i].0, f.name, "the parts are not in the presets' order");
             assert!(f.name.chars().count() <= 24, "{} is too long for the menu", f.name);
             assert!((1..=100).contains(&f.about.chars().count()), "{}: a line of {}", f.name, f.about.chars().count());
@@ -693,34 +788,6 @@ mod tests {
         [1, 5, 9].map(|tenth| hz[hz.len() * tenth / 10])
     }
 
-    /// **Lobby Intercom's filter is parked**, as its line says: its
-    /// compressor holds the wah's follower full, so once a note sounds the
-    /// filter stands within a semitone and a half, and in the same place on
-    /// its part, on the part picked 9 dB softer and on a hot guitar tuned
-    /// down. Arcade Floor's, on the same three, is nowhere twice.
-    ///
-    /// Measured: its middle at 1023, 989 and 1039 Hz on the three, a tenth of
-    /// the time over 1082, 1042 and 1057. Seen to fail with the compressor
-    /// off ("moves by 1.16 and is 1.51 apart on the three") and as it was
-    /// first voiced, with less of it (1.10 and 1.15).
-    #[test]
-    fn lobby_intercoms_filter_stands_still() {
-        let sounds = amp_sounds();
-        let part = guitar(Phrase::Double, Pickup::Neck);
-        let soft: Vec<f32> = part.iter().map(|v| v * 0.355).collect();
-        let stands = |name: &str| {
-            let at = [&part, &soft, &low_guitar()].map(|dry| wah_stands(&sounds, name, dry));
-            println!("{name}: {at:.0?} Hz on its part, picked softer, on the low guitar");
-            let (low, high) = at.iter().fold((f32::MAX, f32::MIN), |(l, h), a| (l.min(a[1]), h.max(a[1])));
-            (low, high / low, at.iter().map(|a| a[2] / a[1]).fold(0.0, f32::max))
-        };
-        let (at, apart, moves) = stands("Lobby Intercom");
-        assert!(apart < 1.09 && moves < 1.09, "the filter moves by {moves:.2} and is {apart:.2} apart on the three");
-        assert!(at > 900.0, "it is parked at {at:.0} Hz, which is no voice");
-        let (_, apart, moves) = stands("Arcade Floor");
-        assert!(apart > 1.5 && moves > 1.2, "any wah would have done");
-    }
-
     /// **Arcade Floor's filter opens as hard as you pick**, as its line says.
     /// Its own compressor in front of its own wah, and where the wah's corner
     /// stands every millisecond while something sounds: over the part it is
@@ -818,59 +885,6 @@ mod tests {
         assert!(far > 5.0, "Cabin Lights barely leaves the middle: {far:.1} dB");
     }
 
-    /// **What the later lines promise is heard**, each beside the same preset
-    /// with that one thing undone, so none of these is an amp being an amp:
-    /// Rope Bridge goes from one speaker to the other on the amp's own
-    /// vibrato, Vacancy Sign flickers in both alike, Spiral Ramp turns once
-    /// for each turn of its chorus (3.2 times a second), Moving Walkway trades
-    /// sides in eighths at 100 beats a minute.
-    ///
-    /// Measured: 14.2 dB from side to side 3.6 times a second, 12.2 dB on both
-    /// sides at once 6.7 times, 11.5 dB across 3.2 times and 6.6 dB across 3.4
-    /// times; without what does it, 0.2 to 1.2 dB. Seen to fail with the
-    /// vibrato the same on both sides (0.2 dB), Vacancy Sign's tremolo at half
-    /// speed (5.0 times) and thrown between the speakers, Spiral Ramp's off,
-    /// and Moving Walkway's echo at a fifth of its Mix (2.6 dB).
-    #[test]
-    fn what_the_later_lines_say_of_the_movement_is_heard() {
-        let sounds = amp_sounds();
-        let named = |name: &str| sounds.iter().find(|s| s.name == name).expect("the preset");
-        let mut bad = Vec::new();
-        let mut said = |what: &str, (far, times): (f32, f32), least: f32, often: std::ops::Range<f32>, (still, _): (f32, f32)| {
-            println!("{what}: {far:.1} dB, {times:.2} times a second; without it {still:.1} dB");
-            if far < least || !often.contains(&times) || still > least {
-                bad.push(format!("{what}: {far:.1} dB {times:.2} times a second, and {still:.1} without"));
-            }
-        };
-        let turned = |name: &str, knob: &str, to: f64| {
-            let mut s = amp_sounds().into_iter().find(|s| s.name == name).expect("the preset");
-            s.values.iter_mut().find(|(k, _)| k == knob).expect("its knob").1 = to;
-            s
-        };
-        // Short enough to see the fastest of them.
-        let between = |s: &Sound| swing(&across(&sides(s, 2_400)));
-        let bridge = "Rope Bridge";
-        assert!(FACTORY.iter().find(|f| f.name == bridge).expect("it").board.iter().all(|p| !p.on));
-        said(bridge, between(named(bridge)), 8.0, 3.0..4.0, between(&turned(bridge, "vib_stereo", 0.0)));
-        let sign = sides(named("Vacancy Sign"), 2_400);
-        said("Vacancy Sign", swing(&sign[0]), 8.0, 6.0..7.2, swing(&sides(&without(named("Vacancy Sign"), TREM), 2_400)[0]));
-        assert!(swing(&across(&sign)).0 < 1.0, "Vacancy Sign wanders between the speakers");
-        let ramp = named("Spiral Ramp");
-        said("Spiral Ramp", between(ramp), 6.0, 3.1..3.25, between(&without(ramp, TREM)));
-        let walk = named("Moving Walkway");
-        said("Moving Walkway", between(walk), 4.0, 3.1..3.6, between(&without(walk, ECHO)));
-        assert!(bad.is_empty(), "not as their lines say:\n  {}", bad.join("\n  "));
-    }
-
-    /// The preset with one of its pedals switched off.
-    fn without(s: &Sound, path: &str) -> Sound {
-        let mut state = s.state.clone();
-        let (_, seat) = state.iter_mut().find(|(_, text)| text.starts_with(path)).expect("the pedal");
-        assert!(seat.contains("\non\n"), "{path} is off already: {seat}");
-        *seat = seat.replacen("\non\n", "\noff\n", 1);
-        Sound { unit: s.unit.clone(), values: s.values.clone(), state, ..*s }
-    }
-
     /// What is left of a chord struck once and stopped after half a second:
     /// the level of each fifth of a second for twenty of them after it, in dB
     /// under the loudest.
@@ -887,21 +901,15 @@ mod tests {
         levels.iter().map(|v| v - top).collect()
     }
 
-    /// **An echo near its limit goes on and does not run away**: Far
-    /// Platform still says a chord eight seconds after it, each four seconds
-    /// of it are quieter than the four before, and after twenty it is as good
-    /// as gone. The echo's Feedback runs away at 0.678 and this one is at 0.6.
-    /// Every other preset with an echo has let go by then. And Frozen Canal's
-    /// plate, the longest there is, outlasts the other plates. This listens
-    /// after the amp, which does not pass on everything an echo can be stuck
-    /// at: the test after it listens to the echo.
+    /// **A long tail is long and always ends**: every preset with an echo, a
+    /// plate or the Verb in it is quieter in each four seconds after a chord
+    /// than in the four before, and after nineteen it is as good as gone.
+    /// Empty Planetarium, whose line says how deep it is, goes on longest, and
+    /// by a good way; nothing else hangs for as long as eight seconds.
+    /// This listens after the amp, which does not pass on everything an echo
+    /// can be stuck at: the test after it listens to the echo.
     ///
-    /// Measured until it is 40 dB down: Far Platform 12.5 s, and 55 dB down
-    /// after nineteen; Next Valley Over 5.3 and every other one less; Frozen
-    /// Canal 2.7 s against 1.7 for Cabin Lights. Seen to fail with Far
-    /// Platform's Feedback at 0.76 (it stands at -7 dB for good), at 0.7 (-23
-    /// dB after nineteen seconds) and at 0.4 (gone after 4.9), and with Frozen
-    /// Canal's Decay at 0.6 (1.9 s).
+    /// MEASURED-TAIL
     #[test]
     fn a_long_tail_is_long_and_always_ends() {
         let sounds = amp_sounds();
@@ -909,29 +917,24 @@ mod tests {
         // Until it is 40 dB down for good.
         let rings = |levels: &[f32]| (levels.iter().rposition(|v| *v > -40.0).map_or(0, |i| i + 1) as f32 / 5.0 - 0.5).max(0.0);
         let rung: Vec<(&Sound, Vec<f32>)> = std::thread::scope(|scope| {
-            let these = sounds.iter().filter(|s| on(s, ECHO) || on(s, PLATE));
+            let these = sounds.iter().filter(|s| [ECHO, PLATE, VERB].iter().any(|path| on(s, path)));
             let hands: Vec<_> = these.map(|s| (s, scope.spawn(move || after_a_strum(s)))).collect();
             hands.into_iter().map(|(s, h)| (s, h.join().expect("a preset"))).collect()
         });
-        let mut plates = Vec::new();
+        assert!(rung.len() > 15, "only {} have a tail", rung.len());
+        let mut long: Vec<(f32, &str)> = Vec::new();
         for (s, left) in rung.iter().map(|(s, left)| (*s, left)) {
             let (secs, end) = (rings(left), left[95..100].iter().fold(f32::MIN, |m, v| m.max(*v)));
-            println!("{:<20} rings {secs:.1} s, {end:.0} dB after nineteen", s.name);
+            println!("{:<22} rings {secs:.1} s, {end:.0} dB after nineteen", s.name);
             let fours: Vec<f32> = left[5..].chunks_exact(20).map(|f| f.iter().fold(f32::MIN, |m, v| m.max(*v))).collect();
             assert!(fours.windows(2).all(|w| w[1] < w[0] - 3.0 || w[1] < -70.0), "{} does not die away: {fours:.0?}", s.name);
             assert!(end < -50.0, "{} is still there after nineteen seconds: {end:.0} dB", s.name);
-            if s.name == "Far Platform" {
-                assert!(secs > 8.0, "Far Platform has let go after {secs:.1} s");
-            } else {
-                assert!(secs < 8.0, "{} hangs for {secs:.1} s", s.name);
-            }
-            if !on(s, ECHO) {
-                plates.push((secs, s.name));
-            }
+            long.push((secs, s.name));
         }
-        plates.sort_by(|a, b| b.0.total_cmp(&a.0));
-        assert_eq!(plates[0].1, "Frozen Canal", "{plates:?}");
-        assert!(plates[0].0 > plates[1].0 + 0.5, "Frozen Canal's plate is no longer than the next: {plates:?}");
+        long.sort_by(|a, b| b.0.total_cmp(&a.0));
+        assert_eq!(long[0].1, "Empty Planetarium", "{long:?}");
+        assert!(long[0].0 > long[1].0 + 2.0, "it goes on no longer than the next: {long:?}");
+        assert!(long[1].0 < 8.0, "{} hangs for {:.1} s", long[1].1, long[1].0);
     }
 
     /// Every echo that ships, alone, at the values its preset has: the amp's
@@ -995,14 +998,10 @@ mod tests {
 
     /// **The amp stays clean**: a chord held hard comes back as itself, with
     /// less than a twentieth of it turned into other notes, from every
-    /// preset but the seven that are meant to give way, and those do, Storm
-    /// Shutters the most, which says it does.
+    /// preset but the ten that are meant to give way, and those do, Upstairs
+    /// Window the most, which says it is pushed hard.
     ///
-    /// Measured: the clean ones 0.4 to 2.9 %, Gravel Turnout at the edge
-    /// 4.2 %, the pushed ones 18 to 42 % and Storm Shutters 48. Seen to fail
-    /// with the drive left on in front of Room Twelve (32 %), with Machine
-    /// Shed's off (1.2 %) and with Storm Shutters' at 0.4 (39 %, under Long
-    /// Shadows).
+    /// MEASURED-STRAY
     #[test]
     fn only_the_pushed_ones_break_up_on_a_chord() {
         let chord = still_chord();
@@ -1019,7 +1018,7 @@ mod tests {
                 most = (share, s.name);
             }
         }
-        assert_eq!(most.1, "Storm Shutters", "the heaviest is another: {:.1} %", most.0 * 100.0);
+        assert_eq!(most.1, "Upstairs Window", "the heaviest is another: {:.1} %", most.0 * 100.0);
     }
 
     /// **A shipped preset says where every knob stands**, the spring and the

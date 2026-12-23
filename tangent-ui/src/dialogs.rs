@@ -4334,11 +4334,30 @@ impl PluginEntry {
 /// is how you look for the eleven of them at once and "arturia" is how it gets
 /// typed. An empty filter matches everything, so the list needs no special case
 /// for the state it opens in.
+///
+/// And on what the suite says of its own units: somebody who wants a reverb
+/// types "reverb" or "hall", and the one that has both is called Tangent Verb.
 fn plugin_matches(entry: &PluginEntry, filter: &str) -> bool {
+    plugin_named(entry, filter) || plugin_said(entry, filter)
+}
+
+/// Whether the filter is in the name or the maker, or empty.
+fn plugin_named(entry: &PluginEntry, filter: &str) -> bool {
     let needle = filter.trim().to_lowercase();
     needle.is_empty()
         || entry.name.to_lowercase().contains(&needle)
         || entry.vendor.to_lowercase().contains(&needle)
+}
+
+/// Whether every word of the filter begins a word of the line under a
+/// built-in's name. The beginning, so that "amp" does not find a "sample".
+fn plugin_said(entry: &PluginEntry, filter: &str) -> bool {
+    let Some((_, about)) = crate::faces::suite_unit(&entry.path) else {
+        return false;
+    };
+    let (about, filter) = (about.to_lowercase(), filter.to_lowercase());
+    let mut words = filter.split_whitespace();
+    words.all(|w| about.split(|c: char| !c.is_alphanumeric()).any(|said| said.starts_with(w)))
 }
 
 /// The rows the filter leaves on screen, as indices into `plugins`.
@@ -4394,9 +4413,12 @@ impl PluginChoice<'_> {
 ///    built-ins stand above the folders.
 /// 2. Otherwise, the only entry the filter left — the reason typing four
 ///    letters and pressing Enter works, which with 112 plugins is how the
-///    dialog is actually used. It needs a NON-EMPTY filter: on a machine with
-///    exactly one plugin installed, an empty filter also leaves exactly one
-///    entry, and that rule would make the None row unreachable.
+///    dialog is actually used. Of several it is the only one the filter NAMES:
+///    a unit whose line under the name has the word too is on the list, and
+///    does not take Enter away from the plugin that was typed. It needs a
+///    NON-EMPTY filter: on a machine with exactly one plugin installed, an
+///    empty filter also leaves exactly one entry, and that rule would make the
+///    None row unreachable.
 /// 3. Otherwise the None row (`selected` is nothing), and only when there is
 ///    something to unload. Unloading nothing is not an action, which is what
 ///    greys Load out on a picker opened with no instrument running.
@@ -4422,8 +4444,10 @@ fn plugin_choice<'a>(
         }
     }
     if !filter.trim().is_empty() {
-        if let [only] = visible[..] {
-            return plugins.get(only).map(PluginChoice::Load);
+        let named = |i: &usize| plugins.get(*i).is_some_and(|p| plugin_named(p, filter));
+        let named: Vec<usize> = visible.iter().copied().filter(named).collect();
+        if let ([only], _) | (_, [only]) = (&visible[..], &named[..]) {
+            return plugins.get(*only).map(PluginChoice::Load);
         }
     }
     if selected.is_none() && current.is_some() {
@@ -6357,6 +6381,17 @@ const FACE_SIZES: &[(&str, Vec2, Vec2, Vec2)] = &[
         Vec2::new(0.38, 0.64),
         Vec2::new(440.0, 480.0),
         Vec2::new(704.0, 768.0),
+    ),
+    // **The Verb is seven keys, a glass and two rows of dials** (`faces_verb`):
+    // about 640 by 580 on a 14-inch laptop, where the keys have their drawings
+    // and the small row its captions. The floor is the narrowest its seven
+    // small dials read at in one row, on all three fonts; the glass is what a
+    // shorter window takes back.
+    (
+        crate::faces_verb::VERB_PATH,
+        Vec2::new(0.423, 0.59),
+        Vec2::new(480.0, 440.0),
+        Vec2::new(768.0, 704.0),
     ),
 ];
 
@@ -19911,6 +19946,40 @@ at: None,
         assert!(names("zzz").is_empty());
     }
 
+    /// **A unit of the house is found by what it is**: whoever wants a reverb
+    /// types "reverb", "hall" or "gate", and none of that is in "Tangent
+    /// Verb". And a plugin that is typed by name is still one Enter away,
+    /// though a line under some other name begins with the same word.
+    ///
+    /// Revert check, performed: look in the names and the makers alone, and
+    /// "reverb" finds nothing; ask for a single row alone, and "plate" and
+    /// Enter load nothing.
+    #[test]
+    fn a_unit_of_the_house_is_found_by_what_it_is() {
+        let row = |path: &str, name: &str| PluginEntry {
+            name: name.to_owned(),
+            path: path.to_owned(),
+            vendor: LABS_VENDOR.to_owned(),
+        };
+        let mut plugins: Vec<PluginEntry> = crate::faces::SUITE_UNITS.iter().map(|(p, n, _)| row(p, n)).collect();
+        plugins.extend(installed());
+        let verb = crate::faces_verb::VERB_PATH;
+        for typed in ["reverb", "room", "Hall", "dome", "spring", "plate", "gate", "gated reverb", "reverse", "verb"] {
+            let paths: Vec<&str> = visible_plugins(&plugins, typed).into_iter().map(|i| plugins[i].path.as_str()).collect();
+            assert!(paths.contains(&verb), "{typed:?} finds {paths:?}");
+        }
+        let entered = |typed: &str| match plugin_choice(&plugins, None, None, typed, &[]) {
+            Some(PluginChoice::Load(e)) => e.name.as_str(),
+            _ => "nothing",
+        };
+        assert_eq!(entered("reverb"), "Tangent Verb");
+        assert_eq!(entered("plate"), "Tangent Plate");
+        assert_eq!(entered("verb"), "Tangent Verb");
+        assert_eq!(entered("vital"), "Vital");
+        // The middle of a word is no word: a hump is no "ump".
+        assert!(visible_plugins(&plugins, "ump").is_empty());
+    }
+
     /// The bug this dialog is most likely to grow: a row is highlighted, the
     /// user types, the list becomes a different list, and OK commits either the
     /// row that scrolled out of sight or whatever now sits at that position.
@@ -20172,6 +20241,7 @@ at: None,
                         "Tangent Phaser",
                         "Tangent Echo",
                         "Tangent Plate",
+                        "Tangent Verb",
                         "Tangent Wah",
                         "Tangent IR (Experimental)",
                         "Tangent Bitcrush",
@@ -20193,12 +20263,12 @@ at: None,
                     .iter()
                     .filter(|p| !is_builtin(&p.path))
                     .all(|p| p.vendor.is_empty()));
-                // Twenty-three, not one: the house shelf took the first
-                // twenty-two rows (the five instruments and the seventeen-unit
+                // Twenty-four, not one: the house shelf took the first
+                // twenty-three rows (the five instruments and the eighteen-unit
                 // suite) and the number is derived from those two lists so
                 // the next instrument moves it rather than breaking it.
                 let shelf = INSTRUMENT_ROWS.len() + crate::faces::SUITE_UNITS.len();
-                assert_eq!(shelf, 22);
+                assert_eq!(shelf, 23);
                 assert_eq!(*selected, Some(shelf + 1), "it did not open on what is loaded");
                 assert_eq!(current.as_deref(), Some(loaded.as_str()));
                 assert!(filter.is_empty() && *focus);
@@ -21505,6 +21575,7 @@ at: None,
             ("@tangent-tape", Vec2::new(400.0, 520.0)),
             ("@tangent-bitcrush", Vec2::new(400.0, 440.0)),
             ("@tangent-phaser", Vec2::new(400.0, 400.0)),
+            ("@tangent-verb", Vec2::new(480.0, 440.0)),
         ];
         for (unit, floor) in was {
             // No monitor is no guess: the floor, which is today's size.
@@ -23223,6 +23294,7 @@ at: None,
             "@tangent-tape",
             "@tangent-ir",
             "@tangent-bitcrush",
+            "@tangent-verb",
         ] {
             for (was, word) in [(false, "BYPASS"), (true, "BYPASSED")] {
                 let mut slot = Slot::new(a_unit_face(path, was));

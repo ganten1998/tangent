@@ -369,6 +369,7 @@ pub fn hue_of(path: &str) -> Option<Color32> {
         "@tangent-trem" => rgb(0xd0, 0x95, 0x22),
         "@tangent-echo" => rgb(0xb8, 0x4a, 0x3a),
         "@tangent-plate" => rgb(0xb8, 0x5c, 0x90),
+        "@tangent-verb" => rgb(0x7f, 0x9a, 0x1e),
         "@tangent-eq" => rgb(0x55, 0x60, 0xc0),
         "@tangent-imager" => rgb(0x4a, 0xa0, 0xd0),
         "@tangent-tape" => rgb(0x9c, 0x62, 0x38),
@@ -1132,12 +1133,13 @@ fn broken(painter: &Painter, text: &str, width: f32, font: &FontId, lines: usize
 const MARK_H: f32 = 13.0;
 
 /// **What the pedal does to a wave, in a line or two**, for the seven the
-/// board is seeded with and the phaser: the knee of a compressor, the wah's
-/// one peak, a wave with its tops cut off, a wave and its late double, a wave
-/// breathing, a strike and its repeats, a strike dying away, and two notches
-/// moving along a line, with a trace of where they were. In a box `0..=1`
-/// across and `-1..=1` up. Empty for everything else, which has its name and
-/// is not in need of a drawing.
+/// board is seeded with, the phaser and the Verb: the knee of a compressor,
+/// the wah's one peak, a wave with its tops cut off, a wave and its late
+/// double, a wave breathing, a strike and its repeats, a strike dying away,
+/// two notches moving along a line, with a trace of where they were, and a
+/// tail closing in on both sides. In a box `0..=1` across and `-1..=1` up.
+/// Empty for everything else, which has its name and is not in need of a
+/// drawing.
 fn marks_of(path: &str) -> Vec<Vec<(f32, f32)>> {
     use std::f32::consts::{PI, TAU};
     let trace = |n: usize, f: &dyn Fn(f32) -> f32| -> Vec<(f32, f32)> {
@@ -1171,6 +1173,10 @@ fn marks_of(path: &str) -> Vec<Vec<(f32, f32)>> {
             let side = if (x * 22.0).round() as i32 % 2 == 0 { 1.0 } else { -1.0 };
             side * (-2.6 * x).exp()
         })],
+        // The tail on both sides of its middle, where the plate has a string.
+        "@tangent-verb" => {
+            vec![trace(24, &|x| 0.9 * (-2.2 * x).exp()), trace(24, &|x| -0.9 * (-2.2 * x).exp())]
+        }
         _ => Vec::new(),
     }
 }
@@ -1552,7 +1558,7 @@ mod tests {
         let p = crate::recorder_panel::palette(&set);
         let st = FaceStyle::new(p.bg, p.lcd, p.lcd_face);
         let names = [
-            "comp", "wah", "drive", "chorus", "trem", "echo", "plate",
+            "comp", "wah", "drive", "chorus", "trem", "echo", "verb",
         ];
         for width in (150..=620).step_by(5).map(|w| w as f32) {
             let mut live = FaceLive {
@@ -2629,7 +2635,7 @@ mod shot {
                     "@tangent-phaser",
                     "@tangent-bitcrush",
                     "",
-                    "@tangent-plate",
+                    crate::faces_verb::VERB_PATH,
                 ]);
                 live.pedals_off = [false, false, true, false, false, false, true];
             }

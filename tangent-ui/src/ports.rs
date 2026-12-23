@@ -1415,11 +1415,12 @@ pub struct BuiltinFaceParam {
 /// an empty `path` clears the entry: the bay unloaded or holds a plugin.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct BuiltinFace {
-    /// The EQ's magnitude response over the face kit's own log grid
-    /// (`face::CURVE_POINTS` from `CURVE_LO_HZ` to `CURVE_HI_HZ`), in dB —
-    /// computed with the audio path's math on the host side. The phaser, which
-    /// draws its own from its dials, is sent one number here: the rate the
-    /// engine runs at. Empty for units without a curve.
+    /// The unit's own picture, computed with the audio path's math on the
+    /// host side. The EQ's is its magnitude response over the face kit's own
+    /// log grid (`face::CURVE_POINTS` from `CURVE_LO_HZ` to `CURVE_HI_HZ`), in
+    /// dB. The Verb's is its tail, in the shape `faces_verb::Picture` reads.
+    /// The phaser, which draws its own from its dials, is sent one number
+    /// here: the rate the engine runs at. Empty for units without one.
     pub curve_db: Vec<f32>,
     /// The bay's extra state lines (the denoise's learned profile, the
     /// IR's file path) - pushed so a face can SHOW what is loaded without

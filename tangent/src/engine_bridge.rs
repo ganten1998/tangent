@@ -1220,6 +1220,24 @@ impl Bridge {
         app.out_of_circuit().iter().filter_map(|sb| self.engine_bay(*sb)).collect()
     }
 
+    /// **A bay that comes into circuit for another unit waits for that
+    /// unit.** A preset puts a phaser where a chorus stood switched off and
+    /// switches the place in, all at once, and the host seats one bay a frame:
+    /// until its turn comes the chorus is still the one there, and it would be
+    /// heard for as long as that takes. So such a bay goes on being `bypass`ed
+    /// and is asked about again next frame.
+    fn keep_out_until_seated(&self, app: &TangentApp, e: &Engine, bypass: &mut Vec<EngineBay>) {
+        let coming = self.bypass.iter().flatten().filter(|at| !bypass.contains(at));
+        let waits: Vec<EngineBay> = coming
+            .filter(|at| {
+                let wanted = self.bay_at_engine(**at).and_then(|sb| app.plugin(sb));
+                e.insert_at(at.0, at.1).is_some_and(|there| there.bundle.to_str() != wanted)
+            })
+            .copied()
+            .collect();
+        bypass.extend(waits);
+    }
+
     /// **A node's lane**, for a route or a key's end: a track's through its
     /// lane; a special has none (no route or key reaches one before buses
     /// do).
@@ -1385,8 +1403,9 @@ impl Bridge {
         // moved: `set_insert_bypass_at` reads before it writes, but the
         // translation is a walk too, and the table changes when somebody
         // clicks.
-        let bypass = self.engine_bypass(app);
+        let mut bypass = self.engine_bypass(app);
         if self.bypass.as_ref() != Some(&bypass) {
+            self.keep_out_until_seated(app, e, &mut bypass);
             e.set_insert_bypass_at(&bypass);
             self.bypass = Some(bypass);
         }
@@ -4448,6 +4467,84 @@ mod tests {
         let _ = std::fs::remove_dir_all(shelf.parent().expect("the scratch"));
     }
 
+    /// **The phaser's presets and the Verb's step, are named and go back as
+    /// every other unit's do**: their own shipped sets, read from the folder
+    /// they land in, on the unit that is playing, in a track's bay and as a
+    /// pedal of its amp. A fresh one is on the preset it opens on with nothing
+    /// loaded. Three on and one back, and at each step every knob the engine
+    /// plays is the preset's and the strip says its name, the Verb's across a
+    /// category; one Cmd+Z puts every knob back, and one step forward is where
+    /// the run ended.
+    ///
+    /// Undone (the phaser's table owning nothing), the phaser has no set.
+    #[test]
+    fn the_phaser_and_the_verb_step_through_their_own_sets_and_one_undo_takes_it_back() {
+        use crate::builtin_fx::{AMP_PATH, PHASER_PATH, VERB_PATH};
+        use tangent_ui::ports::PresetLoaded;
+        let shelf = scratch("two-sets").join("state");
+        for (unit, opens_on) in [(PHASER_PATH, "Tide Table"), (VERB_PATH, "Sitting Room")] {
+            let dir = shelf.with_file_name(unit.trim_start_matches('@'));
+            assert!(crate::factory::seed(unit, &dir) > 4, "{unit} has no set");
+            let set = crate::desktop::preset_sounds_in(&dir, unit, &|_| false);
+            let spec = crate::builtin_fx::spec_for(unit).expect("a unit");
+            // Where a hand has left it: the Verb two rows from its next key.
+            let from = if unit == VERB_PATH { 4 } else { 0 };
+            for rack in [Rack::Chain(0), Rack::Pedal(3)] {
+                let mut s = blank();
+                kind(&mut s, &[0], ChannelKind::Audio);
+                let track = row(&s, 0);
+                let mut app = app_with(s);
+                let mut e = Engine::offline(RATE, Timebase::new()).expect("an offline engine");
+                let mut p = Bridge::new();
+                p.sync(&app, &mut e);
+                let mut displaced = crate::shelf::DisplacedShelf::new();
+                let here = SeatBay::new(track, rack, 0);
+                if rack != Rack::Chain(0) {
+                    app.set_plugin(SeatBay::new(track, Rack::Chain(0), 0), Some(AMP_PATH));
+                }
+                app.set_plugin(here, Some(unit));
+                app.set_preset_sounds(unit.to_owned(), set.clone());
+                whole_frame(&mut app, &mut p, &mut e, &mut displaced, &shelf, track);
+                assert_eq!(app.preset_standing(here).as_deref(), Some(opens_on), "a fresh {unit} at {rack:?}");
+                let at = p.engine_bay(here).expect("a bay with a lane");
+                let plays = |e: &Engine| e.builtin_insert_at(at.0, at.1).expect("a built-in").1.to_vec();
+                let is_on = |app: &TangentApp, e: &Engine, on: &PresetLoaded| {
+                    for (knob, v) in spec.params.iter().zip(plays(e)) {
+                        let want = on.values.iter().find(|(s, _)| s == knob.symbol).expect("every knob is in the file").1;
+                        assert!((want as f32 - v).abs() < 1.0e-6, "{} at {rack:?}: {} plays at {v}, not {want}", on.name, knob.symbol);
+                    }
+                    assert_eq!(app.preset_standing(here).as_deref(), Some(on.name.as_str()), "{rack:?}");
+                };
+                key(&mut app, egui::Key::F24, egui::Modifiers::NONE);
+                key(&mut app, egui::Key::Escape, egui::Modifiers::NONE);
+                for (knob, (_, v)) in spec.params.iter().zip(&set.saved[from].values) {
+                    assert!(e.set_insert_param_at(at.0, at.1, knob.id, *v as f32), "a dial");
+                }
+                whole_frame(&mut app, &mut p, &mut e, &mut displaced, &shelf, track);
+                is_on(&app, &e, &set.saved[from]);
+                app.commit_undo_moment();
+                let was = plays(&e);
+                let mut row = from;
+                for by in [1i32, 1, 1, -1] {
+                    app.preset_step(here, by);
+                    key(&mut app, egui::Key::F24, egui::Modifiers::NONE);
+                    whole_frame(&mut app, &mut p, &mut e, &mut displaced, &shelf, track);
+                    row = row.checked_add_signed(by as isize).expect("a row");
+                    is_on(&app, &e, &set.saved[row]);
+                }
+                key(&mut app, egui::Key::Z, egui::Modifiers::COMMAND);
+                whole_frame(&mut app, &mut p, &mut e, &mut displaced, &shelf, track);
+                assert_eq!(app.plugin(here), Some(unit), "the undo took back the edit before the run");
+                assert_eq!(plays(&e), was, "{unit} at {rack:?}: one undo did not put every knob back");
+                key(&mut app, egui::Key::Z, egui::Modifiers::COMMAND | egui::Modifiers::SHIFT);
+                whole_frame(&mut app, &mut p, &mut e, &mut displaced, &shelf, track);
+                is_on(&app, &e, &set.saved[row]);
+                assert!(displaced.is_empty(), "{unit} was built again to be turned");
+            }
+        }
+        let _ = std::fs::remove_dir_all(shelf.parent().expect("the scratch"));
+    }
+
     /// **One host frame over every bay the desk seats**, and over the pedals
     /// `track` may have had: the bridge's plan, the settings landed, the bays
     /// loaded, their faces pushed.
@@ -6967,4 +7064,8 @@ mod tests {
         let src = src.replace("self.picks.hold(", "");
         assert!(!src.contains("hold_note") && !src.contains(".hold("), "a builder holds a note");
     }
+
+    /// **Tangent Verb, whole**: the app, the host's roads and the engine
+    /// together (`engine_bridge/tests/verb_whole.rs`).
+    mod verb_whole;
 }

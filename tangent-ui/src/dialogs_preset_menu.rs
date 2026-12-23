@@ -384,8 +384,8 @@ fn the_preset_menus_pictures() {
         set.dark_mode = mode == "dark";
         let dress = format!("{}{}", theme.to_lowercase(), if set.dark_mode { "-dark" } else { "" });
         for (name, path, own, on, group, over) in [
-            ("amp-600", amp, &none, "Hillside Drive", "Ambient", "Far Platform"),
-            ("amp-600-many", amp, &many, "Take 12", "Experimental", "Culvert After Rain"),
+            ("amp-600", amp, &none, "Hillside Drive", "Ambient", "Empty Planetarium"),
+            ("amp-600-many", amp, &many, "Take 12", "Experimental", "Radio in the Shed"),
             ("comp-400", comp, &none, "Parallel Smash", "", "Peak Catcher"),
             ("comp-400-own", comp, &few, "My bus", "On a mix", "Bus Glue"),
             ("imager-340", imager, &none, "One Microphone Wide", "", "Lows in the Middle"),
