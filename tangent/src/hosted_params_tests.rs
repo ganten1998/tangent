@@ -32,6 +32,8 @@ impl Engine {
                 channels: 2,
                 voice,
                 align: voice.then(|| Box::new(Align::new())),
+                // None wait for a hosted plugin: those are our own units' alone.
+                kept: KeptTurns::default(),
             }))),
         );
         assert!(refused.is_none(), "the seat did not take the double");
