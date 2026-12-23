@@ -420,7 +420,7 @@ pub struct SendTable {
     /// plays, so this needs no atomics; the host's twin never reads it.
     pub auto: Box<[Option<f32>]>,
     /// **Where each send's level is on the way to that**, by index: the
-    /// callback's own, as `auto` is (`Renderer::aim_sends`).
+    /// callback's own, as `auto` is (`Renderer::aim_arrivals`).
     pub walk: Box<[KnobWalk<1>]>,
 }
 
@@ -789,13 +789,18 @@ impl DeskPlan {
     /// nothing to do with the knob being turned, and the knob would land in
     /// the middle of its turn. Nothing is bought: this is the audio thread.
     ///
-    /// A route is known by its place in the list, so one that moved there
-    /// lands. A send is known by its ends.
+    /// A send is known by its ends. So is a route, by the slots and not the
+    /// ranks, which a track added above it moves; but it is only looked for
+    /// at its own place in the list, and one that moved there lands.
     pub fn carry_walks(&mut self, old: &DeskPlan) {
         let slot = |plan: &DeskPlan, rank: u32| plan.lanes.get(rank as usize).map(|l| l.slot);
+        let ends = |plan: &DeskPlan, i: usize| match plan.routes.edges.get(i)?.to {
+            RouteTo::Lane(to) => Some((slot(plan, plan.routes.edges[i].from)?, slot(plan, to)?)),
+            RouteTo::Hardware { .. } => None,
+        };
         for i in 0..self.routes.walk.len().min(old.routes.walk.len()) {
-            let (Some(a), Some(b)) = (self.routes.edges.get(i), old.routes.edges.get(i)) else { break };
-            if slot(self, a.from) == slot(old, b.from) && a.to == b.to {
+            let mine = ends(self, i);
+            if mine.is_some() && mine == ends(old, i) {
                 self.routes.walk[i] = old.routes.walk[i];
             }
         }
@@ -3850,5 +3855,31 @@ mod tests {
                 fx: true
             }
         );
+    }
+
+    /// **A level on its way goes on in the plan that replaces this one**,
+    /// also when a track was added above it and every rank moved; and a route
+    /// to another track, in the same place of the list, starts at its own.
+    ///
+    /// Bites: with the ranks compared, the added track made the route land.
+    #[test]
+    fn a_level_on_its_way_goes_on_in_the_next_plan() {
+        let plan = |slots: &[u32], to: u32| {
+            let mut lanes: Vec<InLane> = slots.iter().map(|&s| lane(s, LaneFlags::default(), None)).collect();
+            lanes.push(lane(20, LaneFlags::BUS, None));
+            let routes = vec![InRoute { from: Slot(1), to: RouteEnd::Lane(Slot(to)), gain: 0.5 }];
+            let sends = vec![InSend { from: SendFrom::Lane(Slot(1)), to: SendTo::Lane(Slot(20)), level: 0.5, pre: false }];
+            build_plan(&PlanInputs { lanes, routes, sends, ..PlanInputs::default() }, None)
+        };
+        let mut old = plan(&[1, 3], 3);
+        old.routes.walk[0].begin(5, 128, [0.2], 0);
+        old.sends.walk[0].begin(5, 128, [0.3], 0);
+        let mut added = plan(&[0, 1, 3], 3);
+        added.carry_walks(&old);
+        assert_eq!(added.routes.walk[0], old.routes.walk[0]);
+        assert_eq!(added.sends.walk[0], old.sends.walk[0]);
+        let mut elsewhere = plan(&[1, 4], 4);
+        elsewhere.carry_walks(&old);
+        assert_eq!(elsewhere.routes.walk[0], KnobWalk::default(), "another track's level");
     }
 }
