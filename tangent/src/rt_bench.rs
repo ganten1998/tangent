@@ -774,10 +774,11 @@ fn where_the_buffer_size_dependence_comes_from() {
 /// delay lines, a compressor's envelope, a saturator.
 #[test]
 fn a_grain_that_is_not_a_whole_number_of_blocks_is_the_same_audio() {
-    let shapes: [(&str, fn() -> Engine); 3] = [
+    let shapes: [(&str, fn() -> Engine); 4] = [
         ("plate", || audio_desk(8, &["@tangent-plate"])),
         ("comp", || audio_desk(8, &["@tangent-comp"])),
         ("drive", || audio_desk(8, &["@tangent-drive"])),
+        ("verb", || audio_desk(8, &["@tangent-verb"])),
     ];
     for (name, build) in shapes {
         // Straddling and aligned, mixed together on purpose.
@@ -1160,11 +1161,12 @@ fn dbfs(v: f32) -> f64 {
 #[test]
 fn a_loop_wraps_the_same_way_grained_as_chunked() {
     const LOOP_B: u64 = 3000;
-    let shapes: [(&str, fn() -> Engine); 4] = [
+    let shapes: [(&str, fn() -> Engine); 5] = [
         ("clips only", || audio_desk(8, &[])),
         ("plate", || audio_desk(8, &["@tangent-plate"])),
         ("comp", || audio_desk(8, &["@tangent-comp"])),
         ("drive", || audio_desk(8, &["@tangent-drive"])),
+        ("verb", || audio_desk(8, &["@tangent-verb"])),
     ];
     for (name, build) in shapes {
         for grain in [240.0f64, 512.0] {
@@ -1271,6 +1273,7 @@ fn the_grain_survives_a_callback_that_changes_size() {
     let shapes = [
         Shape { name: "plate", build: || audio_desk(8, &["@tangent-plate"]), samples_compare: true },
         Shape { name: "comp", build: || audio_desk(8, &["@tangent-comp"]), samples_compare: true },
+        Shape { name: "verb", build: || audio_desk(8, &["@tangent-verb"]), samples_compare: true },
         Shape {
             name: "Analog",
             build: || midi_pattern_desk(4, "@tangent-analog"),

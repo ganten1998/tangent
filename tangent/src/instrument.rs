@@ -41324,10 +41324,11 @@ mod tests {
     fn every_suite_unit_loads_into_a_bay_and_answers_its_lanes() {
         use crate::builtin_fx::{
             AMP_PATH, BITCRUSH_PATH, CHORUS_PATH, COMP_PATH, DENOISE_PATH, DRIVE_PATH, ECHO_PATH,
-            EQ_PATH, HWINSERT_PATH, IMAGER_PATH, IR_PATH, MELODY_PATH, PLATE_PATH, TAPE_PATH, TREM_PATH, WAH_PATH,
+            EQ_PATH, HWINSERT_PATH, IMAGER_PATH, IR_PATH, MELODY_PATH, PLATE_PATH, TAPE_PATH, TREM_PATH, VERB_PATH,
+            WAH_PATH,
         };
         let mut e = Engine::offline(48_000, Timebase::new()).expect("offline");
-        let cases: [(&str, &str, usize); 16] = [
+        let cases: [(&str, &str, usize); 17] = [
             // Five bands of five knobs. Was 15 when the face showed three;
             // the two extra bands were APPENDED at ids 15..25, so this number
             // going UP is the whole change and this number going DOWN would
@@ -41353,6 +41354,8 @@ mod tests {
             (HWINSERT_PATH, "Tangent Insert", 4),
             // Its macros are the document's, not lanes.
             (MELODY_PATH, "Tangent Melody", 0),
+            // Every dial in every category, whichever the panel shows.
+            (VERB_PATH, "Tangent Verb", 16),
         ];
         for (i, (path, class, lanes)) in cases.iter().enumerate() {
             // One per seat, bay 0 — four different racks holding the whole
@@ -41433,6 +41436,31 @@ mod tests {
         let crushed = drums_through_master_bay(Some((BITCRUSH_PATH, None)));
         let moved = flat.iter().zip(&crushed).filter(|(a, b)| a != b).count();
         assert!(moved > flat.len() / 10, "the shipped crush changed {moved} of {} samples", flat.len());
+    }
+
+    /// **A project saved with a Verb in it opens on the same sound**, through
+    /// the real rack: what a bay's own save writes, read into another bay,
+    /// plays the same bits, and it is not the fresh bay's sound and not the
+    /// dry. A spring, since it is what shares least with the room a fresh one
+    /// is.
+    ///
+    /// Undone (one dial left out of the state, read back at its default), the
+    /// two part.
+    #[test]
+    fn a_saved_verb_opens_on_the_same_sound() {
+        use crate::builtin_fx::{spec_for, state_text, VERB_PATH};
+        let spec = spec_for(VERB_PATH).expect("the Verb");
+        let pier = crate::units::verb_presets::FACTORY.iter().find(|f| f.name == "Slack Water Pier").expect("a spring");
+        let set = state_text(spec, &pier.set, &[]).into_bytes();
+        let mut e = Engine::offline(48_000, Timebase::new()).expect("offline");
+        e.load_insert(3, 0, Some(Path::new(VERB_PATH)), Some(&set)).expect("it loads").expect("and seats");
+        let saved = e.save_insert_state(3, 0).expect("a built-in bay answers");
+        assert_eq!(crate::builtin_fx::values_from_state(spec, &saved).expect("its own state"), pier.set);
+        let bits = |x: Vec<f32>| x.into_iter().map(f32::to_bits).collect::<Vec<_>>();
+        let was = bits(drums_through_master_bay(Some((VERB_PATH, Some(set)))));
+        assert!(was == bits(drums_through_master_bay(Some((VERB_PATH, Some(saved))))), "the project opened on another sound");
+        assert!(was != bits(drums_through_master_bay(Some((VERB_PATH, None)))), "a spring sounds like the fresh room");
+        assert!(was != bits(drums_through_master_bay(None)), "the reverb is not heard");
     }
 
     /// **The live road moves the sound, the ledger and the sidecar** — a
