@@ -16,8 +16,9 @@
 //!
 //! **A new one goes at the end of the table**, whatever its group: the menu
 //! sorts, and a test that walks the table loads each at a moment of a held
-//! chord that must not move. Voice it with `tools/amprig`, which reads a
-//! candidate from a file and says in seconds what the tests below will.
+//! chord that must not move. Voice it with the bench in `amp_bench.rs`, which
+//! reads a candidate from a file, any pedals in any order, and says in seconds
+//! what the tests below will.
 //!
 //! **A name is a place, an hour, a road or a room.** Never a player, a song,
 //! a record or anybody's product, nor a hint at one: the line under the name

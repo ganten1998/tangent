@@ -215,19 +215,30 @@ quietest and Dry Lake loudest on both: a preset with its top taken off has
 little to say about a guitar that is all top. That is tone, and no Output
 settles it.
 
-**Voicing one** costs a render and not a build. `tools/amprig` plays the real
-amp and pedals off line; it reads candidates from a JSON file when it runs,
-prints for each what the tests ask (loudness and true peak on the three parts,
-how much of a chord breaks up, how it moves and rings, its nearest
-neighbours), says which Output would sit it best among the rest, and keeps
-what it has rendered, so a change to one preset is a second's work:
+**Voicing one** costs a render and not a build. The bench is an ignored test,
+`tangent/src/units/amp_bench.rs`, whose head has the format of a candidate's
+file and how it is run. It plays through the app's own units, so a board can
+hold any of them in any order, a phaser, a Verb or a tape as well as the usual
+seven, and it reads the candidates from a JSON file when it runs. For each it
+says what the tests ask (loudness and true peak on the three parts, how much of
+a chord breaks up, its neighbours and how far off they are) and what they do
+not: its octaves, how bright it is and how far that travels under the hand,
+what in it moves, how far and how many times a second, and how long it rings
+and how bright what is left is. It finds the Output that would sit it best
+among the rest if it is asked to, writes the sound out with its tail, and
+prints the row the table would have.
 
-    amprig measure candidates.json
-    amprig presets <dir> candidates.json
+    PATCHES=candidates.json <test binary> hear_the_patches --ignored --nocapture
+    LISTEN=<dir> <test binary> write_the_listening_files --ignored
 
-The second writes every preset as sound, a folder a group. A new preset goes at the
-end of the table: the menu sorts them, and the test that goes down the table
-under a held chord loads each at a moment that must not move.
+The second writes every preset as sound, a folder a group. Every other file in
+the candidates' folder is read as a neighbour's, so several people can voice at
+once and hear about one another. `tools/amprig`, which was first, knows the
+usual seven pedals and no other.
+
+A new preset goes at the end of the table: the menu sorts them, and the test
+that goes down the table under a held chord loads each at a moment that must
+not move.
 
 ## The keyboards'
 
