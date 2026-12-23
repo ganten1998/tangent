@@ -260,7 +260,7 @@ pub static BITCRUSH: Shelf = Shelf {
     rest: &[("bits", 0.304_347_83), ("rate", 0.75), ("drive", 0.5), ("mix", 1.0), ("output", 0.5), ("dither", 0.0), ("aa", 0.0)],
     presets: &[
         UnitPreset {
-            name: "Twelve Bit Drums",
+            name: "Twelve Bit Kit",
             about: "on a drum track: twelve bits at 22 kHz, an old sampler and nothing more",
             place: Place::Track,
             set: &[("bits", 0.4783), ("rate", 0.8581)],
@@ -390,7 +390,7 @@ mod tests {
         Law {
             shelf: &BITCRUSH,
             parts: &[
-                ("Twelve Bit Drums", Take::Drums),
+                ("Twelve Bit Kit", Take::Drums),
                 ("Eight Bit Game", Take::Piano),
                 ("Slow Clock", Take::Guitar),
                 ("Dirty Half", Take::Drums),
@@ -422,6 +422,16 @@ mod tests {
     #[test]
     fn no_two_of_a_set_are_one_sound() {
         LAWS.iter().for_each(Law::has_no_two_alike);
+    }
+
+    /// **An arrow pressed under a held note does not tick**, from any preset
+    /// of a set to any other and from a fresh one to each, by
+    /// [`Law::steps_without_a_tick`]. Measured: 4.9 times the note's own corner
+    /// at most, on the Plate. What holds them is the pedals' own travel
+    /// (`builtin_fx::Knobs`), which has its test there.
+    #[test]
+    fn a_step_between_two_of_a_set_does_not_tick() {
+        LAWS.iter().for_each(Law::steps_without_a_tick);
     }
 
     /// The law the preset called `name` is held to.
@@ -484,8 +494,8 @@ mod tests {
             ("Short and Close", "decay", 500.0),
             ("Long Tail", "decay", 4_500.0),
             ("Late Plate", "predelay", 110.0),
-            ("Twelve Bit Drums", "bits", 12.0),
-            ("Twelve Bit Drums", "rate", 22_000.0),
+            ("Twelve Bit Kit", "bits", 12.0),
+            ("Twelve Bit Kit", "rate", 22_000.0),
             ("Eight Bit Game", "bits", 8.0),
             ("Eight Bit Game", "rate", 8_000.0),
             ("Surf Pulse", "speed", 5.0),
@@ -688,7 +698,7 @@ mod tests {
     /// Broadcast, whose line says it hisses.
     ///
     /// Seen to fail with Gravel Bass's Output left at unity, its bottom 3.2 dB
-    /// up, and with the dither on under Twelve Bit Drums.
+    /// up, and with the dither on under Twelve Bit Kit.
     #[test]
     fn the_crushers_leave_the_bottom_and_the_silence_alone() {
         let dry = Take::Bass.dry();

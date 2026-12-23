@@ -501,7 +501,7 @@ impl EqParams {
 /// One section's audio-rate coefficients. f32, per the house split: the
 /// design math above is where precision buys accuracy; here it would buy
 /// nanoseconds.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 struct Coef {
     b0: f32,
     b1: f32,
@@ -531,8 +531,8 @@ impl Coef {
 }
 
 /// One channel of one section: transposed direct form II, the form that
-/// behaves when coefficients move under it — which here they do on any
-/// block where a handle is being dragged.
+/// behaves when coefficients move under it, which here is what happens in a
+/// band that is turned while it runs.
 #[derive(Debug, Clone, Copy, Default)]
 struct State {
     z1: f32,
@@ -549,16 +549,68 @@ impl State {
     }
 }
 
-/// The EQ: up to [`MAX_NODES`] sections in series, two channels of state
-/// each, coefficients redesigned only on the block where a band's knobs
-/// actually moved.
-pub struct EqKernel {
-    sample_rate: f32,
+/// How many frames the EQ takes to go over to what it was asked for: ten
+/// milliseconds at 48 kHz, what a pedal's knob takes (`builtin_fx::Knobs`).
+const TRAVEL_FRAMES: u32 = 480;
+
+/// How far a dial may have gone in one crossing for the band to be the same
+/// one still: half an octave, or two and a half decibels.
+const NEAR: f32 = 0.05;
+
+/// Up to [`MAX_NODES`] sections in series, two channels of state each, at one
+/// setting of the panel.
+#[derive(Clone)]
+struct Sections {
+    /// A band out of circuit is a wire with nothing in it.
     coef: [Coef; MAX_NODES],
     state: [[State; 2]; MAX_NODES],
     live: [bool; MAX_NODES],
-    /// What each slot's coefficients were designed from, so an unmoved
-    /// panel costs zero design work per block.
+}
+
+impl Sections {
+    const FLAT: Sections = Sections {
+        coef: [Coef::WIRE; MAX_NODES],
+        state: [[State { z1: 0.0, z2: 0.0 }; 2]; MAX_NODES],
+        live: [false; MAX_NODES],
+    };
+
+    #[inline]
+    fn run(&mut self, ch: usize, mut x: f32) -> f32 {
+        for i in 0..MAX_NODES {
+            if self.live[i] {
+                x = self.state[i][ch].run(&self.coef[i], x);
+            }
+        }
+        x
+    }
+}
+
+/// The EQ: what is heard, and for as long as a band is on its way somewhere,
+/// what it is going to.
+///
+/// # A band that moves
+///
+/// **The whole EQ goes over to another, both of them running**, in
+/// [`TRAVEL_FRAMES`]. Coefficients put in whole were a step in the middle of a
+/// wave, and a preset turns every band at once: a tick at each press of an
+/// arrow under a held note. And a line from one set of coefficients to the
+/// other is no way across either: a high-pass on its way to a wire has let
+/// most of the bottom back in after one hundredth of the line, because what
+/// holds it back is a thousandth part of a coefficient. Two filters that
+/// each stand still, one fading into the other, have none of that, and neither
+/// can ring up.
+///
+/// One crossing is finished before the next sets out, to wherever the panel is
+/// by then. So a curve that moves a band at every block is followed at one
+/// pace whatever the block's length, never more than two crossings behind.
+pub struct EqKernel {
+    sample_rate: f32,
+    heard: Sections,
+    next: Sections,
+    /// How many frames are left of the crossing to `next`.
+    left: u32,
+    /// What the last sections were designed from, so an unmoved panel costs
+    /// zero design work per block.
     cached: [NodeParams; MAX_NODES],
     designed: bool,
 }
@@ -572,9 +624,9 @@ impl EqKernel {
         };
         EqKernel {
             sample_rate,
-            coef: [Coef::WIRE; MAX_NODES],
-            state: [[State::default(); 2]; MAX_NODES],
-            live: [false; MAX_NODES],
+            heard: Sections::FLAT,
+            next: Sections::FLAT,
+            left: 0,
             cached: [NodeParams::default(); MAX_NODES],
             designed: false,
         }
@@ -584,14 +636,6 @@ impl EqKernel {
     /// only, same contract as `Effects::process`: the first two channels are
     /// filtered, anything past them is untouched, and fewer than two is not
     /// a thing to guess about.
-    ///
-    /// Coefficients step once per block. The house per-sample knob slew
-    /// would mean redesigning eight sections per sample — fifty-odd
-    /// transcendentals each — which is the wrong trade. When a dragged
-    /// handle audibly zippers, the fix is a coefficient CROSSFADE: run the
-    /// old and new sections in parallel for one block and equal-power fade
-    /// between them, paying one extra section only while a knob is actually
-    /// moving. Deferred to the wiring pass; nothing here precludes it.
     pub fn process(
         &mut self,
         buf: &mut [f32],
@@ -602,46 +646,100 @@ impl EqKernel {
         if channels < 2 {
             return;
         }
-        for i in 0..MAX_NODES {
-            let want = params.nodes[i];
-            if !self.designed || want != self.cached[i] {
-                if want.on {
-                    self.coef[i] = Coef::from(&want.node().coeffs(f64::from(self.sample_rate)));
-                    if !self.cached[i].on {
-                        // Arriving from off: whatever rang here under some
-                        // earlier setting must not replay into the new one.
-                        self.state[i] = [State::default(); 2];
-                    }
-                } else if self.cached[i].on {
-                    // Leaving circuit: the tail must not sit in the delay
-                    // registers waiting for the band to be switched back on
-                    // half an hour later.
-                    self.state[i] = [State::default(); 2];
-                }
-                self.cached[i] = want;
+        if !self.designed {
+            // The first block there is: nothing has been heard to go over from.
+            self.designed = true;
+            if self.design(params) {
+                self.arrive();
             }
-            self.live[i] = want.on;
         }
-        self.designed = true;
-
-        for f in 0..frames {
-            let at = f * channels;
-            for ch in 0..2 {
-                let mut x = buf[at + ch];
-                for i in 0..MAX_NODES {
-                    if self.live[i] {
-                        x = self.state[i][ch].run(&self.coef[i], x);
+        let mut sound = buf.chunks_exact_mut(channels).take(frames);
+        loop {
+            if self.left == 0 && self.design(params) {
+                self.left = TRAVEL_FRAMES;
+            }
+            if self.left == 0 {
+                // Nothing moves until the next block.
+                for frame in sound {
+                    for ch in 0..2 {
+                        frame[ch] = self.heard.run(ch, frame[ch]);
                     }
                 }
-                buf[at + ch] = x;
+                return;
+            }
+            let Some(frame) = sound.next() else { return };
+            self.left -= 1;
+            // Slow at both ends, so that neither of them is a corner.
+            let t = 1.0 - self.left as f32 / TRAVEL_FRAMES as f32;
+            let w = t * t * (3.0 - 2.0 * t);
+            for ch in 0..2 {
+                let (was, is) = (self.heard.run(ch, frame[ch]), self.next.run(ch, frame[ch]));
+                frame[ch] = was + (is - was) * w;
+            }
+            if self.left == 0 {
+                self.arrive();
             }
         }
     }
 
-    /// Empty every section's delay registers. Coefficients stay: a cleared
-    /// EQ is silent, not flat.
+    /// `next`, from what is heard and with every band that has moved designed
+    /// anew. Answers whether one has.
+    ///
+    /// A band that a curve or a hand turns keeps what is in its registers, or
+    /// a narrow one would never have the time to ring up while it moves. One
+    /// that has jumped ([`NEAR`]), or was out, starts with nothing in them:
+    /// what one filter has in there can be hundreds of times too much for
+    /// another.
+    fn design(&mut self, params: &EqParams) -> bool {
+        if params.nodes == self.cached {
+            return false;
+        }
+        let mut moved = false;
+        for i in 0..MAX_NODES {
+            let (want, had) = (params.nodes[i], self.cached[i]);
+            self.cached[i] = want;
+            // A band that is off and stays off is a handle somebody parks.
+            if want == had || !(want.on || had.on) {
+                continue;
+            }
+            if !moved {
+                self.next = self.heard.clone();
+                moved = true;
+            }
+            self.next.live[i] = want.on;
+            self.next.coef[i] = if want.on {
+                Coef::from(&want.node().coeffs(f64::from(self.sample_rate)))
+            } else {
+                Coef::WIRE
+            };
+            let near = |a: f32, b: f32| (a - b).abs() < NEAR;
+            let turned = want.on
+                && had.on
+                && want.kind == had.kind
+                && near(want.freq, had.freq)
+                && near(want.gain, had.gain)
+                && near(want.q, had.q);
+            if !turned {
+                // Nor may the tail of one that is out sit in there, waiting
+                // for the band to be switched back on half an hour later.
+                self.next.state[i] = [State::default(); 2];
+            }
+        }
+        moved
+    }
+
+    fn arrive(&mut self) {
+        self.left = 0;
+        self.heard = self.next.clone();
+    }
+
+    /// Empty every section's delay registers. Coefficients stay, wherever the
+    /// bands were going: a cleared EQ is silent, not flat.
     pub fn clear(&mut self) {
-        self.state = [[State::default(); 2]; MAX_NODES];
+        if self.left > 0 {
+            self.arrive();
+        }
+        self.heard.state = Sections::FLAT.state;
     }
 }
 
@@ -666,6 +764,132 @@ mod tests {
             b2: (1.0 - alpha * a) / a0,
             a1: (-2.0 * cs) / a0,
             a2: (1.0 - alpha / a) / a0,
+        }
+    }
+
+    /// **A band goes to where it was put, and is there to the bit**: the
+    /// coefficients are the ones a fresh EQ is given, also when the handle was
+    /// sent somewhere else on the way; and one that was switched off is out of
+    /// circuit with nothing left in it, so that what goes in comes out.
+    ///
+    /// Undone (`arrive` at once in `process`), it is there at once; with the
+    /// registers of a band that goes out left as they are, they are not empty.
+    #[test]
+    fn a_band_arrives_where_it_was_put_and_leaves_nothing_behind() {
+        let mut to = EqParams::default();
+        to.nodes[1] = band(NodeKind::Bell, 300.0, -9.0, 4.0);
+        to.nodes[4] = band(NodeKind::HighPass, 90.0, 0.0, 0.7);
+        let tone = |n: usize| -> Vec<f32> {
+            (0..n).flat_map(|i| [0.3 * (i as f32 * 0.05).sin(), 0.3 * (i as f32 * 0.03).cos()]).collect()
+        };
+        let mut kernel = EqKernel::new(48_000.0);
+        let mut buf = tone(256);
+        kernel.process(&mut buf, 256, 2, &EqParams::default());
+        assert_eq!(buf, tone(256), "a flat EQ is not a wire");
+        // Halfway there it is sent somewhere else.
+        let mut far = to;
+        far.nodes[1].gain = 1.0;
+        far.nodes[2] = band(NodeKind::Notch, 1_000.0, 0.0, 9.0);
+        kernel.process(&mut tone(240), 240, 2, &far);
+        assert!(kernel.left > 0, "it was there at once");
+        kernel.process(&mut tone(2 * TRAVEL_FRAMES as usize), 2 * TRAVEL_FRAMES as usize, 2, &to);
+        let mut fresh = EqKernel::new(48_000.0);
+        fresh.process(&mut tone(1), 1, 2, &to);
+        assert_eq!((kernel.heard.coef, kernel.heard.live, kernel.left), (fresh.heard.coef, fresh.heard.live, 0));
+        // And out again.
+        kernel.process(&mut tone(1_000), 1_000, 2, &EqParams::default());
+        assert!(kernel.heard.state.iter().flatten().all(|s| s.z1 == 0.0 && s.z2 == 0.0));
+        assert_eq!(kernel.heard.live, [false; MAX_NODES]);
+        let mut buf = tone(256);
+        kernel.process(&mut buf, 256, 2, &EqParams::default());
+        assert_eq!(buf, tone(256), "a band that is out is still heard");
+    }
+
+    /// **However a hand or a curve throws the handles about, it does not run
+    /// away**: one band sent every 64 frames from one end of every dial to
+    /// another, all six shapes, never louder than twice the most that any
+    /// setting of the last thirty milliseconds lifts a tone. Some lift one a
+    /// great deal: a shelf of 24 dB at the narrowest rings 51 dB over.
+    ///
+    /// Measured: 1.02 times. Undone (a band that jumped keeping its registers),
+    /// 11 times.
+    #[test]
+    fn handles_thrown_about_do_not_run_away() {
+        let mut dice = 0x51_u32;
+        let mut roll = move |n: u32| {
+            dice ^= dice << 13;
+            dice ^= dice >> 17;
+            dice ^= dice << 5;
+            dice % n
+        };
+        let tones: Vec<f32> = (0..400).map(|k| 20.0 * 1_000.0_f32.powf(k as f32 / 399.0)).collect();
+        let mut worst = 0.0_f32;
+        for _ in 0..12 {
+            let mut kernel = EqKernel::new(48_000.0);
+            // What each of the last settings lifts at most: two crossings of
+            // them, and the one that was there before.
+            let mut lifts = vec![1.0_f32; 24];
+            for block in 0..400 {
+                let ends = [0.0, 0.5, 1.0];
+                let mut params = EqParams::default();
+                params.nodes[0] = NodeParams {
+                    on: roll(4) > 0,
+                    kind: NodeKind::ALL[roll(6) as usize],
+                    freq: roll(1_000) as f32 / 999.0,
+                    gain: ends[roll(3) as usize],
+                    q: ends[roll(3) as usize],
+                };
+                let on = params.nodes();
+                let mut near = tones.clone();
+                near.extend(on.iter().flat_map(|n| [0.25, 0.5, 0.97, 1.0, 1.03, 2.0, 4.0].map(|by| (n.freq_hz * by).min(22_000.0))));
+                let most = response_db(&on, &near, 48_000.0).into_iter().fold(0.0_f32, f32::max);
+                lifts.remove(0);
+                lifts.push(10.0_f32.powf(most / 20.0));
+                let mut buf: Vec<f32> = (0..64)
+                    .flat_map(|i| {
+                        let v = 0.1 * ((block * 64 + i) as f32 * 0.03).sin();
+                        [v, -v]
+                    })
+                    .collect();
+                kernel.process(&mut buf, 64, 2, &params);
+                let loud = buf.iter().fold(0.0_f32, |m, v| if v.is_finite() { m.max(v.abs()) } else { f32::INFINITY });
+                worst = worst.max(loud / (0.1 * lifts.iter().fold(1.0_f32, |m, v| m.max(*v))));
+            }
+        }
+        println!("thrown about, {worst:.2} times what the settings lift");
+        assert!(worst < 2.0, "it came to {worst:.1} times what the settings lift");
+    }
+
+    /// **A curve that moves a narrow band does not take its lift away**: 60 Hz
+    /// under a bell of 12 dB there whose Gain is nudged at every block comes
+    /// out as loud as under one that stands still, at every block length.
+    ///
+    /// Undone (every band that moves starting with empty registers), 3.5 dB are
+    /// left of the 12 at 32 frames a block.
+    #[test]
+    fn a_narrow_band_on_a_curve_keeps_its_lift() {
+        let lift = |frames: usize, nudge: f32| {
+            let mut kernel = EqKernel::new(48_000.0);
+            let mut heard: Vec<f32> = Vec::new();
+            for block in 0..96_000 / frames {
+                let mut params = EqParams::default();
+                params.nodes[0] = band(NodeKind::Bell, 60.0, 12.0, 6.0);
+                params.nodes[0].gain += nudge * (block % 2) as f32;
+                let mut buf: Vec<f32> = (0..frames)
+                    .flat_map(|i| {
+                        let v = 0.1 * (std::f32::consts::TAU * 60.0 * ((block * frames + i) % 800) as f32 / 48_000.0).sin();
+                        [v, v]
+                    })
+                    .collect();
+                kernel.process(&mut buf, frames, 2, &params);
+                heard.extend(buf.iter().step_by(2));
+            }
+            20.0 * (heard[48_000..].iter().fold(0.0_f32, |m, v| m.max(v.abs())) / 0.1).log10()
+        };
+        for frames in [32, 480, 1_024] {
+            let (stands, moves) = (lift(frames, 0.0), lift(frames, 0.002));
+            println!("{frames} frames a block: {stands:.2} dB standing, {moves:.2} on a curve");
+            assert!((stands - 12.0).abs() < 0.1 && (moves - stands).abs() < 0.3, "{frames}: {stands:.2} and {moves:.2}");
         }
     }
 

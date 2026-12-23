@@ -11,7 +11,9 @@ use tangent_ui::desk_id::SeatBay;
 use tangent_ui::ports::{BaySettings, SeatLoaded};
 use tangent_ui::recorder::AMP_PEDALS;
 
-use crate::builtin_fx::{is_extra_symbol, preset_values, spec_for, state_text, DENOISE_PATH, IR_PATH};
+use crate::builtin_fx::{
+    extra_from_state, is_extra_symbol, preset_values, spec_for, state_text, values_from_state, UnitSpec, DENOISE_PATH, IR_PATH,
+};
 use crate::desktop::{is_instrument_sentinel, preset_impulse};
 use crate::engine_bridge::{Bridge, EngineBay};
 use crate::instrument::Engine;
@@ -151,6 +153,33 @@ pub(crate) fn land_settings(
         shelve_displaced(displaced, (s.bay, s.path), state_text(spec, &values, &keeps).into_bytes());
     }
     rebuild
+}
+
+/// **A file bound to a bay whose settings may still be on their way in.**
+/// What the bay holds from here on that is no knob, with `lines` in place of
+/// what those say now, and the state to write for the unit that will play it.
+///
+/// `plays` is what the engine has there: its knobs and its lines. The shelf
+/// outranks that, because a preset landed on a bay that is about to be built
+/// again left its knobs there and not on the unit (`land_settings`). It
+/// outranks the state file as well (`shelf::incoming_state`), so what waited
+/// there is taken off it and written with the file. Left standing, two sampler
+/// presets a frame apart ended on the second one's knobs over the first one's
+/// sample.
+pub(crate) fn bind_lines(
+    displaced: &mut DisplacedShelf,
+    bay: SeatBay,
+    spec: &UnitSpec,
+    plays: (&[f32], &[(String, String)]),
+    lines: &[(&str, String)],
+) -> (Vec<(String, String)>, Vec<u8>) {
+    let waits = displaced.remove(&(bay, spec.path.to_owned()));
+    let waits = waits.and_then(|s| Some((values_from_state(spec, &s.blob).ok()?, extra_from_state(spec, &s.blob))));
+    let (values, mut extra) = waits.unwrap_or_else(|| (plays.0.to_vec(), plays.1.to_vec()));
+    extra.retain(|(k, _)| !lines.iter().any(|(line, _)| line == k));
+    extra.extend(lines.iter().map(|(k, v)| ((*k).to_owned(), v.clone())));
+    let blob = state_text(spec, &values, &extra).into_bytes();
+    (extra, blob)
 }
 
 #[cfg(test)]

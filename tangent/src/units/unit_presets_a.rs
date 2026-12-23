@@ -10,14 +10,21 @@
 //! **Levels.** A preset that is louder than what it replaces sounds better
 //! than it is, so each stands within 3 dB of the dry take, with its makeup,
 //! its trim or a lift in the middle doing the matching. One is meant to be
-//! louder and says so: Push the Amp.
+//! louder and says so: Push the Amp. That is on a take that peaks at -6 dBFS.
+//! A compressor's makeup is one figure, and what it makes up for is less on a
+//! quieter track, which never reaches the threshold: on one that peaks at -18,
+//! Vocal Level comes out 5.6 dB over the voice and Bass Even 6.4 over the bass,
+//! and the Threshold is what brings them back.
 //! Telephone is the one that strays with the singer: a real voice leaves much
 //! of itself under the line's 250 Hz, and came out 5 dB down where the bench's
 //! own singer is 2 dB up.
 //!
 //! **A denoiser's preset is half a sound.** The other half is the noise it
 //! has learned, which belongs to one recording and does not ship; every line
-//! there says to press Learn first.
+//! there says to press Learn first. And they are not all equally late: three
+//! are on the Studio, 21 ms, two on the Bank, 3 ms and none. The one gives way
+//! to the other without a hole (`builtin_fx::Handover`), but the desk lines
+//! every other track up anew, and those skip once.
 
 use super::unit_presets::{Place, Shelf, UnitPreset};
 use crate::builtin_fx::{COMP_PATH, DENOISE_PATH, DRIVE_PATH, EQ_PATH, IMAGER_PATH, TAPE_PATH};
@@ -327,7 +334,7 @@ pub const DENOISE: Shelf = Shelf {
             set: &[("kernel", STUDIO_FRAME), ("reduce", 0.833), ("release", 0.465), ("treble", 0.0)],
         },
         UnitPreset {
-            name: "Between the Words",
+            name: "Between Words",
             about: "a spoken track, the gaps nearly shut: press Learn over a gap first",
             place: Place::Track,
             set: &[("kernel", BANK), ("reduce", 1.0), ("smooth", 0.85), ("release", 0.268)],
@@ -592,7 +599,7 @@ mod tests {
             ("Hiss Light", Take::Noisy),
             ("Room Quiet", Take::Noisy),
             ("Hum and Buzz", Take::Noisy),
-            ("Between the Words", Take::Noisy),
+            ("Between Words", Take::Noisy),
             ("While Recording", Take::Noisy),
         ],
         meant: &[],
@@ -644,6 +651,60 @@ mod tests {
     fn no_two_presets_of_a_plugin_are_one_sound() {
         for law in LAWS {
             law.has_no_two_alike();
+        }
+    }
+
+    /// **An arrow pressed under a held note does not tick**, from any preset
+    /// of a set to any other and from a fresh one to each, by
+    /// [`Law::steps_without_a_tick`].
+    ///
+    /// Measured: 1.1 times the note's own corner at most on the EQ and the
+    /// Denoise, 2.7 on the Imager, 4.4 on any. Undone (the EQ there at once),
+    /// all 42 of its steps tick, up to 2606 times; with the Imager's ring empty
+    /// at rest, the one into One Microphone Wide does, 44 times; with no
+    /// `Handover`, 22 of the Denoise's 30, up to 1613.
+    #[test]
+    fn a_step_between_two_presets_does_not_tick() {
+        for law in LAWS {
+            law.steps_without_a_tick();
+        }
+    }
+
+    /// **And a step from one engine of the Denoise to another leaves no hole**:
+    /// the Studio is 21 ms late, the Bank 3 or not at all, and each empties
+    /// itself as it is chosen. From every preset to every other a held note is
+    /// there in every 5 ms of the way, and 60 ms on it is what the preset plays
+    /// that has stood there all along.
+    ///
+    /// Undone (no `Handover`), Between Words to Hiss Light is at -120 dBFS.
+    #[test]
+    fn a_step_between_two_denoisers_leaves_no_hole() {
+        let spec = spec_for(DENOISE_PATH).expect("it");
+        let note = |at: usize| 0.2 * (std::f32::consts::TAU * 220.0 * (at % 4_800) as f32 / RATE).sin();
+        let run = |was: &[f32], is: &[f32]| {
+            let mut unit = spec.create(RATE, was);
+            let mut heard = Vec::new();
+            for n in 0..80 {
+                if n == 40 {
+                    spec.params.iter().zip(is).for_each(|(p, v)| unit.set_param(p.id, *v));
+                }
+                let ch: Vec<f32> = (0..BLOCK).map(|f| note(n * BLOCK + f)).collect();
+                let mut out = vec![vec![0.0_f32; BLOCK]; 2];
+                unit.process(&[ch.clone(), ch], BLOCK, &mut out);
+                heard.extend_from_slice(&out[0]);
+            }
+            heard
+        };
+        for from in DENOISE.presets {
+            for to in DENOISE.presets.iter().filter(|p| p.name != from.name) {
+                let (was, is) = (at(&DENOISE_LAW, from.name), at(&DENOISE_LAW, to.name));
+                let (steps, stands) = (run(&was, &is), run(&is, &is));
+                let after = 40 * BLOCK;
+                let quiet = steps[after..after + 2_880].chunks_exact(240).map(rms).fold(f32::MAX, f32::min);
+                assert!(quiet > rms(&stands[after..]) - 6.0, "{} to {}: {quiet:.0} dBFS on the way", from.name, to.name);
+                let off = steps[after + 2_880..].iter().zip(&stands[after + 2_880..]).fold(0.0_f32, |m, (a, b)| m.max((a - b).abs()));
+                assert!(off < 1.0e-3, "{} to {}: it is {off} off where it was going", from.name, to.name);
+            }
         }
     }
 
@@ -858,7 +919,7 @@ mod tests {
     fn the_denoisers_quiet_the_room_and_leave_the_voice() {
         let dry = Take::Noisy.dry();
         for (name, asked) in
-            [("Hiss Light", 8.0), ("Room Quiet", 14.0), ("Hum and Buzz", 20.0), ("Between the Words", 17.0), ("While Recording", 10.0)]
+            [("Hiss Light", 8.0), ("Room Quiet", 14.0), ("Hum and Buzz", 20.0), ("Between Words", 17.0), ("While Recording", 10.0)]
         {
             let h = on(&DENOISE_LAW, name, Take::Noisy);
             let (gap, sung) = (beat(11.0)..beat(11.95), beat(4.0)..beat(6.0));
