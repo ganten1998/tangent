@@ -68,6 +68,21 @@ impl TangentApp {
     }
 }
 
+/// `key` said as `value` where it was said before, or at the end where it was
+/// not: the lines keep the order the unit has them in.
+pub(super) fn put_line(lines: &mut Vec<(String, String)>, key: &str, value: String) {
+    match lines.iter_mut().find(|(k, _)| k == key) {
+        Some(line) => line.1 = value,
+        None => lines.push((key.to_owned(), value)),
+    }
+}
+
+/// Whether two units' lines say the same, in whatever order: the host writes a
+/// file's lines after the ones it left alone, and a bay is no other bay for it.
+pub(super) fn same_lines(a: &[(String, String)], b: &[(String, String)]) -> bool {
+    a.len() == b.len() && a.iter().all(|line| b.contains(line))
+}
+
 /// Whether the unit standing at `stands` has the levels `p` holds, or `p`
 /// holds none: a preset saved before anything was learned leaves what this
 /// track has learned alone, for its knobs are what it is for.

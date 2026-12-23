@@ -819,3 +819,144 @@ fn a_dragged_ir_takes_the_impulse_it_was_asked_for_along() {
     assert_eq!(says(&mut app, ir, "a.wav"), holds("a.wav"), "the other IR says an impulse nobody asked it for");
     let _ = std::fs::remove_dir_all(&root);
 }
+
+/// **Two presets with the same settings are two stops of an arrow**, on and
+/// back, and each says its own name and marks its own row while the panel is on
+/// it. A copy saved without turning a knob is the ordinary way to have two, and
+/// the arrow was stuck on it: the panel read as the first of the two, so the
+/// next press landed the second once more, and nothing past it was reached.
+///
+/// Undone (the row last put on left out of `standing_preset`), the second press
+/// lands Number 2 and says Number 1.
+#[test]
+fn two_presets_with_the_same_settings_are_two_stops() {
+    let copies = |unit: &str| {
+        let mut list = sounds(unit, 5);
+        for n in [2, 3] {
+            list.saved[n].values = list.saved[1].values.clone();
+        }
+        list
+    };
+    let on = |app: &TangentApp, bay: SeatBay| (app.preset_standing(bay), app.preset_standing_row(bay));
+    let says = |n: usize| (Some(format!("Number {n}")), Some(file(n)));
+    for unit in [EQ, COMP] {
+        let (ctx, mut app, bay) = one(unit, 0);
+        app.set_preset_sounds(unit.to_owned(), copies(unit));
+        for (by, met) in [(1, [0, 1, 2, 3, 4, 0]), (-1, [4, 3, 2, 1, 0, 4])] {
+            for n in met {
+                app.preset_step(bay, by);
+                let _ = turn(&ctx, &mut app);
+                assert_eq!(on(&app, bay), says(n), "{unit}, {by} on");
+            }
+        }
+        // Picked off the menu it is that row's too, and turned away from it and
+        // back by hand it is still the one the hand came from.
+        app.apply_dialog_action(DialogAction::FaceLoadPreset { bay, unit: unit.to_owned(), path: file(3) });
+        app.set_preset_loaded(PresetLoaded { bay: Some(bay), ..copies(unit).saved.swap_remove(3) });
+        let _ = turn(&ctx, &mut app);
+        app.set_bay_param(bay, 0, 0.4);
+        assert_eq!(on(&app, bay), (None, None));
+        app.set_bay_param(bay, 0, 0.01);
+        assert_eq!(on(&app, bay), says(3));
+        // Nobody can know which it was once the song has been shut: the first.
+        app.preset_places.clear();
+        assert_eq!(on(&app, bay), says(1));
+    }
+
+    // Keys, whose knobs are its track's.
+    let (ctx, mut app) = headless(Caps::DESKTOP);
+    let keys = app.strip_slot_bay(StripRef::Row(2), 0).expect("a bay");
+    app.set_plugin(keys, Some(dialogs::KEYS_PATH));
+    app.set_keys_patch_of(2, 1);
+    let unit = crate::preset::keys_unit(1);
+    let mut list = sounds(&unit, 4);
+    for (n, p) in list.saved.iter_mut().enumerate() {
+        p.values = vec![(crate::preset::keys_symbol(0), [0.2, 0.2, 0.2, 0.6][n])];
+    }
+    app.set_preset_sounds(unit, list);
+    for (by, met) in [(1, [0, 1, 2, 3, 0]), (-1, [3, 2, 1, 0, 3])] {
+        for n in met {
+            app.preset_step(keys, by);
+            frame(&ctx, &mut app);
+            assert_eq!(on(&app, keys), says(n), "Keys, {by} on");
+        }
+    }
+}
+
+/// **A copy of the preset a fresh amp opens on is a stop as well**, and Init
+/// goes back to the preset and not to the copy.
+///
+/// Undone (the row last put on left out of `standing_preset`), the first press
+/// back lands My amp and says Front Door; `preset_put_on` left out of
+/// `back_to_start`, Init says My amp.
+#[test]
+fn a_copy_of_the_start_preset_is_a_stop_and_init_is_not_it() {
+    let (ctx, mut app, amp) = one(AMP_PATH, 0);
+    let mut list = sounds(AMP_PATH, 4);
+    "Front Door".clone_into(&mut list.saved[0].name);
+    "My amp".clone_into(&mut list.saved[3].name);
+    list.saved[3].values = list.saved[0].values.clone();
+    list.start = Some(PresetLoaded { path: String::new(), ..list.saved[0].clone() });
+    app.set_preset_sounds(AMP_PATH.to_owned(), list);
+    app.set_bay_param(amp, 0, 0.0);
+    app.set_bay_param(amp, 1, 0.9);
+    let mut met = vec![app.preset_standing(amp)];
+    for by in [-1, -1, 1, 1, 1] {
+        app.preset_step(amp, by);
+        let _ = turn(&ctx, &mut app);
+        met.push(app.preset_standing(amp));
+    }
+    let met: Vec<&str> = met.iter().map(|m| m.as_deref().unwrap_or("none")).collect();
+    assert_eq!(met, ["Front Door", "My amp", "Number 2", "My amp", "Front Door", "Number 1"]);
+    app.preset_step(amp, 2);
+    let _ = turn(&ctx, &mut app);
+    assert_eq!(app.preset_standing(amp).as_deref(), Some("My amp"), "fixture");
+    app.apply_dialog_action(DialogAction::FaceStart { bay: amp });
+    let _ = turn(&ctx, &mut app);
+    assert_eq!((app.preset_standing(amp).as_deref(), app.preset_standing_row(amp)), (Some("Front Door"), Some(file(0))));
+}
+
+/// **What was just saved is what the panel is on**, though another preset has
+/// the very same settings, once the folder that holds it has been read. On Keys
+/// the same. A list read before the file was written says nothing of it yet,
+/// and a load meanwhile is where the panel is then.
+///
+/// Undone (`preset_saved_as` left out of the two saves), the strip goes on
+/// saying the preset the copy was made from.
+#[test]
+fn what_was_just_saved_is_what_the_panel_is_on() {
+    let (ctx, mut app, eq) = one(EQ, 4);
+    let kept = |unit: &str, from: &PresetLoaded| {
+        let mut list = sounds(unit, 4);
+        list.saved[1] = from.clone();
+        list.saved.push(PresetLoaded { name: "Mine".to_owned(), path: file(9), ..from.clone() });
+        list
+    };
+    app.preset_step(eq, 2);
+    let _ = turn(&ctx, &mut app);
+    assert_eq!(app.preset_standing(eq).as_deref(), Some("Number 1"));
+    app.apply_dialog_action(DialogAction::FaceSavePreset { bay: eq, name: " Mine ".to_owned() });
+    app.set_preset_sounds(EQ.to_owned(), sounds(EQ, 4));
+    assert_eq!(app.preset_standing(eq).as_deref(), Some("Number 1"), "it is on a preset with no file yet");
+    let own = sounds(EQ, 4).saved.swap_remove(1);
+    app.set_preset_sounds(EQ.to_owned(), kept(EQ, &own));
+    assert_eq!(app.preset_standing(eq).as_deref(), Some("Mine"));
+    app.preset_step(eq, 1);
+    let _ = turn(&ctx, &mut app);
+    assert_eq!(app.preset_standing_row(eq), Some(file(0)), "the step did not go on from the one saved");
+
+    app.apply_dialog_action(DialogAction::FaceSavePreset { bay: eq, name: "Mine".to_owned() });
+    app.preset_step(eq, 1);
+    let _ = turn(&ctx, &mut app);
+    app.set_preset_sounds(EQ.to_owned(), kept(EQ, &own));
+    assert_eq!(app.preset_standing(eq).as_deref(), Some("Number 1"), "a save took the panel off a later step");
+
+    let keys = app.strip_slot_bay(StripRef::Row(2), 0).expect("a bay");
+    app.set_plugin(keys, Some(dialogs::KEYS_PATH));
+    let unit = crate::preset::keys_unit(app.keys_patch_of(2));
+    let from = PresetLoaded { unit: unit.clone(), values: crate::preset::keys_values(&app.keys_params_of(2)), ..own };
+    app.set_preset_sounds(unit.clone(), PresetSounds { start: None, saved: vec![from.clone()] });
+    app.apply_dialog_action(DialogAction::SaveKeysPreset { slot: 2, name: "Mine".to_owned() });
+    app.set_preset_sounds(unit.clone(), kept(&unit, &from));
+    assert_eq!(app.preset_standing(keys).as_deref(), Some("Mine"));
+}

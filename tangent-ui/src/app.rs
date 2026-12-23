@@ -34994,7 +34994,8 @@ fn matches_stock(d: &crate::arrangement::DeskSnap, shipped: &[(usize, &str)]) ->
         // A step may be waiting to hear what there is to step through.
         self.presets_woken = true;
         self.forget_one_samples();
-        self.preset_sounds.insert(unit, sounds);
+        self.preset_sounds.insert(unit.clone(), sounds);
+        self.find_kept_presets(&unit);
     }
 
     /// What the host last found for `unit`. Empty until it has pushed.
@@ -41508,6 +41509,7 @@ fn matches_stock(d: &crate::arrangement::DeskSnap, shipped: &[(usize, &str)]) ->
                     if unit == crate::faces_amp::AMP_PATH {
                         extra.extend(self.board_state(bay));
                     }
+                    self.preset_saved_as(bay, &unit, &name);
                     self.request_recorder(recorder::RecorderRequest::SavePreset {
                         unit,
                         name,
@@ -42589,6 +42591,9 @@ fn matches_stock(d: &crate::arrangement::DeskSnap, shipped: &[(usize, &str)]) ->
             DialogAction::SaveKeysPreset { slot, name } => {
                 let unit = crate::preset::keys_unit(self.keys_patch_of(slot));
                 let values = crate::preset::keys_values(&self.keys_params_of(slot));
+                if let Some(bay) = self.keys_bay_of(slot) {
+                    self.preset_saved_as(bay, &unit, &name);
+                }
                 self.request_recorder(recorder::RecorderRequest::SavePreset {
                     unit,
                     name,
