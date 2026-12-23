@@ -430,7 +430,9 @@ fn lacking(d: &mut Desk) -> TangentApp {
 ///
 /// The frozen track that lacks something is held against itself with its racks
 /// emptied, which can only play its file. Red with any one of the reasons not
-/// asked: the track came out without its plugin, its clip, its pad.
+/// asked: the track came out without its plugin, its clip, its pad. Of the whole
+/// song nothing is said, whose file has it all: red with the bays of a track
+/// that plays its file asked for what they lack.
 #[test]
 fn a_frozen_track_that_cannot_be_live_plays_its_file_and_says_so() {
     for (what, make, lose, why) in LACKS {
@@ -455,6 +457,8 @@ fn a_frozen_track_that_cannot_be_live_plays_its_file_and_says_so() {
         assert!(word.starts_with(&opens) && word.contains(why), "{what}: {word}");
         assert!(word.ends_with("so its own reverb and echo stop at the end of the span."), "{what}: {word}");
         assert!(!word.contains(app.channel_display_name(1)), "{what}: {word}");
+        let whole = d.build(&app, &ProjectExportSpec { stems: true, ..float(RATE) }, None).1;
+        assert_eq!((whole.refused, whole.unread, whole.thaw), (vec![], vec![], Thaw::default()), "{what}: of the whole song");
         let got = d.pass(&app, spec, None);
         d.strip(0);
         let app = d.opened();
@@ -812,10 +816,17 @@ fn a_realtime_pass_pressed_while_the_song_plays_opens_clean() {
 /// engine that went with its device, with the pass still standing in the
 /// window. Red with the pass's own word kept for as long as it stands
 /// (`thaw::standing`): the new engine was woken for a pass it is not in.
+///
+/// Its racks hold nothing of the pass: unfrozen by hand after it, the desk is
+/// silent until it plays. Red with them left as the pass left them
+/// (`Bridge::sync`): the tail that was stopped rings on.
 #[test]
 fn every_way_out_of_a_pass_puts_the_frozen_track_back() {
     let mut d = live_desks()[0].1();
     let app = d.frozen(&[0]);
+    let file = d.corpus.settings.rows[0].frozen.take();
+    let by_hand = d.opened();
+    d.corpus.settings.rows[0].frozen = file;
     let after = Window::new(&d, &app).play(1.0);
     let out = d.dir.join("rt");
     for way in ["stopped in the part", "stopped in the tail", "failed", "the engine went"] {
@@ -850,6 +861,11 @@ fn every_way_out_of_a_pass_puts_the_frozen_track_back() {
         let heard = w.play(1.0);
         let off = heard.iter().zip(&after).position(|(a, b)| a.to_bits() != b.to_bits());
         assert_eq!(off, None, "{way}: the desk does not play the frozen file after it");
+        // At once: a lane that has rested for some seconds is emptied anyway.
+        w.stop();
+        w.frame(&by_hand, None);
+        let left = w.callbacks(40).iter().fold(0.0f32, |a, v| a.max(v.abs()));
+        assert_eq!(left, 0.0, "{way}: what the pass left in its racks rings on the desk");
     }
 }
 
@@ -918,4 +934,26 @@ fn a_realtime_pass_leaves_a_track_the_desk_cannot_play_on_its_file() {
         let word = held(&d, &app, &refused).unwrap_or_else(|| panic!("{what}: played live"));
         assert!(word.contains(why), "{what}: {word}");
     }
+}
+
+/// **A file only a track that plays its frozen file would have wanted is
+/// missing from nothing** in a realtime pass, and is wanted again by one that
+/// plays the track live; one another track plays too is always wanted. Red with
+/// `thaw::idle_files` naming none.
+#[test]
+fn a_file_nobody_plays_is_not_missing_from_a_realtime_pass() {
+    let mut d = reverbed();
+    d.clip(0, "n0.wav", 0.0, 0.5);
+    d.clip(0, "n4.wav", 1.0, 0.5);
+    d.clip(1, "n4.wav", 0.0, 0.5);
+    let app = d.frozen(&[0]);
+    let (e, mut b) = d.live(&app);
+    let idle = |b: &Bridge| {
+        let files = crate::thaw::idle_files(&app, &e, b);
+        ["n0.wav", "n4.wav"].map(|f| files.iter().any(|p| p.ends_with(f)))
+    };
+    assert_eq!(idle(&b), [true, false]);
+    b.set_thaw(Thaw::read(&app, PART));
+    assert!(b.thaw().any(), "fixture: the track is not played live");
+    assert_eq!(idle(&b), [false, false]);
 }
