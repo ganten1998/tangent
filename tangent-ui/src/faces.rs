@@ -89,7 +89,7 @@ pub const SUITE_UNITS: [(&str, &str, &str); 17] = [
     (
         crate::faces_verb::VERB_PATH,
         "Tangent Verb",
-        "rooms, halls, domes, plates and springs, and two that bend time",
+        "a reverb: rooms, halls, domes, plates, springs, gated and reverse",
     ),
     (
         "@tangent-wah",
