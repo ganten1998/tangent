@@ -8,7 +8,7 @@ use tangent_host::Setup;
 use tangent_record::audio::Timebase;
 
 use super::super::{
-    Align, Backend, Engine, Hosted, Loaded, PluginBox, RackAddr, MASTER_SEAT, MAX_BLOCK, RACK_PARK_S, TAP_CHANNELS,
+    Align, Backend, Engine, Hosted, KeptTurns, Loaded, PluginBox, RackAddr, MASTER_SEAT, MAX_BLOCK, RACK_PARK_S, TAP_CHANNELS,
 };
 use super::HostedParam;
 
