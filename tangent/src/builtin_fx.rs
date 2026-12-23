@@ -2032,6 +2032,8 @@ impl BuiltinUnit {
             BuiltinUnit::Denoise(u) => {
                 let late = u.kernel.latency() as usize;
                 u.dry.pass(input, frames, out, late);
+                u.over = Handover::at(late);
+                u.over.heard(frames, out);
             }
             BuiltinUnit::Ir(u) => {
                 let late = if u.has_ir { u.kernel.latency() as usize } else { 0 };
@@ -2071,6 +2073,7 @@ impl BuiltinUnit {
             BuiltinUnit::Denoise(u) => {
                 u.kernel.clear();
                 u.dry.clear();
+                u.over = Handover::at(u.kernel.latency() as usize);
             }
             BuiltinUnit::Amp(u) => {
                 u.kernel.clear();
@@ -2845,15 +2848,90 @@ pub struct DenoiseUnit {
     /// Whether this block's thresholds are worth publishing — learn up, or
     /// the falling-edge block that froze them.
     publish: bool,
-    /// The input as late as the lookahead or the frame, for the bypass.
+    /// The input as late as the lookahead or the frame, for the bypass and for
+    /// the way from one engine to another.
     dry: DryLine,
+    over: Handover,
+}
+
+/// **From one engine or lookahead of the denoiser to another without a hole.**
+///
+/// The kernel empties itself when either moves, and says nothing until the new
+/// one is as late as it is going to be: 21 ms of silence for the Studio, with a
+/// step at each end, and an arrow on the preset strip goes from one engine to
+/// the next. Until the new one speaks, the input is heard as late as the old
+/// one was, which is what that played but for the noise it took off, and then
+/// the one fades into the other over [`TRAVEL_FRAMES`]. The two are the same
+/// sound at two times, so a transient that falls in the fade is heard twice.
+struct Handover {
+    /// How late the engine that is heard is, and the one before it.
+    late: usize,
+    was: usize,
+    /// How many frames ago it changed; none is under way when that is past
+    /// [`Self::done`].
+    since: usize,
+    /// The last frame out, and how far that was from the input at `was`: let
+    /// go of over the same stretch, so there is no step into it either.
+    last: [f32; 2],
+    off: [f32; 2],
+}
+
+impl Handover {
+    /// Nothing under way, with an engine `late` frames late.
+    fn at(late: usize) -> Self {
+        Self { late, was: late, since: late + TRAVEL_FRAMES as usize, last: [0.0; 2], off: [0.0; 2] }
+    }
+
+    fn done(&self) -> bool {
+        self.since >= self.late + TRAVEL_FRAMES as usize
+    }
+
+    /// After the kernel has filled `out`, with an engine `late` frames late:
+    /// the input into `dry`, and over what is on its way.
+    fn run(&mut self, dry: &mut DryLine, late: usize, input: &[Vec<f32>], frames: usize, out: &mut [Vec<f32>]) {
+        let len = dry.line[0].len();
+        if late != self.late {
+            (self.was, self.late, self.since) = (self.late, late, 0);
+            let before = (dry.at + len - self.was - 1) % len;
+            self.off = std::array::from_fn(|ch| self.last[ch] - dry.line[ch][before]);
+        }
+        if self.done() || out.len() < 2 {
+            dry.write(input, frames);
+        } else {
+            let eased = |t: f32| t * t * (3.0 - 2.0 * t);
+            let share = |n: usize| eased((n as f32 / TRAVEL_FRAMES as f32).min(1.0));
+            for f in 0..frames {
+                let back = (dry.at + len - self.was) % len;
+                let (new, off) = (share(self.since.saturating_sub(self.late)), 1.0 - share(self.since));
+                for (ch, line) in dry.line.iter_mut().enumerate() {
+                    line[dry.at] = input.get(ch).and_then(|c| c.get(f)).copied().unwrap_or(0.0);
+                    if let Some(o) = out[ch].get_mut(f) {
+                        let old = line[back] + self.off[ch] * off;
+                        *o = old + (*o - old) * new;
+                    }
+                }
+                dry.at = (dry.at + 1) % len;
+                self.since += 1;
+            }
+        }
+        self.heard(frames, out);
+    }
+
+    /// Remember what went out last.
+    fn heard(&mut self, frames: usize, out: &[Vec<f32>]) {
+        if let Some(end) = frames.checked_sub(1) {
+            self.last = std::array::from_fn(|ch| out.get(ch).and_then(|c| c.get(end)).copied().unwrap_or(0.0));
+        }
+    }
 }
 
 impl DenoiseUnit {
     fn new(sample_rate: f32) -> Self {
         let kernel = crate::units::denoise::Denoise::new(sample_rate);
         let dry = DryLine::new(kernel.max_latency() as usize);
+        let over = Handover::at(kernel.latency() as usize);
         Self {
+            over,
             kernel,
             params: crate::units::denoise::DenoiseParams::default(),
             scratch: vec![0.0; SCRATCH_FRAMES * 2],
@@ -2899,7 +2977,8 @@ impl DenoiseUnit {
         run_planar(&mut self.scratch, input, frames, out, |buf, n| {
             kernel.process(buf, n, 2, params);
         });
-        self.dry.write(input, frames);
+        let late = self.kernel.latency() as usize;
+        self.over.run(&mut self.dry, late, input, frames, out);
         self.publish = learn_now || self.last_learn;
         self.last_learn = learn_now;
     }

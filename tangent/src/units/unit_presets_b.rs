@@ -424,6 +424,16 @@ mod tests {
         LAWS.iter().for_each(Law::has_no_two_alike);
     }
 
+    /// **An arrow pressed under a held note does not tick**, from any preset
+    /// of a set to any other and from a fresh one to each, by
+    /// [`Law::steps_without_a_tick`]. Measured: 4.9 times the note's own corner
+    /// at most, on the Plate. What holds them is the pedals' own travel
+    /// (`builtin_fx::Knobs`), which has its test there.
+    #[test]
+    fn a_step_between_two_of_a_set_does_not_tick() {
+        LAWS.iter().for_each(Law::steps_without_a_tick);
+    }
+
     /// The law the preset called `name` is held to.
     fn law(name: &str) -> &'static Law {
         LAWS.iter().find(|l| l.parts.iter().any(|(n, _)| *n == name)).unwrap_or_else(|| panic!("no {name}"))

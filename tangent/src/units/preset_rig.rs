@@ -742,6 +742,65 @@ impl Law {
         assert!(bad.is_empty(), "{}, at least {}:\n  {}", self.shelf.path, self.least, bad.join("\n  "));
     }
 
+    /// **Every step a hand can take in the set while a note is held**: from
+    /// each preset to each other, a fresh plugin among them, put on in one
+    /// edit as an arrow does it. For each, the sharpest corner in the wave
+    /// while it goes over, against the sharpest one the note has under either
+    /// of the two. A preset that jumps has a tick in it, and a tick is a
+    /// corner tens to thousands of times the note's own.
+    ///
+    /// The note is 220 Hz at 0.2, a quarter of a turn apart on the two sides,
+    /// so that there is a middle and a side to move. It swells in: where a
+    /// note starts there is a corner as well, and an echo brings it back.
+    fn steps(&self) -> Vec<(f32, &'static str, &'static str)> {
+        const HELD: usize = 64;
+        let spec = spec_for(self.shelf.path).expect("the plugin");
+        let mut all: Vec<(&'static str, Vec<f32>)> = self.shelf.presets.iter().map(|p| (p.name, self.values(p.name))).collect();
+        all.push(("a fresh one", spec.defaults()));
+        let corner = |x: &[f32]| x.windows(3).map(|w| (w[0] - 2.0 * w[1] + w[2]).abs()).fold(0.0_f32, f32::max);
+        let mut out = Vec::new();
+        for (from, was) in &all {
+            for (to, is) in all.iter().filter(|(to, _)| to != from) {
+                let mut unit = spec.create(RATE, was);
+                let mut got = [Vec::new(), Vec::new()];
+                for n in 0..2 * HELD {
+                    if n == HELD {
+                        for (p, v) in spec.params.iter().zip(is) {
+                            unit.set_param(p.id, *v);
+                        }
+                    }
+                    let note: Vec<Vec<f32>> = [0.0, 0.25]
+                        .map(|turn| {
+                            let at = |f: usize| 220.0 * (n * BLOCK + f) as f64 / f64::from(RATE) + turn;
+                            let swell = |f: usize| ((n * BLOCK + f) as f32 / (HELD * BLOCK / 2) as f32).min(1.0);
+                            (0..BLOCK).map(|f| 0.2 * swell(f) * (std::f64::consts::TAU * at(f)).sin() as f32).collect()
+                        })
+                        .to_vec();
+                    let mut heard = vec![vec![0.0_f32; BLOCK]; 2];
+                    unit.process(&note, BLOCK, &mut heard);
+                    got.iter_mut().zip(&heard).for_each(|(g, h)| g.extend_from_slice(h));
+                }
+                let (jump, end) = (HELD * BLOCK, 2 * HELD * BLOCK);
+                let most = |r: std::ops::Range<usize>| corner(&got[0][r.clone()]).max(corner(&got[1][r]));
+                let rest = most(jump / 2..jump - 8).max(most(end - jump / 4..end));
+                out.push((most(jump - 8..jump + 1920) / rest, *from, *to));
+            }
+        }
+        out.sort_by(|a, b| b.0.total_cmp(&a.0));
+        out
+    }
+
+    /// **None of those steps ticks**, by the limit the pedals' own knobs are
+    /// held to (`a_pedals_knob_jumps_under_a_held_note_without_a_tick`): eight
+    /// times the note's own corner.
+    pub fn steps_without_a_tick(&self) {
+        let steps = self.steps();
+        let said: Vec<String> = steps.iter().filter(|s| s.0 >= 8.0).map(|(by, from, to)| format!("{by:.0} times, from {from} to {to}")).collect();
+        let (most, from, to) = steps[0];
+        println!("{:<16} {most:.1} times the note's own corner at most, from {from} to {to}", self.shelf.path);
+        assert!(said.is_empty(), "{}: {} of {} steps tick:\n  {}", self.shelf.path, said.len(), steps.len(), said.join("\n  "));
+    }
+
     /// The set as it ships, over its own parts, into a folder of WAVs and as
     /// the table the tool prints.
     pub fn write_out(&self, wavs: &std::path::Path) {
