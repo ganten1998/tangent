@@ -6,8 +6,8 @@ Reverse Reverbs, Domes, Plates, Rooms". "It has to be flexible, powerful, but
 classic and homely sounding." Many instances without a second thought, and "it
 must start on a neutral preset like we have with the amp."
 
-This is the contract the lanes build to. It leaves nothing to choose. What was
-measured says so, and by what; **nobody has listened to it yet**, and every word
+This was the contract it was built to, and it is kept as what the plugin is. What
+was measured says so, and by what; **nobody has listened to it yet**, and every word
 about how it sounds is a judgment until somebody has.
 
 ## What it is
@@ -37,7 +37,7 @@ rests. It stays exactly as it is, with its presets and its place on the amp's
 board; old projects play on. `units/spring.rs` belongs to the amp. Nothing in
 the suite is a room, a hall, a gate or a reverse.
 
-## The settings, which every lane is built to
+## The settings
 
 All are 0 to 1. Ids and symbols are for ever. `path` is `"@tangent-verb"`,
 `class` is `"Tangent Verb"`. The next free id is 16.
@@ -383,7 +383,7 @@ chunk and only while the input is quiet, so a tail costs what the sound does.
 state += 0x9E3779B97F4A7C15; z = state; z = (z ^ z >> 30) x 0xBF58476D1CE4E5B9;
 z = (z ^ z >> 27) x 0x94D049BB133111EB; z ^ z >> 31; a unit number is its top 53
 bits. A category's tables start from (seed x 0x51ED270B) ^ (category << 40). The
-tables above are its output, rounded; lane 1 pins them.
+tables above are its output, rounded; `the_tables_are_pinned` holds them.
 
 ## The cost, and what holds it
 
@@ -409,6 +409,8 @@ frame blocks, pink noise in, everything else at rest.
   a frame each, caches included: about a quarter of one core of 4 GHz at 48 kHz. That
   was the first kernel. The one that ships holds a fifth more in its lines and was not timed
   again, because the count of instructions is what the test holds.
+- **A hundred, counted**: every place in turn, all sounding, at 48 kHz: 54,200 instructions
+  a frame for all of them, 542 each, and 56,700 in the dearest block of 128. 234 MB.
 - **Memory: 2,151,000 bytes an instance at 48 kHz, 2,155,608 at the most; the
   budget is 2,200,000.** Send ring 1.06 MB, lines 0.84, diffuser 0.20,
   springs 0.03. All of it is written once in `new`, on the thread that loads.
@@ -529,9 +531,35 @@ the test that changes. Wet only means MIX 1, WIDTH 1, PRE-DELAY 0, LOW CUT off.
     so that the two together are 60 dB down at TIME: with 1.05 of TIME for the back alone
     they would be 64 down. Fails: draw TIME alone; draw the back by itself; let a short
     Reverse go on rising after it has broken, as the first kernel's picture did.
-20. **The face draws the kernel's own maps** (`builtin_fx.rs`, as the bitcrusher's
-    does): `faces_verb`'s path, category words, noons of TIME and spans are the
-    kernel's.
+20. **The face draws the kernel's own maps**: `faces_verb`'s path, dials and category
+    words are the unit's (`builtin_fx.rs`), its noons of TIME and its spans the kernel's
+    (`units/verb_face.rs`).
+
+**And as one plugin**, the app, the host's roads and the engine together
+(`engine_bridge/tests/verb_whole.rs`; the picker in `tangent-ui/src/app_verb_tests.rs`):
+
+21. **It goes in anywhere.** Its name typed into the picker puts it in the bay the picker
+    was opened on, a track's first rack or its second, a folder's, a pad's, a return's, the
+    master's; its window opens on that bay, and a key pressed there is asked of that bay
+    and no other. Fails: leave it out of the picker's list.
+22. **A fresh one is Sitting Room** in all six, by its numbers and by its name, and the
+    glass has the kernel's own tail. A preset read off its file, a key and Init each land
+    whole; taken out of its bay, one Cmd+Z brings it back on the dials it had. Fails: send
+    the face no picture.
+23. **It is heard, and the file hears what the desk does.** Every source ends at 1.0 s; from
+    1.2 to 1.4 s the hall stands at -49 dB on a track, -49 on a folder, -51 on a pad, -52 on
+    a return and -42 on the master, where the desk without it is at zero, and the export is
+    the desk's own samples. Fails: make the unit a wire.
+24. **A song is saved, opened and played the same**, to the bit: five of them in five
+    places, a curve on a MIX, one out of circuit.
+25. **An export at another rate is the same space.** The hall's tail at 44.1, 88.2, 96 and
+    192 kHz against 48, tenth of a second by tenth of a second: 0.19 dB apart at the most.
+    Fails: tell the kernel 48 kHz always (1.8 dB up at 44.1).
+26. **Out of circuit it is a wire to the bit**, and it comes back with nothing old in it,
+    whether a dial was turned meanwhile or not, and then sounds as one that never heard what
+    came before. Fails: leave what rang in it (0.019 comes out into silence).
+27. **A hundred in one song.** Four in a row on each of twenty-five tracks, all 33 places in
+    turn: none is refused, every track rings on, and two renders are one file.
 
 ## The starting preset
 
@@ -988,22 +1016,13 @@ domes, plates, springs, gated and reverse)" after Imager; `docs/STORE-CONTENT.md
 "reverb" to "a reverb with seven kinds of space". No product, brand or artist is named
 in any of it, in a preset or in the code.
 
-## Three lanes
+## How it was built
 
-| Lane | Files | Done when |
-|---|---|---|
-| 1. The kernel | `tangent/src/units/verb.rs`, one line of `units/mod.rs` | laws 3 to 17, law 19 and both cost tests are green, each seen red once; the file passes the house's lints; it carries `#[allow(dead_code)]` on the `mod` line |
-| 2. The seat | the rest of the first table, `units/verb_presets.rs`, the three texts | laws 1, 2, 18 and 20, the 33 presets land in a fresh folder, a project saved with the unit opens the same; the `allow` is gone |
-| 3. The face | the second table | the fit sweeps on all three fonts from the floor to the ceiling, the pictures looked at in light and dark for all seven keys, no frame asked for at rest |
-
-No file is in two lanes at once; `units/mod.rs` passes to lane 2 when lane 1 is in.
-**Lane 1 merges first**, alone: it changes nothing that runs.
-Lanes 2 and 3 are cut from it, work at the same time (everything one needs of the other
-is written above: the ids, the readings, the list in `curve_db`) and **go in together**:
-`the_suite_faces_and_the_suite_units_are_the_same_list` (`desktop.rs:30054`) refuses
-either one alone. Lane 3 merges into lane 2's branch, the whole gate runs there, and
-that goes to main. Then somebody listens, and the trims, the tones and the presets are
-tuned in one last change to `verb.rs` and `verb_presets.rs`, with the laws still green.
+In three lanes, the kernel first and then the seat and the face beside it, and joined on
+2026-12-22. The join met one conflict, two lines added at one place of `units/mod.rs`, and
+the two lists that must be the same list (`the_suite_faces_and_the_suite_units_are_the_same_list`)
+are. What is left is ears: the trims, the tones and the presets are tuned in one last change
+to `verb.rs` and `verb_presets.rs`, with the laws still green.
 
 ## How it was chosen
 
@@ -1140,3 +1159,9 @@ more, and is not held to the table.
 An export stops 2.0 s after its range (`desktop.rs:670`) and a stopped track's rack parks
 once it has been quiet for 8 s (`instrument.rs:6658`). Neither is touched here. The first
 cuts the end of a Dome, as it cuts any long tail today.
+
+A preset loaded, an Init and a dial are no step of undo, as they are not on any unit but the
+amp; Cmd+Z takes back the unit's going in and out of a bay and its switch. And the effects
+return that songs from before the returns had carries its own rack behind its own reverb,
+delay and chorus: with those at zero nothing reaches a plugin there, this one like any
+other. No strip shows that rack now.
