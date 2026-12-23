@@ -3153,12 +3153,8 @@ pub(crate) fn push_builtin_faces(
                 // The EQ's picture, drawn by the audio path's own math on
                 // the UI's own grid — the two crates share the constants,
                 // so the curve the face paints IS the response the block
-                // loop runs.
-                curve_db: if spec.path == crate::builtin_fx::EQ_PATH {
-                    eq_curve_db(values, engine.output().sample_rate as f32)
-                } else {
-                    Vec::new()
-                },
+                // loop runs. The Verb's tail travels the same way.
+                curve_db: face_curve(spec.path, values, engine.output().sample_rate as f32),
                 // The Tape's notes, by the kernel's own arithmetic at the
                 // rate the engine runs, as the EQ's line is.
                 notes: if spec.path == crate::builtin_fx::TAPE_PATH {
@@ -3206,6 +3202,19 @@ fn hw_live(
         })
         .collect();
     Some(live)
+}
+
+/// **The picture a unit has on its own panel**, worked out by its kernel's
+/// own maps: the EQ's line, or the Verb's tail (`units::verb::picture`).
+/// Nothing for a unit that draws none.
+#[cfg(feature = "recorder")]
+fn face_curve(path: &str, values: &[f32], sample_rate: f32) -> Vec<f32> {
+    use crate::units::verb::{picture, VerbParams};
+    match path {
+        crate::builtin_fx::EQ_PATH => eq_curve_db(values, sample_rate),
+        crate::builtin_fx::VERB_PATH => picture(&VerbParams::from_values(values)),
+        _ => Vec::new(),
+    }
 }
 
 /// **The EQ's picture, drawn by the audio path's own math on the UI's own
@@ -3294,8 +3303,11 @@ fn tape_notes(values: &[f32], sample_rate: f32) -> Vec<(String, String)> {
 /// master's two racks are ordered the other way for display only), and
 /// answers ONLY the automated params — their values, their readings
 /// (computed against the whole overlaid bay, since a reading can depend on a
-/// sibling) — plus the EQ's line drawn through them. Display only: the app
-/// overlays it on the saved face and never writes it back.
+/// sibling) — plus the unit's picture drawn through them, and any other param
+/// that reads otherwise because of them: with the Verb's CATEGORY on a curve,
+/// a TIME nobody moves is 700 ms in the Room and five seconds in the Dome.
+/// Display only: the app overlays it on the saved face and never writes it
+/// back.
 ///
 /// It matched in the frozen map's seat space, which has no seat for a track
 /// past its thirty-second row (W7-slot-gaps).
@@ -3345,7 +3357,10 @@ fn live_face(
             .params
             .iter()
             .zip(&values)
-            .filter(|(p, _)| moved.contains(&p.id))
+            .filter(|(p, v)| {
+                let reads = |bay: &[f32]| crate::builtin_fx::describe(spec.path, p.id, **v, bay);
+                moved.contains(&p.id) || reads(&values) != reads(saved)
+            })
             .map(|(p, v)| tangent_ui::ports::BuiltinFaceParam {
                 id: p.id,
                 symbol: p.symbol.to_owned(),
@@ -3358,11 +3373,7 @@ fn live_face(
                 value: *v,
             })
             .collect(),
-        curve_db: if spec.path == crate::builtin_fx::EQ_PATH {
-            eq_curve_db(&values, sample_rate)
-        } else {
-            Vec::new()
-        },
+        curve_db: face_curve(spec.path, &values, sample_rate),
         extra: Vec::new(),
         notes: if spec.path == crate::builtin_fx::TAPE_PATH {
             tape_notes(&values, sample_rate)
@@ -30684,6 +30695,41 @@ mod tests {
         let master = |chain: u16| SeatBay::new(Node::Master, Rack::Chain(chain), 0);
         assert!(live_face(spec, &saved, &m, 1.0, master(0), &tracks, 48_000.0).is_some());
         assert!(live_face(spec, &saved, &m, 1.0, master(1), &tracks, 48_000.0).is_none());
+    }
+
+    /// **The Verb's glass is its kernel's picture, and a CATEGORY on a curve
+    /// takes every reading with it**: with the key walking from Room to Dome,
+    /// a TIME nobody moves reads 700 ms and then five seconds, as it sounds,
+    /// though its own place stays where it was saved. The picture is the one
+    /// the whole overlaid bay makes. A dial that reads the same under every
+    /// key is not sent.
+    ///
+    /// Undone (only the automated params sent), TIME stays at the Room's.
+    #[cfg(feature = "recorder")]
+    #[test]
+    fn an_automated_verb_face_reads_in_the_place_it_is_in() {
+        use crate::units::verb::{picture, VerbParams, PICTURE_COLUMNS};
+        use tangent_ui::automation::{AutoParam, Automation, Curve, Point, Shape};
+        use tangent_ui::desk_id::{Node, Rack, SeatBay, TrackId};
+        let spec = crate::builtin_fx::spec_for(crate::builtin_fx::VERB_PATH).expect("the Verb");
+        let mut saved = spec.defaults();
+        assert_eq!(face_curve(spec.path, &saved, 48_000.0), picture(&VerbParams::default()));
+        assert!(face_curve(spec.path, &saved, 48_000.0).len() > 3 * PICTURE_COLUMNS);
+        assert!(face_curve(crate::builtin_fx::PLATE_PATH, &saved, 48_000.0).is_empty());
+        let tracks = [TrackId(7)];
+        let sb = SeatBay::new(Node::Track(tracks[0]), Rack::Chain(0), 0);
+        let mut auto = Automation::default();
+        let pt = |at_s, value| Point { at_s, value, shape: Shape::Linear };
+        auto.set(Curve::sanitised(0, AutoParam::Plugin { bay: 0, id: 0 }, vec![pt(0.0, 0.0), pt(2.0, 1.0 / 3.0)]));
+        let at = |t: f64| live_face(spec, &saved, &auto, t, sb, &tracks, 48_000.0).expect("an overlay");
+        let time = |f: &tangent_ui::ports::BuiltinFace| f.params.iter().find(|p| p.id == 1).map(|p| (p.value, p.reading.clone()));
+        let (room, dome) = (at(0.0), at(3.0));
+        assert_eq!(room.params.iter().map(|p| p.id).collect::<Vec<_>>(), [0], "nothing else reads otherwise yet");
+        assert_eq!(dome.params[0].reading, "Dome");
+        assert_eq!(time(&dome), Some((0.5, "5.00 s".to_owned())));
+        assert!(!dome.params.iter().any(|p| p.id == 14), "WIDTH reads the same everywhere");
+        saved[0] = dome.params[0].value;
+        assert_eq!(dome.curve_db, picture(&VerbParams::from_values(&saved)));
     }
 
     /// The note `tape_notes` keyed `key`, or a panic naming what it said.
