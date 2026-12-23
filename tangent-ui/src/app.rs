@@ -1614,6 +1614,9 @@ pub struct TangentApp {
     /// The MIDI controllers: what is assigned, and what the frame's messages
     /// come to. See `app_controls.rs`.
     controls: app_controls::Controls,
+    /// What the host says of hosted plugins' own parameters. See
+    /// `app_hosted.rs`.
+    hosted: app_hosted::HostedParams,
     /// **Did this frame's primary click complete a PAIR?** See
     /// `decide_primary_pair`, which is the only writer, and which every
     /// double-click gesture in this app reads instead of egui's own flag.
@@ -4992,6 +4995,7 @@ impl TangentApp {
             band_pointer: None,
             row_hand: app_touch::RowHand::default(),
             controls: app_controls::Controls::default(),
+            hosted: app_hosted::HostedParams::default(),
             primary_paired: false,
             click_anchor: None,
             click_pass: None,
@@ -96894,6 +96898,7 @@ mod lane_refs_tests {
         ("pressed_on", Exempt("where a press landed")),
         ("row_hand", Exempt("a transport button of the band, by what it does")),
         ("controls", Exempt("assignments, whose targets are named by track and bay identity")),
+        ("hosted", Exempt("hosted parameters, by bay identity")),
         ("fx_open", Exempt("a band effect's panel")),
         ("fx_defaults", Exempt("effect defaults")),
         ("export_progress", Exempt("a render's progress")),
@@ -97144,6 +97149,10 @@ mod app_touch;
 /// and a movement ends.
 #[path = "app_controls.rs"]
 mod app_controls;
+
+/// A hosted plugin's own parameters: read, set, and picked by a touch.
+#[path = "app_hosted.rs"]
+mod app_hosted;
 
 /// One control by its name: read, set, pressed and said from outside the
 /// hand.
