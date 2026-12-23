@@ -140,8 +140,9 @@ Versions 1.x are the original Python/Qt app; 2.x is the Rust rewrite.
   In a window dragged small the name of the preset gets the room before the
   field you type a new one in. In the Keys window Delete is on the row you are
   pointing at, not on every row. With the keyboard, Tab to the menu: left and
-  right step, down opens it, the arrows walk it, Enter loads and Escape closes
-  the list, where before it closed the window with it.
+  right step, down opens it, the arrows walk it, Enter loads, Delete asks to
+  delete in the Keys window, and Escape closes the list, where before it closed
+  the window with it. On touch, hold a row to light it without loading it.
 - **Sixteen more presets for the amp, thirty-four in all**, five or six in
   each of six groups: Clean, Driven, Warm/Classic, Ambient, Modulated and
   Experimental. New among them are a lead as heavy as this amp honestly goes,
@@ -237,15 +238,26 @@ Versions 1.x are the original Python/Qt app; 2.x is the Rust rewrite.
   drumpad they stand beside LOAD and step the kits in its preset folder by
   name, with the name of the kit on the pads after the panel's own. On the IR
   the arrows at the foot of its window step the impulses of the folder its
-  browser stands in, and a preset you have saved there is in the menu between
-  them. However many times you press, one undo takes you back to where you
-  began; rest for two seconds and the next press begins anew. The samples of
-  the kits you passed in one go of presses are taken out of your project
-  again, and only those, never a file of yours. A kit you rested on keeps its
-  samples there, because an undo can take you back to it.
+  browser stands in. The menu between them says which one is playing, and has
+  the presets you have saved. However many times you press, one undo takes
+  you back to where you began; rest for two seconds and the next press begins
+  anew. The samples of the kits you passed in one go of presses are taken out
+  of your project again, and only those, never a file of yours. A kit you
+  rested on keeps its samples there, because an undo can take you back to it.
 
 ### Fixed
 
+- **The EQ and the Imager no longer tick when something is turned at once.** A
+  preset, an undo or a double-click on a handle put the new sound in from one
+  sample to the next, and under a held note that was a tick, on the EQ a loud
+  one. Both go over in a hundredth of a second now, as the pedals already did.
+  At rest they sound exactly as they did. The Denoise goes from one of its
+  engines to another without falling silent for 21 ms on the way; the other
+  tracks still skip once there, because the whole song is lined up anew.
+- **A button under the pointer looks different from one at rest on every
+  theme.** On Stillwater, Causeway, Pinewood, Meltwater, Daybreak and Sandstone
+  the two were the same colour, or as good as, in Tangent's own windows, menus
+  and panels.
 - **A preset is one step back on every effect and instrument of ours.** It
   was on the amp and on Tangent Keys; anywhere else, undo after a preset took
   back whatever you did before it and left the preset's settings standing.
