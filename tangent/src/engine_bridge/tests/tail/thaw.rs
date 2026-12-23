@@ -146,8 +146,8 @@ fn an_instrument(tag: &str, path: &str) -> Desk {
 /// rack it has: the chain, the second chain, an amp's pedals, the pads'.
 ///
 /// Red with `Thaw::read` naming nobody: the reverb stops at the END. Red with
-/// only the first chain asked for what rings: the second chain, the pedals and
-/// the pads play the file.
+/// only the first chain asked for what rings: a track with nothing but a second
+/// row plays its file.
 #[test]
 fn a_frozen_track_rings_out_from_every_rack_it_has() {
     let specs = both_stems(RATE);
@@ -464,17 +464,25 @@ fn a_frozen_track_that_cannot_be_live_plays_its_file_and_says_so() {
 
 /// **What is lost to two tracks is said for each**: a file both cut their clips
 /// from is missing from the one that is not frozen, and the other plays its
-/// file. A plugin nobody hears, bypassed, keeps no track from being live.
+/// file. A plugin nobody hears, bypassed, keeps no track from being live. Red
+/// with a file asked about once a pass, whichever track came to it first, and
+/// red with the bypassed plugin counted.
 #[test]
 fn a_file_two_tracks_play_is_asked_about_for_each() {
-    let mut d = reverbed();
-    d.clip(2, "n0.wav", 0.0, 1.0);
-    drop(d.frozen(&[0]));
-    gone(&mut d, "n0.wav");
-    let app = lacking(&mut d);
-    let (_, said) = d.build(&app, &both_stems(RATE)[0], None);
-    assert!(!said.thaw.any(), "the frozen track was played live without its clip");
-    assert_eq!(said.unread.len(), 1, "{:?}", said.unread);
+    // Its clip comes after the other's in the song, and before it.
+    for (frozen, file) in [(1usize, "n0.wav"), (0, "n4.wav")] {
+        let mut d = reverbed();
+        d.convolver_at(1, 0, &hall(3.0, 3.0));
+        d.clip(0, "n4.wav", 0.0, 0.5);
+        d.clip(1, file, 0.0, 0.5);
+        d.clip(1, "n4.wav", 5.0, 0.5);
+        drop(d.frozen(&[frozen]));
+        gone(&mut d, file);
+        let app = lacking(&mut d);
+        let (_, said) = d.build(&app, &both_stems(RATE)[0], None);
+        assert!(!said.thaw.any(), "track {frozen} was played live without its clip");
+        assert_eq!(said.unread.len(), 1, "{:?}", said.unread);
+    }
 
     let mut d = reverbed();
     let sb = SeatBay::new(row(&d.corpus.settings, 0), Rack::Chain(0), 2);
@@ -719,9 +727,9 @@ fn live_desks() -> [(&'static str, fn() -> Desk); 6] {
 ///
 /// The desk was playing the track live and was stopped and frozen in the middle
 /// of its ring, so its racks are full of it. Red with `Engine::hush_lane` never
-/// sent: the pass opens on what rang when the track was frozen. Red with the
-/// clips not placed again before the first frame, and red with the tracks left
-/// live after the pass.
+/// sent, from the first sample: the pass opens on what rang when the track was
+/// frozen. Red with the keyboard kept and not replaced by it, and red with the
+/// pads' racks left as they were.
 #[test]
 fn a_realtime_pass_plays_a_frozen_track_live_and_puts_it_back() {
     for (what, make) in live_desks() {
@@ -802,7 +810,8 @@ fn a_realtime_pass_pressed_while_the_song_plays_opens_clean() {
 /// **By every other way out the track is back on its file by the next frame**:
 /// stopped in the part, stopped in its tail, a pass that lost audio, and an
 /// engine that went with its device, with the pass still standing in the
-/// window. Red with the pass's own word kept for as long as it stands.
+/// window. Red with the pass's own word kept for as long as it stands
+/// (`thaw::standing`): the new engine was woken for a pass it is not in.
 #[test]
 fn every_way_out_of_a_pass_puts_the_frozen_track_back() {
     let mut d = live_desks()[0].1();
