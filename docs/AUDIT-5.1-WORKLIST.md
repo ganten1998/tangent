@@ -162,7 +162,7 @@ owner's own machines), W41 and W66 (the owner's call), W57 (packaging).
   DONE, checked against the code 2026-12-21: `TRADEMARK.md` (2cf184b5).
 - [ ] **W33 · Ledger backup stale since 11 August**, Dropbox-only (violating the keygen tool's own
   threat model), and the folder still carries the old name.
-  Still the owner's (2026-12-21): the live ledger was last written on 24 September and no copy of it was found under `~/Dropbox`.
+  Still the owner's (2026-12-21).
 - [ ] **W34 · Fulfilment runbook drifted from the service.** `SETUP.md` step 4 said
   `fly volumes create` with the pre-rename volume name; `fly.toml` mounts `tangent_data`.
   Following the runbook stood up a service whose ledger is ephemeral. Confirm the historical

@@ -150,8 +150,8 @@ cargo clippy -p tangent-melody --all-targets -- -A clippy::all -D warnings
 
 Do not launch any application, do not open an audio device, do not touch
 `~/.config/tangent` or the owner's media. The owner's test vocals are
-read-only under `Dropbox/Audio/DAW STUFF/Older/Pro Tools Projects/`; the
-handoff's `corpus/manifest.json` lists them. Convert a copy in the lane's
+read-only and are not in this repository; the handoff's
+`corpus/manifest.json` lists them. Convert a copy in the lane's
 scratch folder (`~/Library/Caches/tangent-lane-melody-m1/.scratch/`, which
 is yours and is not committed) and run the example on two or three: a low
 voice, a high one, one with vibrato.

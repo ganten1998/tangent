@@ -17,6 +17,9 @@ press Save (only answering Don't Save prevents that). So open a copy there.
 - The amp plays there without its cabinet, spring, microphone and Output, and
   those settings are gone from the project once it has been closed.
 - Verb, Phaser and Melody do not exist there. The track plays without them.
+  But if another song was open just before, an effect of that song can go on
+  playing in their place and overwrite their settings in the copy. So quit
+  5.3.0 and start it again before you open the copy.
 - The first Save there loses the MIDI assignments on tracks, sends and
   plugins, and puts a song that wears a new theme in the default one.
 - The pitch wheel in a MIDI clip and the notes you moved in Melody are not
@@ -36,8 +39,9 @@ press Save (only answering Don't Save prevents that). So open a copy there.
   loop recorded with the sustain pedal down is sustained on every pass.
 - A MIDI clip on an audio track with Tangent FM or Tangent Keys, and a frozen
   track with a drum kit, are heard now. They were silent as the song played.
-- Reed 200 and Reed Amp, if you had turned the Reed knob. On both and on EP
-  Mk.1 a hard strike on a soft note that still rings no longer jumps out.
+- In Tangent Keys, the sounds Reed 200 and Reed Amp, if you had turned the
+  Reed knob. On both and on EP Mk.1 a hard strike on a soft note that still
+  rings no longer jumps out.
 
 ## New
 
@@ -48,7 +52,7 @@ Door, the first of forty presets that bring their pedals with them.
 
 **Tangent Verb and Tangent Phaser.** Verb is rooms, halls, domes, plates,
 springs, gated and reverse in one reverb, with 33 presets. Phaser is the one
-from the recorder's band, for any track and any of the amp's pedals.
+built into the recorder band, now for any track and any of the amp's pedals.
 
 **Tangent Melody.** Put it on a track with a voice and it finds the notes.
 Drag one to another pitch or another beat, cut it, join it, hold it down to
@@ -109,7 +113,7 @@ your home folder: its `audio dropouts:` lines say what was late.
 - **Everywhere:** an old song with a loud amp; your guitar through Front Door;
   a real voice in Melody; a Verb on a mix; any controller you own, also
   pulled out and put back; and a song that uses a plugin you do not have,
-  which should say so and leave that slot silent.
+  which should say so and leave that slot empty.
 - **Windows:** run the installer while Tangent is open (it should ask you to
   close it). Go from WASAPI to ASIO and back in Setup, and see whether your
   input returns. Tell me about any sound that seems wrong: the tests that hold
@@ -150,7 +154,7 @@ your home folder: its `audio dropouts:` lines say what was late.
 | Linux x86_64 / aarch64 (glibc 2.30+) | `tangent-5.4.0-beta.1-linux-x86_64.tar.gz`, `tangent-5.4.0-beta.1-linux-aarch64.tar.gz` |
 | FreeBSD 15 amd64 | `tangent-5.4.0.b1-freebsd-FreeBSD-15-amd64.pkg`, plus `-desktop.tar.gz` and `-complete.tar.gz` offline bundles |
 
-`SHA256SUMS-5.4.0-beta.1` covers every file.
+`SHA256SUMS-5.4.0-beta.1` covers every file in the table.
 
 **macOS:** signed with a Developer ID and notarized by Apple.
 
@@ -173,8 +177,10 @@ build of ffmpeg 8.1.4 as `tangent-ffmpeg` (on Linux one we build from pinned
 sources, on Windows BtbN's). Its source is published here too, for
 [Windows](https://github.com/ganten1998/tangent/releases/tag/third-party-src-ffmpeg-n8.1.4-43-btbn-2026-12-22) and for
 [Linux](https://github.com/ganten1998/tangent/releases/tag/third-party-src-ffmpeg-8.1.4-tangent-linux). The macOS and FreeBSD builds
-link LAME for MP3 export, and its LGPL texts ship beside the app in
-`lame-licenses/`.
+link LAME for MP3 export. Its LGPL texts come with them: on a Mac inside the
+app, in `Contents/Resources/lame-licenses/`, on FreeBSD under
+`/usr/local/share/licenses/tangent/`. ASIO is a trademark and software of
+Steinberg Media Technologies GmbH.
 
 Tangent works offline. It collects no data and has no account and no update
 check, so look here for the next beta. Supporter keys work as before.
